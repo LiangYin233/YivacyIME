@@ -8,7 +8,7 @@ use super::{
 use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
-use yivacy_rules::{CandidateOverride, CandidateOverrideKind, PinyinParameters};
+use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
 use yivacy_types::{
     candidate_override_code, lookup_candidate_override, Action, Candidate, CandidateAction,
     CandidateActionOutcome, CandidateAttribute, CandidateSource, CommitResult, ErrorCode,
@@ -150,7 +150,7 @@ impl Session {
         let prefix_len = EXTENSION_ENTRY.len();
         let raw_input = self.input.as_string();
         let prefix = raw_input.get(..prefix_len).unwrap_or(EXTENSION_ENTRY);
-        let mut input = InputBuffer::with_limit(PinyinParameters::DEFAULT_MAX_CODE_LENGTH);
+        let mut input = InputBuffer::default();
         input.apply(&Action::InsertText(format!("{prefix}{selector}")))?;
         self.set_composition(
             input,

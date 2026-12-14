@@ -5,7 +5,7 @@ macro_rules! yivacy_tests {
         use std::path::PathBuf;
         use std::ptr::{null, null_mut};
         use std::sync::atomic::{AtomicU64, Ordering};
-        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_engine::{DictionaryEntry, MemoryDictionary};
 
         struct TempDir(PathBuf);
 
@@ -561,6 +561,19 @@ macro_rules! yivacy_tests {
                 unsafe { yivacy_session_set_left_context(session, ctx_text.as_ptr()) },
                 YIVACY_OK
             );
+
+            // The context change invalidates the displayed candidates before cancellation.
+            // SAFETY: The session is live and each operation returns an owned snapshot.
+            unsafe {
+                let mut cleared = null_mut();
+                assert_eq!(yivacy_session_cancel(session, &mut cleared), YIVACY_OK);
+                assert!((*yivacy_snapshot_view(cleared)).candidates_changed);
+                yivacy_snapshot_destroy(cleared);
+
+                assert_eq!(yivacy_session_reset(session, &mut cleared), YIVACY_OK);
+                assert!(!(*yivacy_snapshot_view(cleared)).candidates_changed);
+                yivacy_snapshot_destroy(cleared);
+            }
 
             // SAFETY: Destroy handles.
             unsafe {

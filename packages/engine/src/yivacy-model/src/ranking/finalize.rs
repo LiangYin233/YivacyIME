@@ -21,23 +21,17 @@ impl<'a> CandidateRanker<'a> {
         };
         let mut retained = Vec::with_capacity(entries.len());
         for mut entry in entries {
-            let token_path = {
-                let canonical_text = entry.candidate.text.as_str();
-                let token_path =
-                    self.resolve_candidate_token_path(&entry, canonical_text, cancellation)?;
-                if lookup_candidate_override(
-                    snapshot,
-                    &entry.candidate.code,
-                    canonical_text,
-                    &token_path,
-                )
-                .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
-                {
-                    continue;
-                }
-                token_path
-            };
-            entry.token_path = token_path;
+            self.ensure_token_path(&mut entry, None, cancellation)?;
+            if lookup_candidate_override(
+                snapshot,
+                &entry.candidate.code,
+                &entry.candidate.text,
+                &entry.token_path,
+            )
+            .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
+            {
+                continue;
+            }
             retained.push(entry);
         }
         Some(retained)
@@ -94,8 +88,8 @@ impl<'a> CandidateRanker<'a> {
             {
                 continue;
             }
-            let token_path =
-                self.resolve_candidate_token_path(&entry, &canonical_text, cancellation)?;
+            self.ensure_token_path(&mut entry, Some(&canonical_text), cancellation)?;
+            let token_path = std::mem::take(&mut entry.token_path);
             final_candidates.push((
                 entry.candidate,
                 CandidateMetadata {
@@ -107,21 +101,22 @@ impl<'a> CandidateRanker<'a> {
         Some(final_candidates)
     }
 
-    pub(super) fn resolve_candidate_token_path(
+    pub(super) fn ensure_token_path(
         &self,
-        entry: &RankedEntry,
-        canonical_text: &str,
+        entry: &mut RankedEntry,
+        canonical_text: Option<&str>,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<LearningToken>> {
+    ) -> Option<()> {
         if is_cancelled(cancellation) {
             return None;
         }
         if entry.candidate.is_correction() || entry.candidate.source != CandidateSource::Dictionary
         {
-            return Some(Vec::new());
+            entry.token_path.clear();
+            return Some(());
         }
         if !entry.token_path.is_empty() {
-            return Some(entry.token_path.clone());
+            return Some(());
         }
         let lookup_code = entry
             .lookup_code
@@ -136,10 +131,11 @@ impl<'a> CandidateRanker<'a> {
             Some(_) => vec![lookup_code.to_owned()],
             None => Vec::new(),
         };
-        Some(vec![LearningToken {
+        entry.token_path.push(LearningToken {
             code: lookup_code.to_owned(),
-            text: canonical_text.to_owned(),
+            text: canonical_text.unwrap_or(&entry.candidate.text).to_owned(),
             reading,
-        }])
+        });
+        Some(())
     }
 }

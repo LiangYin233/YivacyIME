@@ -1,11 +1,16 @@
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
+use yivacy_rime_import::{parse_user_dictionary, render_user_dictionary};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
 
 /// Offline user learning data commands.
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
+    #[command(hide = true)]
+    ParseDictionary { input: PathBuf, output: PathBuf },
+    #[command(hide = true)]
+    RenderDictionary { input: PathBuf, output: PathBuf },
     /// Write the learning database to a JSON file.
     Export { database: PathBuf, output: PathBuf },
     /// Merge a JSON export into the learning database.
@@ -14,9 +19,42 @@ pub(super) enum UserCommand {
 
 pub(super) fn run_user(command: UserCommand) -> i32 {
     match command {
+        UserCommand::ParseDictionary { input, output } => parse_dictionary(&input, &output),
+        UserCommand::RenderDictionary { input, output } => render_dictionary(&input, &output),
         UserCommand::Export { database, output } => export_user_data(&database, &output),
         UserCommand::Import { database, input } => import_user_data(&database, &input),
     }
+}
+
+fn parse_dictionary(input: &Path, output: &Path) -> i32 {
+    let Ok(bytes) = std::fs::read(input) else {
+        return 4;
+    };
+    let Ok(batch) = parse_user_dictionary(&bytes) else {
+        return 3;
+    };
+    let Ok(payload) = serde_json::to_vec(&batch) else {
+        return 4;
+    };
+    if crate::host_file::write_atomic(output, &payload).is_err() {
+        return 4;
+    }
+    0
+}
+
+fn render_dictionary(input: &Path, output: &Path) -> i32 {
+    let Ok(bytes) = std::fs::read(input) else {
+        return 4;
+    };
+    let Ok(entries) = serde_json::from_slice(&bytes) else {
+        return 4;
+    };
+    let (text, skipped) = render_user_dictionary(entries);
+    if crate::host_file::write_atomic(output, text.as_bytes()).is_err() {
+        return 4;
+    }
+    println!("{skipped}");
+    0
 }
 
 fn export_user_data(database: &Path, output: &Path) -> i32 {

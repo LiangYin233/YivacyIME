@@ -3,11 +3,8 @@ use crate::ffi_guard;
 use crate::{destroy_boxed, required_utf8_str};
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{c_char, CString};
-#[cfg(feature = "dict-compiler")]
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
-use yivacy_dict::MemoryDictionary;
-use yivacy_engine::{ErrorCode, YivacyError};
+use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError};
 
 /// One in-memory `*.dict.yaml` source slice passed to [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
@@ -211,12 +208,8 @@ pub unsafe extern "C" fn yivacy_dict_compile_result_view(
     if result.is_null() {
         return std::ptr::null();
     }
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `result` is non-null and valid per contract.
-        let result = unsafe { &*result };
-        &result.view as *const YivacyDictCompileView
-    }))
-    .unwrap_or(std::ptr::null())
+    // SAFETY: `result` is non-null and valid per contract.
+    unsafe { &raw const (*result).view }
 }
 
 /// Destroys a [`YivacyDictCompileResult`] handle.

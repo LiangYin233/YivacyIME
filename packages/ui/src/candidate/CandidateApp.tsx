@@ -1,3 +1,4 @@
+import { useSuppressContextMenu } from "./useSuppressContextMenu";
 import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -121,7 +122,7 @@ type CandidateAction =
       limits?: CandidateWindowLimits | null;
       hideGeneration?: number | null;
     }
-  | { type: "append"; batches: CandidateAppendEvent[] }
+  | { type: "append"; batch: CandidateAppendEvent }
   | { type: "display_changed"; limits: CandidateWindowLimits | null }
   | { type: "layout_computed"; layout: CandidatePageLayout; preserve: boolean }
   | { type: "intent"; intent: CandidateIntent }
@@ -160,13 +161,14 @@ function hasVisibleContent(snapshot: CandidateSnapshot, phase: SurfacePhase): bo
 function transitionVisibility(
   state: CandidateAppState,
   snapshot: CandidateSnapshot,
-): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "geometryEpoch" | "appliedGeometryResetEpoch"> {
+): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "geometryEpoch" | "appliedGeometryResetEpoch"> & { hasContent: boolean } {
   const hasContent = hasVisibleContent(snapshot, state.phase);
   const phase: SurfacePhase = hasContent
     ? (state.phase === "exiting" ? "shown" : state.phase)
     : (state.phase === "hidden" ? "hidden" : "exiting");
   return {
     phase,
+    hasContent,
     hideGeneration: hasContent ? null : state.hideGeneration,
     exitedGeneration: phase === "hidden" ? state.exitedGeneration : null,
     geometryEpoch: state.geometryEpoch + 1,
@@ -234,8 +236,7 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
           };
         }
       }
-      const vis = transitionVisibility(state, next);
-      const hasContent = hasVisibleContent(next, state.phase);
+      const { hasContent, ...vis } = transitionVisibility(state, next);
       const preserveNavigation = hasContent && next.candidates.length > 0 && !next.selectable && state.phase !== "hidden";
       return {
         ...state,
@@ -287,8 +288,7 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
       const nextLimits = updateCandidateWindowLimits(state.windowLimits, limits ?? null);
       const limitsChanged = nextLimits !== state.windowLimits;
       const next: CandidateSnapshot = { ...current, ...stateUpdate, native_revision: nativeRevision };
-      const vis = transitionVisibility(state, next);
-      const hasContent = hasVisibleContent(next, state.phase);
+      const { hasContent, ...vis } = transitionVisibility(state, next);
       const keepSurface = hasContent && next.candidates.length > 0;
       return {
         ...state,
@@ -304,34 +304,22 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
     }
 
     case "append": {
-      let current = state.snapshot;
-      let pendingAppends = state.pendingAppends;
-      let appendedFrom = state.appendedFrom;
-      let changed = false;
-      for (const batch of action.batches) {
-        if (batch.native_revision <= (current.native_revision ?? 0)) continue;
-        if (current.native_revision === undefined && current.candidates.length === 0) {
-          if (pendingAppends === state.pendingAppends) pendingAppends = [...pendingAppends];
-          pendingAppends.push(batch);
-          continue;
-        }
-        if (appendedFrom === null && state.pageLayout?.candidates === current.candidates) {
-          appendedFrom = current.candidates;
-        }
-        current = {
+      const { batch } = action;
+      const current = state.snapshot;
+      if (batch.native_revision <= (current.native_revision ?? 0)) return state;
+      if (current.native_revision === undefined && current.candidates.length === 0) {
+        return { ...state, pendingAppends: [...state.pendingAppends, batch] };
+      }
+      return {
+        ...state,
+        snapshot: {
           ...current,
           native_revision: batch.native_revision,
           candidates: [...current.candidates, ...batch.candidates],
-        };
-        changed = true;
-      }
-      if (!changed && pendingAppends === state.pendingAppends) return state;
-      return {
-        ...state,
-        snapshot: current,
-        pendingAppends,
-        appendedFrom,
-        preserveNavigation: changed ? true : state.preserveNavigation,
+        },
+        appendedFrom: state.appendedFrom
+          ?? (state.pageLayout?.candidates === current.candidates ? current.candidates : null),
+        preserveNavigation: true,
       };
     }
 
@@ -577,13 +565,7 @@ export function CandidateApp() {
   const menuEnabled = loadedAppearance?.candidate_menu_enabled ?? DEFAULT_CANDIDATE_UI.candidate_menu_enabled;
   const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);
-  useEffect(() => {
-    // WebView2 would otherwise show its own menu, which also takes the focus
-    // the host application needs to keep composing.
-    const suppress = (event: Event) => event.preventDefault();
-    document.addEventListener("contextmenu", suppress);
-    return () => document.removeEventListener("contextmenu", suppress);
-  }, []);
+  useSuppressContextMenu();
   const [state, dispatch] = useReducer(candidateReducer, undefined, initialCandidateState);
   const {
     snapshot,
@@ -644,10 +626,10 @@ export function CandidateApp() {
         dispatch({ type: "snapshot", snapshot: incoming });
         sendCandidateTimingMark("snapshot", incoming.native_revision);
       }),
-      subscribeCandidateAppend(({ candidates, native_revision }) => {
+      subscribeCandidateAppend((batch) => {
         lastViewport.current = null;
-        dispatch({ type: "append", batches: [{ candidates, native_revision }] });
-        sendCandidateTimingMark("snapshot", native_revision);
+        dispatch({ type: "append", batch });
+        sendCandidateTimingMark("snapshot", batch.native_revision);
       }),
       subscribeCandidateState(({ state: stateUpdate, native_revision, limits, hide_generation }) => {
         dispatch({

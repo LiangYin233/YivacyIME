@@ -167,6 +167,18 @@ impl SharedState {
     }
 }
 
+impl TextService_Impl {
+    fn reset_notifier(&self) {
+        clear_slot(&self.notifier);
+        self.set_action_waker(None);
+    }
+
+    fn reset_context(&self) {
+        clear_slot(&self.active_context);
+        clear_slot(&self.disabled_watch);
+    }
+}
+
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(
         &self,
@@ -177,13 +189,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             tsf_debug!("Activate entered thread_id={thread_id}");
             self.wake_pending.set(false);
             self.remove_language_bar();
-            clear_slot(&self.notifier);
-            self.set_action_waker(None);
+            self.reset_notifier();
             self.presenter.deactivate();
             clear_slot(&self.engine);
             clear_slot(&self.thread_manager);
-            clear_slot(&self.active_context);
-            clear_slot(&self.disabled_watch);
+            self.reset_context();
             self.tap_release.set(None);
             self.prepared_key.set(None);
             self.last_key_was_digit.set(false);
@@ -257,8 +267,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             self.wake_pending.set(false);
             // Drop the wake window first, so a message that is already queued
             // cannot apply an action while the transport is being torn down.
-            clear_slot(&self.notifier);
-            self.set_action_waker(None);
+            self.reset_notifier();
             self.busy.set(false);
             self.pending_disabled_cancellation.set(false);
             self.prepared_key.set(None);
@@ -269,8 +278,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             clear_slot(&self.engine);
             let manager = self.thread_manager.borrow_mut().take();
             let thread_id = self.thread_id.replace(0);
-            clear_slot(&self.active_context);
-            clear_slot(&self.disabled_watch);
+            self.reset_context();
             if let Some(manager) = manager {
                 let source = manager.cast::<ITfSource>();
                 let unadvise = |cookie: Option<u32>| -> windows::core::Result<()> {

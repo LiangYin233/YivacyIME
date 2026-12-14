@@ -7,15 +7,13 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
-use std::borrow::Borrow;
 use std::collections::VecDeque;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 
-const MAX_SEQ_LEN: usize = 128;
+use super::RERANKER_MAX_SEQUENCE_LENGTH;
 pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
 
 static ORT_ENV: OnceLock<Result<Environment, ErrorCode>> = OnceLock::new();
@@ -31,105 +29,89 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
     result.as_ref().map_err(|&code| YivacyError::new(code))
 }
 
-trait CacheKey {
-    fn as_pair(&self) -> (&str, &str);
-}
-
-impl CacheKey for (String, String) {
-    fn as_pair(&self) -> (&str, &str) {
-        (&self.0, &self.1)
-    }
-}
-
-impl CacheKey for (&str, &str) {
-    fn as_pair(&self) -> (&str, &str) {
-        *self
-    }
-}
-
-impl<'a> Borrow<dyn CacheKey + 'a> for (String, String) {
-    fn borrow(&self) -> &(dyn CacheKey + 'a) {
-        self
-    }
-}
-
-impl PartialEq for dyn CacheKey + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_pair() == other.as_pair()
-    }
-}
-
-impl Eq for dyn CacheKey + '_ {}
-
-impl Hash for dyn CacheKey + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_pair().hash(state);
-    }
-}
-
-#[derive(Clone, Copy)]
 struct CacheEntry {
+    key: (String, String),
     score: (f32, f32),
     last_used: u64,
 }
 
-#[derive(Default)]
 pub(super) struct LmScoreCache {
-    entries: HashMap<(String, String), CacheEntry>,
-    lru_queue: VecDeque<((String, String), u64)>,
+    indices: HashMap<(String, String), usize>,
+    entries: Vec<CacheEntry>,
+    lookup: (String, String),
+    lru_queue: VecDeque<(usize, u64)>,
     tick: u64,
 }
 
-impl LmScoreCache {
-    fn maybe_compact_queue(&mut self) {
-        if self.lru_queue.len() > 2 * MAX_NLL_CACHE_ENTRIES {
-            self.lru_queue.retain(|(key, stamp)| {
-                self.entries
-                    .get(key)
-                    .is_some_and(|entry| entry.last_used == *stamp)
-            });
+impl Default for LmScoreCache {
+    fn default() -> Self {
+        Self {
+            indices: HashMap::default(),
+            entries: Vec::new(),
+            lookup: Default::default(),
+            lru_queue: VecDeque::with_capacity(2 * MAX_NLL_CACHE_ENTRIES),
+            tick: 0,
         }
+    }
+}
+
+impl LmScoreCache {
+    fn touch(&mut self, index: usize) {
+        self.tick += 1;
+        self.entries[index].last_used = self.tick;
+        if self.lru_queue.len() == 2 * MAX_NLL_CACHE_ENTRIES {
+            self.lru_queue
+                .retain(|&(slot, stamp)| self.entries[slot].last_used == stamp);
+        }
+        self.lru_queue.push_back((index, self.tick));
     }
 
     pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<(f32, f32)> {
-        let lookup = (left_context, text);
-        let entry = self.entries.get_mut(&lookup as &dyn CacheKey)?;
-        self.tick += 1;
-        let tick = self.tick;
-        entry.last_used = tick;
-        let score = entry.score;
-        self.lru_queue
-            .push_back(((left_context.to_owned(), text.to_owned()), tick));
-        self.maybe_compact_queue();
-        Some(score)
+        // Insert reserves both buffers, so any longer input is necessarily a miss.
+        if left_context.len() > self.lookup.0.capacity() || text.len() > self.lookup.1.capacity() {
+            return None;
+        }
+        left_context.clone_into(&mut self.lookup.0);
+        text.clone_into(&mut self.lookup.1);
+        let index = *self.indices.get(&self.lookup)?;
+        self.touch(index);
+        Some(self.entries[index].score)
     }
 
     pub(super) fn insert(&mut self, key: (String, String), score: (f32, f32)) {
-        self.tick += 1;
-        let tick = self.tick;
-        let entry = CacheEntry {
-            score,
-            last_used: tick,
-        };
-        if let Some(existing) = self.entries.get_mut(&key) {
-            *existing = entry;
-            self.lru_queue.push_back((key, tick));
-            self.maybe_compact_queue();
+        if let Some(&index) = self.indices.get(&key) {
+            self.entries[index].score = score;
+            self.touch(index);
             return;
         }
-        if self.entries.len() >= MAX_NLL_CACHE_ENTRIES {
-            while let Some((victim, stamp)) = self.lru_queue.pop_front() {
-                if let Some(victim_entry) = self.entries.get(&victim) {
-                    if victim_entry.last_used == stamp {
-                        self.entries.remove(&victim);
-                        break;
-                    }
+        self.lookup.0.clear();
+        self.lookup.1.clear();
+        self.lookup.0.reserve(key.0.len());
+        self.lookup.1.reserve(key.1.len());
+        let entry = CacheEntry {
+            key,
+            score,
+            last_used: 0,
+        };
+        let index = if self.entries.len() == MAX_NLL_CACHE_ENTRIES {
+            let victim = loop {
+                let (slot, stamp) = self
+                    .lru_queue
+                    .pop_front()
+                    .expect("full cache has a live entry");
+                if self.entries[slot].last_used == stamp {
+                    break slot;
                 }
-            }
-        }
-        self.lru_queue.push_back((key.clone(), tick));
-        self.entries.insert(key, entry);
-        self.maybe_compact_queue();
+            };
+            self.indices.remove(&self.entries[victim].key);
+            self.entries[victim] = entry;
+            victim
+        } else {
+            self.entries.push(entry);
+            self.entries.len() - 1
+        };
+        self.indices.insert(self.entries[index].key.clone(), index);
+        self.touch(index);
     }
 }
 
@@ -211,7 +193,7 @@ impl OrtLmScorer {
     ) -> Option<Vec<f32>> {
         let (mut prefix, prefix_len) =
             self.tokenizer
-                .encode_with_context(left_context, "", MAX_SEQ_LEN)?;
+                .encode_with_context(left_context, "", RERANKER_MAX_SEQUENCE_LENGTH)?;
         prefix.truncate(prefix_len);
         self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
             let last_position = &logits[(prefix_len - 1) * vocab_size..];
@@ -234,7 +216,7 @@ impl OrtLmScorer {
         }
         let (mut prefix, prefix_len) =
             self.tokenizer
-                .encode_with_context(left_context, "", MAX_SEQ_LEN)?;
+                .encode_with_context(left_context, "", RERANKER_MAX_SEQUENCE_LENGTH)?;
         prefix.truncate(prefix_len);
         let char_ids = self.tokenizer.cjk_char_ids();
         self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
@@ -310,8 +292,11 @@ impl OrtLmScorer {
         let encoded: Vec<(Vec<i64>, usize)> = texts
             .iter()
             .map(|text| {
-                self.tokenizer
-                    .encode_with_context_ids(context_ids.as_deref(), text, MAX_SEQ_LEN)
+                self.tokenizer.encode_with_context_ids(
+                    context_ids.as_deref(),
+                    text,
+                    RERANKER_MAX_SEQUENCE_LENGTH,
+                )
             })
             .collect::<Option<Vec<_>>>()?;
         let seq_len = encoded.iter().map(|(tokens, _)| tokens.len()).max()?;

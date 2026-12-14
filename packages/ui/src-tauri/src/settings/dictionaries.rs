@@ -116,7 +116,7 @@ fn publish(
         transaction
             .publish_dictionary(stage, edit)
             .map_err(|_| UiError::new("dictionary_write_failed"))?;
-        store::settings_for_transaction(transaction, store::SettingsResources::Dictionaries)
+        store::settings_for_transaction(transaction, true)
     })
 }
 

@@ -4,21 +4,18 @@
 //! post-rerank trim stay here so display policy never learns about the model
 //! and the model never learns about [`super::RankedEntry`].
 
-use super::policy::{
-    is_full_ascii_sentence, sentence_stem_prefix, stem_count, CandidateRole, MAX_SENTENCES_PER_STEM,
-};
-use super::{append_attribute, CandidateRanker, RankedEntry, MAX_RESERVED_FRONT_ASCII_WORDS};
+use super::policy::{is_full_ascii_sentence, CandidateRole, SentenceQuota};
+use super::{append_attribute, CandidateRanker, RankedEntry};
 use crate::analysis::CandidateMatchKind;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
-use yivacy_lm::{NeuralReranker, RerankCandidate};
+use yivacy_lm::{NeuralReranker, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
 use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
 const MAX_RERANK_CHARACTERS: usize = 32;
 const MAX_RERANK_WORDS: usize = 8;
-const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
 
 /// The reranker handle plus the parameters and left context for this refresh.
 #[derive(Clone, Copy)]
@@ -128,8 +125,7 @@ impl<'a> CandidateRanker<'a> {
         for &index in indices {
             let entry = &mut entries[index];
             if entry.token_path.is_empty() {
-                entry.token_path =
-                    self.resolve_candidate_token_path(entry, &entry.candidate.text, cancellation)?;
+                self.ensure_token_path(entry, None, cancellation)?;
             }
         }
         let code = self.analysis.code();
@@ -323,9 +319,7 @@ impl<'a> CandidateRanker<'a> {
         ranked: &mut Vec<RankedEntry>,
         sentence_limit: usize,
     ) {
-        let mut kept_sentences = 0usize;
-        let mut reserved_ascii = 0usize;
-        let mut seen_stems: Vec<(usize, String)> = Vec::new();
+        let mut quota = SentenceQuota::new(sentence_limit);
         ranked.retain(|entry| {
             if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
                 return true;
@@ -335,27 +329,7 @@ impl<'a> CandidateRanker<'a> {
                 CandidateRole::ComposedSentence,
                 self.input_code_len,
             );
-            let mut stem = None;
-            if !ascii_reserved {
-                if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text) {
-                    if stem_count(&seen_stems, (char_count, prefix)) >= MAX_SENTENCES_PER_STEM {
-                        return false;
-                    }
-                    stem = Some((char_count, prefix.to_owned()));
-                }
-            }
-            if kept_sentences < sentence_limit {
-                kept_sentences += 1;
-                if let Some(stem) = stem {
-                    seen_stems.push(stem);
-                }
-                return true;
-            }
-            if ascii_reserved && reserved_ascii < MAX_RESERVED_FRONT_ASCII_WORDS {
-                reserved_ascii += 1;
-                return true;
-            }
-            false
+            quota.accept(&entry.candidate.text, ascii_reserved, false)
         });
     }
 

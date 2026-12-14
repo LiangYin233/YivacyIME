@@ -155,6 +155,33 @@ pub struct CandidateStateUpdate {
 
 pub use yivacy_rules::CandidateNav;
 
+/// Resolves navigation for a nonempty list. Page changes leave selection policy
+/// to the caller. Moves return the absolute candidate index.
+pub fn resolve_candidate_nav(
+    pages: &[u32],
+    candidate_count: usize,
+    page: usize,
+    selection: Option<usize>,
+    nav: CandidateNav,
+) -> (usize, Option<usize>) {
+    match nav {
+        CandidateNav::Page { delta } => {
+            let target = page
+                .saturating_add_signed(isize::from(delta))
+                .min(pages.len().saturating_sub(1));
+            (target, None)
+        }
+        CandidateNav::Move { delta } => {
+            let start = pages.get(page).copied().unwrap_or(0) as usize;
+            let index = selection
+                .unwrap_or(start)
+                .saturating_add_signed(isize::from(delta))
+                .min(candidate_count - 1);
+            (page_for(pages, index), Some(index))
+        }
+    }
+}
+
 /// One navigation intent for the current candidate viewport.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateIntent {

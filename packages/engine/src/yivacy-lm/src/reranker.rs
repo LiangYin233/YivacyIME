@@ -25,6 +25,8 @@ use yivacy_rules::FuzzyPinyinConfig;
 use yivacy_types::ErrorCode;
 use yivacy_types::{Candidate, YivacyError};
 
+pub const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
+
 /// Candidate metadata passed to [`NeuralReranker`] for feature extraction and ranking.
 #[derive(Clone, Copy, Debug)]
 pub struct RerankCandidate<'a> {

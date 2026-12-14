@@ -1,7 +1,6 @@
 //! Code-aware candidate feature extraction and linear scoring.
 
 use pinyin::{ToPinyin, ToPinyinMulti};
-use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use yivacy_rules::{fuzzy_syllable_equivalents, FuzzyPinyinConfig};
 use yivacy_types::{CandidateAttribute, ErrorCode, YivacyError};
@@ -170,30 +169,30 @@ fn align_syllables(
         return (Vec::new(), 0.0, 0.0);
     }
 
-    type BacktrackStep = HashMap<usize, (usize, usize, Option<&'static str>)>;
     let fuzzy_enabled = fuzzy.is_any_enabled();
-    let mut curr: HashMap<usize, (usize, usize)> = HashMap::default();
-    curr.insert(0, (0, 0));
-    let mut steps: Vec<BacktrackStep> = Vec::with_capacity(options_per_char.len());
+    let mut curr = vec![None; code.len() + 1];
+    let mut next = vec![None; code.len() + 1];
+    curr[0] = Some((0usize, 0usize));
+    let mut steps = Vec::with_capacity(options_per_char.len());
 
     for options in &options_per_char {
-        let mut positions: Vec<(usize, (usize, usize))> =
-            curr.iter().map(|(&p, &c)| (p, c)).collect();
-        positions.sort_unstable_by_key(|&(pos, _)| pos);
-        let mut next: HashMap<usize, (usize, usize)> = HashMap::default();
-        let mut step_back = BacktrackStep::default();
+        next.fill(None);
+        let mut step_back = vec![None; code.len() + 1];
         let mut relax = |end: usize,
                          cand: (usize, usize),
                          pos: usize,
                          opt_idx: usize,
                          fuzzy_variant: Option<&'static str>| {
-            if next.get(&end).is_none_or(|&best| cand > best) {
-                next.insert(end, cand);
-                step_back.insert(end, (pos, opt_idx, fuzzy_variant));
+            if next[end].is_none_or(|best| cand > best) {
+                next[end] = Some(cand);
+                step_back[end] = Some((pos, opt_idx, fuzzy_variant));
             }
         };
 
-        for (pos, (full_count, exact_count)) in positions {
+        for (pos, &state) in curr.iter().enumerate() {
+            let Some((full_count, exact_count)) = state else {
+                continue;
+            };
             let Some(rest) = code.get(pos..) else {
                 continue;
             };
@@ -241,19 +240,20 @@ fn align_syllables(
                 }
             }
         }
-        curr = next;
-        if curr.is_empty() {
+        std::mem::swap(&mut curr, &mut next);
+        if curr.iter().all(Option::is_none) {
             break;
         }
         steps.push(step_back);
     }
 
     if steps.len() == options_per_char.len() {
-        if let Some(&(best_full, _)) = curr.get(&code.len()) {
+        if let Some((best_full, _)) = curr[code.len()] {
             let mut chosen = Vec::with_capacity(options_per_char.len());
             let mut pos = code.len();
             for (i, step_back) in steps.iter().enumerate().rev() {
-                let &(prev_pos, opt_idx, fuzzy_variant) = &step_back[&pos];
+                let (prev_pos, opt_idx, fuzzy_variant) =
+                    step_back[pos].expect("reachable position has a predecessor");
                 let syllable = match fuzzy_variant {
                     Some(variant) => variant.to_owned(),
                     None => options_per_char[i][opt_idx].clone(),

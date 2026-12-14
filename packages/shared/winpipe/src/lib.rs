@@ -1,6 +1,4 @@
 use std::io;
-#[cfg(test)]
-use std::io::{Read, Write};
 use std::time::Duration;
 pub mod engine;
 pub mod iocp;
@@ -50,13 +48,15 @@ impl From<io::Error> for PipeError {
     }
 }
 
-/// Writes one length-prefixed frame. Test-only: production writers use the
-/// pre-framed timeout path.
-#[cfg(test)]
-fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
-    let frame = frame_bytes(payload)?;
-    writer.write_all(&frame)?;
-    writer.flush()?;
+fn validate_frame(frame: &[u8]) -> Result<(), PipeError> {
+    let header: [u8; FRAME_HEADER_BYTES] = frame
+        .get(..FRAME_HEADER_BYTES)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(PipeError::InvalidFrame)?;
+    let length = frame_length_from_header(header)?;
+    if frame.len() != FRAME_HEADER_BYTES + length {
+        return Err(PipeError::InvalidFrame);
+    }
     Ok(())
 }
 
@@ -66,14 +66,7 @@ pub fn write_preframed_timeout(
     frame: &[u8],
     timeout: Duration,
 ) -> Result<(), PipeError> {
-    let header: [u8; FRAME_HEADER_BYTES] = frame
-        .get(..FRAME_HEADER_BYTES)
-        .and_then(|slice| slice.try_into().ok())
-        .ok_or(PipeError::InvalidFrame)?;
-    let length = frame_length_from_header(header)?;
-    if frame.len() != FRAME_HEADER_BYTES + length {
-        return Err(PipeError::InvalidFrame);
-    }
+    validate_frame(frame)?;
     #[cfg(windows)]
     {
         let deadline = InstantDeadline::after(timeout);
@@ -90,71 +83,22 @@ pub fn write_preframed_timeout(
     }
 }
 
-/// Reads one length-prefixed frame. Test-only: production readers use the
-/// timeout and idle paths below.
-#[cfg(test)]
-fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
-    read_frame_with(|target| reader.read(target), [0; FRAME_HEADER_BYTES], 0)
-}
-
-/// Builds one length-prefixed frame. Both writers share it so the prefix and
-/// payload layout has a single definition.
-#[cfg(test)]
-fn frame_bytes(payload: &[u8]) -> Result<Vec<u8>, PipeError> {
-    let length = frame_length_for_write(payload)?;
-    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(payload);
-    Ok(frame)
-}
-
-/// Reads one frame through `read`, starting from `header_filled` bytes already in `header`.
-///
-/// An EOF at `filled == 0` when `header_filled == 0` is a clean idle boundary (`Ok(None)`);
-/// once at least one header byte is in hand (`header_filled > 0` or `filled > 0`), any EOF
-/// is reported as `PipeError::InvalidFrame`.
-#[cfg(test)]
+#[cfg(any(windows, test))]
 fn read_frame_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    mut header: [u8; FRAME_HEADER_BYTES],
-    header_filled: usize,
-) -> Result<Option<Vec<u8>>, PipeError> {
-    if !read_exact_with(&mut read, &mut header, header_filled)? {
-        return Ok(None);
+    out: &mut Vec<u8>,
+) -> Result<bool, PipeError> {
+    let mut header = [0; FRAME_HEADER_BYTES];
+    if !read_exact_with(&mut read, &mut header)? {
+        return Ok(false);
     }
     let length = frame_length_from_header(header)?;
-    let mut payload = vec![0; length];
-    if !read_exact_with(&mut read, &mut payload, 0)? {
+    out.clear();
+    out.resize(length, 0);
+    if !read_exact_with(read, out)? {
         return Err(PipeError::InvalidFrame);
     }
-    Ok(Some(payload))
-}
-
-/// Writes one complete frame before `timeout` expires.
-///
-/// Test-only: the deadline covers both the length prefix and the payload,
-/// including any partial writes.
-#[cfg(test)]
-fn write_frame_timeout(
-    writer: &mut PipeStream,
-    payload: &[u8],
-    timeout: Duration,
-) -> Result<(), PipeError> {
-    let frame = frame_bytes(payload)?;
-    #[cfg(windows)]
-    {
-        let deadline = InstantDeadline::after(timeout);
-        let result = writer.write_all_until(&frame, deadline);
-        if result.is_err() {
-            writer.shutdown();
-        }
-        result
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (writer, timeout, frame);
-        Err(PipeError::Unsupported)
-    }
+    Ok(true)
 }
 
 /// Reads one complete frame before `timeout` expires.
@@ -210,14 +154,6 @@ pub fn read_frame_after_idle_into(
     }
 }
 
-#[cfg(test)]
-fn frame_length_for_write(payload: &[u8]) -> Result<u32, PipeError> {
-    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
-        return Err(PipeError::FrameTooLarge);
-    }
-    u32::try_from(payload.len()).map_err(|_| PipeError::FrameTooLarge)
-}
-
 fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, PipeError> {
     let length = u32::from_be_bytes(header) as usize;
     if length == 0 || length > MAX_FRAME_BYTES {
@@ -226,12 +162,12 @@ fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, P
     Ok(length)
 }
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 fn read_exact_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     buffer: &mut [u8],
-    mut filled: usize,
 ) -> Result<bool, PipeError> {
+    let mut filled = 0;
     while filled < buffer.len() {
         match read(&mut buffer[filled..]) {
             Ok(0) if filled == 0 => return Ok(false),
@@ -434,9 +370,7 @@ mod pipe_security {
 #[cfg(windows)]
 pub(crate) mod windows_pipe {
     use super::pipe_security::PipeSecurity;
-    use super::{
-        frame_length_from_header, own, pipe_io_error, win32_code, PipeError, FRAME_HEADER_BYTES,
-    };
+    use super::{own, pipe_io_error, read_frame_with, win32_code, PipeError};
     use std::borrow::Cow;
     use std::ffi::OsStr;
     use std::io;
@@ -538,7 +472,7 @@ pub(crate) mod windows_pipe {
     ///
     /// [`expired`](InstantDeadline::expired) compares instants, so truncating
     /// here would cancel a wait that still has up to one millisecond left.
-    fn wait_milliseconds(remaining: Duration) -> u32 {
+    pub(crate) fn wait_milliseconds(remaining: Duration) -> u32 {
         let millis = remaining.as_nanos().div_ceil(1_000_000);
         u32::try_from(millis.min(u128::from(u32::MAX - 1))).unwrap_or(u32::MAX - 1)
     }
@@ -688,6 +622,44 @@ pub(crate) mod windows_pipe {
         true
     }
 
+    pub(crate) fn create_server_pipe(
+        name: &str,
+        wide: &[u16],
+        first_instance: bool,
+    ) -> io::Result<OwnedHandle> {
+        use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        };
+        use windows::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        };
+        let security = pipe_security_for_name(name)?;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first_instance {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wide.as_ptr()),
+                open_mode,
+                pipe_mode,
+                PIPE_UNLIMITED_INSTANCES,
+                super::PIPE_BUFFER_BYTES as u32,
+                super::PIPE_BUFFER_BYTES as u32,
+                0,
+                security.map(|security| security.attributes() as *const _),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(own(handle))
+    }
+
     impl PipeStream {
         /// Returns whether the peer still has this pipe connected.
         #[cfg(test)]
@@ -767,38 +739,10 @@ pub(crate) mod windows_pipe {
             first_instance: bool,
             deadline: InstantDeadline,
         ) -> Result<Self, PipeError> {
-            use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-            use windows::Win32::Storage::FileSystem::{
-                FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
-            };
-            use windows::Win32::System::Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-            };
+            use windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
+            use windows::Win32::System::Pipes::ConnectNamedPipe;
             let wide = session_scoped_name(name)?;
-            let security = pipe_security_for_name(name).map_err(PipeError::Io)?;
-            let pipe_mode =
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-            let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-            if first_instance {
-                open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-            }
-            let handle = unsafe {
-                CreateNamedPipeW(
-                    PCWSTR(wide.as_ptr()),
-                    open_mode,
-                    pipe_mode,
-                    PIPE_UNLIMITED_INSTANCES,
-                    super::PIPE_BUFFER_BYTES as u32,
-                    super::PIPE_BUFFER_BYTES as u32,
-                    0,
-                    security.map(|security| security.attributes() as *const _),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(PipeError::Io(io::Error::last_os_error()));
-            }
-            let handle = pipe_handle(own(handle));
+            let handle = pipe_handle(create_server_pipe(name, &wide, first_instance)?);
             let event = event_handle().map_err(PipeError::Io)?;
             let mut operation = overlapped(&event);
             match unsafe { ConnectNamedPipe(raw_handle(&handle.raw), Some(&mut operation)) } {
@@ -846,50 +790,23 @@ pub(crate) mod windows_pipe {
             }
             let deadline = InstantDeadline::after(timeout);
 
-            let mut header = [0u8; FRAME_HEADER_BYTES];
-            let mut header_filled = rb.take_available(&mut header);
-            while header_filled < FRAME_HEADER_BYTES {
-                if !self.refill_read_buf(&mut rb, deadline)? {
-                    return if header_filled == 0 {
-                        Ok(false)
-                    } else {
-                        Err(PipeError::InvalidFrame)
-                    };
-                }
-                header_filled += rb.take_available(&mut header[header_filled..]);
-            }
-
-            let length = frame_length_from_header(header)?;
-            out.clear();
-            out.resize(length, 0);
-            let mut filled = rb.take_available(out);
-            while filled < length {
-                let remaining = length - filled;
-                if remaining > DIRECT_READ_THRESHOLD {
-                    match self.read_until(&mut out[filled..], deadline) {
-                        Ok(0) => return Err(PipeError::InvalidFrame),
-                        Ok(count) => filled += count,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                            return Err(PipeError::InvalidFrame);
+            read_frame_with(
+                |target| {
+                    if rb.is_empty() {
+                        if target.len() > DIRECT_READ_THRESHOLD {
+                            return self.read_until(target, deadline);
                         }
-                        Err(error) => return Err(PipeError::Io(error)),
+                        if !self.refill_read_buf(&mut rb, deadline)? {
+                            return Ok(0);
+                        }
                     }
-                } else {
-                    if !self.refill_read_buf(&mut rb, deadline)? {
-                        return Err(PipeError::InvalidFrame);
-                    }
-                    filled += rb.take_available(&mut out[filled..]);
-                }
-            }
-            Ok(true)
+                    Ok(rb.take_available(target))
+                },
+                out,
+            )
         }
 
-        fn refill_read_buf(
-            &self,
-            rb: &mut ReadBuf,
-            deadline: InstantDeadline,
-        ) -> Result<bool, PipeError> {
+        fn refill_read_buf(&self, rb: &mut ReadBuf, deadline: InstantDeadline) -> io::Result<bool> {
             debug_assert!(rb.is_empty());
             if rb.buf.len() < READ_BUFFER_BYTES {
                 rb.buf.resize(READ_BUFFER_BYTES, 0);
@@ -904,7 +821,7 @@ pub(crate) mod windows_pipe {
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(false),
-                    Err(error) => return Err(PipeError::Io(error)),
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -996,48 +913,32 @@ pub(crate) mod windows_pipe {
         }
     }
 
-    impl io::Read for PipeStream {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            {
-                let mut rb =
-                    self.handle.read_buf.lock().map_err(|_| {
-                        io::Error::other("named pipe read buffer lock was poisoned")
-                    })?;
-                if !rb.is_empty() {
-                    return Ok(rb.take_available(buffer));
-                }
-            }
-            self.read_until(buffer, InstantDeadline::indefinite())
-        }
-    }
-
-    impl io::Write for PipeStream {
-        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            self.write_until(buffer, InstantDeadline::indefinite())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
 
     /// Reports whether `pid` runs inside a Windows AppContainer.
     pub fn is_process_app_container(pid: u32) -> io::Result<bool> {
-        use windows::Win32::Security::{GetTokenInformation, TokenIsAppContainer, TOKEN_QUERY};
-        use windows::Win32::System::Threading::{
-            OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             .map_err(crate::os_error)?;
         let process = own(process);
+        token_is_app_container(raw_handle(&process))
+    }
+
+    pub fn is_current_process_app_container() -> bool {
+        use std::sync::OnceLock;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        static CACHED: OnceLock<bool> = OnceLock::new();
+        *CACHED
+            .get_or_init(|| token_is_app_container(unsafe { GetCurrentProcess() }).unwrap_or(false))
+    }
+
+    fn token_is_app_container(process: HANDLE) -> io::Result<bool> {
+        use windows::Win32::Security::{GetTokenInformation, TokenIsAppContainer, TOKEN_QUERY};
+        use windows::Win32::System::Threading::OpenProcessToken;
         let mut token = HANDLE::default();
-        unsafe { OpenProcessToken(raw_handle(&process), TOKEN_QUERY, &mut token) }
-            .map_err(crate::os_error)?;
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(crate::os_error)?;
         let token = own(token);
         let mut is_app_container = 0u32;
         let mut bytes = 0u32;
@@ -1192,7 +1093,14 @@ impl ProcessMutex {
 }
 
 #[cfg(windows)]
-pub use windows_pipe::{is_process_app_container, process_image_path, PipeStream};
+pub use windows_pipe::{
+    is_current_process_app_container, is_process_app_container, process_image_path, PipeStream,
+};
+
+#[cfg(not(windows))]
+pub fn is_current_process_app_container() -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 #[derive(Clone)]

@@ -188,7 +188,6 @@ pub struct StageTimingSummary {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StageTimingReport {
-    pub classification: StageTimingSummary,
     pub decoded_merge: StageTimingSummary,
     pub learning_paths: StageTimingSummary,
     pub final_merge: StageTimingSummary,
@@ -213,11 +212,11 @@ pub struct WorkCountSummary {
 }
 
 #[cfg(feature = "benchmark-timings")]
-const STAGE_COUNT: usize = 13;
+const STAGE_COUNT: usize = 12;
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_COUNT: usize = 7;
 #[cfg(feature = "benchmark-timings")]
-const WORK_COUNT: usize = 10;
+const WORK_COUNT: usize = 8;
 
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_NAMES: [&str; BEAM_STAGE_COUNT] = [
@@ -232,8 +231,6 @@ const BEAM_STAGE_NAMES: [&str; BEAM_STAGE_COUNT] = [
 
 #[cfg(feature = "benchmark-timings")]
 const WORK_NAMES: [&str; WORK_COUNT] = [
-    "learning_bucket_scans",
-    "learning_rows_scanned",
     "prefix_rows_scored",
     "abbreviation_rows_scored",
     "beam_prepared_rows",
@@ -258,7 +255,6 @@ impl StageTimingSamples {
     fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
         let stage_values: [u64; STAGE_COUNT] = [
-            timings.classification_ns,
             timings.decoded_merge_ns,
             timings.learning_paths_ns,
             timings.final_merge_ns,
@@ -294,8 +290,6 @@ impl StageTimingSamples {
             u128::from(timings.decode_beam_ns).saturating_sub(beam_total),
         ));
         let work_values: [u64; WORK_COUNT] = [
-            timings.learning_bucket_scans,
-            timings.learning_rows_scanned,
             timings.prefix_rows_scored,
             timings.abbreviation_rows_scored,
             timings.beam.prepared_rows,
@@ -313,10 +307,9 @@ impl StageTimingSamples {
     }
 
     fn finish(self) -> StageTimingReport {
-        let [classification, decoded_merge, learning_paths, final_merge, rerank, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
+        let [decoded_merge, learning_paths, final_merge, rerank, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
             self.stages.map(summarize_times);
         StageTimingReport {
-            classification,
             decoded_merge,
             learning_paths,
             final_merge,

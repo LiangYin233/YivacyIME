@@ -1,8 +1,7 @@
 use super::{
-    canonicalize_code, canonicalize_syllable, flatten_code, has_multi_syllable_path,
-    is_erased_spelling, is_pinyin_syllable, is_single_vowel_syllable, split_pinyin,
-    split_pinyin_paths, PinyinGraph, PinyinGraphMatch, SpellingRules, SyllableTrie,
-    TrieSearchScratch, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
+    canonicalize_code, canonicalize_syllable, flatten_code, is_erased_spelling, is_pinyin_syllable,
+    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph, PinyinGraphMatch,
+    SpellingRules, SyllableTrie, TrieSearchScratch, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -101,9 +100,6 @@ fn single_vowel_and_multi_syllable_predicates_agree_with_graph() {
     for s in ["ai", "xian", "lve", "er"] {
         assert!(!is_single_vowel_syllable(s), "{s}");
     }
-    assert!(!has_multi_syllable_path("de"));
-    assert!(has_multi_syllable_path("xian"));
-    assert!(has_multi_syllable_path("xi'an"));
 }
 
 #[test]

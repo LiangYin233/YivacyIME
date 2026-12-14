@@ -148,7 +148,6 @@ pub struct CandidateActionRequest {
     pub action: CandidateAction,
 }
 
-/// Clears one or both user dictionary layers.
 /// One request or one-way notification (`request_id == 0`) sent to the engine server.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]

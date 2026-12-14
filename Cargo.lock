@@ -502,15 +502,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
 name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -629,29 +620,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d22b0417f1838db5a3ac0b3f98dfe39f6fb73624aa0a27c6bbb5040b9c7db2b"
 
 [[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -732,15 +700,6 @@ checksum = "1465873a3dfdaa8ae7cb14b4383657caab0b3e8a0aa9ae8e04b044854c8dfce2"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
 ]
 
 [[package]]
@@ -846,12 +805,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "semver"
@@ -1291,22 +1244,20 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "chrono",
  "semver",
  "serde_json",
  "toml_edit",
- "yivacy-dict",
  "yivacy-host",
  "yivacy-ipc",
  "yivacy-rime-import",
- "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-cli"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "clap",
  "serde_json",
@@ -1324,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "rustc-hash",
  "yivacy-pinyin",
@@ -1334,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
@@ -1347,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "opencc-fmmseg",
  "serde",
@@ -1359,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "clap",
  "serde",
@@ -1371,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "chrono",
  "garde",
@@ -1389,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1399,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-lm"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "ort",
  "pinyin",
@@ -1412,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "rustc-hash",
  "yivacy-dict",
@@ -1424,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "yivacy-rules",
  "yivacy-types",
@@ -1432,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "opencc-fmmseg",
  "pinyin",
@@ -1447,16 +1398,15 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
- "parking_lot",
  "serde_json",
  "windows",
  "windows-core",
@@ -1468,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -1476,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.41.1"
+version = "0.41.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1488,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1496,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.38.0"
+version = "0.38.1"
 
 [[package]]
 name = "zmij"

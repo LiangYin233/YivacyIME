@@ -21,9 +21,8 @@ use std::sync::Arc;
 use yivacy_engine::LearningSink;
 use yivacy_engine::{
     default_engine_parameters, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
-    EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources, LocalDateTime, ModeRegistry,
-    NeuralRerankerInputs, OpenCcProfile, PresentationKind, PresentationTable, SharedResourceBytes,
-    YivacyError,
+    EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources, LocalDateTime,
+    NeuralRerankerInputs, OpenCcProfile, SharedResourceBytes, YivacyError,
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{
@@ -277,18 +276,13 @@ pub unsafe extern "C" fn yivacy_learning_store_open(
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_learning_store_flush(store: *const YivacyLearningStore) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            // SAFETY: `store` is non-null and borrowed for the duration of the call.
-            let store = unsafe { &*store };
-            store.inner.flush()
-        }
-        #[cfg(not(feature = "user-learning"))]
-        {
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        // SAFETY: The caller supplies a valid store or null.
+        unsafe {
+            with_learning_store(
+                store,
+                #[cfg(feature = "user-learning")]
+                LearningStore::flush,
+            )
         }
     })
 }
@@ -318,33 +312,15 @@ pub unsafe extern "C" fn yivacy_learning_store_export_json(
     store: *const YivacyLearningStore,
     out_buffer: *mut *mut YivacyBuffer,
 ) -> u32 {
-    ffi_guard(|| {
-        if out_buffer.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_buffer` is non-null and writable per contract.
-        unsafe {
-            *out_buffer = null_mut();
-        }
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            // SAFETY: `store` is non-null and valid.
-            let store = unsafe { &*store };
-            let bytes = store.inner.export_json()?;
-            // SAFETY: `out_buffer` is valid and writable.
-            unsafe {
-                *out_buffer = boxed_json_buffer(bytes);
-            }
-            Ok(())
-        }
-        #[cfg(not(feature = "user-learning"))]
-        {
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
-        }
-    })
+    // SAFETY: The caller supplies valid handles, strings and writable output.
+    unsafe {
+        write_json_out(
+            store,
+            out_buffer,
+            #[cfg(feature = "user-learning")]
+            LearningStore::export_json,
+        )
+    }
 }
 
 /// Returns the borrowed view of a [`YivacyBuffer`].
@@ -360,12 +336,8 @@ pub unsafe extern "C" fn yivacy_buffer_view(
     if buffer.is_null() {
         return std::ptr::null();
     }
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `buffer` is non-null and valid per contract.
-        let buffer = unsafe { &*buffer };
-        &buffer.view as *const YivacyBufferView
-    }))
-    .unwrap_or(std::ptr::null())
+    // SAFETY: `buffer` is non-null and valid per contract.
+    unsafe { &raw const (*buffer).view }
 }
 
 /// Destroys a [`YivacyBuffer`] handle.
@@ -394,9 +366,7 @@ pub unsafe extern "C" fn yivacy_learning_store_merge_json(
     len: usize,
 ) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        validate_store(store)?;
         if bytes.is_null() || len == 0 {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -410,6 +380,53 @@ pub unsafe extern "C" fn yivacy_learning_store_merge_json(
         {
             let _ = (bytes, len);
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+fn validate_store(store: *const YivacyLearningStore) -> Result<(), YivacyError> {
+    if store.is_null() {
+        return Err(YivacyError::new(ErrorCode::InvalidHandle));
+    }
+    Ok(())
+}
+
+unsafe fn with_learning_store(
+    store: *const YivacyLearningStore,
+    #[cfg(feature = "user-learning")] operation: impl FnOnce(&LearningStore) -> Result<(), YivacyError>,
+) -> Result<(), YivacyError> {
+    validate_store(store)?;
+    #[cfg(feature = "user-learning")]
+    {
+        // SAFETY: The caller supplies a live handle and null was rejected.
+        operation(unsafe { &(*store).inner })
+    }
+    #[cfg(not(feature = "user-learning"))]
+    Err(YivacyError::new(ErrorCode::UnsupportedPack))
+}
+
+unsafe fn write_json_out(
+    store: *const YivacyLearningStore,
+    out: *mut *mut YivacyBuffer,
+    #[cfg(feature = "user-learning")] serialize: impl FnOnce(
+        &LearningStore,
+    ) -> Result<Vec<u8>, YivacyError>,
+) -> u32 {
+    ffi_guard(|| {
+        if out.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        // SAFETY: The caller supplies writable output and a valid store or null.
+        unsafe {
+            *out = null_mut();
+            with_learning_store(
+                store,
+                #[cfg(feature = "user-learning")]
+                |store| {
+                    *out = boxed_json_buffer(serialize(store)?);
+                    Ok(())
+                },
+            )
         }
     })
 }
@@ -471,43 +488,24 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
     search: *const c_char,
     out_json: *mut *mut YivacyBuffer,
 ) -> u32 {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_json` is non-null and writable per contract.
-        unsafe {
-            *out_json = null_mut();
-        }
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            let layer = parse_user_layer(layer)?;
-            let sort = parse_user_sort(sort)?;
-            // SAFETY: `search` is null or a NUL-terminated UTF-8 string per contract.
-            let search = unsafe { optional_utf8_str(search) }?.unwrap_or_default();
-            // SAFETY: `store` is non-null and valid.
-            let store = unsafe { &*store };
-            let page =
-                store
-                    .inner
-                    .dictionary_page(layer, offset, page_size, sort, search.to_owned())?;
-            let json =
-                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-            // SAFETY: `out_json` is valid and writable.
-            unsafe {
-                *out_json = boxed_json_buffer(json);
-            }
-            Ok(())
-        }
-        #[cfg(not(feature = "user-learning"))]
-        {
-            let _ = (layer, offset, page_size, sort, search);
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
-        }
-    })
+    #[cfg(not(feature = "user-learning"))]
+    let _ = (layer, offset, page_size, sort, search);
+    // SAFETY: The caller supplies valid handles, strings and writable output.
+    unsafe {
+        write_json_out(
+            store,
+            out_json,
+            #[cfg(feature = "user-learning")]
+            |store| {
+                let layer = parse_user_layer(layer)?;
+                let sort = parse_user_sort(sort)?;
+                let search = optional_utf8_str(search)?.unwrap_or_default();
+                let page =
+                    store.dictionary_page(layer, offset, page_size, sort, search.to_owned())?;
+                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))
+            },
+        )
+    }
 }
 
 /// Deletes one permanent user dictionary entry and writes its row count to `out_deleted_rows`.
@@ -530,9 +528,7 @@ pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
                 *out_deleted_rows = 0;
             }
         }
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        validate_store(store)?;
         // SAFETY: `code` and `text` are checked by `required_utf8_str`.
         let code = unsafe { required_utf8_str(code) }?;
         // SAFETY: `text` is checked by `required_utf8_str`.
@@ -584,9 +580,7 @@ pub unsafe extern "C" fn yivacy_learning_store_set_override(
     kind: u32,
 ) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        validate_store(store)?;
         // SAFETY: `code` and `text` are checked by `required_utf8_str`.
         let code = unsafe { required_utf8_str(code) }?;
         // SAFETY: `text` is checked by `required_utf8_str`.
@@ -623,9 +617,7 @@ pub unsafe extern "C" fn yivacy_learning_store_clear_override(
     text: *const c_char,
 ) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        validate_store(store)?;
         // SAFETY: `code` and `text` are checked by `required_utf8_str`.
         let code = unsafe { required_utf8_str(code) }?;
         // SAFETY: `text` is checked by `required_utf8_str`.
@@ -654,18 +646,13 @@ pub unsafe extern "C" fn yivacy_learning_store_clear_all_overrides(
     store: *const YivacyLearningStore,
 ) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            // SAFETY: `store` is non-null and valid.
-            let store = unsafe { &*store };
-            store.inner.clear_all_overrides()
-        }
-        #[cfg(not(feature = "user-learning"))]
-        {
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        // SAFETY: The caller supplies a valid store or null.
+        unsafe {
+            with_learning_store(
+                store,
+                #[cfg(feature = "user-learning")]
+                LearningStore::clear_all_overrides,
+            )
         }
     })
 }
@@ -683,36 +670,20 @@ pub unsafe extern "C" fn yivacy_learning_store_list_overrides(
     page_size: u8,
     out_json: *mut *mut YivacyBuffer,
 ) -> u32 {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_json` is non-null and writable per contract.
-        unsafe {
-            *out_json = null_mut();
-        }
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            // SAFETY: `store` is non-null and valid.
-            let store = unsafe { &*store };
-            let page = store.inner.override_page(offset, page_size)?;
-            let json =
-                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-            // SAFETY: `out_json` is valid and writable.
-            unsafe {
-                *out_json = boxed_json_buffer(json);
-            }
-            Ok(())
-        }
-        #[cfg(not(feature = "user-learning"))]
-        {
-            let _ = (offset, page_size);
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
-        }
-    })
+    #[cfg(not(feature = "user-learning"))]
+    let _ = (offset, page_size);
+    // SAFETY: The caller supplies valid handles, strings and writable output.
+    unsafe {
+        write_json_out(
+            store,
+            out_json,
+            #[cfg(feature = "user-learning")]
+            |store| {
+                let page = store.override_page(offset, page_size)?;
+                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))
+            },
+        )
+    }
 }
 
 /// Clears the requested user dictionary scope in `store`.
@@ -726,20 +697,15 @@ pub unsafe extern "C" fn yivacy_learning_store_clear(
     scope: u32,
 ) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        #[cfg(feature = "user-learning")]
-        {
-            let scope = parse_clear_scope(scope)?;
-            // SAFETY: `store` is valid and borrowed for this call.
-            let store = unsafe { &*store };
-            store.inner.clear_dictionary(scope)
-        }
         #[cfg(not(feature = "user-learning"))]
-        {
-            let _ = scope;
-            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        let _ = scope;
+        // SAFETY: The caller supplies a valid store or null.
+        unsafe {
+            with_learning_store(
+                store,
+                #[cfg(feature = "user-learning")]
+                |store| store.clear_dictionary(parse_clear_scope(scope)?),
+            )
         }
     })
 }
@@ -850,38 +816,25 @@ fn build_extension_resources(
                 .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
         })
         .transpose()?;
-    let emoji_table = PresentationTable::from_overrides_json(PresentationKind::Emoji, emoji_str)?;
-    let symbol_table =
-        PresentationTable::from_overrides_json(PresentationKind::Symbol, symbol_str)?;
-    let mode_registry = match clock_fn {
-        Some(callback) => {
-            // Store the opaque host context pointer as an integer across `Send + Sync`
-            // closure bounds. The host owns the callback code and user data until
-            // `yivacy_engine_close` returns; a null user-data pointer is passed through
-            // unchanged for callbacks that use it as an optional context.
-            let user_data_addr = clock_user_data as usize;
-            ModeRegistry::builtin_with_clock(move || {
-                let mut time = YivacyLocalDateTime::default();
-                // SAFETY: `callback` and `user_data_addr` were provided by the host and
-                // remain valid and thread-safe for the lifetime of the opened engine.
-                let ok = unsafe { callback(user_data_addr as *mut c_void, &mut time) };
-                if ok {
-                    LocalDateTime::from(time)
-                } else {
-                    UNIX_EPOCH_DATE_TIME
-                }
-            })
-        }
-        None => {
-            // A null callback is the disabled form; its user-data pointer is ignored.
-            ModeRegistry::builtin()
-        }
-    };
-    Ok(ExtensionResources::new(
-        emoji_table,
-        symbol_table,
-        mode_registry,
-    ))
+    let clock = clock_fn.map(|callback| -> Arc<dyn Fn() -> LocalDateTime + Send + Sync> {
+        // Store the opaque host context pointer as an integer across `Send + Sync`
+        // closure bounds. The host owns the callback code and user data until
+        // `yivacy_engine_close` returns; a null user-data pointer is passed through
+        // unchanged for callbacks that use it as an optional context.
+        let user_data_addr = clock_user_data as usize;
+        Arc::new(move || {
+            let mut time = YivacyLocalDateTime::default();
+            // SAFETY: `callback` and `user_data_addr` were provided by the host and
+            // remain valid and thread-safe for the lifetime of the opened engine.
+            let ok = unsafe { callback(user_data_addr as *mut c_void, &mut time) };
+            if ok {
+                LocalDateTime::from(time)
+            } else {
+                UNIX_EPOCH_DATE_TIME
+            }
+        })
+    });
+    ExtensionResources::from_overrides(emoji_str, symbol_str, clock)
 }
 
 fn set_stage(out_stage: *mut u32, stage: u32) {

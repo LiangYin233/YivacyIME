@@ -103,12 +103,9 @@ pub(crate) fn get_candidate_snapshot(
         (snapshot, routing.revision(), routing.snapshot_revision())
     };
     let limits = if snapshot.visible && !(snapshot.selectable && snapshot.candidates.is_empty()) {
-        candidate_window(&app).ok().and_then(|window| {
-            let display = candidate_display(&window, snapshot.anchor).ok()?;
-            let limits = candidate_window_limits_for_display(display);
-            let _ = update_display_limits(&state, limits);
-            Some(limits)
-        })
+        candidate_window(&app)
+            .ok()
+            .and_then(|window| inline_limits(&window, &state, snapshot.anchor))
     } else {
         None
     };

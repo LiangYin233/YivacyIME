@@ -28,7 +28,7 @@ use learned::{
 };
 use path::{
     candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, prune_paths, BeamPathReserve,
-    EdgeTokenRef, PartialPath, PathArena, PruneScratch,
+    EdgeTokenRef, PartialPath, PathArena, PathFlags, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -190,15 +190,13 @@ impl StartDiversification {
     }
 }
 
-fn compute_can_reach_end(code_len: usize, edges_by_start: &[Vec<BeamEdge<'_>>]) -> Vec<bool> {
-    let mut can_reach = vec![false; code_len + 1];
-    can_reach[code_len] = true;
-    for pos in (0..code_len).rev() {
-        can_reach[pos] = edges_by_start[pos]
-            .iter()
-            .any(|beam_edge| beam_edge.edge.end <= code_len && can_reach[beam_edge.edge.end]);
-    }
-    can_reach
+struct DecodeScratch<'data> {
+    prepared_entries: &'data mut PreparedEntryCache,
+    prepared_edges: Vec<Option<PreparedBeamEdgeData>>,
+    learned_prepared: HashMap<usize, Arc<PreparedEntryMetadata>>,
+    score_cache: BeamScoreCache<'data>,
+    rank_cache: BeamRankCache<'data>,
+    rank_scratch: RankEdgeScratch<'data>,
 }
 
 /// Encapsulates shared read-only services and cancellation for one beam decode.
@@ -373,13 +371,13 @@ impl BeamLattice {
                         BeamPathReserve::Correction(reserve) => {
                             let (correction_floor, exact_floor) =
                                 class_floors(target, beam_width, reserve, |item| {
-                                    item.correction_edits > 0
+                                    item.flags.correction_edits > 0
                                 });
                             (exact_floor, correction_floor)
                         }
                         BeamPathReserve::Exact(reserve) => {
                             class_floors(target, beam_width, reserve, |item| {
-                                item.correction_edits == 0
+                                item.flags.correction_edits == 0
                             })
                         }
                     };
@@ -431,7 +429,12 @@ impl BeamLattice {
             )?
         });
 
-        let can_reach_end = compute_can_reach_end(code_len, &edges_by_start);
+        let can_reach_end = crate::analysis::can_reach_end(
+            code_len,
+            &edges_by_start,
+            |edge| edge.edge.end,
+            |edge| edge.edge.end <= code_len,
+        );
         let start = StartDiversification::for_decode(
             code_len,
             search,
@@ -632,7 +635,7 @@ impl BeamLattice {
         env: BeamDecodeEnv<'_, 'cache, 'user>,
         edges_by_start: &[Vec<BeamEdge<'user>>],
         can_reach_end: &[bool],
-        prepared_entries: &mut PreparedEntryCache,
+        prepared_entries: &'data mut PreparedEntryCache,
         previous_beam_cache: Option<&BeamPrefixSnapshot>,
         horizon: usize,
         initial_octagram_contexts: OctagramContextCache,
@@ -652,12 +655,14 @@ impl BeamLattice {
         let mut finalized_beams = vec![Vec::new(); code_len];
         let mut arena_len_before_pos = vec![0usize; code_len];
         let mut word_pool_len_before_pos = vec![0usize; code_len];
-        let mut prepared_edges: Vec<Option<PreparedBeamEdgeData>> = Vec::new();
-        let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::default();
-        let mut score_cache =
-            BeamScoreCache::<'data>::with_octagram_contexts(initial_octagram_contexts);
-        let mut rank_cache = BeamRankCache::<'data>::default();
-        let mut rank_scratch = RankEdgeScratch::<'data>::new();
+        let mut scratch = DecodeScratch {
+            prepared_entries,
+            prepared_edges: Vec::new(),
+            learned_prepared: HashMap::default(),
+            score_cache: BeamScoreCache::with_octagram_contexts(initial_octagram_contexts),
+            rank_cache: BeamRankCache::default(),
+            rank_scratch: RankEdgeScratch::new(),
+        };
 
         if horizon > 0 {
             let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
@@ -670,7 +675,7 @@ impl BeamLattice {
                 finalized_beams[position] = prev.finalized_beams[position].clone();
                 arena_len_before_pos[position] = prev.arena_len_before_pos[position];
                 word_pool_len_before_pos[position] = prev.word_pool_len_before_pos[position];
-                rank_cache.begin_position();
+                scratch.rank_cache.begin_position();
                 let search_edges = &edges_by_start[position];
                 if finalized_beams[position].is_empty()
                     || !search_edges.iter().any(|search_edge| {
@@ -687,12 +692,7 @@ impl BeamLattice {
                     can_reach_end,
                     &finalized_beams[position],
                     search_edges,
-                    prepared_entries,
-                    &mut prepared_edges,
-                    &mut learned_prepared,
-                    &mut score_cache,
-                    &mut rank_cache,
-                    &mut rank_scratch,
+                    &mut scratch,
                     timings,
                 )?;
             }
@@ -710,7 +710,7 @@ impl BeamLattice {
             arena_len_before_pos[position] = self.arena.len();
             word_pool_len_before_pos[position] = self.arena.word_pool_len();
             finalized_beams[position] = self.beams[position].clone();
-            rank_cache.begin_position();
+            scratch.rank_cache.begin_position();
             let current = std::mem::take(&mut self.beams[position]);
             if current.is_empty() || !can_reach_end[position] {
                 continue;
@@ -723,12 +723,7 @@ impl BeamLattice {
                 can_reach_end,
                 &current,
                 search_edges,
-                prepared_entries,
-                &mut prepared_edges,
-                &mut learned_prepared,
-                &mut score_cache,
-                &mut rank_cache,
-                &mut rank_scratch,
+                &mut scratch,
                 timings,
             )?;
         }
@@ -743,7 +738,7 @@ impl BeamLattice {
             finalized_beams,
             arena_len_before_pos,
             word_pool_len_before_pos,
-            score_cache.into_octagram_contexts(),
+            scratch.score_cache.into_octagram_contexts(),
         ))
     }
 
@@ -757,12 +752,7 @@ impl BeamLattice {
         can_reach_end: &[bool],
         current: &[PartialPath],
         search_edges: &[BeamEdge<'user>],
-        prepared_entries: &mut PreparedEntryCache,
-        prepared_edges: &mut Vec<Option<PreparedBeamEdgeData>>,
-        learned_prepared: &mut HashMap<usize, Arc<PreparedEntryMetadata>>,
-        score_cache: &mut BeamScoreCache<'data>,
-        rank_cache: &mut BeamRankCache<'data>,
-        rank_scratch: &mut RankEdgeScratch<'data>,
+        scratch: &mut DecodeScratch<'data>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
     ) -> Option<()>
@@ -770,6 +760,14 @@ impl BeamLattice {
         'cache: 'data,
         'user: 'data,
     {
+        let DecodeScratch {
+            prepared_entries,
+            prepared_edges,
+            learned_prepared,
+            score_cache,
+            rank_cache,
+            rank_scratch,
+        } = scratch;
         prepared_edges.clear();
         yivacy_rules::measure_stage!(timings, prepare_ns, {
             prepared_edges.reserve(search_edges.len());
@@ -809,7 +807,6 @@ impl BeamLattice {
             let path_history = env.scoring.user_context.map(|_| {
                 self.arena.history_snapshot(
                     path.node,
-                    path.token_count,
                     env.scoring.user_context_word,
                     env.scoring.initial_context,
                 )
@@ -830,6 +827,7 @@ impl BeamLattice {
                     return None;
                 }
                 if path
+                    .flags
                     .correction_edits
                     .saturating_add(search_edge.edge.correction_edits)
                     > self.max_correction_edits
@@ -894,12 +892,12 @@ impl BeamLattice {
     ) {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = edge.end;
-            let is_correction = path.correction_edits > 0 || edge.correction_edits > 0;
+            let is_correction = path.flags.correction_edits > 0 || edge.correction_edits > 0;
             let can_early_break =
-                !edge.reserve_embedded_ascii && !path.has_reservable_embedded_ascii;
+                !edge.reserve_embedded_ascii && !path.flags.has_reservable_embedded_ascii;
             for scored in rank_scratch.drain_ranked() {
                 let is_embedded_ascii = !is_correction
-                    && (path.has_reservable_embedded_ascii
+                    && (path.flags.has_reservable_embedded_ascii
                         || (edge.reserve_embedded_ascii && scored.entry.text().is_ascii()));
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
@@ -954,11 +952,7 @@ impl BeamLattice {
             let item = KBestDecodedItem {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
-                correction_edits: path.correction_edits,
-                abbreviation_used: path.abbreviation_used,
-                ends_with_partial: path.ends_with_partial,
-                uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
-                has_reservable_embedded_ascii: path.has_reservable_embedded_ascii,
+                flags: path.flags,
                 nodes,
                 branch_limit,
             };
@@ -996,11 +990,7 @@ impl BeamLattice {
                         octagram_score_q16: item
                             .octagram_score_q16
                             .saturating_sub(arc.octagram_gap),
-                        correction_edits: item.correction_edits,
-                        abbreviation_used: item.abbreviation_used,
-                        ends_with_partial: item.ends_with_partial,
-                        uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
-                        has_reservable_embedded_ascii: item.has_reservable_embedded_ascii,
+                        flags: item.flags,
                         nodes: child_nodes,
                         branch_limit,
                     });
@@ -1008,15 +998,15 @@ impl BeamLattice {
             }
             let text = self.arena.chain_full_text(&item.nodes);
             let is_correction_word =
-                item.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
+                item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
             if (is_correction_word && correction_words >= max_correction_words)
                 || !seen_texts.insert(text.clone())
             {
                 continue;
             }
             correction_words += usize::from(is_correction_word);
-            let counts_toward_embedded = item.has_reservable_embedded_ascii
-                && item.correction_edits == 0
+            let counts_toward_embedded = item.flags.has_reservable_embedded_ascii
+                && item.flags.correction_edits == 0
                 && embedded_emitted < reserved_embedded.len();
             embedded_emitted += usize::from(counts_toward_embedded);
             candidates.push(self.build_decoded_candidate(
@@ -1075,11 +1065,11 @@ impl BeamLattice {
         let token_path = self
             .arena
             .chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
-        let permanent_user_entry = item.correction_edits == 0
+        let permanent_user_entry = item.flags.correction_edits == 0
             && candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
-        let match_kind = if item.ends_with_partial {
+        let match_kind = if item.flags.ends_with_partial {
             CandidateMatchKind::PrefixCompletion
-        } else if item.abbreviation_used {
+        } else if item.flags.abbreviation_used {
             CandidateMatchKind::Abbreviation
         } else {
             CandidateMatchKind::FullSpelling
@@ -1102,9 +1092,9 @@ impl BeamLattice {
                             .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
                             as i32,
                         permanent_user_entry,
-                        item.abbreviation_used,
+                        item.flags.abbreviation_used,
                     );
-                    if item.correction_edits > 0 {
+                    if item.flags.correction_edits > 0 {
                         attributes.insert(0, CandidateAttribute::Correction);
                     }
                     attributes
@@ -1113,8 +1103,8 @@ impl BeamLattice {
             },
             match_kind,
             token_path,
-            item.uses_penalized_embedded_literal,
-            item.has_reservable_embedded_ascii,
+            item.flags.uses_penalized_embedded_literal,
+            item.flags.has_reservable_embedded_ascii,
         )
     }
 }
@@ -1123,11 +1113,7 @@ impl BeamLattice {
 struct KBestDecodedItem {
     score_q16: i64,
     octagram_score_q16: i64,
-    correction_edits: u8,
-    abbreviation_used: bool,
-    ends_with_partial: bool,
-    uses_penalized_embedded_literal: bool,
-    has_reservable_embedded_ascii: bool,
+    flags: PathFlags,
     nodes: Vec<u32>,
     branch_limit: usize,
 }
@@ -1136,7 +1122,12 @@ impl Ord for KBestDecodedItem {
     fn cmp(&self, other: &Self) -> Ordering {
         self.score_q16
             .cmp(&other.score_q16)
-            .then_with(|| other.correction_edits.cmp(&self.correction_edits))
+            .then_with(|| {
+                other
+                    .flags
+                    .correction_edits
+                    .cmp(&self.flags.correction_edits)
+            })
             .then_with(|| self.nodes.len().cmp(&other.nodes.len()))
             .then_with(|| other.nodes.cmp(&self.nodes))
     }

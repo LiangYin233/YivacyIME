@@ -15,10 +15,6 @@ use yivacy_rules::{decoder_defaults, ranking_defaults};
 
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
 
-pub(crate) fn is_ascii_word_text(text: &str) -> bool {
-    text.bytes().any(|byte| byte.is_ascii_alphabetic())
-}
-
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
 /// syllable distinctions and each row's spelling penalty.
 #[cfg(test)]
@@ -757,27 +753,6 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
         }
     }
     (!is_cancelled(cancellation)).then(|| selection.finish())
-}
-
-/// Keeps every single-character candidate and up to `limit` word or phrase candidates.
-/// The input must already be in the desired display order.
-pub(crate) fn retain_candidate_budget_by<T>(
-    items: &mut Vec<T>,
-    limit: usize,
-    mut as_candidate: impl FnMut(&T) -> &Candidate,
-) {
-    let mut retained_words = 0usize;
-    items.retain(|item| {
-        let candidate = as_candidate(item);
-        if yivacy_types::is_single_candidate_char(&candidate.text) {
-            true
-        } else if retained_words < limit {
-            retained_words += 1;
-            true
-        } else {
-            false
-        }
-    });
 }
 
 struct RecallCollector<F> {

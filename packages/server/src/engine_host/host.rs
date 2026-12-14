@@ -15,7 +15,9 @@ use yivacy_engine::{
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
-use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
+use yivacy_ipc::candidate::{
+    key_candidate_viewport, page_for, page_starts, resolve_candidate_nav, valid_page_starts,
+};
 use yivacy_ipc::engine::{
     error_code, CandidateOverridePageResponse, ClientRole, EngineHello, EngineRequest,
     EngineResponse, EngineStatus, InputMode, KeyCandidateViewport, KeyDecisionResponse, KeyEffect,
@@ -351,29 +353,19 @@ impl CandidateProjection {
         let navigation_id = self.navigation_id.checked_add(1)?;
         let old_page = self.page;
         let old_selection = self.selection;
-        match nav {
-            CandidateNav::Page { delta } => {
-                self.page = self
-                    .page
-                    .saturating_add_signed(isize::from(delta))
-                    .min(self.pages.len().saturating_sub(1));
-                self.selection = if self.page == old_page {
-                    old_selection
-                } else {
-                    self.pages.get(self.page).map(|&start| start as usize)
-                };
-            }
-            CandidateNav::Move { delta } => {
-                let start = self.pages.get(self.page).copied().unwrap_or(0) as usize;
-                let index = self
-                    .selection
-                    .unwrap_or(start)
-                    .saturating_add_signed(isize::from(delta))
-                    .min(self.candidates.len() - 1);
-                self.selection = Some(index);
-                self.page = page_for(&self.pages, index);
-            }
-        }
+        let (target_page, selection) = resolve_candidate_nav(
+            &self.pages,
+            self.candidates.len(),
+            self.page,
+            self.selection,
+            nav,
+        );
+        self.page = target_page;
+        self.selection = match selection {
+            Some(index) => Some(index),
+            None if target_page == old_page => old_selection,
+            None => self.pages.get(target_page).map(|&start| start as usize),
+        };
         self.navigation_id = navigation_id;
         Some(CandidateIntent::new(navigation_id, nav))
     }
@@ -1282,7 +1274,7 @@ impl EngineHost {
 
         let custom_ui = active.custom_ui();
         let was_composing = !active.session.snapshot().preedit.is_empty();
-        let decision = match active.session.route_key_event(event, &route.context) {
+        let mut decision = match active.session.route_key_event(event, &route.context) {
             Ok(decision) => decision,
             Err(failure) => {
                 return HostStep::reply(
@@ -1331,9 +1323,10 @@ impl EngineHost {
             return step;
         }
 
-        let mut response = key_decision_response(&active.session, &decision);
+        let mut response = key_decision_response(&active.session, &mut decision);
         if custom_ui {
-            if let Some(KeyEffect::Navigate { nav }) = response.effect.take() {
+            if let Some(KeyEffect::Navigate { nav }) = response.effect {
+                response.effect = None;
                 if let (Some(ui), Some(intent)) = (
                     self.ui_connection,
                     active.projection.project_navigation(nav),
@@ -1343,8 +1336,6 @@ impl EngineHost {
                         push: UiPush::Intent(intent),
                     });
                 }
-            } else {
-                response.effect = decision.effect;
             }
         }
         step.push_reply(
@@ -1555,10 +1546,13 @@ fn is_composition_ended(snapshot: &Snapshot) -> bool {
     matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
 }
 
-fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> KeyDecisionResponse {
+fn key_decision_response(
+    session: &Session,
+    decision: &mut KeyRoutingDecision,
+) -> KeyDecisionResponse {
     KeyDecisionResponse {
         disposition: decision.disposition,
-        effect: decision.effect.clone(),
+        effect: decision.effect.take(),
         edit: decision
             .snapshot
             .as_deref()

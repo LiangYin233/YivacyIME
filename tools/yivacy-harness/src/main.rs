@@ -122,8 +122,8 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                 stages.other.p95_ms,
             );
             println!(
-                "postprocess_p95_ms classification={:.3} decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} rerank={:.3} cleanup={:.3} snapshot={:.3}",
-                stages.classification.p95_ms, stages.decoded_merge.p95_ms,
+                "postprocess_p95_ms decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} rerank={:.3} cleanup={:.3} snapshot={:.3}",
+                stages.decoded_merge.p95_ms,
                 stages.learning_paths.p95_ms, stages.final_merge.p95_ms,
                 stages.rerank.p95_ms, stages.cleanup.p95_ms, stages.snapshot.p95_ms,
             );

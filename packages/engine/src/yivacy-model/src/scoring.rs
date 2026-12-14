@@ -217,6 +217,20 @@ pub(super) fn function_word_bonus_q16(text: &str, code: &str, has_octagram: bool
     }
 }
 
+pub(super) fn raw_boundary_penalty_q16(
+    has_octagram: bool,
+    edge_count: u16,
+    last_word_is_ascii: bool,
+    settings: &BeamModelSettings,
+) -> i32 {
+    if !has_octagram && edge_count == 1 && last_word_is_ascii {
+        i32::from(ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS)
+            * ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT
+    } else {
+        segment_boundary_penalty_q16(edge_count, settings)
+    }
+}
+
 pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModelSettings) -> i32 {
     if edge_count == 0 {
         0
@@ -334,19 +348,13 @@ fn weighted_user_score_q16(
     weighted_context.saturating_add(word_preference_q16.max(phrase_bonus_q16))
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-enum BucketCacheKey {
-    KeyId(u32),
-    Unmatched(String, Option<Vec<String>>),
-}
-
 #[derive(Default)]
 pub(super) struct PreparedEntryCache {
     dictionary_owner_id: u64,
     octagram_owner_id: Option<u64>,
     user_context_owner_id: Option<u64>,
     budget_signature: (usize, usize, usize),
-    buckets: HashMap<BucketCacheKey, PreparedBeamBucket>,
+    buckets: HashMap<u32, PreparedBeamBucket>,
     #[cfg(feature = "benchmark-timings")]
     prepared_rows: usize,
     #[cfg(feature = "benchmark-timings")]
@@ -486,16 +494,18 @@ impl PreparedEntryCache {
         octagram: Option<&OctagramModel>,
         user_context: Option<&dyn ContextScoreSnapshot>,
     ) -> PreparedBeamBucket {
-        let resolved_key_id = edge.key_id().or_else(|| {
+        let Some(key) = edge.key_id().or_else(|| {
             let (code, reading) = edge.owned_parts()?;
-            dictionary.resolve_edge_key_id(code, reading)
-        });
-        let key = match resolved_key_id {
-            Some(key_id) => BucketCacheKey::KeyId(key_id),
-            None => {
-                let (code, reading) = edge.owned_parts().expect("unmatched edge owns text");
-                BucketCacheKey::Unmatched(code.to_owned(), reading.map(ToOwned::to_owned))
-            }
+            dictionary.resolve_edge_key_id(code, Some(reading))
+        }) else {
+            static EMPTY: std::sync::LazyLock<PreparedBeamBucket> =
+                std::sync::LazyLock::new(|| {
+                    Arc::new(PreparedBeamBucketData {
+                        entries: Box::default(),
+                        sorted_by_static_score: true,
+                    })
+                });
+            return Arc::clone(&EMPTY);
         };
         if let Some(bucket) = self.buckets.get(&key) {
             #[cfg(feature = "benchmark-timings")]
@@ -505,12 +515,8 @@ impl PreparedEntryCache {
             return Arc::clone(bucket);
         }
 
-        let (entries, sorted_by_static_score) = match resolved_key_id {
-            Some(key_id) => {
-                prepare_bucket_entries(dictionary, key_id, edge, settings, octagram, user_context)
-            }
-            None => (Vec::new(), true),
-        };
+        let (entries, sorted_by_static_score) =
+            prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
         #[cfg(feature = "benchmark-timings")]
         {
             self.prepared_rows += entries.len();
@@ -790,13 +796,12 @@ impl<'model> BeamScoringContext<'model> {
                 0
             };
         let ascii_boundary = path.last_word.is_ascii() || input.entry.text().is_ascii();
-        let raw_boundary =
-            if self.octagram.is_none() && path.edge_count == 1 && path.last_word.is_ascii() {
-                i32::from(ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS)
-                    * ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT
-            } else {
-                segment_boundary_penalty_q16(path.edge_count, settings)
-            };
+        let raw_boundary = raw_boundary_penalty_q16(
+            self.octagram.is_some(),
+            path.edge_count,
+            path.last_word.is_ascii(),
+            settings,
+        );
         let boundary_relief = if input.has_prior_edge {
             let function_word_bonus = function_word_bonus_q16(
                 input.entry.text(),

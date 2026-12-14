@@ -5,10 +5,31 @@
 
 use super::{append_attribute, code_len_without_separators, RankedEntry};
 use crate::analysis::CandidateMatchKind;
-use crate::recall::{candidate_order, retain_candidate_budget_by};
+use crate::recall::candidate_order;
 use std::cmp::Ordering;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+
+/// Keeps every single-character candidate and up to `limit` word or phrase candidates.
+/// The input must already be in the desired display order.
+fn retain_candidate_budget_by<T>(
+    items: &mut Vec<T>,
+    limit: usize,
+    mut as_candidate: impl FnMut(&T) -> &Candidate,
+) {
+    let mut retained_words = 0usize;
+    items.retain(|item| {
+        let candidate = as_candidate(item);
+        if yivacy_types::is_single_candidate_char(&candidate.text) {
+            true
+        } else if retained_words < limit {
+            retained_words += 1;
+            true
+        } else {
+            false
+        }
+    });
+}
 
 fn merge_candidate_winner(target: &mut Candidate, mut candidate: Candidate) -> bool {
     let replaces = candidate_order(&candidate, target) == Ordering::Less;

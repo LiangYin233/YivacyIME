@@ -7,15 +7,14 @@ mod presentation;
 mod time_mode;
 
 pub use mode::{
-    ExtensionModeKind, ExtensionTrigger, ModeCandidate, ModeOption, ModeProvider, ModeRegistry,
-    EXTENSION_ENTRY,
+    ExtensionModeKind, ExtensionTrigger, ModeCandidate, ModeOption, ModeRegistry, EXTENSION_ENTRY,
 };
-pub use num_mode::NumModeProvider;
 use opencc::CandidateTextConverter;
 pub use presentation::{PresentationEntry, PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-pub use time_mode::{LocalDateTime, TimeModeProvider};
+use std::sync::Arc;
+pub use time_mode::LocalDateTime;
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 use yivacy_types::{
     is_cancelled, Candidate, CandidateSource, ErrorCode, YivacyError, MAX_COMMIT_UTF16,
@@ -51,7 +50,7 @@ impl ExtensionResources {
         Self::new(
             PresentationTable::builtin(PresentationKind::Emoji),
             PresentationTable::builtin(PresentationKind::Symbol),
-            ModeRegistry::builtin(),
+            ModeRegistry::default(),
         )
     }
 
@@ -64,11 +63,13 @@ impl ExtensionResources {
         Self::new(
             PresentationTable::builtin(PresentationKind::Emoji),
             PresentationTable::builtin(PresentationKind::Symbol),
-            ModeRegistry::builtin_with_clock(clock),
+            ModeRegistry {
+                clock: Some(Arc::new(clock)),
+            },
         )
     }
 
-    /// Builds extension resources from optional JSON override strings and a time clock.
+    /// Builds extension resources with a host-provided local clock.
     ///
     /// # Errors
     ///
@@ -81,17 +82,30 @@ impl ExtensionResources {
     where
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
+        Self::from_overrides(
+            emoji_overrides_json,
+            symbol_overrides_json,
+            Some(Arc::new(clock)),
+        )
+    }
+
+    /// Builds extension resources from JSON overrides and an optional clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if parsing an override JSON string fails.
+    pub fn from_overrides(
+        emoji_overrides_json: Option<&str>,
+        symbol_overrides_json: Option<&str>,
+        clock: Option<Arc<dyn Fn() -> LocalDateTime + Send + Sync>>,
+    ) -> Result<Self, YivacyError> {
         let emoji_table =
             PresentationTable::from_overrides_json(PresentationKind::Emoji, emoji_overrides_json)?;
         let symbol_table = PresentationTable::from_overrides_json(
             PresentationKind::Symbol,
             symbol_overrides_json,
         )?;
-        Ok(Self::new(
-            emoji_table,
-            symbol_table,
-            ModeRegistry::builtin_with_clock(clock),
-        ))
+        Ok(Self::new(emoji_table, symbol_table, ModeRegistry { clock }))
     }
 
     /// Projects candidate text through the `OpenCC` conversion profile.

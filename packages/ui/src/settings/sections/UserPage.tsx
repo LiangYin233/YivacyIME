@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
-import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
-import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
+import { TableFooterPager } from "../components/TableFooterPager";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { CandidateOverridePanel } from "./CandidateOverridePanel";
@@ -366,12 +365,13 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
   }, [pageIndex, maxPage]);
 
   useEffect(() => {
+    if (search === appliedSearch) return;
     const timer = window.setTimeout(() => {
       setAppliedSearch(search);
       setPageIndex(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [search, appliedSearch]);
 
   useEffect(() => {
     let active = true;
@@ -480,17 +480,13 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
           </tbody>
         </table>
       </div>
-      <div className="table-toolbar table-footer">
-        <span className="metric-muted">第 {pageCount ? effectivePage + 1 : 0} / {pageCount} 页</span>
-        <div className="button-row">
-          <button className="pager-button" aria-label={`上一页：${title}`} disabled={loading || effectivePage === 0 || !page} onClick={() => setPageIndex((current) => current - 1)}>
-            <ArrowBackOutlinedIcon fontSize="small" />
-          </button>
-          <button className="pager-button" aria-label={`下一页：${title}`} disabled={loading || effectivePage + 1 >= pageCount || !page} onClick={() => setPageIndex((current) => current + 1)}>
-            <ArrowForwardOutlinedIcon fontSize="small" />
-          </button>
-        </div>
-      </div>
+      <TableFooterPager
+        title={title}
+        pageIndex={effectivePage}
+        pageCount={pageCount}
+        disabled={loading || !page}
+        setPageIndex={setPageIndex}
+      />
     </section>
   );
 }

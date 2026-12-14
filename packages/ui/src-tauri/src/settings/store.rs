@@ -13,13 +13,6 @@ use yivacy_host::{
     RuntimeConfig as StoredRuntimeConfig,
 };
 
-#[derive(Clone, Copy)]
-pub(crate) enum SettingsResources {
-    None,
-    Dictionaries,
-    All,
-}
-
 pub(crate) fn default_data_root() -> DataRoot {
     DataRoot::from_path(yivacy_host::default_data_dir())
         .expect("the host data directory should be absolute")
@@ -159,7 +152,7 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        self.in_transaction(|transaction| project_state(transaction, SettingsResources::All))
+        self.in_transaction(|transaction| project_state(transaction, true))
     }
 
     pub(crate) fn update_engine_parameters(
@@ -177,7 +170,7 @@ impl SettingsStateStore {
                 &config,
                 &engine,
                 ui_preferences,
-                SettingsResources::None,
+                false,
             ))
         })
     }
@@ -187,7 +180,7 @@ impl SettingsStateStore {
         update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
         self.in_transaction(|transaction| {
-            project_runtime_change(transaction, SettingsResources::None, |transaction| {
+            project_runtime_change(transaction, |transaction| {
                 transaction
                     .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
                     .map_err(|error| map_update_error(error, "runtime_config"))
@@ -195,17 +188,14 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn set_extensions(
-        &self,
-        extensions: ExtensionConfig,
-    ) -> Result<SettingsState, UiError> {
+    fn set_extensions(&self, extensions: ExtensionConfig) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
             config.extensions = extensions;
             Ok(())
         })
     }
 
-    pub(crate) fn update_candidate_ui(
+    fn update_candidate_ui(
         &self,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
@@ -214,7 +204,7 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn update_candidate_tags(
+    fn update_candidate_tags(
         &self,
         candidate_tags: CandidateTagConfig,
     ) -> Result<SettingsState, UiError> {
@@ -241,23 +231,15 @@ impl SettingsStateStore {
                         UiError::new("ui_preferences_write_failed")
                     }
                 })?;
-            let state = settings_from_parts(
-                transaction,
-                &config,
-                &engine,
-                preferences.clone(),
-                SettingsResources::None,
-            );
+            let state =
+                settings_from_parts(transaction, &config, &engine, preferences.clone(), false);
             Ok((state, preferences))
         })?;
         self.publish_ui_preferences(preferences);
         Ok(next)
     }
 
-    pub(crate) fn set_toggle_shortcuts(
-        &self,
-        keys: Vec<ToggleShortcutKey>,
-    ) -> Result<SettingsState, UiError> {
+    fn set_toggle_shortcuts(&self, keys: Vec<ToggleShortcutKey>) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
             config.toggle_input_shortcuts =
                 [ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
@@ -268,7 +250,7 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn set_paging_shortcut(
+    fn set_paging_shortcut(
         &self,
         id: PagingShortcut,
         enabled: bool,
@@ -288,7 +270,7 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn set_abbreviation(
+    fn set_abbreviation(
         &self,
         id: AbbreviationPreset,
         enabled: bool,
@@ -307,15 +289,14 @@ impl SettingsStateStore {
 
 pub(crate) fn settings_for_transaction(
     transaction: &DataTransaction<'_>,
-    resources: SettingsResources,
+    include_dictionaries: bool,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
-    project_state(transaction, resources)
+    project_state(transaction, include_dictionaries)
 }
 
 pub(crate) fn project_runtime_change(
     transaction: &mut DataTransaction<'_>,
-    resources: SettingsResources,
     apply: impl FnOnce(&mut DataTransaction<'_>) -> Result<StoredRuntimeConfig, UiError>,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
@@ -327,13 +308,13 @@ pub(crate) fn project_runtime_change(
         &config,
         &engine,
         ui_preferences,
-        resources,
+        false,
     ))
 }
 
 fn project_state(
     transaction: &DataTransaction<'_>,
-    resources: SettingsResources,
+    include_dictionaries: bool,
 ) -> Result<SettingsState, UiError> {
     let config = read_runtime_config(transaction)?;
     let engine = read_engine_parameters(transaction)?;
@@ -343,7 +324,7 @@ fn project_state(
         &config,
         &engine,
         ui_preferences,
-        resources,
+        include_dictionaries,
     ))
 }
 
@@ -370,7 +351,7 @@ fn settings_from_parts(
     config: &StoredRuntimeConfig,
     engine: &EngineConfig,
     ui_preferences: UiPreferences,
-    resources: SettingsResources,
+    include_dictionaries: bool,
 ) -> SettingsState {
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
@@ -392,10 +373,7 @@ fn settings_from_parts(
         octagram_model: discover_octagram_model(root, config),
         paging_shortcuts: config.paging_shortcuts.clone(),
     };
-    if matches!(
-        resources,
-        SettingsResources::Dictionaries | SettingsResources::All
-    ) {
+    if include_dictionaries {
         settings.dictionaries = Some(discover_dictionaries(root));
     }
     settings

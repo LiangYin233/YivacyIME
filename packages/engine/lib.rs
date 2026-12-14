@@ -9,10 +9,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-pub use yivacy_extensions::{
-    ExtensionResources, LocalDateTime, ModeRegistry, OpenCcProfile, PresentationEntry,
-    PresentationKind, PresentationTable, TeardownPolicy,
-};
+pub use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
 pub use yivacy_lm::{validate_octagram_bytes, CharPrediction, NeuralReranker, OctagramModel};
 
 mod candidates;

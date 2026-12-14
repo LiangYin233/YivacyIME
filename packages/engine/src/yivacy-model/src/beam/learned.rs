@@ -118,6 +118,28 @@ fn retain_learned_match<'a>(
     }
 }
 
+fn group_matches(
+    scratch: &mut TrieSearchScratch,
+    sort: impl Fn(&mut [PinyinGraphMatch]),
+) -> HashMap<usize, Vec<PinyinGraphMatch>> {
+    let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
+    for (group_index, matched) in scratch.drain_matches() {
+        by_group.entry(group_index).or_default().push(matched);
+    }
+    for matches in by_group.values_mut() {
+        sort(matches);
+        let mut counts = BTreeMap::<usize, usize>::new();
+        matches.retain(|matched| {
+            let count = counts.entry(matched.start).or_insert(0);
+            let keep = *count < decoder_defaults::LEARNED_MATCHES_PER_START;
+            *count += usize::from(keep);
+            keep
+        });
+    }
+
+    by_group
+}
+
 fn collect_index_matches(
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
@@ -133,11 +155,7 @@ fn collect_index_matches(
     graph.match_reading_trie(trie, 0, 0, max_states, scratch, || {
         is_cancelled(cancellation)
     })?;
-    let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
-    for (group_index, matched) in scratch.drain_matches() {
-        by_group.entry(group_index).or_default().push(matched);
-    }
-    for matches in by_group.values_mut() {
+    let mut by_group = group_matches(scratch, |matches| {
         matches.sort_by(|left, right| {
             left.match_penalty
                 .cmp(&right.match_penalty)
@@ -145,16 +163,8 @@ fn collect_index_matches(
                 .then_with(|| right.end.cmp(&left.end))
                 .then_with(|| left.start.cmp(&right.start))
                 .then_with(|| left.is_partial.cmp(&right.is_partial))
-        });
-        let mut counts = BTreeMap::<usize, usize>::new();
-        matches.retain(|matched| {
-            let count = counts.entry(matched.start).or_insert(0);
-            let keep = *count < decoder_defaults::LEARNED_MATCHES_PER_START;
-            *count += usize::from(keep);
-            keep
-        });
-    }
-
+        })
+    });
     if let Some(corr_graph) = correction_graph {
         corr_graph.match_reading_trie(
             trie,
@@ -164,24 +174,15 @@ fn collect_index_matches(
             scratch,
             || is_cancelled(cancellation),
         )?;
-        let mut corr_by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
-        for (group_index, matched) in scratch.drain_matches() {
-            corr_by_group.entry(group_index).or_default().push(matched);
-        }
-        for (group_index, mut corrected) in corr_by_group {
+        let corr_by_group = group_matches(scratch, |corrected| {
             corrected.sort_by_key(|matched| {
                 matched.match_penalty.saturating_add(
                     i32::from(matched.correction_syllables)
                         .saturating_mul(correction_edit_penalty_q16),
                 )
             });
-            let mut starts = BTreeMap::<usize, usize>::new();
-            corrected.retain(|matched| {
-                let count = starts.entry(matched.start).or_default();
-                let keep = *count < decoder_defaults::LEARNED_MATCHES_PER_START;
-                *count += usize::from(keep);
-                keep
-            });
+        });
+        for (group_index, corrected) in corr_by_group {
             by_group.entry(group_index).or_default().extend(corrected);
         }
     }
@@ -267,6 +268,21 @@ fn collect_matched_learned_words<'a>(
     Some(matched_learned_words)
 }
 
+fn same_beam_edge_key(
+    edge: &SegmentEdge,
+    start: usize,
+    end: usize,
+    kind: SegmentKind,
+    penalty_q16: i32,
+    correction_edits: u8,
+) -> bool {
+    edge.start == start
+        && edge.end == end
+        && edge.kind == kind
+        && edge.penalty_q16 == penalty_q16
+        && edge.correction_edits == correction_edits
+}
+
 /// Emits one beam edge per matched position and shares learned buckets across positions.
 fn emit_learned_edges<'a>(
     dictionary: &MemoryDictionary,
@@ -294,12 +310,14 @@ fn emit_learned_edges<'a>(
                 i32::from(matched.correction_syllables).saturating_mul(correction_edit_penalty_q16),
             );
             if let Some((_, words)) = edges.iter_mut().find(|(edge, _)| {
-                edge.start == matched.start
-                    && edge.end == matched.end
-                    && edge.owned_parts() == Some((learned.code.as_str(), Some(reading)))
-                    && edge.kind == kind
-                    && edge.penalty_q16 == penalty_q16
-                    && edge.correction_edits == matched.correction_edits
+                same_beam_edge_key(
+                    edge,
+                    matched.start,
+                    matched.end,
+                    kind,
+                    penalty_q16,
+                    matched.correction_edits,
+                ) && edge.owned_parts() == Some((learned.code.as_str(), reading))
             }) {
                 if !words.iter().any(|existing_word| {
                     existing_word.text == learned.text && existing_word.reading == learned.reading
@@ -312,7 +330,7 @@ fn emit_learned_edges<'a>(
                     end: matched.end,
                     payload: EdgePayload::Owned {
                         code: learned.code.clone(),
-                        reading: Some(reading.to_vec()),
+                        reading: reading.to_vec(),
                     },
                     kind,
                     penalty_q16,
@@ -327,12 +345,12 @@ fn emit_learned_edges<'a>(
             }
         }
     }
-    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<[&'a LearnedWord]>>::default();
+    let mut buckets = HashMap::<(String, Vec<String>), Arc<[&'a LearnedWord]>>::default();
     for (target_edges, drafts) in edges_by_start.iter_mut().zip(drafts_by_start) {
         for (edge, words) in drafts {
             let key = {
                 let (code, reading) = edge.owned_parts().expect("learned draft edge owns text");
-                (code.to_owned(), reading.map(ToOwned::to_owned))
+                (code.to_owned(), reading.to_vec())
             };
             let learned_bucket = match buckets.get(&key) {
                 Some(existing) if same_learned_words(existing, &words) => Arc::clone(existing),
@@ -344,12 +362,14 @@ fn emit_learned_edges<'a>(
                 }
             };
             if let Some(existing) = target_edges.iter_mut().find(|existing| {
-                existing.edge.start == edge.start
-                    && existing.edge.end == edge.end
-                    && existing.edge.same_code_and_reading(&edge, dictionary)
-                    && existing.edge.kind == edge.kind
-                    && existing.edge.penalty_q16 == edge.penalty_q16
-                    && existing.edge.correction_edits == edge.correction_edits
+                same_beam_edge_key(
+                    &existing.edge,
+                    edge.start,
+                    edge.end,
+                    edge.kind,
+                    edge.penalty_q16,
+                    edge.correction_edits,
+                ) && existing.edge.same_code_and_reading(&edge, dictionary)
             }) {
                 existing.learned_bucket = Some(learned_bucket);
             } else {

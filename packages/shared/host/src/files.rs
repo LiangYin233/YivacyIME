@@ -8,9 +8,7 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use yivacy_rime_import::{dictionary_source_parts, DictionarySourceInput};
 
-pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v3.int8.onnx";
-pub const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
-pub const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
+pub use crate::package::{RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE};
 
 /// One discovered top-level `*.dict.yaml` dictionary source file.
 pub struct DictionarySourceFile {
@@ -189,7 +187,7 @@ pub fn build_dictionary_directory(
 }
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
-pub fn sha256_hex(digest: sha2::Sha256) -> String {
+fn sha256_hex(digest: sha2::Sha256) -> String {
     use sha2::Digest;
     format!("{:x}", digest.finalize())
 }
@@ -229,7 +227,7 @@ pub(crate) fn next_import_id(directory: &Path, reserved: &[String]) -> Result<St
 
 /// Writes `bytes` into a flushed, synced temporary file in `target`'s directory.
 /// Dropping the file removes it.
-pub fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
+fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let directory = parent_dir(target);
     std::fs::create_dir_all(directory)?;
     let mut file = tempfile::Builder::new()

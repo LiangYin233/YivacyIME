@@ -245,8 +245,7 @@ impl<'a> CandidateRanker<'a> {
             snapshot.prefix_user_score_upper_bound_q16(
                 history,
                 &yivacy_pinyin::strip_code_separators(self.analysis.code()),
-                ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT
-                    .min(ranking_defaults::MAX_USER_CONTEXT_WEIGHT_PERCENT),
+                self.model_settings.user_context_weight_percent(),
             )?
         } else {
             0
@@ -435,11 +434,6 @@ impl<'a> CandidateRanker<'a> {
         }) else {
             return Ok(None);
         };
-        #[cfg(feature = "benchmark-timings")]
-        {
-            timings.learning_bucket_scans = 0;
-            timings.learning_rows_scanned = 0;
-        }
         yivacy_rules::measure_stage!(timings, cleanup_ns, {
             drop(self);
         });

@@ -24,7 +24,7 @@ pub(crate) enum EdgePayload {
     },
     Owned {
         code: String,
-        reading: Option<Vec<String>>,
+        reading: Vec<String>,
     },
 }
 
@@ -102,7 +102,7 @@ impl SegmentEdge {
     pub(crate) fn has_reading(&self) -> bool {
         match &self.payload {
             EdgePayload::Dictionary { authoritative, .. } => *authoritative,
-            EdgePayload::Owned { reading, .. } => reading.is_some(),
+            EdgePayload::Owned { .. } => true,
         }
     }
 
@@ -117,8 +117,7 @@ impl SegmentEdge {
                 ..
             } => Some(ReadingIter::Dictionary(dictionary.key_syllables(*key_id))),
             EdgePayload::Owned {
-                reading: Some(syllables),
-                ..
+                reading: syllables, ..
             } => Some(ReadingIter::Owned(syllables.iter())),
             _ => None,
         }
@@ -132,8 +131,7 @@ impl SegmentEdge {
                 ..
             } => Some(usize::from(*syllable_len)),
             EdgePayload::Owned {
-                reading: Some(syllables),
-                ..
+                reading: syllables, ..
             } => Some(syllables.len()),
             _ => None,
         }
@@ -171,9 +169,9 @@ impl SegmentEdge {
         }
     }
 
-    pub(crate) fn owned_parts(&self) -> Option<(&str, Option<&[String]>)> {
+    pub(crate) fn owned_parts(&self) -> Option<(&str, &[String])> {
         match &self.payload {
-            EdgePayload::Owned { code, reading } => Some((code.as_str(), reading.as_deref())),
+            EdgePayload::Owned { code, reading } => Some((code.as_str(), reading)),
             EdgePayload::Dictionary { .. } => None,
         }
     }
@@ -215,18 +213,18 @@ pub(super) fn reachable_from_start(
 
 /// Marks the positions that still reach the input end, walking the edges
 /// grouped by their start position.
-pub(super) fn can_reach_end(
+pub(super) fn can_reach_end<T>(
     len: usize,
-    by_start: &[Vec<usize>],
-    end_of: impl Fn(usize) -> usize,
-    usable: impl Fn(usize) -> bool,
+    by_start: &[Vec<T>],
+    end_of: impl Fn(&T) -> usize,
+    usable: impl Fn(&T) -> bool,
 ) -> Vec<bool> {
     let mut can_complete = vec![false; len + 1];
     can_complete[len] = true;
     for start in (0..len).rev() {
         can_complete[start] = by_start[start]
             .iter()
-            .any(|&edge| usable(edge) && can_complete[end_of(edge)]);
+            .any(|edge| usable(edge) && can_complete[end_of(edge)]);
     }
     can_complete
 }
@@ -236,19 +234,9 @@ pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
     edge: &'e SegmentEdge,
     limit: usize,
 ) -> impl Iterator<Item = DictionaryEntryView<'a>> + 'e {
-    let keyed = edge
-        .key_id()
-        .map(|key_id| dictionary.lookup_key(key_id, limit));
-    // `lookup_key` applies the limit itself; literal lookups cap the rows here.
-    let literal = edge.owned_parts().map(|(code, reading)| {
-        dictionary
-            .lookup_edge(code, reading, usize::MAX)
-            .take(limit)
-    });
-    keyed
+    edge.key_id()
         .into_iter()
-        .flatten()
-        .chain(literal.into_iter().flatten())
+        .flat_map(move |key_id| dictionary.lookup_key(key_id, limit))
 }
 
 /// Shared segmentation results for one candidate refresh.
@@ -601,10 +589,10 @@ fn mark_embedded_literal_edges(
     dictionary: &MemoryDictionary,
     chars: &[char],
     edges: &mut [SegmentEdge],
-) {
+) -> bool {
     let input_len = chars.len();
     if input_len == 0 {
-        return;
+        return false;
     }
     let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
     let mut exact_ends_by_start = vec![Vec::new(); input_len];
@@ -630,7 +618,7 @@ fn mark_embedded_literal_edges(
         reachable.resize(input_len + 1, false);
         let exact_from_start =
             reachable_from_start(input_len, &exact_ends_by_start, |end| end, |_| true);
-        let exact_to_end = can_reach_end(input_len, &exact_ends_by_start, |end| end, |_| true);
+        let exact_to_end = can_reach_end(input_len, &exact_ends_by_start, |&end| end, |_| true);
         for edge in &*edges {
             if edge.kind == SegmentKind::Exact
                 && !edge.has_reading()
@@ -675,6 +663,7 @@ fn mark_embedded_literal_edges(
                 span_len >= 3
             };
     }
+    pinyin_full_spelling_coverage
 }
 
 fn collect_literal_edges(
@@ -791,14 +780,12 @@ fn segment_edges_inner_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
-    mark_embedded_literal_edges(dictionary, &chars, &mut edges);
+    let full_spelling_coverage = mark_embedded_literal_edges(dictionary, &chars, &mut edges);
     edges.retain(|edge| {
         edge.kind != SegmentKind::Exact
             || edge.has_reading()
             || lookup_edge_entries(dictionary, edge, 1).next().is_some()
     });
-    let full_spelling_coverage =
-        has_zero_penalty_full_spelling_path(dictionary, chars.len(), &edges);
     edges.sort_by(|left, right| edge_order(dictionary, left, right));
     let (budgeted, full_spelling_coverage) = apply_segment_edge_budget(
         dictionary,
@@ -911,8 +898,8 @@ pub(super) fn prune_mixed_segment_edges(
     let can_complete = can_reach_end(
         input_len,
         &by_start,
-        |index| edges[index].end,
-        |index| edges[index].is_search_edge(input_len),
+        |&index| edges[index].end,
+        |&index| edges[index].is_search_edge(input_len),
     );
     for (start, bucket) in by_start.iter_mut().enumerate() {
         if can_complete[0] {

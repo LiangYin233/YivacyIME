@@ -308,29 +308,9 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
     }
 }
 
-struct OwnEditGuard<'a> {
-    composition: &'a RefCell<CompositionSlot>,
-    active: bool,
-}
-
-impl<'a> OwnEditGuard<'a> {
-    fn enter(composition: &'a RefCell<CompositionSlot>, active: bool) -> Self {
-        if active {
-            composition.borrow_mut().in_own_edit = true;
-        }
-        Self {
-            composition,
-            active,
-        }
-    }
-}
-
-impl Drop for OwnEditGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            self.composition.borrow_mut().in_own_edit = false;
-        }
-    }
+fn enter_own_edit(composition: &RefCell<CompositionSlot>) -> impl Drop + '_ {
+    let previous = std::mem::replace(&mut composition.borrow_mut().in_own_edit, true);
+    ScopeGuard::new(move || composition.borrow_mut().in_own_edit = previous)
 }
 
 pub(super) struct UpdateSession<'a> {
@@ -345,19 +325,30 @@ pub(super) struct UpdateSession<'a> {
     pub(super) force_async: bool,
 }
 
-/// Dispatches an edit session to TSF, tracking pending completion across `TF_S_ASYNC`.
-#[allow(clippy::too_many_arguments)]
-fn dispatch_edit(
-    context: &ITfContext,
+struct EditRequest {
+    context: ITfContext,
     edit: TextEdit,
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
     is_teardown: bool,
     state: Weak<SharedState>,
     context_key: usize,
-    flags: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+}
+
+fn dispatch_edit(
+    request: EditRequest,
+    asynchronous: bool,
     log_stage: Option<&str>,
 ) -> windows::core::Result<HRESULT> {
+    let flags = TF_ES_READWRITE
+        | if asynchronous {
+            TF_ES_ASYNC
+        } else {
+            TF_ES_ASYNCDONTCARE
+        };
+    let context = request.context.clone();
+    let state = &request.state;
+    let composition = &request.composition;
     let composition_generation = composition.borrow().generation;
     let thread_id = if let Some(shared) = state.upgrade() {
         shared.begin_pending_edit();
@@ -375,31 +366,30 @@ fn dispatch_edit(
     });
     let sync_in_flight = Rc::new(Cell::new(true));
     let session = ClosureEditSession::into_interface({
-        let context = context.clone();
         let sync_in_flight = Rc::clone(&sync_in_flight);
         move |ec| {
             tsf_debug!("DoEditSession entered");
+            let EditRequest {
+                state,
+                composition,
+                anchor,
+                edit,
+                is_teardown,
+                context_key,
+                ..
+            } = &request;
+            let (context_key, is_teardown) = (*context_key, *is_teardown);
             let run_edit = state.upgrade().is_some_and(|shared| {
                 shared.should_run_async_edit(
                     context_key,
-                    &composition,
+                    composition,
                     composition_generation,
                     is_teardown,
                 )
             });
             let result = if run_edit {
-                let enter_guard = !composition.borrow().in_own_edit;
-                let _own_edit = OwnEditGuard::enter(&composition, enter_guard);
-                apply_update(
-                    ec,
-                    &context,
-                    &edit,
-                    &composition,
-                    is_teardown,
-                    &anchor,
-                    &state,
-                    context_key,
-                )
+                let _own_edit = enter_own_edit(composition);
+                apply_update(ec, &request)
             } else {
                 Ok(())
             };
@@ -408,9 +398,9 @@ fn dispatch_edit(
                     if let Some(shared) = state.upgrade().filter(|_| run_edit) {
                         shared.complete_async_edit(
                             context_key,
-                            &composition,
+                            composition,
                             composition_generation,
-                            &edit,
+                            edit,
                             *anchor.borrow(),
                             result.is_ok(),
                         );
@@ -453,25 +443,20 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
     } = params;
     let preedit_utf16_len = edit.preedit.encode_utf16().count() as u32;
     cursor.set(edit.cursor_utf16.min(preedit_utf16_len));
-    let asynchronous = force_async
-        || state
-            .upgrade()
-            .is_some_and(|state| state.has_pending_edits());
-    let flags = if asynchronous {
-        TF_ES_ASYNC | TF_ES_READWRITE
-    } else {
-        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE
-    };
-    let _own_edit = OwnEditGuard::enter(&composition, !asynchronous);
-    let result = dispatch_edit(
-        context,
+    let asynchronous = force_async || has_pending_edits(&state);
+    let _own_edit = (!asynchronous).then(|| enter_own_edit(&composition));
+    let request = EditRequest {
+        context: context.clone(),
         edit,
-        Rc::clone(&composition),
-        Rc::clone(&anchor),
+        composition: Rc::clone(&composition),
+        anchor: Rc::clone(&anchor),
         is_teardown,
         state,
         context_key,
-        flags,
+    };
+    let result = dispatch_edit(
+        request,
+        asynchronous,
         Some("RequestEditSession edit session"),
     )?;
     if result == TF_S_ASYNC {
@@ -479,6 +464,12 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
     } else {
         Ok(UpdateOutcome::Applied(*anchor.borrow()))
     }
+}
+
+fn has_pending_edits(state: &Weak<SharedState>) -> bool {
+    state
+        .upgrade()
+        .is_some_and(|shared| shared.has_pending_edits())
 }
 
 /// Focus callbacks may run while the host cannot grant a synchronous write
@@ -489,27 +480,17 @@ pub(super) fn request_cancellation(
     state: Weak<SharedState>,
     context_key: usize,
 ) -> windows::core::Result<()> {
-    let has_pending_edits = state
-        .upgrade()
-        .is_some_and(|state| state.has_pending_edits());
-    let flags = TF_ES_READWRITE
-        | if has_pending_edits {
-            TF_ES_ASYNC
-        } else {
-            TF_ES_ASYNCDONTCARE
-        };
-    let _ = dispatch_edit(
-        context,
-        TextEdit::ended(),
+    let asynchronous = has_pending_edits(&state);
+    let request = EditRequest {
+        context: context.clone(),
+        edit: TextEdit::ended(),
         composition,
-        Rc::new(RefCell::new(RECT::default())),
-        true,
+        anchor: Rc::new(RefCell::new(RECT::default())),
+        is_teardown: true,
         state,
         context_key,
-        flags,
-        None,
-    )?;
-    Ok(())
+    };
+    dispatch_edit(request, asynchronous, None).map(|_| ())
 }
 
 fn apply_display_attribute(
@@ -640,19 +621,18 @@ fn measure_composition_anchor(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_update(
-    ec: u32,
-    context: &ITfContext,
-    edit: &TextEdit,
-    composition: &Rc<RefCell<CompositionSlot>>,
-    is_teardown: bool,
-    anchor: &Rc<RefCell<RECT>>,
-    state: &Weak<SharedState>,
-    context_key: usize,
-) -> windows::core::Result<()> {
+fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
+    let EditRequest {
+        context,
+        edit,
+        composition,
+        is_teardown,
+        anchor,
+        state,
+        context_key,
+    } = request;
     let existing = composition.borrow().composition.clone();
-    if is_teardown && existing.is_none() {
+    if *is_teardown && existing.is_none() {
         return Ok(());
     }
     let mut initial_anchor = None;
@@ -680,7 +660,7 @@ fn apply_update(
         let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
             composition: Rc::downgrade(composition),
             state: state.clone(),
-            context_key,
+            context_key: *context_key,
             _lifetime: ObjectLifetime::new(),
         }
         .into();

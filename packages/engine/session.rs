@@ -226,14 +226,13 @@ fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken>
 impl Session {
     pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
         static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-        let max_code_length = yivacy_rules::PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
             revision: 0,
             refresh_cancellation: None,
             engine,
             owner_thread: thread::current().id(),
-            input: InputBuffer::with_limit(max_code_length),
+            input: InputBuffer::default(),
             selection_history: Vec::new(),
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
@@ -462,10 +461,7 @@ impl Session {
             );
         }
         if !self.input.is_empty() {
-            self.revision = self.revision.saturating_add(1);
-            if let Some(cancellation) = self.refresh_cancellation.take() {
-                cancellation.store(true, AtomicOrdering::Release);
-            }
+            self.input_changed();
             self.candidates_current = false;
         }
         Ok(())

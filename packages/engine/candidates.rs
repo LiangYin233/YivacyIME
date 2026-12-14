@@ -93,6 +93,22 @@ pub(super) struct CandidateLearning {
     pub(super) next_id: u32,
 }
 
+fn assign_ids<T>(
+    next_id: &mut u32,
+    items: impl IntoIterator<Item = T>,
+    cancellation: Option<&AtomicBool>,
+    mut assign: impl FnMut(T, u32),
+) -> Result<bool, YivacyError> {
+    for item in items {
+        if is_cancelled(cancellation) {
+            return Ok(false);
+        }
+        assign(item, take_candidate_id(next_id)?);
+    }
+    // Cancellation after the last mutation must also prevent publication.
+    Ok(!is_cancelled(cancellation))
+}
+
 impl CandidateLearning {
     pub(super) fn new(next_id: u32) -> Self {
         Self {
@@ -118,20 +134,18 @@ impl CandidateLearning {
     ) -> Result<Option<(Vec<Candidate>, Self)>, YivacyError> {
         let mut learning = Self::new(next_id);
         let mut candidates = Vec::with_capacity(pending.len());
-        for (mut candidate, metadata) in pending {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            let id = take_candidate_id(&mut learning.next_id)?;
-            candidate.id = id;
-            if let Some(metadata) = metadata {
-                learning.by_id.insert(id, metadata);
-            }
-            candidates.push(candidate);
-        }
-        // A refresh cancelled after identifier assignment must not publish its
-        // batch either, so the final observation sits after the last mutation.
-        if is_cancelled(cancellation) {
+        if !assign_ids(
+            &mut learning.next_id,
+            pending,
+            cancellation,
+            |(mut candidate, metadata), id| {
+                candidate.id = id;
+                if let Some(metadata) = metadata {
+                    learning.by_id.insert(id, metadata);
+                }
+                candidates.push(candidate);
+            },
+        )? {
             return Ok(None);
         }
         Ok(Some((candidates, learning)))
@@ -277,13 +291,14 @@ impl Engine {
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<CandidateComputation>, YivacyError> {
         let mut next_id = next_candidate_id;
-        for candidate in &mut candidates {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            candidate.id = take_candidate_id(&mut next_id)?;
-        }
-        if is_cancelled(cancellation) {
+        if !assign_ids(
+            &mut next_id,
+            &mut candidates,
+            cancellation,
+            |candidate, id| {
+                candidate.id = id;
+            },
+        )? {
             return Ok(None);
         }
         Ok(Some(CandidateComputation {
@@ -313,16 +328,16 @@ impl Engine {
         };
         let mut learning = CandidateLearning::new(next_candidate_id);
         let mut candidates = Vec::with_capacity(options.len());
-        for (mut candidate, selector) in options {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            let id = take_candidate_id(&mut learning.next_id)?;
-            candidate.id = id;
-            learning.mode_options.insert(id, selector);
-            candidates.push(candidate);
-        }
-        if is_cancelled(cancellation) {
+        if !assign_ids(
+            &mut learning.next_id,
+            options,
+            cancellation,
+            |(mut candidate, selector), id| {
+                candidate.id = id;
+                learning.mode_options.insert(id, selector);
+                candidates.push(candidate);
+            },
+        )? {
             return Ok(None);
         }
         Ok(Some(CandidateComputation {

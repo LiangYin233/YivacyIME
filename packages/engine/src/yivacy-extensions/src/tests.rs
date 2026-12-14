@@ -21,7 +21,9 @@ macro_rules! yivacy_tests {
             assert_eq!(merged.lookup("custom")[0].text, "🎯");
             assert_eq!(merged.lookup("base")[0].text, "🌟");
 
-            assert!(PresentationTable::from_json(PresentationKind::Emoji, "not json", None).is_err());
+            assert!(
+                PresentationTable::from_json(PresentationKind::Emoji, "not json", None).is_err()
+            );
 
             let loaded_missing =
                 PresentationTable::from_overrides_json(PresentationKind::Emoji, None).unwrap();
@@ -75,7 +77,9 @@ macro_rules! yivacy_tests {
             assert_eq!(merged.lookup("custom")[0].text, "§");
             assert_eq!(merged.lookup("base")[0].text, "¶");
 
-            assert!(PresentationTable::from_json(PresentationKind::Symbol, "not json", None).is_err());
+            assert!(
+                PresentationTable::from_json(PresentationKind::Symbol, "not json", None).is_err()
+            );
 
             let loaded_missing =
                 PresentationTable::from_overrides_json(PresentationKind::Symbol, None).unwrap();
@@ -96,10 +100,15 @@ macro_rules! yivacy_tests {
             // candidates_for_code respects cancellation and utf16 limit
             let cancel = AtomicBool::new(true);
             assert_eq!(
-                builtin.candidates_for_code("jia", 0, Some(&cancel)).unwrap(),
+                builtin
+                    .candidates_for_code("jia", 0, Some(&cancel))
+                    .unwrap(),
                 None
             );
-            let candidates = builtin.candidates_for_code("jia", 0, None).unwrap().unwrap();
+            let candidates = builtin
+                .candidates_for_code("jia", 0, None)
+                .unwrap()
+                .unwrap();
             assert!(!candidates.is_empty());
             assert_eq!(candidates[0].text, "+");
             assert_eq!(candidates[0].annotation.as_deref(), Some("加"));
@@ -144,78 +153,34 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn mode_registry_time_and_builtin_providers_validate_and_respect_cancellation() {
-            let mut registry = ModeRegistry::new();
-            let time = Arc::new(TimeModeProvider::new(sample_clock));
-            registry
-                .register(
-                    "sj",
-                    "时间",
-                    ExtensionModeKind::Time,
-                    Arc::clone(&time) as Arc<dyn ModeProvider>,
-                )
-                .unwrap();
-            registry
-                .register_alias(
-                    "rq",
-                    "sj",
-                    ExtensionModeKind::Time,
-                    Arc::clone(&time) as Arc<dyn ModeProvider>,
-                )
-                .unwrap();
-            registry
-                .register(
-                    "sz",
-                    "数字",
-                    ExtensionModeKind::Num,
-                    Arc::new(NumModeProvider),
-                )
-                .unwrap();
-
+            let numbers = ModeRegistry::default();
+            assert_eq!(numbers.selector_kind("sj"), None);
+            assert_eq!(numbers.selector_kind("rq"), None);
+            assert_eq!(numbers.options("r")[0].selector, "sz");
             assert_eq!(
-                registry
-                    .register("", "空", ExtensionModeKind::Num, Arc::new(NumModeProvider))
-                    .unwrap_err()
-                    .code(),
+                numbers.query("rq", "", None).unwrap_err().code(),
                 ErrorCode::InvalidInput
             );
-            assert_eq!(
-                registry
-                    .register(
-                        "bad\\cmd",
-                        "坏",
-                        ExtensionModeKind::Num,
-                        Arc::new(NumModeProvider),
-                    )
-                    .unwrap_err()
-                    .code(),
-                ErrorCode::InvalidInput
-            );
-            assert_eq!(
-                registry
-                    .register(
-                        "sj",
-                        "重复",
-                        ExtensionModeKind::Num,
-                        Arc::new(NumModeProvider),
-                    )
-                    .unwrap_err()
-                    .code(),
-                ErrorCode::InvalidInput
-            );
-
-            let time_hits = time.query("", None).unwrap();
+            let builtin = ModeRegistry {
+                clock: Some(Arc::new(sample_clock)),
+            };
+            let time_hits = builtin.query("SJ", "", None).unwrap();
+            assert_eq!(builtin.query("rq", "", None).unwrap(), time_hits);
+            assert_eq!(builtin.options("unknown"), builtin.options(""));
             assert!(time_hits.iter().any(|c| c.text.contains("2026")));
             assert!(time_hits.iter().any(|c| c.text.contains("14:05")));
 
-            let builtin = ModeRegistry::builtin_with_clock(sample_clock);
             assert_eq!(builtin.selector_kind("sj"), Some(ExtensionModeKind::Time));
             assert_eq!(builtin.selector_kind("rq"), Some(ExtensionModeKind::Time));
             assert_eq!(builtin.selector_kind("sz"), Some(ExtensionModeKind::Num));
             assert_eq!(builtin.selector_kind("num"), None);
-            assert_eq!(builtin.resolve("uu"), Some(ExtensionTrigger::Selecting {
-                selector_start: 2,
-                selector_prefix: "",
-            }));
+            assert_eq!(
+                builtin.resolve("uu"),
+                Some(ExtensionTrigger::Selecting {
+                    selector_start: 2,
+                    selector_prefix: "",
+                })
+            );
             assert!(matches!(
                 builtin.resolve("uusj"),
                 Some(ExtensionTrigger::Mode {
@@ -240,20 +205,35 @@ macro_rules! yivacy_tests {
                 })
             ));
             assert_eq!(
-                builtin.options("").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                builtin
+                    .options("")
+                    .iter()
+                    .map(|option| option.selector)
+                    .collect::<Vec<_>>(),
                 ["sj", "sz"]
             );
             assert_eq!(
-                builtin.options("s").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                builtin
+                    .options("s")
+                    .iter()
+                    .map(|option| option.selector)
+                    .collect::<Vec<_>>(),
                 ["sj", "sz"]
             );
             assert_eq!(
-                builtin.options("r").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                builtin
+                    .options("r")
+                    .iter()
+                    .map(|option| option.selector)
+                    .collect::<Vec<_>>(),
                 ["sj"]
             );
 
             let cancelled = AtomicBool::new(true);
-            assert!(time.query("", Some(&cancelled)).unwrap().is_empty());
+            assert!(builtin
+                .query("rq", "", Some(&cancelled))
+                .unwrap()
+                .is_empty());
         }
     };
     (num_mode) => {
@@ -262,32 +242,31 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn num_mode_provider_parses_numbers_decimals_and_respects_cancellation() {
-            let num_hits = NumModeProvider.query("yibaiershisanyuan", None).unwrap();
+            let num_hits = query("yibaiershisanyuan", None);
             assert!(num_hits.iter().any(|c| c.text == "壹佰贰拾叁元整"));
-            let dec_hits = NumModeProvider.query("ershi'dian'wu", None).unwrap();
+            let dec_hits = query("ershi'dian'wu", None);
             assert!(dec_hits.iter().any(|c| c.text == "贰拾点伍"));
 
-            let arabic_int = NumModeProvider.query("1234", None).unwrap();
+            let arabic_int = query("1234", None);
             assert_eq!(arabic_int[0].text, "壹仟贰佰叁拾肆");
             assert!(arabic_int.iter().any(|c| c.text == "壹仟贰佰叁拾肆元整"));
 
-            let arabic_dec = NumModeProvider.query("1234.56", None).unwrap();
+            let arabic_dec = query("1234.56", None);
             assert_eq!(arabic_dec[0].text, "壹仟贰佰叁拾肆点伍陆");
-            assert!(arabic_dec.iter().any(|c| c.text == "壹仟贰佰叁拾肆元伍角陆分"));
+            assert!(arabic_dec
+                .iter()
+                .any(|c| c.text == "壹仟贰佰叁拾肆元伍角陆分"));
 
-            let arabic_neg = NumModeProvider.query("-100.5", None).unwrap();
+            let arabic_neg = query("-100.5", None);
             assert_eq!(arabic_neg[0].text, "负壹佰点伍");
             assert!(arabic_neg.iter().any(|c| c.text == "负壹佰元伍角"));
 
-            let arabic_small = NumModeProvider.query("0.05", None).unwrap();
+            let arabic_small = query("0.05", None);
             assert_eq!(arabic_small[0].text, "零点零伍");
             assert!(arabic_small.iter().any(|c| c.text == "零元零伍分"));
 
             let cancelled = AtomicBool::new(true);
-            assert!(NumModeProvider
-                .query("123", Some(&cancelled))
-                .unwrap()
-                .is_empty());
+            assert!(query("123", Some(&cancelled)).is_empty());
         }
     };
     (resources) => {
@@ -326,10 +305,10 @@ macro_rules! yivacy_tests {
                 Some(ExtensionModeKind::Num)
             );
 
-            let loaded = ExtensionResources::from_overrides_with_clock(
+            let loaded = ExtensionResources::from_overrides(
                 Some(r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#),
                 Some(r#"[{"codes":["symtest"],"symbol":"§","label":"section"}]"#),
-                clock,
+                Some(std::sync::Arc::new(clock)),
             )
             .unwrap();
             assert_eq!(

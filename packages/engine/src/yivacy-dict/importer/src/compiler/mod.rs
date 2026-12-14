@@ -235,17 +235,21 @@ impl BuildState {
         let mut rows = 0;
         let mut line_number = header_lines;
         drop(header);
-        loop {
-            line.clear();
-            let read = reader.read_line(&mut line).map_err(read_error)?;
-            if read == 0 {
-                break;
-            }
-            self.digest.update(line.as_bytes());
+        let body = std::str::from_utf8(&raw_bytes[reader.position() as usize..])
+            .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        self.digest.update(body.as_bytes());
+        let mut scratch = (Vec::new(), Vec::new());
+        for line in body.lines() {
             line_number += 1;
             if let Some((layout, literal_codes)) = &columns {
-                rows +=
-                    usize::from(self.parse_row(file, line_number, &line, layout, *literal_codes));
+                rows += usize::from(self.parse_row(
+                    file,
+                    line_number,
+                    line,
+                    layout,
+                    *literal_codes,
+                    &mut scratch,
+                ));
             }
         }
         self.files.push(SourceFile {
@@ -342,19 +346,20 @@ impl BuildState {
         })
     }
 
-    fn parse_row(
+    fn parse_row<'a>(
         &mut self,
         file: &str,
         line_number: u32,
-        line: &str,
+        line: &'a str,
         layout: &ColumnLayout,
         literal_codes: bool,
+        (tab_parts, ws_tokens): &mut (Vec<&'a str>, Vec<&'a str>),
     ) -> bool {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             return false;
         }
-        let Some(fields) = parse_rime_row(trimmed, layout, &mut Vec::new(), &mut Vec::new()) else {
+        let Some(fields) = parse_rime_row(trimmed, layout, tab_parts, ws_tokens) else {
             self.error(file, line_number, "row_has_too_few_columns");
             return false;
         };

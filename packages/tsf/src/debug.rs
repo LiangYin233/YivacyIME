@@ -25,7 +25,7 @@ static RUNTIME_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Returns true when verbose TSF diagnostics are enabled for this process.
 #[inline]
 pub fn is_enabled() -> bool {
-    if crate::is_app_container() {
+    if yivacy_winpipe::is_current_process_app_container() {
         return false;
     }
     let state = DEBUG_STATE.load(Ordering::Acquire);
@@ -127,7 +127,7 @@ fn ensure_logs_file(slot: &'static OnceLock<PathBuf>, filename: &str) -> &'stati
 /// Records only paths, process ids, endpoint state, and OS errors, never user text.
 #[cfg(windows)]
 pub(crate) fn runtime_log(message: &str) {
-    if crate::is_app_container() {
+    if yivacy_winpipe::is_current_process_app_container() {
         return;
     }
     let path = ensure_logs_file(&RUNTIME_LOG_PATH, "tsf-runtime.log");

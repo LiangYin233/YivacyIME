@@ -1,3 +1,4 @@
+import { useSuppressContextMenu } from "./useSuppressContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { candidateAction, hasTauri, reportCandidateMenuReady, reportCandidateMenuSize } from "../ipc";
@@ -58,12 +59,7 @@ export function CandidateMenu() {
     return appearance.layout === "vertical" ? { maxHeight: extent } : { maxWidth: extent };
   }, [target, appearance.layout]);
 
-  useEffect(() => {
-    // WebView2's own menu would take the focus the host application needs.
-    const suppress = (event: Event) => event.preventDefault();
-    document.addEventListener("contextmenu", suppress);
-    return () => document.removeEventListener("contextmenu", suppress);
-  }, []);
+  useSuppressContextMenu();
 
   useEffect(() => {
     if (!hasTauri) return;

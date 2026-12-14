@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
 import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
-import { invokePreviewSettings } from "./settings/previewData";
 import type {
   CandidateActionKind,
   CandidateAppendEvent,
@@ -84,7 +83,11 @@ export async function invokeSettings<K extends SettingsCommand>(
   args: NoInfer<CommandArgs<K>>,
   onError?: (message: string) => void,
 ): Promise<CommandResult<K> | undefined> {
-  if (!hasTauri) return invokePreviewSettings(command, args);
+  if (!hasTauri) {
+    if (!import.meta.env.DEV) return undefined;
+    const { invokePreviewSettings } = await import("./settings/previewData");
+    return invokePreviewSettings(command, args);
+  }
   try {
     return await invoke<CommandResult<K>>(command, args);
   } catch (error) {

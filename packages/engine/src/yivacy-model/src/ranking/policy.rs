@@ -48,18 +48,72 @@ fn sentence_bucket_limit(tagged: &[(RankedEntry, CandidateRole)]) -> usize {
 
 #[derive(Default)]
 struct BucketCounts {
-    sentences: usize,
-    reserved_sentence_ascii: usize,
+    sentences: SentenceQuota,
     partial_words: usize,
     prefixes: usize,
     corrections: usize,
 }
 
+#[derive(Default)]
+pub(super) struct SentenceQuota {
+    remaining: usize,
+    reserved_ascii: usize,
+    stems: Vec<(usize, String)>,
+}
+
+impl SentenceQuota {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            remaining: limit,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn accept(&mut self, text: &str, ascii: bool, defer_stem_dedup: bool) -> bool {
+        let stem = if ascii {
+            None
+        } else {
+            sentence_stem_prefix(text)
+        };
+        if let Some(stem) = stem {
+            let count = stem_count(&self.stems, stem);
+            // Tail variants enter the rerank batch without consuming another stem slot.
+            if defer_stem_dedup && count > 0 {
+                return true;
+            }
+            if count >= MAX_SENTENCES_PER_STEM {
+                return false;
+            }
+        }
+        if self.remaining == 0 {
+            if !ascii || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS {
+                return false;
+            }
+            self.reserved_ascii += 1;
+            return true;
+        }
+        self.remaining -= 1;
+        if let Some((count, prefix)) = stem {
+            self.stems.push((count, prefix.to_owned()));
+        }
+        true
+    }
+}
+
 impl BucketCounts {
-    fn accept(&mut self, role: CandidateRole, sentence_limit: usize, prefix_limit: usize) -> bool {
+    fn accept(
+        &mut self,
+        role: CandidateRole,
+        text: &str,
+        ascii: bool,
+        defer_stem_dedup: bool,
+        prefix_limit: usize,
+    ) -> bool {
         let (count, limit) = match role {
             CandidateRole::SingleChar | CandidateRole::ExactWord => return true,
-            CandidateRole::ComposedSentence => (&mut self.sentences, sentence_limit),
+            CandidateRole::ComposedSentence => {
+                return self.sentences.accept(text, ascii, defer_stem_dedup)
+            }
             CandidateRole::PartialWord => (
                 &mut self.partial_words,
                 decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
@@ -93,6 +147,10 @@ pub(super) fn stem_count(seen: &[(usize, String)], stem: (usize, &str)) -> usize
     seen.iter()
         .filter(|(count, prefix)| (*count, prefix.as_str()) == stem)
         .count()
+}
+
+fn is_ascii_word_text(text: &str) -> bool {
+    text.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
 fn mixed_trailing_ascii_tail(text: &str) -> Option<String> {
@@ -165,7 +223,7 @@ fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usi
         && usize::from(candidate.consumed_code_len) == input_code_len
         && !candidate.is_abbreviation()
         && !candidate.is_correction()
-        && crate::recall::is_ascii_word_text(&candidate.text)
+        && is_ascii_word_text(&candidate.text)
 }
 
 fn is_exact_ascii_word(candidate: &Candidate, role: CandidateRole, input_code_len: usize) -> bool {
@@ -368,21 +426,19 @@ impl<'a> CandidateRanker<'a> {
         let sentence_limit = sentence_bucket_limit(&tagged);
         let effective_sentence_limit =
             min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
-        let mut counts = BucketCounts::default();
+        let mut counts = BucketCounts {
+            sentences: SentenceQuota::new(effective_sentence_limit),
+            ..BucketCounts::default()
+        };
         // With the reranker active the stem-prefix dedup moves after reranking so
         // ONNX sees every tail-character variant before one is discarded.
         let defer_stem_dedup = min_sentence_limit.is_some();
-        let mut seen_sentence_prefixes: Vec<(usize, String)> = Vec::new();
         let mut mixed_dedup = MixedSentenceDedup::default();
         let mut retained = Vec::with_capacity(tagged.len());
         for (entry, role) in tagged {
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
             let mut mixed_key = None;
-            // A tail variant of a stem already admitted: when dedup is deferred it
-            // joins the rerank batch without consuming the distinct-stem budget.
-            let mut duplicate_stem = false;
-            let mut pending_stem: Option<(usize, String)> = None;
             if role == CandidateRole::ComposedSentence {
                 if is_ascii_reserved {
                     if entry.uses_penalized_embedded_literal
@@ -422,39 +478,17 @@ impl<'a> CandidateRanker<'a> {
                     }) {
                         continue;
                     }
-                    if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
-                    {
-                        let count = stem_count(&seen_sentence_prefixes, (char_count, prefix));
-                        duplicate_stem = defer_stem_dedup && count > 0;
-                        if !defer_stem_dedup && count >= MAX_SENTENCES_PER_STEM {
-                            continue;
-                        }
-                        if !duplicate_stem {
-                            pending_stem = Some((char_count, prefix.to_owned()));
-                        }
-                    }
                 }
             }
-            let accepted = if duplicate_stem {
-                true
-            } else {
-                counts.accept(role, effective_sentence_limit, prefix_limit)
-                    || (is_ascii_reserved
-                        && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
-                        && {
-                            counts.reserved_sentence_ascii += 1;
-                            true
-                        })
-            };
-            if accepted {
-                if role == CandidateRole::ComposedSentence {
-                    if let Some(key) = mixed_key {
-                        mixed_dedup.record(key, entry.candidate.score_q16);
-                    } else if !duplicate_stem {
-                        if let Some(stem) = pending_stem {
-                            seen_sentence_prefixes.push(stem);
-                        }
-                    }
+            if counts.accept(
+                role,
+                &entry.candidate.text,
+                is_ascii_reserved,
+                defer_stem_dedup,
+                prefix_limit,
+            ) {
+                if let Some(key) = mixed_key {
+                    mixed_dedup.record(key, entry.candidate.score_q16);
                 }
                 retained.push((entry, role));
             }
@@ -483,7 +517,7 @@ impl<'a> CandidateRanker<'a> {
             has_complete_exact = true;
             if *role == CandidateRole::ExactWord
                 || has_separator
-                || !crate::recall::is_ascii_word_text(&entry.candidate.text)
+                || !is_ascii_word_text(&entry.candidate.text)
             {
                 demote_corrections = true;
                 break;
@@ -634,7 +668,7 @@ impl<'a> CandidateRanker<'a> {
             && !candidate.is_abbreviation()
             && !candidate.is_correction()
             && matches!(role, CandidateRole::SingleChar | CandidateRole::ExactWord)
-            && !crate::recall::is_ascii_word_text(&candidate.text)
+            && !is_ascii_word_text(&candidate.text)
             && (candidate.code == self.analysis.code() || candidate.code == self.canonical_code)
     }
 }

@@ -215,12 +215,11 @@ impl CandidateRouting {
             .map(|_| intent)
     }
 
-    /// Validates the window's active list before sending selection to `yivacy-server`.
-    pub fn send_candidate_select(
+    fn validate_active_candidate(
         &self,
         candidate_id: u32,
         snapshot_revision: u64,
-    ) -> Result<(), RoutingError> {
+    ) -> Result<u64, RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
         if !snapshot.visible || !snapshot.selectable {
             return Err(RoutingError::Stale);
@@ -235,9 +234,19 @@ impl CandidateRouting {
         {
             return Err(RoutingError::Invalid);
         }
+        Ok(snapshot.revision)
+    }
+
+    /// Validates the window's active list before sending selection to `yivacy-server`.
+    pub fn send_candidate_select(
+        &self,
+        candidate_id: u32,
+        snapshot_revision: u64,
+    ) -> Result<(), RoutingError> {
+        let snapshot_revision = self.validate_active_candidate(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiSelect {
             candidate_id,
-            snapshot_revision: snapshot.revision,
+            snapshot_revision,
         })
     }
 
@@ -248,23 +257,10 @@ impl CandidateRouting {
         snapshot_revision: u64,
         action: CandidateAction,
     ) -> Result<(), RoutingError> {
-        let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        if !snapshot.visible || !snapshot.selectable {
-            return Err(RoutingError::Stale);
-        }
-        if snapshot_revision != self.snapshot_revision {
-            return Err(RoutingError::Stale);
-        }
-        if !snapshot
-            .candidates
-            .iter()
-            .any(|item| item.id == candidate_id)
-        {
-            return Err(RoutingError::Invalid);
-        }
+        let snapshot_revision = self.validate_active_candidate(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiCandidateAction(CandidateActionRequest {
             candidate_id,
-            snapshot_revision: snapshot.revision,
+            snapshot_revision,
             action,
         }))
     }
@@ -279,25 +275,20 @@ impl CandidateRouting {
         }
         let count = snapshot.candidates.len();
         let page_index = usize::from(viewport.page_index);
-        let valid = !viewport.page_starts.is_empty()
-            && viewport.page_starts.windows(2).all(|w| w[0] < w[1])
-            && viewport
-                .page_starts
-                .get(page_index)
-                .is_some_and(|&page_start| {
-                    let page_start = page_start as usize;
-                    let next_start = viewport
-                        .page_starts
-                        .get(page_index + 1)
-                        .map_or(count, |&next| next as usize);
-                    page_start < count
-                        && next_start <= count
-                        && next_start > page_start
-                        && viewport
-                            .selected_index
-                            .is_none_or(|index| (index as usize) < next_start - page_start)
-                });
-        if !valid {
+        if !yivacy_ipc::candidate::valid_page_starts(&viewport.page_starts, count) {
+            return Err(RoutingError::Invalid);
+        }
+        let Some(&page_start) = viewport.page_starts.get(page_index) else {
+            return Err(RoutingError::Invalid);
+        };
+        let next_start = viewport
+            .page_starts
+            .get(page_index + 1)
+            .map_or(count, |&next| next as usize);
+        if viewport
+            .selected_index
+            .is_some_and(|index| index as usize >= next_start - page_start as usize)
+        {
             return Err(RoutingError::Invalid);
         }
         self.send_engine_request(EngineRequest::UiViewport(viewport))

@@ -212,30 +212,6 @@ impl PinyinGraph {
             .unwrap_or(&[])
     }
 
-    /// Returns whether the input has a complete path containing multiple syllables.
-    pub fn has_multi_syllable_path(&self) -> bool {
-        if self.input_len == 0 {
-            return false;
-        }
-        let mut reachable = vec![[false; 3]; self.input_len + 1];
-        reachable[0][0] = true;
-        for position in 0..self.input_len {
-            for edge in self.edges_from(position) {
-                if edge.correction_edits > 0 {
-                    continue;
-                }
-                let increment = usize::from(edge.syllable.is_some());
-                for syllable_count in 0..3 {
-                    if reachable[position][syllable_count] {
-                        let next_count = (syllable_count + increment).min(2);
-                        reachable[edge.end][next_count] = true;
-                    }
-                }
-            }
-        }
-        reachable[self.input_len][2]
-    }
-
     /// Outgoing full, abbreviation, partial, and apostrophe-boundary edges.
     ///
     /// [`Self::edges_from`] keeps its original full-spelling contract for

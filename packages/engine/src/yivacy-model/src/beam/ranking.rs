@@ -4,7 +4,7 @@ use super::learned::{BeamEdge, PreparedBeamEdgeData};
 use super::path::ScoredBeamEntry;
 use super::BeamDecodeEnv;
 use crate::scoring::{
-    segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
+    raw_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, ExtensionScoreInput, HistoryRankKey, PathScoringContext,
 };
 use rustc_hash::FxHashMap as HashMap;
@@ -205,9 +205,15 @@ fn extend_ranked_entries_from_cache<'edge>(
     path: &PathScoringContext<'_>,
     edge: &BeamEdge<'_>,
     settings: &BeamModelSettings,
+    has_octagram: bool,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) {
-    let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
+    let boundary_penalty = raw_boundary_penalty_q16(
+        has_octagram,
+        path.edge_count,
+        path.last_word.is_ascii(),
+        settings,
+    );
     let edge_penalty = edge.edge.penalty_q16;
     ranked_entries.extend(cached.iter().map(|entry| {
         ScoredBeamEntry {
@@ -436,6 +442,7 @@ where
                 request.path,
                 request.edge,
                 request.env.settings,
+                request.env.scoring.octagram.is_some(),
                 &mut scratch.ranked_entries,
             );
             return Some(status);

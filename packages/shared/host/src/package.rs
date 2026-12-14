@@ -8,11 +8,36 @@ pub const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
 pub const DEFAULT_SYMBOL_PATH: &str = "assets/extensions/symbol.json";
 pub const ONNXRUNTIME_DLL_NAME: &str = "onnxruntime.dll";
-pub const DEFAULT_RERANKER_DIR: &str = "assets/reranker";
-pub const DEFAULT_RERANKER_ONNX_PATH: &str = "assets/reranker/yivacyime_lm_v3.int8.onnx";
-pub const DEFAULT_RERANKER_TOKENIZER_PATH: &str = "assets/reranker/tokenizer.json";
-pub const DEFAULT_RERANKER_WEIGHTS_PATH: &str = "assets/reranker/reranker.json";
-pub const DEFAULT_RERANKER_LICENSES_PATH: &str = "assets/reranker/LICENSES";
+
+macro_rules! reranker_files {
+    ($dir:literal, $(($file:ident, $path:ident, $name:literal)),+ $(,)?) => {
+        pub const DEFAULT_RERANKER_DIR: &str = $dir;
+        pub const DEFAULT_RERANKER_LICENSES_PATH: &str = concat!($dir, "/LICENSES");
+        $(
+            pub const $file: &str = $name;
+            pub const $path: &str = concat!($dir, "/", $name);
+        )+
+    };
+}
+
+reranker_files!(
+    "assets/reranker",
+    (
+        RERANKER_ONNX_FILE,
+        DEFAULT_RERANKER_ONNX_PATH,
+        "yivacyime_lm_v3.int8.onnx"
+    ),
+    (
+        RERANKER_TOKENIZER_FILE,
+        DEFAULT_RERANKER_TOKENIZER_PATH,
+        "tokenizer.json"
+    ),
+    (
+        RERANKER_WEIGHTS_FILE,
+        DEFAULT_RERANKER_WEIGHTS_PATH,
+        "reranker.json"
+    ),
+);
 
 pub const REQUIRED_FILES: [&str; 17] = [
     "yivacy-server.exe",

@@ -95,10 +95,10 @@ macro_rules! yivacy_tests {
                     node,
                     word_id,
                     None,
-                    Some(EdgeTokenRef {
+                    EdgeTokenRef {
                         position: 0,
                         edge_index: 0,
-                    }),
+                    },
                 );
             }
             let last_word_id = arena.intern_word(last_word);
@@ -112,11 +112,7 @@ macro_rules! yivacy_tests {
                 octagram_score_q16: 0,
                 user_score_q16: 0,
                 edge_count: 1,
-                correction_edits: 0,
-                abbreviation_used: false,
-                ends_with_partial: false,
-                uses_penalized_embedded_literal: false,
-                has_reservable_embedded_ascii: false,
+                flags: PathFlags::default(),
                 last_word_id,
                 previous_word_id,
             }
@@ -179,13 +175,13 @@ macro_rules! yivacy_tests {
         fn beam_path_pruning_reserves_exact_paths_against_higher_scoring_corrections() {
             let mut arena = PathArena::default();
             let mut corr_a = test_path(&mut arena, &["纠1"], "前", "纠1", 4_000);
-            corr_a.correction_edits = 1;
+            corr_a.flags.correction_edits = 1;
             let mut corr_b = test_path(&mut arena, &["纠2"], "前", "纠2", 3_900);
-            corr_b.correction_edits = 1;
+            corr_b.flags.correction_edits = 1;
             let mut corr_c = test_path(&mut arena, &["纠3"], "前", "纠3", 3_800);
-            corr_c.correction_edits = 1;
+            corr_c.flags.correction_edits = 1;
             let mut corr_d = test_path(&mut arena, &["纠4"], "前", "纠4", 3_700);
-            corr_d.correction_edits = 1;
+            corr_d.flags.correction_edits = 1;
             let exact_a = test_path(&mut arena, &["精1"], "前", "精1", 200);
             let exact_b = test_path(&mut arena, &["精2"], "前", "精2", 100);
 
@@ -772,9 +768,9 @@ macro_rules! yivacy_tests {
             let normal_a = test_path(&mut arena, &["远A", "前"], "远A", "前", 1_000);
             let normal_b = test_path(&mut arena, &["远B", "前"], "远B", "前", 2_000);
             let extreme = test_path(&mut arena, &["远A", "前"], "远A", "前", i64::from(i32::MIN) + 10);
-            let hist_a = arena.history_snapshot(normal_a.node, normal_a.token_count, None, &[]);
-            let hist_b = arena.history_snapshot(normal_b.node, normal_b.token_count, None, &[]);
-            let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, None, &[]);
+            let hist_a = arena.history_snapshot(normal_a.node, None, &[]);
+            let hist_b = arena.history_snapshot(normal_b.node, None, &[]);
+            let hist_extreme = arena.history_snapshot(extreme.node, None, &[]);
             let ctx_a = path_ctx(&arena, &normal_a, Some(&hist_a));
             let ctx_b = path_ctx(&arena, &normal_b, Some(&hist_b));
             let req_a = EdgeRankRequest {
@@ -911,8 +907,8 @@ macro_rules! yivacy_tests {
                 let winner = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
                 let winner_node = winner.node;
                 let mut alternative = test_path(&mut arena, &["ǰ"], "", "ǰ", 900);
-                alternative.ends_with_partial = ends_with_partial;
-                alternative.has_reservable_embedded_ascii = has_reservable_embedded_ascii;
+                alternative.flags.ends_with_partial = ends_with_partial;
+                alternative.flags.has_reservable_embedded_ascii = has_reservable_embedded_ascii;
                 let mut paths = vec![winner, alternative];
                 let mut scratch = PruneScratch::default();
                 prune_paths(
@@ -1261,7 +1257,7 @@ macro_rules! yivacy_tests {
             for i in 0..8 {
                 let text = format!("纠{i}");
                 let mut path = test_path(&mut arena, &[&text], "前", &text, 5_000 - (i as i64) * 10);
-                path.correction_edits = 1;
+                path.flags.correction_edits = 1;
                 paths.push(path);
             }
             for i in 0..8 {
@@ -1281,7 +1277,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(paths.len(), 6, "recombination with reserve must not exceed beam_width");
             assert_eq!(
-                paths.iter().filter(|p| p.correction_edits > 0).count(),
+                paths.iter().filter(|p| p.flags.correction_edits > 0).count(),
                 6.min(8).min(paths.len()),
                 "protected higher-scoring corrections keep up to their available slots"
             );

@@ -450,28 +450,27 @@ fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions
         None
     };
 
-    if group.engine() || group.app() {
-        let engine_root = canonicalize(engine_manifest_path.parent().ok_or_else(|| {
+    let engine_root =
+        canonicalize(engine_manifest_path.parent().ok_or_else(|| {
             format!("{} has no parent directory", engine_manifest_path.display())
         })?)?;
-        let mut document = read_toml(&engine_manifest_path)?;
-        let mut changed = false;
-        if group.engine() {
-            document["workspace"]["package"]["version"] = value(versions.engine.to_string());
-            changed = true;
-        }
-        if let Some(member_dirs) = app_member_dirs.as_deref() {
-            changed |= update_member_dependency_versions(
-                &engine_root,
-                &engine_manifest_path,
-                &mut document,
-                member_dirs,
-                &versions.app,
-            )?;
-        }
-        if changed {
-            write_toml(&engine_manifest_path, &document)?;
-        }
+    let mut document = read_toml(&engine_manifest_path)?;
+    let mut changed = false;
+    if group.engine() {
+        document["workspace"]["package"]["version"] = value(versions.engine.to_string());
+        changed = true;
+    }
+    if let Some(member_dirs) = app_member_dirs.as_deref() {
+        changed |= update_member_dependency_versions(
+            &engine_root,
+            &engine_manifest_path,
+            &mut document,
+            member_dirs,
+            &versions.app,
+        )?;
+    }
+    if changed {
+        write_toml(&engine_manifest_path, &document)?;
     }
 
     for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_MANIFEST] {

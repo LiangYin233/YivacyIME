@@ -167,6 +167,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       if (change.id === "first_letter") draft.first_letter_abbreviation = change.enabled;
       else draft.retroflex_abbreviation = change.enabled;
       break;
+    case "fuzzy_pinyin":
+      draft.fuzzy_pinyin = change.fuzzy_pinyin;
+      break;
     case "import_dictionary": {
       for (const path of change.paths) {
         const fileName = path.split(/[\\/]/).pop() || path;
@@ -211,6 +214,8 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
     case "reranker_context":
       draft.reranker_context_enabled = change.enabled;
       break;
+    default:
+      change satisfies never;
   }
   return draft;
 }
@@ -222,6 +227,10 @@ export function invokePreviewSettings<K extends SettingsCommand>(
   switch (command) {
     case "settings_get_state":
       return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
+    case "candidate_get_ui_config":
+      return structuredClone(ensurePreviewSettings().candidate_ui) as CommandResult<K>;
+    case "settings_get_candidate_override_page":
+      return { total_count: 0, entries: [] } as CommandResult<K>;
     case "candidate_get_tags":
       return structuredClone(ensurePreviewSettings().candidate_tags) as CommandResult<K>;
     case "settings_get_engine_status":

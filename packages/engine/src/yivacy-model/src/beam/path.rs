@@ -29,6 +29,15 @@ pub(super) struct RecombinedArc {
     pub(super) octagram_gap: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(super) struct PathFlags {
+    pub(super) correction_edits: u8,
+    pub(super) abbreviation_used: bool,
+    pub(super) ends_with_partial: bool,
+    pub(super) uses_penalized_embedded_literal: bool,
+    pub(super) has_reservable_embedded_ascii: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PartialPath {
     pub(super) node: u32,
@@ -39,18 +48,14 @@ pub(super) struct PartialPath {
     pub(super) octagram_score_q16: i64,
     pub(super) user_score_q16: i64,
     pub(super) edge_count: u16,
-    pub(super) correction_edits: u8,
-    pub(super) abbreviation_used: bool,
-    pub(super) ends_with_partial: bool,
-    pub(super) uses_penalized_embedded_literal: bool,
-    pub(super) has_reservable_embedded_ascii: bool,
+    pub(super) flags: PathFlags,
     pub(super) last_word_id: u32,
     pub(super) previous_word_id: u32,
 }
 
 impl PartialPath {
     pub(super) fn is_reservable_embedded_ascii(&self) -> bool {
-        self.has_reservable_embedded_ascii && self.correction_edits == 0
+        self.flags.has_reservable_embedded_ascii && self.flags.correction_edits == 0
     }
 
     pub(super) fn root(
@@ -71,11 +76,7 @@ impl PartialPath {
             octagram_score_q16: 0,
             user_score_q16: 0,
             edge_count: 0,
-            correction_edits: 0,
-            abbreviation_used: false,
-            ends_with_partial: false,
-            uses_penalized_embedded_literal: false,
-            has_reservable_embedded_ascii: false,
+            flags: PathFlags::default(),
             last_word_id,
             previous_word_id,
         }
@@ -95,7 +96,7 @@ impl PartialPath {
             .flatten();
         let text_hash = extend_text_hash(self.text_hash, word);
         let text_len = self.text_len.saturating_add(word.len());
-        let node = arena.extend(self.node, word_id, annotation, Some(token_ref));
+        let node = arena.extend(self.node, word_id, annotation, token_ref);
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         let is_penalized_embedded_ascii = edge.penalize_embedded_ascii && word.is_ascii();
         let is_reservable_embedded_ascii = edge.reserve_embedded_ascii && word.is_ascii();
@@ -108,13 +109,18 @@ impl PartialPath {
             octagram_score_q16,
             user_score_q16,
             edge_count: self.edge_count.saturating_add(1),
-            correction_edits: self.correction_edits.saturating_add(edge.correction_edits),
-            abbreviation_used: self.abbreviation_used || edge.is_abbreviation,
-            ends_with_partial: edge.kind == SegmentKind::Partial,
-            uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
-                || is_penalized_embedded_ascii,
-            has_reservable_embedded_ascii: self.has_reservable_embedded_ascii
-                || is_reservable_embedded_ascii,
+            flags: PathFlags {
+                correction_edits: self
+                    .flags
+                    .correction_edits
+                    .saturating_add(edge.correction_edits),
+                abbreviation_used: self.flags.abbreviation_used || edge.is_abbreviation,
+                ends_with_partial: edge.kind == SegmentKind::Partial,
+                uses_penalized_embedded_literal: self.flags.uses_penalized_embedded_literal
+                    || is_penalized_embedded_ascii,
+                has_reservable_embedded_ascii: self.flags.has_reservable_embedded_ascii
+                    || is_reservable_embedded_ascii,
+            },
             last_word_id: word_id,
             previous_word_id: self.last_word_id,
         }
@@ -182,7 +188,7 @@ struct PathNode {
     parent: u32,
     word_id: u32,
     annotation: Option<Box<str>>,
-    token: Option<EdgeTokenRef>,
+    token: EdgeTokenRef,
     // Out-of-line so the common zero-recombination PathNode shrinks by two words.
     #[allow(clippy::box_collection)]
     recombined: Option<Box<Vec<RecombinedArc>>>,
@@ -219,8 +225,8 @@ impl BeamPathReserve {
     pub(super) fn protects(self, path: &PartialPath) -> bool {
         match self {
             Self::None => false,
-            Self::Correction(_) => path.correction_edits > 0,
-            Self::Exact(_) => path.correction_edits == 0,
+            Self::Correction(_) => path.flags.correction_edits > 0,
+            Self::Exact(_) => path.flags.correction_edits == 0,
         }
     }
 }
@@ -229,11 +235,7 @@ impl BeamPathReserve {
 struct PruneContextKey {
     previous_word_id: u32,
     last_word_id: u32,
-    correction_edits: u8,
-    abbreviation_used: bool,
-    uses_penalized_embedded_literal: bool,
-    ends_with_partial: bool,
-    has_reservable_embedded_ascii: bool,
+    flags: PathFlags,
 }
 
 #[derive(Default)]
@@ -286,7 +288,7 @@ impl PathArena {
         parent: u32,
         word_id: u32,
         annotation: Option<Box<str>>,
-        token: Option<EdgeTokenRef>,
+        token: EdgeTokenRef,
     ) -> u32 {
         let id = u32::try_from(self.nodes.len()).expect("beam path node count fits in u32");
         self.nodes.push(PathNode {
@@ -359,7 +361,7 @@ impl PathArena {
             .iter()
             .filter_map(|&node| {
                 let item = self.get(node)?;
-                let token_ref = item.token?;
+                let token_ref = item.token;
                 let edge = &edges_by_start
                     .get(usize::from(token_ref.position))?
                     .get(usize::from(token_ref.edge_index))?
@@ -508,33 +510,15 @@ impl PathArena {
         })
     }
 
-    /// Nodes that carry a learning token, ordered from the root to `node`.
-    fn token_nodes(&self, node: u32, token_count: usize) -> Vec<&PathNode> {
-        let mut nodes = Vec::with_capacity(token_count);
-        let mut current = node;
-        while let Some(item) = self.get(current) {
-            if item.token.is_some() {
-                nodes.push(item);
-            }
-            current = item.parent;
-        }
-        nodes.reverse();
-        nodes
-    }
-
     pub(super) fn history_snapshot(
         &self,
         node: u32,
-        token_count: usize,
         user_context_word: Option<&str>,
         initial_context: &[LearningToken],
     ) -> HistorySnapshot {
-        let nodes = self.token_nodes(node, token_count);
-        HistorySnapshot::from_context(
-            user_context_word,
-            initial_context,
-            nodes.into_iter().map(|item| self.word(item.word_id)),
-        )
+        self.with_forward_words(node, |words| {
+            HistorySnapshot::from_context(user_context_word, initial_context, words.iter().copied())
+        })
     }
 }
 
@@ -576,7 +560,11 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
     right
         .score_q16
         .cmp(&left.score_q16)
-        .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+        .then_with(|| {
+            left.flags
+                .correction_edits
+                .cmp(&right.flags.correction_edits)
+        })
         .then_with(|| right.edge_count.cmp(&left.edge_count))
         .then_with(|| arena.cmp_full_text(left.node, right.node))
         .then_with(|| {
@@ -595,11 +583,7 @@ fn context_key(path: &PartialPath) -> PruneContextKey {
     PruneContextKey {
         previous_word_id: path.previous_word_id,
         last_word_id: path.last_word_id,
-        correction_edits: path.correction_edits,
-        abbreviation_used: path.abbreviation_used,
-        uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
-        ends_with_partial: path.ends_with_partial,
-        has_reservable_embedded_ascii: path.has_reservable_embedded_ascii,
+        flags: path.flags,
     }
 }
 

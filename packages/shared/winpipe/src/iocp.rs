@@ -17,29 +17,21 @@ pub struct ReactorConfig {
 #[cfg(windows)]
 mod imp {
     use super::{PipeError, ReactorConfig};
-    use crate::windows_pipe::{is_product_pipe, pipe_security_for_name, session_scoped_name};
-    use crate::{
-        frame_length_from_header, own, pipe_io_error, win32_code, FRAME_HEADER_BYTES,
-        PIPE_BUFFER_BYTES,
+    use crate::windows_pipe::{
+        create_server_pipe, is_product_pipe, pipe_security_for_name, session_scoped_name,
+        wait_milliseconds,
     };
+    use crate::{frame_length_from_header, own, pipe_io_error, win32_code, FRAME_HEADER_BYTES};
     use std::collections::{HashMap, HashSet, VecDeque};
-    use std::io;
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
         ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE,
         INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
     };
-    use windows::Win32::Storage::FileSystem::{
-        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-        PIPE_ACCESS_DUPLEX,
-    };
-    use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    };
+    use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
     use windows::Win32::System::IO::{
         CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
         OVERLAPPED,
@@ -430,23 +422,13 @@ mod imp {
         }
 
         fn should_exit(&self) -> bool {
-            if !self.stopping {
-                return false;
-            }
-            if let Some(deadline) = self.shutdown_deadline {
-                if Instant::now() >= deadline {
-                    return true;
-                }
-                if self
-                    .connections
-                    .values()
-                    .any(|conn| conn.write_in_flight || !conn.write_pending.is_empty())
-                {
-                    return false;
-                }
-                return true;
-            }
-            self.connections.is_empty() && self.draining.is_empty() && self.in_flight_ops.is_empty()
+            self.shutdown_deadline.is_some_and(|deadline| {
+                Instant::now() >= deadline
+                    || self
+                        .connections
+                        .values()
+                        .all(|conn| !conn.write_in_flight && conn.write_pending.is_empty())
+            })
         }
 
         fn next_wait_millis(&self) -> u32 {
@@ -467,8 +449,7 @@ mod imp {
                 None => windows::Win32::System::Threading::INFINITE,
                 Some(deadline) => {
                     let remaining = deadline.saturating_duration_since(now);
-                    let millis = remaining.as_nanos().div_ceil(1_000_000);
-                    u32::try_from(millis.min(u128::from(u32::MAX - 1))).unwrap_or(u32::MAX - 1)
+                    wait_milliseconds(remaining)
                 }
             }
         }
@@ -493,40 +474,19 @@ mod imp {
         fn ensure_accepting(&mut self, handler: &mut impl ReactorHandler) {
             while !self.stopping && self.pending_accept.is_none() && self.accept_retry_at.is_none()
             {
-                let security = match pipe_security_for_name(&self.config.pipe_name) {
-                    Ok(security) => security,
+                let owned_pipe = match create_server_pipe(
+                    &self.config.pipe_name,
+                    &self.wide_name,
+                    self.first_instance_pending,
+                ) {
+                    Ok(pipe) => pipe,
                     Err(error) => {
                         handler.on_accept_error(&PipeError::Io(error));
                         self.accept_retry_at = Some(Instant::now() + self.config.accept_retry);
                         return;
                     }
                 };
-                let pipe_mode =
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-                let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-                if self.first_instance_pending {
-                    open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-                }
-                // SAFETY: `wide_name` is NUL-terminated and `security` (if any) outlives the call.
-                let raw_pipe = unsafe {
-                    CreateNamedPipeW(
-                        PCWSTR(self.wide_name.as_ptr()),
-                        open_mode,
-                        pipe_mode,
-                        PIPE_UNLIMITED_INSTANCES,
-                        PIPE_BUFFER_BYTES as u32,
-                        PIPE_BUFFER_BYTES as u32,
-                        0,
-                        security.map(|sec| sec.attributes() as *const _),
-                    )
-                };
-                if raw_pipe == INVALID_HANDLE_VALUE {
-                    handler.on_accept_error(&PipeError::Io(io::Error::last_os_error()));
-                    self.accept_retry_at = Some(Instant::now() + self.config.accept_retry);
-                    return;
-                }
                 self.first_instance_pending = false;
-                let owned_pipe = own(raw_pipe);
                 // SAFETY: `owned_pipe` and `self.port_raw` are valid open handles.
                 if let Err(error) = unsafe {
                     CreateIoCompletionPort(
@@ -916,11 +876,7 @@ mod imp {
                 let mut bytes = 0u32;
                 let mut key = 0usize;
                 let mut overlapped_ptr: *mut OVERLAPPED = std::ptr::null_mut();
-                let wait_ms = remaining
-                    .as_millis()
-                    .min(u128::from(u32::MAX - 1))
-                    .try_into()
-                    .unwrap_or(u32::MAX - 1);
+                let wait_ms = wait_milliseconds(remaining);
                 // SAFETY: `self.port_raw` remains open until `self.port.close()` below.
                 let _status = unsafe {
                     GetQueuedCompletionStatus(

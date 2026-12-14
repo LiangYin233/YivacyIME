@@ -330,24 +330,24 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
 
 #[tauri::command]
 pub(crate) async fn settings_import_user_dictionary(
+    settings: State<'_, SettingsStateStore>,
     path: String,
 ) -> Result<yivacy_ipc::engine::UserDictionaryImportReport, UiError> {
+    let root = settings.root().clone();
     super::run_blocking("user_dictionary_import_task_failed", move || {
-        super::user_dictionary::import_dictionary(
-            &super::default_data_root(),
-            std::path::Path::new(&path),
-        )
+        super::user_dictionary::import_dictionary(&root, std::path::Path::new(&path))
     })
     .await?
 }
 
 #[tauri::command]
-pub(crate) async fn settings_export_user_dictionary(path: String) -> Result<u64, UiError> {
+pub(crate) async fn settings_export_user_dictionary(
+    settings: State<'_, SettingsStateStore>,
+    path: String,
+) -> Result<u64, UiError> {
+    let root = settings.root().clone();
     super::run_blocking("user_dictionary_export_task_failed", move || {
-        super::user_dictionary::export_dictionary(
-            &super::default_data_root(),
-            std::path::Path::new(&path),
-        )
+        super::user_dictionary::export_dictionary(&root, std::path::Path::new(&path))
     })
     .await?
 }

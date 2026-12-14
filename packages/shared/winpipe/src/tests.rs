@@ -1,7 +1,6 @@
 macro_rules! yivacy_tests {
     (lib) => {
         use super::*;
-        use std::io::Cursor;
 
         #[cfg(windows)]
         fn unique_name(prefix: &str) -> String {
@@ -14,42 +13,41 @@ macro_rules! yivacy_tests {
             )
         }
 
+        #[cfg(windows)]
+        fn frame_bytes(payload: &[u8]) -> Vec<u8> {
+            let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+            frame.extend_from_slice(payload);
+            frame
+        }
+
         #[test]
         fn framing_round_trips_and_rejects_oversized_or_torn_frames() {
-            let mut wire = Vec::new();
-            write_frame(&mut wire, b"hello").unwrap();
-            assert!(matches!(write_frame(&mut wire, b""), Err(PipeError::FrameTooLarge)));
+            use std::io::Read;
+            let wire = b"\x00\x00\x00\x05hello";
+            validate_frame(wire).unwrap();
+            let mut out = Vec::new();
+            let mut input = wire.as_slice();
+            assert!(read_frame_with(|buf| input.read(&mut buf[..1]), &mut out).unwrap());
+            assert_eq!(out, b"hello");
+            assert!(!read_frame_with(|buf| input.read(buf), &mut out).unwrap());
 
-            let mut reader = Cursor::new(&wire);
-            assert_eq!(read_frame(&mut reader).unwrap(), Some(b"hello".to_vec()));
-            assert_eq!(read_frame(&mut reader).unwrap(), None);
-
-            // Empty idle stream returns Ok(None); close after 1st header byte is InvalidFrame.
-            let mut empty = Cursor::new(b"");
-            assert_eq!(
-                read_frame_with(|buf| empty.read(buf), [0; FRAME_HEADER_BYTES], 0).unwrap(),
-                None
-            );
-            let mut partial = Cursor::new(b"\x00");
-            assert!(matches!(
-                read_frame_with(|buf| partial.read(buf), [0; FRAME_HEADER_BYTES], 1),
-                Err(PipeError::InvalidFrame)
-            ));
-
-            // Truncated payload or oversized header length is rejected.
-            assert!(matches!(
-                read_frame(&mut Cursor::new(b"\x00\x00\x00\x05abc")),
-                Err(PipeError::InvalidFrame)
-            ));
-            let too_big_len = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
-            assert!(matches!(
-                read_frame(&mut Cursor::new(&too_big_len)),
-                Err(PipeError::FrameTooLarge)
-            ));
-            assert!(matches!(
-                write_frame(&mut Vec::new(), &vec![0u8; MAX_FRAME_BYTES + 1]),
-                Err(PipeError::FrameTooLarge)
-            ));
+            for end in 1..wire.len() {
+                let mut partial = &wire[..end];
+                assert!(matches!(validate_frame(partial), Err(PipeError::InvalidFrame)));
+                assert!(matches!(
+                    read_frame_with(|buf| partial.read(buf), &mut out),
+                    Err(PipeError::InvalidFrame)
+                ));
+            }
+            for length in [0, MAX_FRAME_BYTES as u32 + 1] {
+                let header = length.to_be_bytes();
+                let mut input = header.as_slice();
+                assert!(matches!(validate_frame(input), Err(PipeError::FrameTooLarge)));
+                assert!(matches!(
+                    read_frame_with(|buf| input.read(buf), &mut out),
+                    Err(PipeError::FrameTooLarge)
+                ));
+            }
         }
 
         #[cfg(windows)]
@@ -90,7 +88,7 @@ macro_rules! yivacy_tests {
 
                 let req = read_frame_timeout(&mut srv, Duration::from_secs(2)).unwrap().unwrap();
                 assert_eq!(req, b"ping");
-                write_frame_timeout(&mut srv, b"pong", Duration::from_secs(2)).unwrap();
+                write_preframed_timeout(&mut srv, &frame_bytes(b"pong"), Duration::from_secs(2)).unwrap();
 
                 assert!(srv.is_connected());
                 assert_eq!(srv.client_process_id().unwrap(), std::process::id());
@@ -100,7 +98,7 @@ macro_rules! yivacy_tests {
             server_ready.wait();
             assert_eq!(client.server_process_id().unwrap(), std::process::id());
 
-            write_frame_timeout(&mut client, b"ping", Duration::from_secs(2)).unwrap();
+            write_preframed_timeout(&mut client, &frame_bytes(b"ping"), Duration::from_secs(2)).unwrap();
             let resp = read_frame_timeout(&mut client, Duration::from_secs(2)).unwrap().unwrap();
             assert_eq!(resp, b"pong");
             handle.join().unwrap();
@@ -141,8 +139,8 @@ macro_rules! yivacy_tests {
                 let pipe_buf = pipe_buf.clone();
                 move || {
                     let s = PipeStream::server_timeout(&pipe_buf, true, Duration::from_secs(2)).unwrap();
-                    let mut combined = frame_bytes(b"first").unwrap();
-                    combined.extend_from_slice(&frame_bytes(b"second").unwrap());
+                    let mut combined = frame_bytes(b"first");
+                    combined.extend_from_slice(&frame_bytes(b"second"));
                     s.write_all_until(&combined, InstantDeadline::after(Duration::from_secs(2))).unwrap();
                     s
                 }
@@ -165,7 +163,7 @@ macro_rules! yivacy_tests {
                     let _ = self.waker_tx.send(control.waker());
                 }
                 fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
-                    let framed = frame_bytes(frame).unwrap();
+                    let framed = frame_bytes(frame);
                     assert!(control.send(connection, &framed));
                     if frame == b"bye" {
                         control.shutdown_after_flush(Duration::from_secs(1));
@@ -208,12 +206,12 @@ macro_rules! yivacy_tests {
             let waker = waker_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             waker.wake();
 
-            write_frame_timeout(&mut c1, b"ping-1", Duration::from_secs(2)).unwrap();
-            write_frame_timeout(&mut c2, b"ping-2", Duration::from_secs(2)).unwrap();
+            write_preframed_timeout(&mut c1, &frame_bytes(b"ping-1"), Duration::from_secs(2)).unwrap();
+            write_preframed_timeout(&mut c2, &frame_bytes(b"ping-2"), Duration::from_secs(2)).unwrap();
             assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"ping-1");
             assert_eq!(read_frame_timeout(&mut c2, Duration::from_secs(2)).unwrap().unwrap(), b"ping-2");
 
-            write_frame_timeout(&mut c1, b"bye", Duration::from_secs(2)).unwrap();
+            write_preframed_timeout(&mut c1, &frame_bytes(b"bye"), Duration::from_secs(2)).unwrap();
             assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"bye");
             reactor_thread.join().unwrap();
             assert!(woken.load(std::sync::atomic::Ordering::Acquire));

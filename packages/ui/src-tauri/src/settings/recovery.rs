@@ -94,7 +94,7 @@ pub(crate) fn restore(
                 .parent()
                 .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?;
             let resources = bundled_resources(program_dir)?;
-            restore_runtime(root, file, &resources)
+            restore_runtime(root, &resources)
         }
         ConfigFile::Engine => {
             let mut transaction = root.transaction();
@@ -118,7 +118,7 @@ pub(crate) fn restore(
 }
 
 /// Loads bundled extension defaults.
-pub(crate) fn bundled_resources(
+fn bundled_resources(
     program_dir: &std::path::Path,
 ) -> Result<yivacy_host::InstalledResources, UiError> {
     yivacy_host::InstalledResources::load_from_package(program_dir)
@@ -126,15 +126,14 @@ pub(crate) fn bundled_resources(
 }
 
 /// Replaces the bundled resources and resets the runtime configuration.
-pub(crate) fn restore_runtime(
+fn restore_runtime(
     root: &DataRoot,
-    file: ConfigFile,
     resources: &yivacy_host::InstalledResources,
 ) -> Result<Option<String>, UiError> {
     with_engine_paused(root, false, |transaction| {
         super::ensure_layout(transaction)?;
         let stage = super::dictionaries::compile_dictionary(transaction)?;
-        let backup_path = backup_config(transaction, file)?;
+        let backup_path = backup_config(transaction, ConfigFile::Runtime)?;
         resources
             .restore(transaction)
             .map_err(|_| UiError::new("config_restore_resources_failed"))?;

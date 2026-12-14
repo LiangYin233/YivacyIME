@@ -375,12 +375,20 @@ pub unsafe extern "C" fn yivacy_session_cancel(
     out_snapshot: *mut *mut YivacySnapshot,
 ) -> u32 {
     // SAFETY: Forwarded from caller preconditions.
+    unsafe { clear_composition(session, out_snapshot, Action::Cancel) }
+}
+
+unsafe fn clear_composition(
+    session: *mut YivacySession,
+    out_snapshot: *mut *mut YivacySnapshot,
+    action: Action,
+) -> u32 {
+    // SAFETY: Forwarded from caller preconditions.
     unsafe {
         run_session_op(session, out_snapshot, |s| {
-            let was_current = s.candidates_current();
-            let snapshot = s.handle(Action::Cancel)?;
-            let changed = was_current || !snapshot.candidates.is_empty();
-            Ok((snapshot, changed))
+            let had_candidates = !s.snapshot().candidates.is_empty();
+            let snapshot = s.handle(action)?;
+            Ok((snapshot, had_candidates))
         })
     }
 }
@@ -396,14 +404,7 @@ pub unsafe extern "C" fn yivacy_session_reset(
     out_snapshot: *mut *mut YivacySnapshot,
 ) -> u32 {
     // SAFETY: Forwarded from caller preconditions.
-    unsafe {
-        run_session_op(session, out_snapshot, |s| {
-            let was_current = s.candidates_current();
-            let snapshot = s.handle(Action::Reset)?;
-            let changed = was_current || !snapshot.candidates.is_empty();
-            Ok((snapshot, changed))
-        })
-    }
+    unsafe { clear_composition(session, out_snapshot, Action::Reset) }
 }
 
 /// Synchronously refreshes candidates for the current composition buffer.
@@ -687,6 +688,20 @@ pub unsafe extern "C" fn yivacy_session_candidate_action(
     action: u32,
     out_result: *mut *mut YivacyCandidateActionResult,
 ) -> u32 {
+    // SAFETY: Forwarded from caller preconditions.
+    unsafe {
+        run_candidate_action(session, candidate_id, out_result, || {
+            parse_candidate_action(action)
+        })
+    }
+}
+
+unsafe fn run_candidate_action(
+    session: *mut YivacySession,
+    candidate_id: u32,
+    out_result: *mut *mut YivacyCandidateActionResult,
+    parse: impl FnOnce() -> Result<CandidateAction, YivacyError>,
+) -> u32 {
     ffi_guard(|| {
         if !out_result.is_null() {
             // SAFETY: `out_result` is non-null and writable per contract.
@@ -697,7 +712,7 @@ pub unsafe extern "C" fn yivacy_session_candidate_action(
         if session.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
         }
-        let action = parse_candidate_action(action)?;
+        let action = parse()?;
         // SAFETY: `session` is non-null and uniquely borrowed for this call.
         let session = unsafe { &mut *session };
         let outcome = session.inner.apply_candidate_action(candidate_id, action)?;
@@ -734,30 +749,12 @@ pub unsafe extern "C" fn yivacy_session_candidate_adjust_count(
     delta: i64,
     out_result: *mut *mut YivacyCandidateActionResult,
 ) -> u32 {
-    ffi_guard(|| {
-        if !out_result.is_null() {
-            // SAFETY: `out_result` is non-null and writable per contract.
-            unsafe {
-                *out_result = null_mut();
-            }
-        }
-        if session.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        // SAFETY: `session` is non-null and uniquely borrowed for this call.
-        let session = unsafe { &mut *session };
-        let outcome = session
-            .inner
-            .apply_candidate_action(candidate_id, CandidateAction::AdjustCount { delta })?;
-        if !out_result.is_null() {
-            let boxed = Box::into_raw(Box::new(YivacyCandidateActionResult::new(outcome)));
-            // SAFETY: `out_result` is non-null and writable per contract.
-            unsafe {
-                *out_result = boxed;
-            }
-        }
-        Ok(())
-    })
+    // SAFETY: Forwarded from caller preconditions.
+    unsafe {
+        run_candidate_action(session, candidate_id, out_result, || {
+            Ok(CandidateAction::AdjustCount { delta })
+        })
+    }
 }
 
 /// Returns the read-only C view backed by `result`, or null if `result` is null.

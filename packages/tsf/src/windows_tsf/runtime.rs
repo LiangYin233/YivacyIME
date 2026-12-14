@@ -70,7 +70,7 @@ impl Drop for RuntimeLaunchGuard {
 }
 
 fn schedule_runtime_start_with_cooldown(cooldown: Option<Duration>) -> std::io::Result<()> {
-    if crate::is_app_container() {
+    if yivacy_winpipe::is_current_process_app_container() {
         return Ok(());
     }
     if !launch_gate().try_begin(Instant::now(), cooldown) {
@@ -115,7 +115,7 @@ pub(super) fn request_settings_window() {
         ),
         Ok(EngineResponse::Ack)
     );
-    if sent || crate::is_app_container() {
+    if sent || yivacy_winpipe::is_current_process_app_container() {
         return;
     }
 

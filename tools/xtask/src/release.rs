@@ -116,8 +116,6 @@ fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
 pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     super::ensure_windows("release packaging")?;
     let (tags, versions) = release_tags(root, group)?;
-    super::key_codes::run(root, true)?;
-    super::check_boundaries_inner(root)?;
     let code = verify_checked(root)?;
     if code != 0 {
         return Ok(code);
@@ -139,7 +137,7 @@ pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
 }
 
 fn release_tags(root: &Path, group: Group) -> Result<(Vec<String>, versions::Versions), String> {
-    let versions = versions::check(root)?;
+    let versions = preflight_checks(root)?;
     if !git(root, &["status", "--porcelain"])?.is_empty() {
         return Err("commit the release changes before running `cargo xtask release`".to_owned());
     }

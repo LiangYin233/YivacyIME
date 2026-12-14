@@ -112,7 +112,6 @@ const FFI_MANIFEST: &str = "packages/ffi/Cargo.toml";
 const FFI_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
-    "yivacy-dict",
     "yivacy-engine",
     "yivacy-rime-import",
     "yivacy-user",

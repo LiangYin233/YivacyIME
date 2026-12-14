@@ -436,37 +436,7 @@ pub(super) fn apply_candidate_window_geometry(
         return Ok(());
     }
 
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-
-        let hwnd = window
-            .hwnd()
-            .map_err(|_| UiError::new("candidate_geometry_failed"))?;
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                None,
-                plan.target_position.x,
-                plan.target_position.y,
-                plan.target_size.width as i32,
-                plan.target_size.height as i32,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-        }
-        .map_err(|_| UiError::new("candidate_geometry_failed"))?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        window
-            .set_size(plan.target_size)
-            .map_err(|_| UiError::new("candidate_resize_failed"))?;
-        window
-            .set_position(tauri::Position::Physical(plan.target_position))
-            .map_err(|_| UiError::new("candidate_position_failed"))?;
-    }
-    Ok(())
+    apply_popup_geometry(window, plan.target_position, plan.target_size)
 }
 
 #[cfg(test)]

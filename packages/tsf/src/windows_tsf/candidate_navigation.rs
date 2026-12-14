@@ -1,7 +1,9 @@
 //! Minimal candidate list state for UIless native `ITfCandidateListUIElement` hosts.
 
 use windows::Win32::Foundation::E_INVALIDARG;
-use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
+use yivacy_ipc::candidate::{
+    key_candidate_viewport, page_for, page_starts, resolve_candidate_nav, valid_page_starts,
+};
 use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{CandidateNav, HostCandidateBatch, HostCandidateItem};
 
@@ -91,24 +93,13 @@ impl HostCandidateList {
         if self.candidates.is_empty() {
             return;
         }
-        match nav {
-            CandidateNav::Page { delta } => {
-                self.page = self
-                    .page
-                    .saturating_add_signed(isize::from(delta))
-                    .min(self.pages.len().saturating_sub(1));
-                self.selection = None;
-            }
-            CandidateNav::Move { delta } => {
-                let start = self.pages.get(self.page).copied().unwrap_or(0) as usize;
-                let index = self
-                    .selection
-                    .unwrap_or(start)
-                    .saturating_add_signed(isize::from(delta))
-                    .min(self.candidates.len() - 1);
-                let _ = self.select(index);
-            }
-        }
+        (self.page, self.selection) = resolve_candidate_nav(
+            &self.pages,
+            self.candidates.len(),
+            self.page,
+            self.selection,
+            nav,
+        );
     }
 
     pub(super) fn key_context(&self, composing: bool) -> Option<KeyCandidateViewport> {

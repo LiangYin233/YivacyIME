@@ -500,7 +500,11 @@ macro_rules! yivacy_tests {
             let slot = RefCell::new(CompositionSlot::default());
             assert!(!slot.borrow().in_own_edit);
             {
-                let _guard = OwnEditGuard::enter(&slot, true);
+                let _guard = enter_own_edit(&slot);
+                {
+                    let _nested = enter_own_edit(&slot);
+                    assert!(slot.borrow().in_own_edit);
+                }
                 assert!(slot.borrow().in_own_edit);
             }
             assert!(!slot.borrow().in_own_edit);

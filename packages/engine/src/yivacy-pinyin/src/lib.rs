@@ -22,12 +22,7 @@ pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = PINYIN_RULES.max_syllable_length;
 pub const MAX_CODE_LENGTH: usize = PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
 
 /// Hard cap on the correction edits applied to one whole sentence.
-pub const MAX_SENTENCE_CORRECTION_EDITS: u8 =
-    if PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS > PinyinParameters::CORRECTION_EDIT_LIMIT {
-        PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS
-    } else {
-        PinyinParameters::CORRECTION_EDIT_LIMIT
-    };
+pub const MAX_SENTENCE_CORRECTION_EDITS: u8 = PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS;
 
 pub(crate) static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| PINYIN_RULES.syllables.iter().copied().collect());
@@ -310,11 +305,6 @@ pub fn is_single_vowel_syllable(syllable: &str) -> bool {
         .find_map(|initial| syllable.strip_prefix(initial))
         .unwrap_or(syllable);
     PINYIN_RULES.single_vowel_finals.contains(&final_part)
-}
-
-/// Returns whether the input has a complete path containing multiple syllables.
-pub fn has_multi_syllable_path(code: &str) -> bool {
-    !code.is_empty() && PinyinGraph::new(code, 0).has_multi_syllable_path()
 }
 
 #[cfg(test)]

@@ -1,24 +1,5 @@
 macro_rules! yivacy_tests {
-    (session) => {
-        use super::*;
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-        use std::sync::{Arc, Mutex};
-        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
-        use yivacy_rules::{
-            key_codes, CandidateOverrideKind, EngineParameters, ExtensionConfig, InputMode,
-            KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
-        };
-        #[cfg(feature = "neural-reranker")]
-        use yivacy_types::CandidateAttribute;
-        use yivacy_types::{
-            Action, CandidateAction, CandidateSource, ErrorCode, KeyCandidateViewport,
-            KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
-            KeyRoutingDecision, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
-            MAX_PREEDIT_UTF16,
-        };
-        use yivacy_user::LearningStore;
-
+    (temp_db) => {
         struct TempDb(std::path::PathBuf);
         impl TempDb {
             fn new(label: &str) -> Self {
@@ -39,6 +20,29 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
+    };
+    (session) => {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
+        use yivacy_rules::{
+            key_codes, CandidateOverrideKind, EngineParameters, ExtensionConfig, InputMode,
+            KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
+        };
+        #[cfg(feature = "neural-reranker")]
+        use yivacy_types::CandidateAttribute;
+        use yivacy_types::{
+            Action, CandidateAction, CandidateSource, ErrorCode, KeyCandidateViewport,
+            KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
+            KeyRoutingDecision, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
+            MAX_PREEDIT_UTF16,
+        };
+        use yivacy_user::LearningStore;
+
+        yivacy_tests!(temp_db);
 
         #[derive(Default)]
         struct RecordingSink {
@@ -2975,12 +2979,44 @@ macro_rules! yivacy_tests {
             assert_eq!(result.text, "唐装吗");
         }
 
+        use std::sync::atomic::{AtomicU64, Ordering};
+        yivacy_tests!(temp_db);
+
+        fn prediction_store(db: &TempDb, character: &str) -> Arc<yivacy_user::LearningStore> {
+            let store = yivacy_user::LearningStore::open(db.path()).unwrap();
+            let data = format!(r#"{{
+                "entries":[{{"layer":"frequency","code":"wo","text":"我","reading":["wo"],
+                    "frequency":10000,"effective_frequency":10000,"source":"dictionary"}}],
+                "context_bigrams":[
+                    {{"previous_word":"天气","next_word":"{character}","frequency":10,"effective_frequency":10}},
+                    {{"previous_word":"天气","next_word":"{character}好","frequency":5,"effective_frequency":5}}
+                ]
+            }}"#);
+            store.merge_json(data.as_bytes()).unwrap();
+            Arc::new(store)
+        }
+
         #[test]
-        fn predict_next_characters_requires_a_reranker_model() {
+        fn predict_next_from_learning_store() {
+            let db = TempDb::new("prediction");
+            let store = prediction_store(&db, "很");
+            let snapshot = store.context_score_snapshot().unwrap();
+            let engine = Engine::new().with_learning_sink(store);
+            let results = engine.predict_next("今天天气", 2).unwrap();
+            assert_eq!(results[0].text, "很");
+            assert_eq!(results[1].text, "很好");
+            assert_eq!(results[1].logit, bigram_log_score(snapshot.score_q16("天气", "很好")));
+            assert!(engine.predict_next("今天", 2).unwrap().is_empty());
+            assert!(engine.predict_next("今天天气", 0).unwrap().is_empty());
+        }
+
+        #[test]
+        fn predict_next_requires_a_source() {
             let engine = Engine::new();
+            assert_eq!(engine.predict_next("", 0).unwrap_err().code(), ErrorCode::UnsupportedPack);
             assert_eq!(
                 engine
-                    .predict_next_characters("今天天气", 4)
+                    .predict_next("今天天气", 4)
                     .unwrap_err()
                     .code(),
                 ErrorCode::UnsupportedPack
@@ -2989,7 +3025,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn predict_next_characters_delegates_to_the_reranker_model() {
+        fn predict_next_delegates_to_the_reranker_model() {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
                 .map(std::path::PathBuf::from)
@@ -3008,15 +3044,37 @@ macro_rules! yivacy_tests {
             .unwrap();
             let engine = Engine::new().with_reranker_model(Arc::new(reranker));
 
-            let predictions = engine.predict_next_characters("今天天气", 3).unwrap();
+            let predictions = engine.predict_next("今天天气", 3).unwrap();
             assert_eq!(predictions.len(), 3);
-            let all = engine.predict_next_characters("今天天气", 64).unwrap();
+            let all = engine.predict_next("今天天气", 64).unwrap();
             assert!(all.len() > predictions.len());
             assert_eq!(&all[..predictions.len()], predictions.as_slice());
             assert!(engine
-                .predict_next_characters("今天天气", 0)
+                .predict_next("今天天气", 0)
                 .unwrap()
                 .is_empty());
+
+            let db = TempDb::new("prediction-fusion");
+            let target = &predictions[1];
+            let store = prediction_store(&db, &target.text);
+            let snapshot = store.context_score_snapshot().unwrap();
+            let engine = engine.with_learning_sink(store);
+            let fused = engine.predict_next("今天天气", 3).unwrap();
+            assert_eq!(fused[0].text, target.text);
+            assert!(fused[0].logit > target.logit);
+            let word = format!("{}好", target.text);
+            let expected = target.logit + PREDICTION_USER_BIGRAM_ALPHA
+                * bigram_log_score(snapshot.score_q16("天气", &word));
+            assert_eq!(fused[1], NextPrediction { text: word, logit: expected });
+
+            let rare_db = TempDb::new("prediction-floor");
+            let rare_store = prediction_store(&rare_db, "龘");
+            let snapshot = rare_store.context_score_snapshot().unwrap();
+            assert!(all[..32].iter().all(|p| p.text != "龘"));
+            let expected = all[31].logit + PREDICTION_USER_BIGRAM_ALPHA
+                * bigram_log_score(snapshot.score_q16("天气", "龘好"));
+            let fused = engine.with_learning_sink(rare_store).predict_next("今天天气", 32).unwrap();
+            assert!(fused.contains(&NextPrediction { text: "龘好".into(), logit: expected }));
         }
     };
     (candidates) => {

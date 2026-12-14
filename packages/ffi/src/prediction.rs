@@ -1,21 +1,21 @@
-//! C-compatible next-character prediction projection with owned UTF-8 buffers.
+//! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
 use crate::{destroy_boxed, ffi_guard, optional_utf8_str, YivacyEngine};
 use std::ffi::{c_char, CString};
 use std::ptr::{null, null_mut};
-use yivacy_engine::{CharPrediction, ErrorCode, YivacyError};
+use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
 
-/// C-compatible projection of one predicted single-character candidate.
+/// C-compatible projection of one predicted candidate.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct YivacyPredictionView {
-    /// NUL-terminated UTF-8 single character.
+    /// NUL-terminated UTF-8 character or word.
     pub text: *const c_char,
-    /// Unnormalized model score, descending and possibly negative.
+    /// Unnormalized score, descending and possibly negative.
     pub logit: f32,
 }
 
-/// C-compatible projection of a predicted character list.
+/// C-compatible projection of a prediction list.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct YivacyPredictionListView {
@@ -31,15 +31,12 @@ pub struct YivacyPrediction {
 }
 
 impl YivacyPrediction {
-    fn from_predictions(predictions: &[CharPrediction]) -> Self {
+    fn from_predictions(predictions: &[NextPrediction]) -> Result<Self, YivacyError> {
         let texts: Box<[CString]> = predictions
             .iter()
-            .map(|prediction| {
-                let mut buffer = [0u8; 4];
-                CString::new(&*prediction.ch.encode_utf8(&mut buffer))
-                    .expect("a CJK character encodes without NUL")
-            })
-            .collect();
+            .map(|prediction| CString::new(prediction.text.as_str()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         // SAFETY: `Box<[T]>` and `CString` keep heap allocations at stable addresses
         // until `YivacyPrediction` is dropped, and none of the backing buffers are
         // mutated after construction.
@@ -56,18 +53,18 @@ impl YivacyPrediction {
         } else {
             items.as_ptr()
         };
-        Self {
+        Ok(Self {
             view: YivacyPredictionListView {
                 predictions: predictions_ptr,
                 count: items.len(),
             },
             _texts: texts,
             _items: items,
-        }
+        })
     }
 }
 
-/// Predicts the `top_k` most likely next characters after `left_context`.
+/// Predicts the `top_k` most likely next characters or words after `left_context`.
 ///
 /// `left_context` may be null (empty context). `top_k == 0` yields an empty list.
 /// `logit` is unnormalized, descending, and may be negative.
@@ -99,8 +96,8 @@ pub unsafe extern "C" fn yivacy_engine_predict_next(
         let left_context = unsafe { optional_utf8_str(left_context) }?.unwrap_or_default();
         // SAFETY: `engine` is non-null and valid per contract.
         let engine = unsafe { &*engine };
-        let predictions = engine.inner.predict_next_characters(left_context, top_k)?;
-        let prediction = Box::new(YivacyPrediction::from_predictions(&predictions));
+        let predictions = engine.inner.predict_next(left_context, top_k)?;
+        let prediction = Box::new(YivacyPrediction::from_predictions(&predictions)?);
         // SAFETY: `out_prediction` is valid and writable.
         unsafe {
             *out_prediction = Box::into_raw(prediction);

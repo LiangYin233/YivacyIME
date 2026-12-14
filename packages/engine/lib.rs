@@ -10,7 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
-pub use yivacy_lm::{validate_octagram_bytes, CharPrediction, NeuralReranker, OctagramModel};
+pub use yivacy_lm::{validate_octagram_bytes, NeuralReranker, OctagramModel};
 
 mod candidates;
 mod engine;
@@ -19,7 +19,8 @@ mod session;
 pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{
     default_engine_parameters, CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions,
-    EngineOpenStage, EngineParameters, ExtensionConfig, NeuralRerankerInputs, SharedResourceBytes,
+    EngineOpenStage, EngineParameters, ExtensionConfig, NeuralRerankerInputs, NextPrediction,
+    SharedResourceBytes,
 };
 pub use session::{EditResult, Session};
 pub use yivacy_types::{

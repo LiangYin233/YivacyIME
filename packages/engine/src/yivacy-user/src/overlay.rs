@@ -151,6 +151,7 @@ pub struct UserOverlay {
     pub(super) total_unigrams: f64,
     pub(super) frequency_count: usize,
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
+    pub(super) max_previous_bytes: usize,
     pub(super) bigram_count: usize,
     pub(super) overrides: BTreeMap<String, BTreeMap<String, CandidateOverride>>,
     pub(super) learned_word_index: LearnedWordIndex,
@@ -167,6 +168,7 @@ impl Default for UserOverlay {
             total_unigrams: 0.0,
             frequency_count: 0,
             outgoing: BTreeMap::new(),
+            max_previous_bytes: 0,
             bigram_count: 0,
             overrides: BTreeMap::new(),
             learned_word_index: LearnedWordIndex::default(),
@@ -436,6 +438,7 @@ impl UserOverlay {
                 }
                 self.evict_coldest_bigrams(&mut contexts);
             }
+            self.max_previous_bytes = self.max_previous_bytes.max(previous.len());
             let out = self.outgoing.entry(previous.to_owned()).or_default();
             let prev_counters = out.transitions.get(next).copied().unwrap_or_default();
             let old_effective = prev_counters.effective_frequency.max(0.0);
@@ -488,6 +491,7 @@ impl UserOverlay {
         counters: Counters,
     ) {
         let effective = counters.effective_frequency.max(0.0);
+        self.max_previous_bytes = self.max_previous_bytes.max(previous_word.len());
         let out = self.outgoing.entry(previous_word).or_default();
         if out.transitions.insert(next_word, counters).is_none() {
             self.bigram_count += 1;
@@ -567,6 +571,7 @@ impl UserOverlay {
         self.total_unigrams = 0.0;
         self.frequency_count = 0;
         self.outgoing.clear();
+        self.max_previous_bytes = 0;
         self.bigram_count = 0;
         self.overrides.clear();
         self.owner_id = next_user_overlay_owner_id();
@@ -591,6 +596,50 @@ impl ContextScoreSnapshot for UserOverlay {
 
     fn max_context_history_window(&self) -> Option<usize> {
         Some(usize::from(!self.outgoing.is_empty()))
+    }
+
+    fn predict_context_bigrams(
+        &self,
+        left_context: &str,
+        max_candidates: usize,
+    ) -> Vec<(String, i32)> {
+        if left_context.is_empty() || max_candidates == 0 || self.outgoing.is_empty() {
+            return Vec::new();
+        }
+        let start = left_context
+            .ceil_char_boundary(left_context.len().saturating_sub(self.max_previous_bytes));
+        let Some((previous, outgoing)) = left_context[start..]
+            .char_indices()
+            .find_map(|(offset, _)| self.outgoing.get_key_value(&left_context[start + offset..]))
+        else {
+            return Vec::new();
+        };
+        let mut words: Vec<_> = outgoing
+            .transitions
+            .iter()
+            .filter(|(_, counters)| counters.effective_frequency > 0.0)
+            .map(|(word, counters)| {
+                (
+                    word,
+                    self.score_q16(previous, word),
+                    counters.effective_frequency,
+                )
+            })
+            .collect();
+        let rank = |a: &(&String, i32, f64), b: &(&String, i32, f64)| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.0.cmp(b.0))
+        };
+        if words.len() > max_candidates {
+            words.select_nth_unstable_by(max_candidates, rank);
+            words.truncate(max_candidates);
+        }
+        words.sort_unstable_by(rank);
+        words
+            .into_iter()
+            .map(|(word, score, _)| (word.clone(), score))
+            .collect()
     }
 
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {

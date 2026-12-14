@@ -941,7 +941,7 @@ macro_rules! yivacy_tests {
         }
 
         #[cfg(feature = "neural-reranker")]
-        fn open_test_engine_with_reranker(dict_bytes: &[u8]) -> *mut YivacyEngine {
+        fn open_test_engine_with_reranker(dict_bytes: &[u8], store: *const YivacyLearningStore) -> *mut YivacyEngine {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let dir = root.join("assets/reranker");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
@@ -963,6 +963,7 @@ macro_rules! yivacy_tests {
                 release: None,
                 user_data: null_mut(),
             };
+            opts.learning_store = store;
             opts.reranker_onnx = YivacyBytesView {
                 data: onnx.as_ptr(),
                 len: onnx.len(),
@@ -991,6 +992,66 @@ macro_rules! yivacy_tests {
             assert_eq!(stage, YIVACY_OPEN_STAGE_NONE);
             assert!(!engine.is_null());
             engine
+        }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn prediction_uses_learned_words_with_and_without_model() {
+            let dir = TempDir::new("prediction");
+            let path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+            let dict = test_dictionary_bytes();
+            let mut store = null_mut();
+            // SAFETY: The path is valid and the output pointer is writable.
+            assert_eq!(unsafe { yivacy_learning_store_open(path.as_ptr(), &mut store) }, YIVACY_OK);
+            let predict = |engine| {
+                let mut handle = null_mut();
+                // SAFETY: Both engines remain live during calls. Copy the view before destruction.
+                unsafe {
+                    assert_eq!(yivacy_engine_predict_next(engine, c"今天天气".as_ptr(), 3, &mut handle), YIVACY_OK);
+                    let list = &*yivacy_prediction_view(handle);
+                    assert!(list.count >= 2);
+                    let rows = std::slice::from_raw_parts(list.predictions, list.count).iter()
+                        .map(|row| (CStr::from_ptr(row.text).to_str().unwrap().to_owned(), row.logit))
+                        .collect::<Vec<_>>();
+                    yivacy_prediction_destroy(handle);
+                    rows
+                }
+            };
+            #[cfg(feature = "neural-reranker")]
+            let model = open_test_engine_with_reranker(&dict, store);
+            #[cfg(feature = "neural-reranker")]
+            let (character, original) = predict(model)[1].clone();
+            #[cfg(not(feature = "neural-reranker"))]
+            let character = String::from("很");
+            let word = format!("{character}好");
+            let data = serde_json::to_vec(&serde_json::json!({
+                "entries": [{"layer":"frequency", "code":"wo", "text":"我", "reading":["wo"],
+                    "frequency":10000, "effective_frequency":10000, "source":"dictionary"}],
+                "context_bigrams": [
+                    {"previous_word":"天气", "next_word":character, "frequency":10, "effective_frequency":10},
+                    {"previous_word":"天气", "next_word":word, "frequency":5, "effective_frequency":5}
+                ]
+            })).unwrap();
+            // SAFETY: The store and JSON bytes are live throughout the merge.
+            assert_eq!(unsafe { yivacy_learning_store_merge_json(store, data.as_ptr(), data.len()) }, YIVACY_OK);
+            let engine = open_test_engine(&dict, false, null_mut(), store);
+            let learned = predict(engine);
+            assert_eq!(learned.len(), 2);
+            assert_eq!(learned[1].0, word);
+            #[cfg(feature = "neural-reranker")]
+            {
+                let fused = predict(model);
+                assert_eq!(fused[0].0, character);
+                assert!(fused[0].1 > original);
+                assert_eq!(fused[1].0, word);
+                // SAFETY: Release the model engine once after its last use.
+                unsafe { yivacy_engine_destroy(model) };
+            }
+            // SAFETY: Both remaining handles are owned by this test.
+            unsafe {
+                yivacy_engine_destroy(engine);
+                yivacy_learning_store_destroy(store);
+            }
         }
 
         #[test]
@@ -1049,7 +1110,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn prediction_round_trips_ranked_characters() {
             let dict_bytes = test_dictionary_bytes();
-            let engine = open_test_engine_with_reranker(&dict_bytes);
+            let engine = open_test_engine_with_reranker(&dict_bytes, null());
             let context = CString::new("今天天气").unwrap();
 
             let mut prediction = null_mut();

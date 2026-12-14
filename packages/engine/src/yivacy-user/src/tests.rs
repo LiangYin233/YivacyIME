@@ -28,6 +28,35 @@ macro_rules! yivacy_tests {
         use yivacy_rules::{learning_defaults, CandidateOverrideKind};
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
+        #[test]
+        fn predictions_use_longest_suffix_and_rank_active_transitions() {
+            let mut overlay = UserOverlay::default();
+            for (previous, next, effective_frequency) in [
+                ("开", "车", 100.0), ("打开", "设置", 8.0), ("打开", "文件", 2.0),
+                ("打开", "应用", 2.0), ("打开", "窗口", 0.0),
+            ] {
+                overlay.insert_loaded_bigram(previous.into(), next.into(), Counters {
+                    frequency: 100, effective_frequency,
+                });
+            }
+            let results = overlay.predict_context_bigrams("我想打开", 10);
+            assert_eq!(results.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+                ["设置", "应用", "文件"]);
+            assert_eq!(results[0].1, overlay.score_q16("打开", "设置"));
+            assert_eq!(overlay.predict_context_bigrams("打开", 2), results[..2]);
+            assert_eq!(overlay.predict_context_bigrams("刚开", 1)[0].0, "车");
+            assert!(overlay.predict_context_bigrams("打开", 0).is_empty());
+            assert!(overlay.predict_context_bigrams("", 1).is_empty());
+
+            // Equal conditional-to-unigram ratios leave frequency as the tie-breaker.
+            overlay.word_unigrams.insert("设置".into(), 8.0);
+            overlay.word_unigrams.insert("应用".into(), 2.0);
+            overlay.word_unigrams.insert("文件".into(), 2.0);
+            overlay.total_unigrams = 12.0;
+            assert_eq!(overlay.predict_context_bigrams("打开", 2),
+                [("设置".to_owned(), 0), ("应用".to_owned(), 0)]);
+        }
+
         fn reference_score_q16(
             overlay: &UserOverlay,
             previous: &str,

@@ -271,6 +271,7 @@ pub mod decoder_defaults {
 
 /// Internal Q16 scoring weights and penalties.
 pub mod ranking_defaults {
+    pub const PREDICTION_USER_BIGRAM_ALPHA: f32 = 0.35;
     pub const USER_CONTEXT_WEIGHT_PERCENT: u8 = 20;
     pub const BOUNDARY_PENALTY_UNITS: u8 = 20;
     pub const ASCII_BOUNDARY_PENALTY_UNITS: u8 = 32;

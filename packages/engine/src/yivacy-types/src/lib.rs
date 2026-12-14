@@ -451,6 +451,15 @@ pub trait ContextScoreSnapshot: Send + Sync {
     /// Returns an unweighted, fixed-point log probability-ratio score.
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32;
 
+    /// Returns learned continuations with Q16 scores for the longest matching suffix.
+    fn predict_context_bigrams(
+        &self,
+        _left_context: &str,
+        _max_candidates: usize,
+    ) -> Vec<(String, i32)> {
+        Vec::new()
+    }
+
     /// Scores an edge using the words already selected in this composition.
     fn score_context_q16(&self, history: &[String], next_word: &str) -> i32 {
         history

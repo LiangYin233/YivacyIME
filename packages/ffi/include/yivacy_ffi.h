@@ -230,8 +230,8 @@ typedef struct YivacyCandidateActionView {
 } YivacyCandidateActionView;
 
 typedef struct YivacyPredictionView {
-    const char *text; /* NUL-terminated UTF-8 single character */
-    float logit;      /* unnormalized model score: descending, may be negative */
+    const char *text; /* NUL-terminated UTF-8 character or learned word */
+    float logit;      /* unnormalized score: descending, may be negative */
 } YivacyPredictionView;
 
 typedef struct YivacyPredictionListView {
@@ -346,11 +346,14 @@ uint32_t yivacy_engine_open(
 size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);
 void yivacy_engine_destroy(YivacyEngine *engine);
 
-/* Next-character prediction.
+/* Predicts single characters and learned word continuations.
  * - `left_context` is NULL or NUL-terminated UTF-8; NULL means an empty context.
  * - `top_k == 0` returns YIVACY_OK with an empty list.
  * - `logit` is unnormalized, descending, and may be negative.
- * - Engines opened without a reranker model return YIVACY_ERR_UNSUPPORTED_PACK.
+ * - With only learning_store, returns learned bigrams for the longest matching
+ *   suffix, or an empty list when none match.
+ * - Without either a reranker or learning_store, returns YIVACY_ERR_UNSUPPORTED_PACK
+ *   even for top_k == 0.
  * Inspect via yivacy_prediction_view and free with yivacy_prediction_destroy;
  * the view pointers stay valid until then. */
 uint32_t yivacy_engine_predict_next(

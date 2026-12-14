@@ -6,8 +6,8 @@ use super::overlay::{PublishedIndex, UserOverlay};
 use super::policy::StoreLimits;
 use super::storage::{
     adjust_dictionary_frequency, clear_overrides, clear_user_rows, delete_dictionary_entry,
-    delete_override, export_json, import_permanent_dictionary, parse_user_export,
-    read_dictionary_page, read_override_page, read_permanent_dictionary, upsert_override,
+    delete_override, export_json, parse_user_export, read_dictionary_page, read_override_page,
+    upsert_override,
 };
 use super::writer::{
     enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
@@ -19,10 +19,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
-use yivacy_rules::{
-    CandidateOverride, CandidateOverridePage, UserDictionaryImportBatch,
-    UserDictionaryImportReport, UserDictionarySort,
-};
+use yivacy_rules::{CandidateOverride, CandidateOverridePage, UserDictionarySort};
 use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,32 +315,6 @@ impl LearningStore {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
             let reloaded = clear_user_rows(sync.connection, sync.limits, scope)?;
             Ok(((), reloaded))
-        })
-    }
-
-    /// Serializes a consistent snapshot of the permanent dictionary for file conversion.
-    pub fn export_permanent_dictionary(&self) -> Result<Vec<u8>, YivacyError> {
-        let entries = self.sync(ErrorCode::Io, |sync| {
-            read_permanent_dictionary(sync.connection)
-        })?;
-        serde_json::to_vec(&entries).map_err(|_| YivacyError::new(ErrorCode::Internal))
-    }
-
-    /// Inserts new entries and adds their weights to frequency for exact static dictionary pairs.
-    pub fn import_permanent_dictionary(
-        &self,
-        bytes: &[u8],
-        in_dictionary: impl Fn(&str, &str) -> bool + Send + 'static,
-    ) -> Result<UserDictionaryImportReport, YivacyError> {
-        let batch: UserDictionaryImportBatch =
-            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        self.sync(ErrorCode::Io, move |sync| {
-            let (report, overlay) =
-                import_permanent_dictionary(sync.connection, &sync.limits, batch, in_dictionary)?;
-            if let Some(overlay) = overlay {
-                drop(replace_published(sync.published, Arc::new(overlay)));
-            }
-            Ok(report)
         })
     }
 

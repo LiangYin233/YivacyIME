@@ -687,7 +687,9 @@ macro_rules! yivacy_tests {
                     "reading": ["ni", "hao"], "frequency": 3,
                     "effective_frequency": 3.0, "source": null,
                 }],
-                "context_bigrams": [], "overrides": [],
+                "context_bigrams": [{
+                    "previous_word": "你", "next_word": "好", "frequency": 3, "effective_frequency": 3.0
+                }], "overrides": [],
             })).unwrap();
             // SAFETY: Valid store and readable JSON buffer.
             assert_eq!(
@@ -748,6 +750,22 @@ macro_rules! yivacy_tests {
             };
             assert_eq!(after_page, page);
 
+            // SAFETY: Valid store.
+            assert_eq!(
+                unsafe { yivacy_learning_store_clear(store, YIVACY_USER_CLEAR_CONTEXT_BIGRAM) },
+                YIVACY_OK
+            );
+            // SAFETY: The store is live and the output buffer is released after parsing.
+            let after_clear: serde_json::Value = unsafe {
+                let mut buffer = null_mut();
+                assert_eq!(yivacy_learning_store_export_json(store, &mut buffer), YIVACY_OK);
+                let view = &*yivacy_buffer_view(buffer);
+                let data = serde_json::from_slice(std::slice::from_raw_parts(view.data, view.len)).unwrap();
+                yivacy_buffer_destroy(buffer);
+                data
+            };
+            assert_eq!(after_clear["context_bigrams"], serde_json::json!([]));
+            assert_eq!(after_clear["entries"].as_array().unwrap().len(), 1);
             // SAFETY: Valid store.
             assert_eq!(
                 unsafe { yivacy_learning_store_clear(store, YIVACY_USER_CLEAR_ALL) },

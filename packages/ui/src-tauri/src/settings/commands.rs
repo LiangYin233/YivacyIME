@@ -1,8 +1,9 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    exchange_candidate_override_page, exchange_user_dictionary_ack, exchange_user_dictionary_page,
-    optional_engine_result, query_engine_status, query_user_dictionary_counts,
+    exchange_candidate_override_page, exchange_user_context_bigram_page, exchange_user_data_import,
+    exchange_user_dictionary_ack, exchange_user_dictionary_page, optional_engine_result,
+    query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -14,9 +15,9 @@ use serde::Deserialize;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
-    CandidateOverridePageResponse, EngineRequest, EngineStatus, UserDictionaryClearScope,
-    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageResponse,
-    UserDictionarySort,
+    CandidateOverridePageResponse, EngineRequest, EngineStatus, UserContextBigramPageResponse,
+    UserDataMergeReport, UserDictionaryClearScope, UserDictionaryDeleteRequest,
+    UserDictionaryLayer, UserDictionaryPageResponse, UserDictionarySort,
 };
 
 #[tauri::command]
@@ -329,27 +330,41 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
 }
 
 #[tauri::command]
-pub(crate) async fn settings_import_user_dictionary(
-    settings: State<'_, SettingsStateStore>,
+pub(crate) async fn settings_import_user_data(
     path: String,
-) -> Result<yivacy_ipc::engine::UserDictionaryImportReport, UiError> {
-    let root = settings.root().clone();
-    super::run_blocking("user_dictionary_import_task_failed", move || {
-        super::user_dictionary::import_dictionary(&root, std::path::Path::new(&path))
+) -> Result<UserDataMergeReport, UiError> {
+    super::run_blocking("user_data_import_task_failed", move || {
+        exchange_user_data_import(path)
     })
     .await?
 }
 
 #[tauri::command]
-pub(crate) async fn settings_export_user_dictionary(
-    settings: State<'_, SettingsStateStore>,
-    path: String,
-) -> Result<u64, UiError> {
-    let root = settings.root().clone();
-    super::run_blocking("user_dictionary_export_task_failed", move || {
-        super::user_dictionary::export_dictionary(&root, std::path::Path::new(&path))
+pub(crate) async fn settings_get_user_context_bigram_page(
+    offset: u64,
+    page_size: u8,
+    sort: UserDictionarySort,
+    search: String,
+) -> Result<UserContextBigramPageResponse, UiError> {
+    super::run_blocking("user_context_bigram_page_task_failed", move || {
+        exchange_user_context_bigram_page(offset, page_size, sort, search)
     })
     .await?
+}
+
+#[tauri::command]
+pub(crate) async fn settings_delete_user_context_bigram(
+    previous_word: String,
+    next_word: String,
+) -> Result<bool, UiError> {
+    send_user_request(
+        EngineRequest::UserContextBigramDelete {
+            previous_word,
+            next_word,
+        },
+        "user_context_bigram_delete_task_failed",
+    )
+    .await
 }
 
 #[cfg(test)]

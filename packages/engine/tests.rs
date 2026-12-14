@@ -337,8 +337,15 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session();
 
             // Seed a permanent user word that also appears inside a composed sentence.
-            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":1}],"unsupported":0}"#.as_bytes();
-            store.import_permanent_dictionary(bytes, |_, _| false).unwrap();
+            store.merge_json(r#"{
+                "entries": [
+                    {
+                        "layer": "permanent", "code": "nihao", "text": "你好",
+                        "reading": ["ni", "hao"], "frequency": 1, "effective_frequency": 1
+                    }
+                ],
+                "context_bigrams": []
+            }"#.as_bytes()).unwrap();
 
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_candidate = composed
@@ -2518,10 +2525,15 @@ macro_rules! yivacy_tests {
             );
 
             // During probation the static dictionary candidate still targets Frequency.
-            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":1}],"unsupported":0}"#.as_bytes();
-            store
-                .import_permanent_dictionary(bytes, |_, _| false)
-                .unwrap();
+            store.merge_json(r#"{
+                "entries": [
+                    {
+                        "layer": "permanent", "code": "nihao", "text": "你好",
+                        "reading": ["ni", "hao"], "frequency": 1, "effective_frequency": 1
+                    }
+                ],
+                "context_bigrams": []
+            }"#.as_bytes()).unwrap();
             let probation = session.refresh_candidates().unwrap();
             let candidate = probation.candidates.iter().find(|c| c.text == "你好").unwrap();
             assert!(!candidate.has_attribute(yivacy_types::CandidateAttribute::User));
@@ -2573,15 +2585,19 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session();
 
             // Seed the same reading and text in both user layers.
-            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":3}],"unsupported":0}"#.as_bytes();
-            let permanent = store
-                .import_permanent_dictionary(bytes, |_, _| false)
-                .unwrap();
-            assert_eq!(permanent.added, 1);
-            let frequency = store
-                .import_permanent_dictionary(bytes, |_, _| true)
-                .unwrap();
-            assert_eq!(frequency.frequency_updates, 1);
+            store.merge_json(r#"{
+                "entries": [
+                    {
+                        "layer": "permanent", "code": "nihao", "text": "你好",
+                        "reading": ["ni", "hao"], "frequency": 3, "effective_frequency": 3
+                    },
+                    {
+                        "layer": "frequency", "code": "nihao", "text": "你好",
+                        "reading": ["ni", "hao"], "frequency": 3, "effective_frequency": 3, "source": "dictionary"
+                    }
+                ],
+                "context_bigrams": []
+            }"#.as_bytes()).unwrap();
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())

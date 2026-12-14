@@ -35,9 +35,9 @@ pub use yivacy_rules::{
     key_codes, with_virtual_keys, CandidateAction, CandidateOverrideKind, CandidateOverrideRow,
     ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase,
     KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, TeardownPolicy,
-    UserDictionaryClearScope, UserDictionaryImportBatch, UserDictionaryImportReport,
-    UserDictionaryLayer, UserDictionaryRow, UserDictionarySort, UserDictionaryTransferRow,
+    KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, MergeCounts,
+    TeardownPolicy, UserContextBigramRow, UserDataMergeReport, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
 };
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -209,13 +209,20 @@ pub enum EngineRequest {
         #[serde(default)]
         include_ui: bool,
     },
-    /// Imports normalized permanent entries from a staging directory.
-    UserDictionaryImport {
-        stage: String,
+    UserDataImport {
+        path: String,
     },
-    /// Writes a permanent dictionary snapshot to a staging directory.
-    UserDictionaryExport {
-        stage: String,
+    UserContextBigramPage {
+        offset: u64,
+        page_size: u8,
+        #[serde(default)]
+        sort: UserDictionarySort,
+        #[serde(default)]
+        search: String,
+    },
+    UserContextBigramDelete {
+        previous_word: String,
+        next_word: String,
     },
 }
 
@@ -257,8 +264,8 @@ pub enum EngineResponse {
     /// One bounded page of stored candidate overrides.
     CandidateOverridePage(CandidateOverridePageResponse),
     Shutdown,
-    /// Counts from a completed permanent dictionary import.
-    UserDictionaryImported(UserDictionaryImportReport),
+    UserDataImported(UserDataMergeReport),
+    UserContextBigramPage(UserContextBigramPageResponse),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -267,6 +274,7 @@ pub struct PageResponse<T> {
     pub entries: Vec<T>,
 }
 
+pub type UserContextBigramPageResponse = PageResponse<UserContextBigramRow>;
 pub type UserDictionaryPageResponse = PageResponse<UserDictionaryRow>;
 pub type CandidateOverridePageResponse = PageResponse<CandidateOverrideRow>;
 

@@ -1202,7 +1202,6 @@ dependencies = [
  "sha2",
  "yivacy-dict",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 

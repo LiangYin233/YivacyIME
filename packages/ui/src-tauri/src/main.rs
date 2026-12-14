@@ -137,8 +137,9 @@ fn main() {
             settings::commands::settings_clear_candidate_override,
             settings::commands::settings_clear_all_candidate_overrides,
             settings::commands::settings_export_user_data,
-            settings::commands::settings_import_user_dictionary,
-            settings::commands::settings_export_user_dictionary,
+            settings::commands::settings_import_user_data,
+            settings::commands::settings_get_user_context_bigram_page,
+            settings::commands::settings_delete_user_context_bigram,
         ])
         .setup(move |app| {
             let state = app.state::<CandidateState>().inner().clone();

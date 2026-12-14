@@ -1,8 +1,7 @@
 //! Windows Named Pipe transport for the engine host.
 //!
 //! Runs a single-thread IOCP pipe reactor that multiplexes TSF, UI, and control
-//! connections directly on the host thread, offloading candidate computation
-//! and bulk dictionary transfers.
+//! connections directly on the host thread, offloading candidate computation.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -162,12 +161,6 @@ impl QueryWorker {
     }
 }
 
-struct DictionaryTransfer {
-    target: ReplyTarget,
-    response: mpsc::Receiver<EngineResponse>,
-    worker: thread::JoinHandle<()>,
-}
-
 fn verify_ui_client_identity(pid: u32) -> bool {
     if !matches!(is_process_app_container(pid), Ok(false)) {
         return false;
@@ -207,7 +200,6 @@ struct ServerCore {
     logger: Logger,
     query_worker: Arc<QueryWorker>,
     completed_queries: Arc<Mutex<VecDeque<QueryComplete>>>,
-    dictionary_transfer: Option<DictionaryTransfer>,
     connections: HashMap<ConnectionId, u32>,
     encode_buf: Vec<u8>,
 }
@@ -234,16 +226,9 @@ impl ServerCore {
             logger,
             query_worker,
             completed_queries,
-            dictionary_transfer: None,
             connections: HashMap::new(),
             encode_buf: Vec::with_capacity(2048),
         })
-    }
-
-    fn join_dictionary_transfer(&mut self) {
-        if let Some(transfer) = self.dictionary_transfer.take() {
-            let _ = transfer.worker.join();
-        }
     }
 
     fn send_response(
@@ -372,39 +357,6 @@ impl ServerCore {
                 }
             }
         }
-        if let Some(transfer) = step.dictionary_transfer {
-            let target = transfer.target;
-            let failure = if self.dictionary_transfer.is_some() {
-                error_code::RESOURCE_LIMIT
-            } else {
-                let (sender, response) = mpsc::channel();
-                let waker = control.waker();
-                let worker = thread::Builder::new()
-                    .name("yivacy-dictionary-transfer".into())
-                    .spawn(move || {
-                        let (_, reply) = transfer.run();
-                        let _ = sender.send(reply);
-                        waker.wake();
-                    });
-                match worker {
-                    Ok(worker) => {
-                        self.dictionary_transfer = Some(DictionaryTransfer {
-                            target,
-                            response,
-                            worker,
-                        });
-                        return;
-                    }
-                    Err(_) => error_code::INTERNAL,
-                }
-            };
-            self.send_response(
-                target.connection,
-                target.request_id,
-                &EngineResponse::Error { code: failure },
-                control,
-            );
-        }
     }
 
     fn drain_completed_queries(&mut self, control: &mut ReactorControl<'_>) {
@@ -490,20 +442,6 @@ impl ReactorHandler for ServerCore {
 
     fn on_wake(&mut self, control: &mut ReactorControl<'_>) {
         self.drain_completed_queries(control);
-        let ready = self.dictionary_transfer.as_ref().and_then(|transfer| {
-            match transfer.response.try_recv() {
-                Ok(response) => Some(response),
-                Err(mpsc::TryRecvError::Disconnected) => Some(EngineResponse::Error {
-                    code: error_code::INTERNAL,
-                }),
-                Err(mpsc::TryRecvError::Empty) => None,
-            }
-            .map(|response| (transfer.target, response))
-        });
-        if let Some((target, response)) = ready {
-            self.send_response(target.connection, target.request_id, &response, control);
-            self.join_dictionary_transfer();
-        }
     }
 
     fn on_accept_error(&mut self, error: &PipeError) {
@@ -533,7 +471,6 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), io::Error> 
     let mut core = ServerCore::new(options.parameters, options.logs_dir, host, logger.clone())?;
     let result = PipeReactor::run(config, &mut core);
     // The reactor has completed its bounded flush and shutdown before this wait.
-    core.join_dictionary_transfer();
     if let Err(error) = result {
         if let Some(host) = core.host.take() {
             let teardown = host.shutdown();

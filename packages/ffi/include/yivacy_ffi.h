@@ -78,7 +78,8 @@ enum {
 enum {
     YIVACY_USER_CLEAR_FREQUENCY = 0u,
     YIVACY_USER_CLEAR_PERMANENT = 1u,
-    YIVACY_USER_CLEAR_ALL = 2u
+    YIVACY_USER_CLEAR_ALL = 2u,
+    YIVACY_USER_CLEAR_CONTEXT_BIGRAM = 3u
 };
 
 /* Ordering accepted by yivacy_learning_store_list_entries. */

@@ -14,7 +14,6 @@ compiler = [
     "dep:sha2",
     "dep:yivacy-dict",
     "dep:yivacy-pinyin",
-    "dep:yivacy-rules",
     "dep:yivacy-types",
 ]
 
@@ -26,7 +25,6 @@ serde_yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 yivacy-dict = { workspace = true, optional = true }
 yivacy-pinyin = { workspace = true, optional = true }
-yivacy-rules = { workspace = true, optional = true }
 yivacy-types = { workspace = true, optional = true }
 
 [lints]

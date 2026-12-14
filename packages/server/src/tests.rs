@@ -204,18 +204,15 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn dictionary_transfer_replies_on_the_control_pipe() {
-            use yivacy_host::{DataRoot, USER_DICTIONARY_TRANSFER_FILE};
-            use yivacy_ipc::engine::UserDictionaryImportReport;
+        fn user_data_round_trips_on_the_control_pipe() {
+            use yivacy_host::DataRoot;
             use yivacy_winpipe::engine::{exchange, handshake};
 
             let dir = TempDir::new("dictionary-pipe");
             let root = DataRoot::from_path(dir.path().join("root")).unwrap();
             let host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
-            let stage = root.stage_resource().unwrap();
-            let stage_name = stage.directory().file_name().unwrap().to_str().unwrap().to_owned();
-            let stage_file = stage.directory().join(USER_DICTIONARY_TRANSFER_FILE);
-            std::fs::write(&stage_file, br#"{"entries":[],"unsupported":2}"#).unwrap();
+            let backup = dir.path().join("backup.json");
+            std::fs::write(&backup, br#"{"entries":[],"context_bigrams":[{"previous_word":"a","next_word":"b","frequency":2,"effective_frequency":2}]}"#).unwrap();
 
             let timeout = Duration::from_secs(5);
             let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.Dictionary.{}", std::process::id());
@@ -241,20 +238,18 @@ macro_rules! yivacy_tests {
             let deadline = std::time::Instant::now() + timeout;
             let mut control = PipeStream::connect(&pipe_name, timeout).unwrap();
             handshake(&mut control, deadline).unwrap();
-            let imported = exchange(&mut control, &EngineRequest::UserDictionaryImport {
-                stage: stage_name.clone(),
-            }, deadline);
-            let exported = exchange(&mut control, &EngineRequest::UserDictionaryExport {
-                stage: stage_name,
-            }, deadline);
+            let output = dir.path().join("restored.json");
+            let imported = exchange(&mut control, &EngineRequest::UserDataImport { path: backup.to_string_lossy().into_owned() }, deadline);
+            let exported = exchange(&mut control, &EngineRequest::UserDataExport { path: output.to_string_lossy().into_owned() }, deadline);
             let shut_down = exchange(&mut control, &EngineRequest::Shutdown { include_ui: false }, deadline);
             assert_eq!(shut_down.unwrap(), EngineResponse::Shutdown);
             thread.join().unwrap();
-            assert_eq!(imported.unwrap(), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { unsupported: 2, ..Default::default() },
-            ));
+            assert!(matches!(imported.unwrap(), EngineResponse::UserDataImported(report) if report.context_bigrams.added == 1));
             assert_eq!(exported.unwrap(), EngineResponse::Ack);
-            assert_eq!(std::fs::read(stage_file).unwrap(), b"[]");
+            let restored: serde_json::Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+            assert_eq!(restored["context_bigrams"], serde_json::json!([{
+                "previous_word": "a", "next_word": "b", "frequency": 2, "effective_frequency": 2.0
+            }]));
         }
 
         #[test]

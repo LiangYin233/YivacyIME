@@ -682,74 +682,47 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn transfers_a_large_dictionary_and_updates_frequency_and_candidates() {
-            use yivacy_host::USER_DICTIONARY_TRANSFER_FILE;
-            use yivacy_ipc::engine::{
-                UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryTransferRow,
-            };
-
-            let dir = TempDir::new("dictionary-transfer");
-            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
-            root.ensure_layout().unwrap();
-            root.transaction().write_dictionary_build(test_dict().to_image_bytes(), b"{}").unwrap();
-            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
-            let stage = root.stage_resource().unwrap();
-            let name = stage.directory().file_name().unwrap().to_str().unwrap().to_owned();
-            let payload = stage.directory().join(USER_DICTIONARY_TRANSFER_FILE);
-            let row = |text: &str, reading: &[&str], weight| UserDictionaryTransferRow {
-                text: text.into(),
-                code: reading.concat(),
-                reading: reading.iter().map(|token| (*token).into()).collect(),
-                weight,
-            };
-            let frequency_matches = 16_000;
-            let frequency_weight = 7;
-            let mut batch = UserDictionaryImportBatch {
-                entries: vec![row("你好", &["ni", "hao"], frequency_weight); frequency_matches],
-                unsupported: 2,
-            };
-            batch.entries.extend([
-                row("你好", &["ni", "hao"], 1),
-                row("你", &["ni"], 0),
-                row("好", &["hao"], i64::MAX),
-                row("泥嚎", &["ni", "hao"], 12),
-                row("泥嚎", &["ni", "hao"], 99),
-                row("你好", &["ni", "he"], 6),
-            ]);
-            let bytes = serde_json::to_vec(&batch).unwrap();
-            assert!(bytes.len() > yivacy_ipc::MAX_REQUEST_BYTES);
-            std::fs::write(&payload, bytes).unwrap();
-            host.handle(1, EngineRequest::Hello {
-                role: ClientRole::Control,
+        fn control_import_merges_and_manages_context_bigrams() {
+            let dir = TempDir::new("bigram-import");
+            let mut host = EngineHost::open(HostOptions::new(dir.path().join("root"))).unwrap();
+            host.handle(1, EngineRequest::Hello { role: ClientRole::Tsf });
+            host.handle(2, EngineRequest::Hello { role: ClientRole::Control });
+            let path = dir.path().join("backup.json");
+            let import = EngineRequest::UserDataImport { path: path.to_string_lossy().into_owned() };
+            assert_eq!(host.handle(1, import.clone()), EngineResponse::Error {
+                code: ProtocolErrorCode::InvalidPayload.as_u32(),
             });
-            let import = EngineRequest::UserDictionaryImport { stage: name.clone() };
-            assert_eq!(host.handle(1, import.clone()), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { added: 2, frequency_updates: frequency_matches as u64 + 2, duplicates: 1, unsupported: 2 },
-            ));
-            let learning = host.learning_store();
-            let first_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
-            assert_eq!(first_page.total_count, 2);
-            let first = first_page.entries.iter().find(|entry| entry.code == "nihao").unwrap();
-            assert_eq!(first.text, "你好");
-            let imported_frequency = frequency_matches as u64 * frequency_weight as u64 + 1;
-            assert_eq!(first.frequency, Some(imported_frequency));
-            let first_bonus = learning.context_score_snapshot().unwrap().phrase_bonus_q16("nihao", "你好");
-            assert!(first_bonus > 0);
-            assert_eq!(host.handle(1, import), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { added: 0, frequency_updates: frequency_matches as u64 + 1, duplicates: 3, unsupported: 2 },
-            ));
-            let second_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
-            assert_eq!(second_page.entries.iter().find(|entry| entry.code == "nihao").unwrap().frequency, Some(2 * imported_frequency));
-            let capped = second_page.entries.iter().find(|entry| entry.code == "hao").unwrap();
-            assert_eq!(capped.frequency, Some(1_000_000));
-            assert!(learning.context_score_snapshot().unwrap().phrase_bonus_q16("nihao", "你好") > first_bonus);
-            assert_eq!(host.handle(1, EngineRequest::UserDictionaryExport { stage: name }), EngineResponse::Ack);
-            let rows = host.learning_store().dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
-            assert_eq!(rows.total_count, 2);
-            assert_eq!(rows.entries.iter().find(|entry| entry.text == "泥嚎").unwrap().frequency, Some(12));
-            assert!(std::fs::read_to_string(&payload).unwrap().contains("泥嚎"));
-            let result = host.engine.new_session().handle(Action::InsertText("nihao".into())).unwrap();
-            assert!(result.candidates.iter().any(|candidate| candidate.text == "泥嚎"));
+            assert_eq!(host.handle(2, import.clone()), EngineResponse::Error { code: ErrorCode::Io.as_u32() });
+            std::fs::File::create(&path).unwrap().set_len(EngineHost::MAX_IMPORT_BYTES + 1).unwrap();
+            assert_eq!(host.handle(2, import.clone()), EngineResponse::Error { code: ErrorCode::ResourceLimit.as_u32() });
+            std::fs::write(&path, b"{}").unwrap();
+            assert_eq!(host.handle(2, import.clone()), EngineResponse::Error { code: ErrorCode::Parse.as_u32() });
+            std::fs::write(&path, br#"{"entries":[],"context_bigrams":[
+                {"previous_word":"left","next_word":"right","frequency":3,"effective_frequency":3}
+            ]}"#).unwrap();
+            assert!(matches!(host.handle(2, import.clone()), EngineResponse::UserDataImported(r) if r.context_bigrams.added == 1));
+            assert!(matches!(host.handle(2, import), EngineResponse::UserDataImported(r) if r.context_bigrams.unchanged == 1));
+            let page = |page_size| EngineRequest::UserContextBigramPage {
+                offset: 0, page_size, sort: Default::default(), search: "right".into(),
+            };
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 1 && p.entries.is_empty()));
+            assert!(matches!(host.handle(2, page(1)), EngineResponse::UserContextBigramPage(p) if p.entries[0].frequency == 3));
+            let delete = EngineRequest::UserContextBigramDelete {
+                previous_word: "left".into(), next_word: "right".into(),
+            };
+            for request in [
+                page(1),
+                delete.clone(),
+                EngineRequest::UserDictionaryClear { scope: UserDictionaryClearScope::ContextBigram },
+                EngineRequest::UserDictionaryClear { scope: UserDictionaryClearScope::All },
+            ] {
+                assert_eq!(host.handle(1, request), EngineResponse::Error {
+                    code: ProtocolErrorCode::InvalidPayload.as_u32(),
+                });
+            }
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 1));
+            assert_eq!(host.handle(2, delete), EngineResponse::Ack);
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 0));
         }
 
         #[test]
@@ -811,15 +784,15 @@ macro_rules! yivacy_tests {
             ));
 
             let export_path = dir.path().join("backup.json");
-            assert!(matches!(
-                host.handle(
-                    1,
-                    EngineRequest::UserDataExport {
-                        path: export_path.to_string_lossy().into_owned(),
-                    },
-                ),
-                EngineResponse::Ack
-            ));
+            let export = EngineRequest::UserDataExport {
+                path: export_path.to_string_lossy().into_owned(),
+            };
+            assert_eq!(host.handle(1, export.clone()), EngineResponse::Error {
+                code: ProtocolErrorCode::InvalidPayload.as_u32(),
+            });
+            assert!(!export_path.exists());
+            host.handle(2, EngineRequest::Hello { role: ClientRole::Control });
+            assert_eq!(host.handle(2, export), EngineResponse::Ack);
             assert!(export_path.is_file());
 
             assert!(matches!(
@@ -836,7 +809,7 @@ macro_rules! yivacy_tests {
 
             assert!(matches!(
                 host.handle(
-                    1,
+                    2,
                     EngineRequest::UserDictionaryClear {
                         scope: UserDictionaryClearScope::All,
                     },

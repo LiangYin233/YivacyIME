@@ -5,14 +5,15 @@ use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
     CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
-    UserDictionaryLayer, UserDictionaryPageRequest, UserDictionaryPageResponse, UserDictionarySort,
+    UserContextBigramPageResponse, UserDataMergeReport, UserDictionaryLayer,
+    UserDictionaryPageRequest, UserDictionaryPageResponse, UserDictionarySort,
 };
 use yivacy_winpipe::engine;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
-const DICTIONARY_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
+const USER_DATA_IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn exchange_error(error: engine::ExchangeError) -> UiError {
     UiError::new(match error {
@@ -136,6 +137,22 @@ pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiE
     Ok(UserDictionaryCounts {
         frequency_count: fetch_total(UserDictionaryLayer::Frequency)?,
         permanent_count: fetch_total(UserDictionaryLayer::Permanent)?,
+        bigram_count: expect_response(
+            engine::exchange(
+                &mut stream,
+                &EngineRequest::UserContextBigramPage {
+                    offset: 0,
+                    page_size: 0,
+                    sort: UserDictionarySort::default(),
+                    search: String::new(),
+                },
+                deadline,
+            )
+            .map_err(exchange_error)?,
+            "user_context_bigram",
+            bigram_page_response,
+        )?
+        .total_count,
     })
 }
 
@@ -148,15 +165,41 @@ pub(crate) fn exchange_user_dictionary_ack(request: &EngineRequest) -> Result<()
     )
 }
 
-pub(crate) fn exchange_user_dictionary_transfer<T>(
-    request: &EngineRequest,
-    reply: impl FnOnce(EngineResponse) -> Option<T>,
-) -> Result<T, UiError> {
+fn bigram_page_response(response: EngineResponse) -> Option<UserContextBigramPageResponse> {
+    match response {
+        EngineResponse::UserContextBigramPage(page) => Some(page),
+        _ => None,
+    }
+}
+
+pub(crate) fn exchange_user_context_bigram_page(
+    offset: u64,
+    page_size: u8,
+    sort: UserDictionarySort,
+    search: String,
+) -> Result<UserContextBigramPageResponse, UiError> {
     exchange_expect(
-        request,
-        DICTIONARY_TRANSFER_TIMEOUT,
-        "user_dictionary",
-        reply,
+        &EngineRequest::UserContextBigramPage {
+            offset,
+            page_size,
+            sort,
+            search,
+        },
+        DEFAULT_EXCHANGE_TIMEOUT,
+        "user_context_bigram",
+        bigram_page_response,
+    )
+}
+
+pub(crate) fn exchange_user_data_import(path: String) -> Result<UserDataMergeReport, UiError> {
+    exchange_expect(
+        &EngineRequest::UserDataImport { path },
+        USER_DATA_IMPORT_TIMEOUT,
+        "user_data_import",
+        |response| match response {
+            EngineResponse::UserDataImported(report) => Some(report),
+            _ => None,
+        },
     )
 }
 

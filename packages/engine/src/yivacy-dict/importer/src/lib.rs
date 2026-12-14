@@ -12,6 +12,5 @@ mod compiler;
 
 #[cfg(feature = "compiler")]
 pub use compiler::{
-    build_source, build_sources, build_sources_to_bytes, parse_user_dictionary,
-    render_user_dictionary, sources_digest, BuildOptions, BuildReport,
+    build_source, build_sources, build_sources_to_bytes, sources_digest, BuildOptions, BuildReport,
 };

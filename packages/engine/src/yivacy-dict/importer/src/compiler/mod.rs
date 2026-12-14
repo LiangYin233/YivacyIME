@@ -24,9 +24,6 @@ use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
 const MAX_AUTO_PINYIN_VARIANTS: usize = 16;
 
-mod user_dictionary;
-pub use user_dictionary::{parse_user_dictionary, render_user_dictionary};
-
 /// Result of compiling one source file or a whole source directory.
 pub struct BuildReport<T = MemoryDictionary> {
     pub dictionary: T,
@@ -650,20 +647,6 @@ impl BuildState {
             error_count: self.error_count,
         })
     }
-}
-
-fn scan_yaml_header(contents: &str) -> (&str, usize, &str) {
-    let mut offset = 0;
-    let mut line_no = 0;
-    for chunk in contents.split_inclusive('\n') {
-        line_no += 1;
-        let line_end = offset + chunk.len();
-        if chunk.trim() == "..." {
-            return (&contents[..line_end], line_no + 1, &contents[line_end..]);
-        }
-        offset = line_end;
-    }
-    (contents, 1, "")
 }
 
 #[derive(Clone, Copy)]

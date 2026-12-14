@@ -40,6 +40,9 @@ macro_rules! yivacy_tests {
             assert_eq!(run_args(&[]), 2);
             assert_eq!(run_args(&["unknown"]), 2);
             assert_eq!(run_args(&["user", "export"]), 2);
+            assert_eq!(run_args(&["user", "import"]), 2);
+            assert_eq!(run_args(&["user", "parse-dictionary", "input", "output"]), 2);
+            assert_eq!(run_args(&["user", "render-dictionary", "input", "output"]), 2);
             assert_eq!(run_args(&["benchmark", "--sizes", "bad"]), 2);
         }
     };

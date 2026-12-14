@@ -10,8 +10,8 @@ use crate::{
 #[cfg(feature = "user-learning")]
 use crate::{
     YIVACY_CANDIDATE_OVERRIDE_BLOCKED, YIVACY_CANDIDATE_OVERRIDE_PINNED, YIVACY_USER_CLEAR_ALL,
-    YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT, YIVACY_USER_SORT_ALPHABETICAL,
-    YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
+    YIVACY_USER_CLEAR_CONTEXT_BIGRAM, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT,
+    YIVACY_USER_SORT_ALPHABETICAL, YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
 };
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -222,6 +222,7 @@ fn parse_clear_scope(scope: u32) -> Result<UserDictionaryClearScope, YivacyError
     match scope {
         YIVACY_USER_CLEAR_FREQUENCY => Ok(UserDictionaryClearScope::Frequency),
         YIVACY_USER_CLEAR_PERMANENT => Ok(UserDictionaryClearScope::Permanent),
+        YIVACY_USER_CLEAR_CONTEXT_BIGRAM => Ok(UserDictionaryClearScope::ContextBigram),
         YIVACY_USER_CLEAR_ALL => Ok(UserDictionaryClearScope::All),
         _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
     }

@@ -21,8 +21,8 @@ use yivacy_ipc::candidate::{
 use yivacy_ipc::engine::{
     error_code, CandidateOverridePageResponse, ClientRole, EngineHello, EngineRequest,
     EngineResponse, EngineStatus, InputMode, KeyCandidateViewport, KeyDecisionResponse, KeyEffect,
-    KeyPreflightRule, KeyRouteRequest, TextEdit, UserDictionaryDeleteRequest,
-    UserDictionaryPageResponse,
+    KeyPreflightRule, KeyRouteRequest, TextEdit, UserContextBigramPageResponse,
+    UserDictionaryDeleteRequest, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
@@ -164,55 +164,8 @@ pub(crate) struct HostStep {
     pub(crate) pushes: Vec<HostPush>,
     pub(crate) close_connections: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
-    pub(crate) dictionary_transfer: Option<HostDictionaryTransfer>,
     pub(crate) shutdown: bool,
     pub(crate) spawn_ui: Option<UiOpenTarget>,
-}
-
-pub(crate) struct HostDictionaryTransfer {
-    pub(crate) target: ReplyTarget,
-    root: DataRoot,
-    stage: String,
-    process_id: u32,
-    store: Arc<LearningStore>,
-    import_engine: Option<Engine>,
-}
-
-impl HostDictionaryTransfer {
-    pub(crate) fn run(self) -> (ReplyTarget, EngineResponse) {
-        let target = self.target;
-        let Ok(path) = self
-            .root
-            .user_dictionary_transfer_path(&self.stage, self.process_id)
-        else {
-            return (
-                target,
-                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
-            );
-        };
-        if let Some(engine) = self.import_engine {
-            let Ok(bytes) = std::fs::read(path) else {
-                return (target, error_response(error_code::INTERNAL));
-            };
-            let response = self
-                .store
-                .import_permanent_dictionary(&bytes, move |code, text| {
-                    engine.has_dictionary_entry(code, text)
-                })
-                .map_or_else(
-                    |error| error_response(error.code().as_u32()),
-                    EngineResponse::UserDictionaryImported,
-                );
-            return (target, response);
-        }
-        let response = match self.store.export_permanent_dictionary() {
-            Ok(bytes) if yivacy_host::files::write_atomic(&path, &bytes).is_ok() => {
-                EngineResponse::Ack
-            }
-            _ => error_response(error_code::INTERNAL),
-        };
-        (target, response)
-    }
 }
 
 impl HostStep {
@@ -583,7 +536,6 @@ struct Client {
 /// Single-threaded owner of the engine, active session, UI state, learning store, and query lifecycle.
 pub struct EngineHost {
     engine: Engine,
-    data_root: Option<DataRoot>,
     pack_id: Option<String>,
     engine_commit: String,
     session: Option<ActiveSession>,
@@ -606,7 +558,6 @@ impl EngineHost {
     pub fn new(engine: Engine, pack_id: Option<String>, engine_commit: impl Into<String>) -> Self {
         Self {
             engine,
-            data_root: None,
             pack_id,
             engine_commit: engine_commit.into(),
             session: None,
@@ -730,7 +681,6 @@ impl EngineHost {
             .collect();
         Ok(Self {
             engine,
-            data_root: Some(DataRoot::clone(transaction)),
             pack_id,
             engine_commit: options.engine_commit,
             session: None,
@@ -801,9 +751,6 @@ impl EngineHost {
         let shutdown = step.shutdown;
         loop {
             if step.work.is_none() {
-                if let Some(transfer) = step.dictionary_transfer.take() {
-                    step.replies.push(transfer.run());
-                }
                 step.pushes = all_pushes;
                 step.close_connections = all_closes;
                 step.spawn_ui = spawn_ui;
@@ -840,7 +787,26 @@ impl EngineHost {
             );
         };
 
-        let imports_dictionary = matches!(request, EngineRequest::UserDictionaryImport { .. });
+        if matches!(
+            request,
+            EngineRequest::UserDataImport { .. }
+                | EngineRequest::UserDataExport { .. }
+                | EngineRequest::UserContextBigramPage { .. }
+                | EngineRequest::UserContextBigramDelete { .. }
+                | EngineRequest::UserDictionaryClear { .. }
+        ) && (role != ClientRole::Control
+            || !matches!(
+                yivacy_winpipe::is_process_app_container(process_id),
+                Ok(false)
+            ))
+        {
+            return HostStep::reply(
+                connection,
+                request_id,
+                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
+            );
+        }
+
         match request {
             EngineRequest::Attach => self.attach(request_id, connection),
             EngineRequest::Detach => self.detach(request_id, connection),
@@ -935,45 +901,37 @@ impl EngineHost {
             EngineRequest::UserDataExport { path } => {
                 HostStep::reply(connection, request_id, self.export_user_data(&path))
             }
-            EngineRequest::UserDictionaryImport { stage }
-            | EngineRequest::UserDictionaryExport { stage } => {
-                if role != ClientRole::Control
-                    || !matches!(
-                        yivacy_winpipe::is_process_app_container(process_id),
-                        Ok(false)
-                    )
-                {
-                    return HostStep::reply(
-                        connection,
-                        request_id,
-                        error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
-                    );
-                }
-                let (Some(root), Some(store)) = (&self.data_root, &self.learning) else {
-                    return HostStep::reply(
-                        connection,
-                        request_id,
-                        error_response(error_code::INTERNAL),
-                    );
-                };
-                if request_id == 0 {
-                    return HostStep::default();
-                }
-                HostStep {
-                    dictionary_transfer: Some(HostDictionaryTransfer {
-                        target: ReplyTarget {
-                            connection,
-                            request_id,
-                        },
-                        root: root.clone(),
-                        stage,
-                        process_id,
-                        store: Arc::clone(store),
-                        import_engine: imports_dictionary.then(|| self.engine.clone()),
-                    }),
-                    ..HostStep::default()
-                }
+            EngineRequest::UserDataImport { path } => {
+                HostStep::reply(connection, request_id, self.import_user_data(&path))
             }
+            EngineRequest::UserContextBigramPage {
+                offset,
+                page_size,
+                sort,
+                search,
+            } => HostStep::reply(
+                connection,
+                request_id,
+                self.with_learning(|store| store.bigram_page(offset, page_size, sort, search))
+                    .map_or_else(
+                        |response| response,
+                        |page| {
+                            EngineResponse::UserContextBigramPage(UserContextBigramPageResponse {
+                                total_count: page.total_count,
+                                entries: page.entries,
+                            })
+                        },
+                    ),
+            ),
+            EngineRequest::UserContextBigramDelete {
+                previous_word,
+                next_word,
+            } => HostStep::reply(
+                connection,
+                request_id,
+                self.with_learning(|store| store.delete_bigram(previous_word, next_word))
+                    .map_or_else(|response| response, |_| EngineResponse::Ack),
+            ),
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
                 step.shutdown = true;
@@ -1528,6 +1486,29 @@ impl EngineHost {
             }),
             Err(response) => response,
         }
+    }
+
+    const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
+
+    fn import_user_data(&self, path: &str) -> EngineResponse {
+        use std::io::Read;
+        let io_error = |_| YivacyError::new(ErrorCode::Io);
+        self.with_learning(|store| {
+            let file = std::fs::File::open(path).map_err(io_error)?;
+            let size = file.metadata().map_err(io_error)?.len();
+            if size > Self::MAX_IMPORT_BYTES {
+                return Err(YivacyError::new(ErrorCode::ResourceLimit));
+            }
+            let mut bytes = Vec::with_capacity(size as usize);
+            file.take(Self::MAX_IMPORT_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(io_error)?;
+            if bytes.len() as u64 > Self::MAX_IMPORT_BYTES {
+                return Err(YivacyError::new(ErrorCode::ResourceLimit));
+            }
+            store.merge_json(&bytes)
+        })
+        .map_or_else(|response| response, EngineResponse::UserDataImported)
     }
 
     fn export_user_data(&self, path: &str) -> EngineResponse {

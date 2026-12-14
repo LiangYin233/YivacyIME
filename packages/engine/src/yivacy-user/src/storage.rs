@@ -13,10 +13,9 @@ use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
     CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
-    UserContextBigramPage, UserContextBigramRow, UserDictionaryImportBatch,
-    UserDictionaryImportReport, UserDictionarySort, UserDictionaryTransferRow,
+    UserContextBigramPage, UserContextBigramRow, UserDictionarySort,
 };
-use yivacy_types::{valid_reading, CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
     serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
@@ -87,111 +86,6 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .map_err(map_io)
 }
 
-pub(super) fn read_permanent_dictionary(
-    connection: &Connection,
-) -> Result<Vec<UserDictionaryTransferRow>, YivacyError> {
-    let mut entries = Vec::new();
-    visit_permanent_entries(connection, |entry, _| {
-        entries.push(entry);
-        Ok(())
-    })?;
-    Ok(entries)
-}
-
-fn visit_permanent_entries(
-    connection: &Connection,
-    mut visit: impl FnMut(UserDictionaryTransferRow, f64) -> Result<(), YivacyError>,
-) -> Result<(), YivacyError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT code, text, frequency, reading, effective_frequency \
-             FROM user_permanent_entry ORDER BY code, text",
-        )
-        .map_err(map_io)?;
-    let mut rows = statement.query([]).map_err(map_io)?;
-    while let Some(row) = rows.next().map_err(map_io)? {
-        let entry = UserDictionaryTransferRow {
-            code: row.get(0).map_err(map_io)?,
-            text: row.get(1).map_err(map_io)?,
-            weight: row.get(2).map_err(map_io)?,
-            reading: decode_reading(&row.get::<_, String>(3).map_err(map_io)?),
-        };
-        visit(entry, row.get(4).map_err(map_io)?)?;
-    }
-    Ok(())
-}
-
-pub(super) fn import_permanent_dictionary(
-    connection: &mut Connection,
-    limits: &StoreLimits,
-    batch: UserDictionaryImportBatch,
-    in_dictionary: impl Fn(&str, &str) -> bool,
-) -> Result<(UserDictionaryImportReport, Option<UserOverlay>), YivacyError> {
-    let transaction = connection.transaction().map_err(map_io)?;
-    let mut report = UserDictionaryImportReport {
-        unsupported: batch.unsupported,
-        ..UserDictionaryImportReport::default()
-    };
-    {
-        let mut insert = transaction
-            .prepare_cached(
-                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading) \
-                 VALUES (?1, ?2, ?3, ?3, ?4) ON CONFLICT(code, text) DO NOTHING",
-            )
-            .map_err(map_io)?;
-        // The loaded dictionary already supplies the reading for newly tracked pairs.
-        let mut increment_frequency = transaction
-            .prepare_cached(
-                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source) \
-                 SELECT ?1, ?2, ?3, ?3, ?4 WHERE ?3 > 0 \
-                 ON CONFLICT(code, text) DO UPDATE SET \
-                 frequency = min(user_entry.frequency + excluded.frequency, ?5), \
-                 effective_frequency = min(user_entry.effective_frequency + excluded.effective_frequency, CAST(?5 AS REAL)) \
-                 WHERE user_entry.frequency < ?5 OR user_entry.effective_frequency < ?5",
-            )
-            .map_err(map_io)?;
-        for row in batch.entries {
-            if !valid_entry(&row.code, &row.text)
-                || !valid_reading(&row.reading)
-                || row.reading.is_empty()
-                || row.reading.concat() != row.code
-            {
-                report.unsupported += 1;
-                continue;
-            }
-            let weight = row.weight.clamp(0, limits.count_limit);
-            if in_dictionary(&row.code, &row.text) {
-                let updated = increment_frequency
-                    .execute(params![
-                        row.code,
-                        row.text,
-                        weight,
-                        source_value(CandidateSource::Dictionary),
-                        limits.count_limit,
-                    ])
-                    .map_err(map_io)?;
-                report.frequency_updates += updated as u64;
-                continue;
-            }
-            let added = insert
-                .execute(params![
-                    row.code,
-                    row.text,
-                    weight,
-                    encode_reading(&row.reading),
-                ])
-                .map_err(map_io)?;
-            report.added += added as u64;
-            report.duplicates += (added == 0) as u64;
-        }
-    }
-    let overlay = (report.added > 0 || report.frequency_updates > 0)
-        .then(|| load_overlay(&transaction, *limits))
-        .transpose()?;
-    transaction.commit().map_err(map_io)?;
-    Ok((report, overlay))
-}
-
 /// One persisted phrase row with counters already clamped to `limits`.
 ///
 /// Shared by the export document and the in-memory overlay loader so both
@@ -252,17 +146,30 @@ fn visit_permanent_phrase_rows(
     limits: &StoreLimits,
     mut visit: impl FnMut(PhraseRow) -> Result<(), YivacyError>,
 ) -> Result<(), YivacyError> {
-    visit_permanent_entries(connection, |entry, effective_frequency| {
-        if valid_entry(&entry.code, &entry.text) {
+    let mut statement = connection
+        .prepare(
+            "SELECT code, text, frequency, reading, effective_frequency \
+             FROM user_permanent_entry ORDER BY code, text",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query([]).map_err(map_io)?;
+    while let Some(row) = rows.next().map_err(map_io)? {
+        let code: String = row.get(0).map_err(map_io)?;
+        let text: String = row.get(1).map_err(map_io)?;
+        if valid_entry(&code, &text) {
             visit(PhraseRow {
-                code: entry.code,
-                text: entry.text,
-                reading: entry.reading,
-                counters: Counters::from_raw(entry.weight, effective_frequency, limits),
+                code,
+                text,
+                reading: decode_reading(&row.get::<_, String>(3).map_err(map_io)?),
+                counters: Counters::from_raw(
+                    row.get(2).map_err(map_io)?,
+                    row.get(4).map_err(map_io)?,
+                    limits,
+                ),
             })?;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 fn visit_context_bigram_rows(

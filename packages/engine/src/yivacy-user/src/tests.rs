@@ -870,6 +870,38 @@ macro_rules! yivacy_tests {
             assert!(cleared.entries.is_empty());
             assert_eq!(load_overlay(&conn, limits).unwrap().candidate_override("nihao", "你好"), None);
         }
+
+        #[test]
+        fn adjust_dictionary_frequency_respects_zero_context_entry_limit() {
+            use yivacy_types::ContextScoreSnapshot;
+            let db = TempStorageDb::new();
+            let limits = StoreLimits {
+                max_context_entries: 0,
+                ..StoreLimits::DEFAULT
+            };
+            let mut conn = open_connection(&limits, &db.0).unwrap();
+
+            let overlay = adjust_dictionary_frequency(
+                &mut conn,
+                limits,
+                UserDictionaryLayer::Frequency,
+                "nihao",
+                "你好",
+                3,
+            )
+            .unwrap();
+            assert!(!overlay.has_learned_phrase("nihao", "你好"));
+            let page = read_dictionary_page(
+                &conn,
+                UserDictionaryLayer::Frequency,
+                0,
+                8,
+                UserDictionarySort::Alphabetical,
+                "",
+            )
+            .unwrap();
+            assert_eq!(page.total_count, 0);
+        }
     };
     (learning_store) => {
         use yivacy_rules::CandidateOverrideKind;

@@ -23,7 +23,7 @@ const previewUserDictionaryEntries: Record<UserDictionaryLayer, UserDictionaryPa
     { code: "beijing", text: "北京", frequency: 12 },
     { code: "jintian", text: "今天", frequency: 9 },
     { code: "xiexie", text: "谢谢", frequency: 7 },
-    { code: "mingtian", text: "明天", frequency: 5, probation: true },
+    { code: "mingtian", text: "明天", frequency: 1, probation: true },
   ],
   frequency: [
     { code: "zhongguo", text: "中国", frequency: 36 },
@@ -48,7 +48,7 @@ const previewBackup = structuredClone({ ...previewUserDictionaryEntries, preview
 function restorePreviewRows<T>(rows: T[], backup: T[]) {
   const unchanged = rows.length;
   rows.splice(0, rows.length, ...backup);
-  return { added: rows.length - unchanged, updated: 0, unchanged };
+  return { added: Math.max(0, rows.length - unchanged), updated: 0, unchanged };
 }
 
 function compareKeys(left: string, right: string) {

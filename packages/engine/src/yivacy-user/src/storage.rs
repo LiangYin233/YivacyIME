@@ -106,7 +106,7 @@ fn visit_frequency_phrase_rows(
     let mut statement = connection
         .prepare(
             "SELECT code, text, frequency, effective_frequency, source, reading \
-             FROM user_entry ORDER BY effective_frequency DESC, code, text LIMIT ?1",
+             FROM user_entry ORDER BY effective_frequency DESC, frequency DESC, code, text LIMIT ?1",
         )
         .map_err(map_io)?;
     let rows = statement
@@ -181,7 +181,7 @@ fn visit_context_bigram_rows(
     let mut statement = connection
         .prepare(
             "SELECT previous_word, next_word, frequency, effective_frequency \
-             FROM user_context_bigram ORDER BY effective_frequency DESC, previous_word, next_word LIMIT ?1",
+             FROM user_context_bigram ORDER BY effective_frequency DESC, frequency DESC, previous_word, next_word LIMIT ?1",
         )
         .map_err(map_io)?;
     let mut rows = statement.query(params![limit]).map_err(map_io)?;
@@ -366,6 +366,7 @@ pub(super) const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
       frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
 const DELETE_ENTRY_SQL: &str = "DELETE FROM user_entry WHERE code = ?1 AND text = ?2";
+const DELETE_PERMANENT_SQL: &str = "DELETE FROM user_permanent_entry WHERE code = ?1 AND text = ?2";
 const DELETE_CONTEXT_BIGRAM_SQL: &str =
     "DELETE FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2";
 const DECAY_ENTRY_SQL: &str = "\
@@ -392,7 +393,7 @@ pub(super) fn write_mutations(
             .prepare_cached(DECAY_PERMANENT_SQL)
             .map_err(map_io)?;
         let mut delete_perm_stmt = transaction
-            .prepare_cached("DELETE FROM user_permanent_entry WHERE code = ?1 AND text = ?2")
+            .prepare_cached(DELETE_PERMANENT_SQL)
             .map_err(map_io)?;
         let mut decay_bigram_stmt = transaction
             .prepare_cached(DECAY_CONTEXT_BIGRAM_SQL)
@@ -502,9 +503,6 @@ pub(super) fn write_mutations(
     transaction.commit().map_err(map_io)
 }
 
-const FREQUENCY_TABLES: [&str; 1] = ["user_entry"];
-const PERMANENT_TABLES: [&str; 1] = ["user_permanent_entry"];
-const OVERRIDE_TABLES: [&str; 1] = ["user_candidate_override"];
 const ALL_TABLES: [&str; 4] = [
     "user_entry",
     "user_permanent_entry",
@@ -536,8 +534,8 @@ pub(super) fn clear_user_rows(
 ) -> Result<UserOverlay, YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     let tables: &[&str] = match scope {
-        UserDictionaryClearScope::Frequency => &FREQUENCY_TABLES,
-        UserDictionaryClearScope::Permanent => &PERMANENT_TABLES,
+        UserDictionaryClearScope::Frequency => &["user_entry"],
+        UserDictionaryClearScope::Permanent => &["user_permanent_entry"],
         UserDictionaryClearScope::ContextBigram => &["user_context_bigram"],
         UserDictionaryClearScope::All => &ALL_TABLES,
     };
@@ -594,7 +592,9 @@ fn read_page<T>(
         UserDictionarySort::Insertion => "rowid".to_owned(),
         UserDictionarySort::Alphabetical => format!("{first}, {second}"),
     };
-    let sql=format!("SELECT {first}, {second}, frequency FROM {table}{filter} ORDER BY {order} LIMIT ? OFFSET ?");
+    let sql = format!(
+        "SELECT {first}, {second}, frequency FROM {table}{filter} ORDER BY {order} LIMIT ? OFFSET ?"
+    );
     args.extend([&page_size as &dyn rusqlite::ToSql, &offset]);
     let mut statement = connection.prepare(&sql).map_err(map_io)?;
     let entries = statement
@@ -724,6 +724,9 @@ pub(super) fn adjust_dictionary_frequency(
         .optional()
         .map_err(map_io)?;
     if layer == UserDictionaryLayer::Frequency && current.is_none() {
+        if limits.max_context_entries == 0 {
+            return commit_with_overlay(transaction, limits);
+        }
         let count: i64 = transaction
             .query_row("SELECT COUNT(*) FROM user_entry", [], |row| row.get(0))
             .map_err(map_io)?;
@@ -831,7 +834,7 @@ pub(super) fn clear_overrides(
     limits: StoreLimits,
 ) -> Result<UserOverlay, YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
-    clear_tables(&transaction, &OVERRIDE_TABLES)?;
+    clear_tables(&transaction, &["user_candidate_override"])?;
     commit_with_overlay(transaction, limits)
 }
 

@@ -320,13 +320,13 @@ pub struct CommitResult {
 /// How a committed [`LearningEvent`] updates the phrase and context layers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PhraseLearningMode {
-    /// Update only token unigrams and bigrams; do not write a phrase entry.
+    /// Update multi-token component frequencies and context bigrams without writing a whole-phrase entry.
     ContextOnly,
     /// Record or update phrase frequency without promoting to permanent.
     #[default]
     FrequencyOnly,
-    /// Stage an auto-learned OOV phrase in the frequency layer and promote it
-    /// to permanent once its frequency reaches the length-tiered threshold.
+    /// Record an auto-learned OOV phrase directly in the permanent layer, remaining
+    /// probationary (unweighted and excluded from recall/unigrams) until reaching the length-tiered threshold.
     PromoteWhenMature,
 }
 

@@ -54,6 +54,7 @@ function friendlyErrorCode(code: string): string {
     user_context_bigram_page_task_failed: "无法读取上下文搭配",
     user_context_bigram_delete_task_failed: "无法删除上下文搭配",
     user_context_bigram_4004: "无法读取上下文搭配",
+    user_context_bigram_5001: "引擎无法处理上下文搭配",
     user_dictionary_4001: "用户数据操作超出资源限制",
     user_dictionary_4004: "无法读写用户数据，请检查文件路径和权限",
     user_dictionary_4005: "无法解析用户数据",

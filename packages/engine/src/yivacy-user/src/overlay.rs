@@ -301,16 +301,18 @@ impl UserOverlay {
         for (code, text) in
             Self::coldest(candidates, self.limits.eviction_count(self.frequency_count))
         {
-            let entries = self.phrases.get_mut(&code).unwrap();
-            let state = entries.get_mut(&text).unwrap();
-            state.frequency = None;
-            if state.permanent.is_none() {
-                entries.remove(&text);
+            if let Some(entries) = self.phrases.get_mut(&code) {
+                if let Some(state) = entries.get_mut(&text) {
+                    state.frequency = None;
+                    if state.permanent.is_none() {
+                        entries.remove(&text);
+                    }
+                    if entries.is_empty() {
+                        self.phrases.remove(&code);
+                    }
+                    mutations.push(PhraseMutation::DeleteFrequency(code, text));
+                }
             }
-            if entries.is_empty() {
-                self.phrases.remove(&code);
-            }
-            mutations.push(PhraseMutation::DeleteFrequency(code, text));
         }
         self.rebuild_phrase_indexes();
     }

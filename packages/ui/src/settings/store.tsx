@@ -32,7 +32,7 @@ export type SettingsContextValue = {
   restartEngine: () => Promise<void>;
   blocking: BlockingOperation | null;
   update: (change: SettingsChange, message?: string) => Promise<boolean>;
-  runUserDictionaryTransfer: <T>(title: string, action: () => Promise<T>) => Promise<T>;
+  runUserDataRestore: <T>(action: () => Promise<T>) => Promise<T>;
   toast: { message: string; tone: ToastTone } | null;
   showToast: (message: string, tone?: ToastTone) => void;
 };
@@ -75,9 +75,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     return result;
   }, []);
 
-  const runUserDictionaryTransfer: SettingsContextValue["runUserDictionaryTransfer"] = useCallback(
-    (title, action) => enqueueSettings(async () => {
-      setBlocking({ title, description: "正在恢复用户数据，请稍候。", restart: false });
+  const runUserDataRestore: SettingsContextValue["runUserDataRestore"] = useCallback(
+    (action) => enqueueSettings(async () => {
+      setBlocking({ title: "恢复用户数据", description: "正在恢复用户数据，请稍候。", restart: false });
       try {
         return await action();
       } finally {
@@ -217,7 +217,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           restartEngine,
           blocking,
           update,
-          runUserDictionaryTransfer,
+          runUserDataRestore,
           toast,
           showToast,
         }
@@ -234,7 +234,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartEngine,
       blocking,
       update,
-      runUserDictionaryTransfer,
+      runUserDataRestore,
       toast,
       showToast,
     ],

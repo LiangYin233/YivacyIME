@@ -66,7 +66,7 @@ const LAYER_META: Record<DataLayer, {
 };
 
 export function UserPage() {
-  const { engineGeneration, runUserDictionaryTransfer, showToast } = useSettings();
+  const { engineGeneration, runUserDataRestore, showToast } = useSettings();
   const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
   const [candidateCount, setCandidateCount] = useState<number | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
@@ -123,7 +123,7 @@ export function UserPage() {
         filters: [{ name: "JSON 文件", extensions: ["json"] }],
       });
       if (typeof path !== "string") return;
-      await runUserDictionaryTransfer("恢复用户数据", async () => {
+      await runUserDataRestore(async () => {
         const report = await invokeSettings("settings_import_user_data", { path }, (message) => showToast(message, "error"));
         if (!report) return;
         const refreshed = await refreshData();
@@ -310,7 +310,11 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
   }, [search, appliedSearch]);
 
   useEffect(() => {
-    if (offline) return;
+    if (offline) {
+      setPage(null);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     const query = {
@@ -489,7 +493,7 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
       {confirmingClear && (
         <ConfirmDialog
           titleId={`clear-${layer}-title`}
-          title={`清空${label}（${totalCount} 条）？`}
+          title={`清空${label}（${totalCount?.toLocaleString() ?? 0} 条）？`}
           description={clearDescription}
           busy={clearing}
           onCancel={() => setConfirmingClear(false)}

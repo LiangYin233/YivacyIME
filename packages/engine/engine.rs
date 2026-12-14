@@ -285,23 +285,25 @@ impl Engine {
         if max_candidates == 0 {
             return Ok(Vec::new());
         }
+        let bigram_limit = if self.reranker_model.is_some() {
+            max_candidates.max(32)
+        } else {
+            max_candidates
+        };
         let bigrams = self
             .learning_sink
             .as_ref()
             .and_then(|sink| sink.context_score_snapshot())
-            .map(|snapshot| snapshot.predict_context_bigrams(left_context, max_candidates))
+            .map(|snapshot| snapshot.predict_context_bigrams(left_context, bigram_limit))
             .unwrap_or_default();
         let Some(model) = &self.reranker_model else {
-            let mut predictions: Vec<_> = bigrams
+            return Ok(bigrams
                 .into_iter()
                 .map(|(text, score)| NextPrediction {
                     text,
                     logit: bigram_log_score(score),
                 })
-                .collect();
-            predictions.sort_by(|a, b| b.logit.total_cmp(&a.logit));
-            predictions.truncate(max_candidates);
-            return Ok(predictions);
+                .collect());
         };
         let predictions = model
             .predict_next(left_context, max_candidates.max(32), None)
@@ -327,10 +329,7 @@ impl Engine {
                 .copied()
                 .unwrap_or(floor);
             let logit = base + PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(score);
-            merged
-                .entry(word)
-                .and_modify(|current: &mut f32| *current = current.max(logit))
-                .or_insert(logit);
+            merged.insert(word, logit);
         }
         for (ch, logit) in logits {
             merged.entry(ch.to_string()).or_insert(logit);

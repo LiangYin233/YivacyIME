@@ -873,35 +873,23 @@ impl EntryScoreParts {
 
 /// Scores one dictionary `(code, text)` pair against committed session history,
 /// which is the root context every beam edge extends from.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn score_dictionary_text_with_context(
     code: &str,
     text: &str,
     ends_input: bool,
     scoring: &BeamScoringContext<'_>,
-    previous_word: &str,
-    last_word: &str,
     history: &HistorySnapshot,
     settings: &BeamModelSettings,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> (i32, Vec<CandidateAttribute>) {
-    let octagram_score = if scoring.has_initial_octagram_context() {
-        scoring.octagram.map_or(0, |model| {
+    let octagram_score = scoring
+        .octagram
+        .zip(prepared_context)
+        .map_or(0, |(model, context)| {
             let word = model.prepare_word(text);
-            let prepared;
-            let context = match prepared_context {
-                Some(context) => context,
-                None => {
-                    prepared = model.prepare_context_parts(previous_word, last_word);
-                    &prepared
-                }
-            };
             let raw_score = model.score_prepared_word(context, &word, ends_input);
             octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
-        })
-    } else {
-        0
-    };
+        });
     let user_score = scoring.user_context.map_or(0, |model| {
         weighted_user_score_q16(
             model.score_context_q16(&history.tokens, text),

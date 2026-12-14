@@ -2,7 +2,6 @@
 
 use crate::num_mode::NumModeProvider;
 use crate::time_mode::{LocalDateTime, TimeModeProvider};
-use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_types::{ErrorCode, YivacyError};
@@ -63,6 +62,7 @@ pub trait ModeProvider: Send + Sync {
 }
 
 struct ModeEntry {
+    selector: String,
     label: String,
     kind: ExtensionModeKind,
     provider: Arc<dyn ModeProvider>,
@@ -72,8 +72,7 @@ struct ModeEntry {
 /// Registry of extension selectors entered after the `uu` prefix.
 #[derive(Default)]
 pub struct ModeRegistry {
-    entries: BTreeMap<String, ModeEntry>,
-    order: Vec<String>,
+    entries: Vec<ModeEntry>,
 }
 
 impl ModeRegistry {
@@ -174,7 +173,8 @@ impl ModeRegistry {
     ) -> Result<(), YivacyError> {
         let compatible = self
             .entries
-            .get(menu_selector)
+            .iter()
+            .find(|entry| entry.selector == menu_selector)
             .is_some_and(|entry| entry.menu_selector.is_none() && entry.kind == kind);
         if !compatible {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
@@ -200,22 +200,17 @@ impl ModeRegistry {
             || !selector
                 .chars()
                 .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
-            || self.entries.contains_key(&selector)
+            || self.entry(&selector).is_some()
         {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        if label.is_some() {
-            self.order.push(selector.clone());
-        }
-        self.entries.insert(
+        self.entries.push(ModeEntry {
             selector,
-            ModeEntry {
-                label: label.unwrap_or_default(),
-                kind,
-                provider,
-                menu_selector,
-            },
-        );
+            label: label.unwrap_or_default(),
+            kind,
+            provider,
+            menu_selector,
+        });
         Ok(())
     }
 
@@ -230,24 +225,16 @@ impl ModeRegistry {
         let suffix = &raw_input[selector_start..];
         let best = self
             .entries
-            .keys()
-            .filter(|selector| {
-                suffix
-                    .get(..selector.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(selector))
-            })
-            .max_by_key(|selector| selector.len());
-        let Some(selector) = best else {
+            .iter()
+            .filter(|entry| option_starts_with(suffix, &entry.selector))
+            .max_by_key(|entry| entry.selector.len());
+        let Some(entry) = best else {
             return Some(ExtensionTrigger::Selecting {
                 selector_start,
                 selector_prefix: suffix,
             });
         };
-        let entry = self
-            .entries
-            .get(selector)
-            .expect("matched selector belongs to the registry");
-        let query_start = selector_start + selector.len();
+        let query_start = selector_start + entry.selector.len();
         Some(ExtensionTrigger::Mode {
             kind: entry.kind,
             selector: &raw_input[selector_start..query_start],
@@ -268,20 +255,20 @@ impl ModeRegistry {
     #[must_use]
     pub fn options(&self, prefix: &str) -> Vec<ModeOption<'_>> {
         let visible = || {
-            self.order.iter().filter_map(|selector| {
-                let entry = self.entries.get(selector)?;
-                Some(ModeOption {
-                    selector: selector.as_str(),
+            self.entries
+                .iter()
+                .filter(|entry| entry.menu_selector.is_none())
+                .map(|entry| ModeOption {
+                    selector: entry.selector.as_str(),
                     label: entry.label.as_str(),
                 })
-            })
         };
         let mut options: Vec<_> = visible()
             .filter(|option| {
                 option_starts_with(option.selector, prefix)
-                    || self.entries.iter().any(|(selector, entry)| {
+                    || self.entries.iter().any(|entry| {
                         entry.menu_selector.as_deref() == Some(option.selector)
-                            && option_starts_with(selector, prefix)
+                            && option_starts_with(&entry.selector, prefix)
                     })
             })
             .collect();
@@ -310,12 +297,9 @@ impl ModeRegistry {
     }
 
     fn entry(&self, selector: &str) -> Option<&ModeEntry> {
-        self.entries.get(selector).or_else(|| {
-            self.entries
-                .iter()
-                .find(|(registered, _)| registered.eq_ignore_ascii_case(selector))
-                .map(|(_, entry)| entry)
-        })
+        self.entries
+            .iter()
+            .find(|entry| entry.selector.eq_ignore_ascii_case(selector))
     }
 }
 

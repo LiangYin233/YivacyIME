@@ -168,6 +168,9 @@ fn append_correction_candidates(
     correction_edit_penalty_q16: i32,
     full_spelling_best: Option<i32>,
 ) -> Vec<RankedEntry> {
+    if corrections.is_empty() {
+        return ranked;
+    }
     let input_code_len = input_code.chars().count();
     let flattened_input_len = code_len_without_separators(input_code);
     let (ordinary_floor, ordinary_best) = if full_spelling_best.is_some() {
@@ -195,7 +198,6 @@ fn append_correction_candidates(
         (None, None)
     };
     let mut corrected = Vec::new();
-    let mut corrected_words = 0;
     for mut entry in corrections {
         if let Some(best_full) = full_spelling_best {
             let best_ordinary = ordinary_best.unwrap_or(best_full);
@@ -213,18 +215,10 @@ fn append_correction_candidates(
         }
         if ranked
             .iter()
-            .chain(corrected.iter())
-            .any(|existing: &RankedEntry| {
-                same_candidate_path(&existing.candidate, &entry.candidate)
-            })
+            .any(|existing| same_candidate_path(&existing.candidate, &entry.candidate))
         {
             continue;
         }
-        let is_word = !yivacy_types::is_single_candidate_char(&entry.candidate.text);
-        if is_word && corrected_words == decoder_defaults::MAX_CORRECTION_CANDIDATES {
-            continue;
-        }
-        corrected_words += usize::from(is_word);
         corrected.push(entry);
     }
     if !corrected.is_empty() {

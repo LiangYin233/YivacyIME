@@ -102,20 +102,10 @@ impl Session {
         suffix: &str,
     ) -> Result<Arc<Snapshot>, YivacyError> {
         if mode.is_selecting() {
-            let selector = self.snapshot.candidates.first().and_then(|candidate| {
-                self.candidate_learning
-                    .mode_options
-                    .get(&candidate.id)
-                    .cloned()
-            });
-            let Some(selector) = selector else {
+            let Some(candidate) = self.snapshot.candidates.first() else {
                 return Ok(self.unchanged());
             };
-            if suffix.is_empty() {
-                return self.apply_mode_option(&selector);
-            }
-            self.handle(Action::Cancel)?;
-            return self.commit_literal_text(suffix.to_owned(), "");
+            return self.commit_mode_option(candidate.id, suffix);
         }
         let prepared = self.prepare_default_commit(
             &self.input,
@@ -125,6 +115,26 @@ impl Session {
             &self.candidate_learning,
         )?;
         self.finish_commit(prepared, suffix)
+    }
+
+    fn commit_mode_option(
+        &mut self,
+        candidate_id: u32,
+        suffix: &str,
+    ) -> Result<Arc<Snapshot>, YivacyError> {
+        let Some(selector) = self
+            .candidate_learning
+            .mode_options
+            .get(&candidate_id)
+            .cloned()
+        else {
+            return Ok(self.unchanged());
+        };
+        if suffix.is_empty() {
+            return self.apply_mode_option(&selector);
+        }
+        self.handle(Action::Cancel)?;
+        self.commit_literal_text(suffix.to_owned(), "")
     }
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
@@ -547,19 +557,7 @@ impl Session {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
         if self.mode.is_selecting() {
-            let selector = self
-                .candidate_learning
-                .mode_options
-                .get(&candidate_id)
-                .cloned();
-            let Some(selector) = selector else {
-                return Ok(self.unchanged());
-            };
-            if let Some(suffix) = commit_suffix.filter(|suffix| !suffix.is_empty()) {
-                self.handle(Action::Cancel)?;
-                return self.commit_literal_text(suffix.to_owned(), "");
-            }
-            return self.apply_mode_option(&selector);
+            return self.commit_mode_option(candidate_id, commit_suffix.unwrap_or_default());
         }
         let candidate = self
             .snapshot

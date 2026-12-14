@@ -137,14 +137,25 @@ impl NeuralReranker {
             .inner
             .scorer
             .score_texts(left_context, &texts, cancellation)?;
-        let feature_rows = build_feature_rows(code, candidates, &lm_scores, fuzzy);
+        let (mut order, linear_scores) = self.linear_order(code, candidates, &lm_scores, fuzzy)?;
+        apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
+        Some(order)
+    }
+
+    fn linear_order(
+        &self,
+        code: &str,
+        candidates: &[RerankCandidate<'_>],
+        lm_scores: &[(f32, f32)],
+        fuzzy: FuzzyPinyinConfig,
+    ) -> Option<(Vec<usize>, Vec<f32>)> {
+        let feature_rows = build_feature_rows(code, candidates, lm_scores, fuzzy);
         let linear_scores: Vec<f32> = feature_rows
             .iter()
             .map(|row| self.inner.weights.score(row))
             .collect::<Option<Vec<_>>>()?;
-        let mut order = features::stable_rank_indices(&linear_scores)?;
-        apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
-        Some(order)
+        let order = features::stable_rank_indices(&linear_scores)?;
+        Some((order, linear_scores))
     }
 
     /// Reranks ambiguous/variant candidates (abbreviations, corrections, and exact matches).
@@ -197,11 +208,7 @@ impl NeuralReranker {
             if indices.len() >= 2 {
                 let exact: Vec<_> = indices.iter().map(|&index| candidates[index]).collect();
                 let lm: Vec<_> = indices.iter().map(|&index| scores[index]).collect();
-                let linear = build_feature_rows(code, &exact, &lm, fuzzy)
-                    .iter()
-                    .map(|row| self.inner.weights.score(row))
-                    .collect::<Option<Vec<_>>>()?;
-                let ranked = features::stable_rank_indices(&linear)?;
+                let (ranked, _) = self.linear_order(code, &exact, &lm, fuzzy)?;
                 for (slot, index) in order.iter_mut().filter(|slot| is_exact(**slot)).zip(ranked) {
                     *slot = indices[index];
                 }

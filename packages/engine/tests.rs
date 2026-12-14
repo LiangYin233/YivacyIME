@@ -3082,7 +3082,7 @@ macro_rules! yivacy_tests {
             assert_eq!(code, "nihao");
 
             store
-                .set_override(code, "你好".to_owned(), CandidateOverrideKind::Blocked, 0)
+                .set_override(code, "你好".to_owned(), yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked))
                 .unwrap();
             let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
             assert!(!after.candidates.iter().any(|c| c.text == "你好"));
@@ -3110,7 +3110,7 @@ macro_rules! yivacy_tests {
             let before = engine.compute(&input, None).unwrap().unwrap();
             let candidate = before.candidates.iter().find(|candidate| candidate.text == "你好").unwrap();
             assert_eq!(candidate.code, "nh");
-            store.set_override("nh".into(), "你好".into(), CandidateOverrideKind::Blocked, 0).unwrap();
+            store.set_override("nh".into(), "你好".into(), yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked)).unwrap();
             let after = engine.compute(&input, None).unwrap().unwrap();
             assert!(!after.candidates.iter().any(|candidate| candidate.text == "你好"));
         }
@@ -3122,7 +3122,7 @@ macro_rules! yivacy_tests {
             // An unrelated override keeps the user snapshot rankable in both
             // passes, so only the blocked candidate differs between them.
             store
-                .set_override("zzz".into(), "无关".into(), CandidateOverrideKind::Blocked, 0)
+                .set_override("zzz".into(), "无关".into(), yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked))
                 .unwrap();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你", ["ni"], 1_000),
@@ -3171,8 +3171,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     override_key(&baseline, &blocked),
                     blocked.clone(),
-                    CandidateOverrideKind::Blocked,
-                    0,
+                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked),
                 )
                 .unwrap();
             let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
@@ -3206,7 +3205,7 @@ macro_rules! yivacy_tests {
             assert_eq!(code, "nihao");
 
             store
-                .set_override(code, "泥嚎".to_owned(), CandidateOverrideKind::Pinned, 0)
+                .set_override(code, "泥嚎".to_owned(), yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned))
                 .unwrap();
             let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
             assert_eq!(after.candidates[0].text, "泥嚎");

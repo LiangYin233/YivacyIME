@@ -109,7 +109,7 @@ macro_rules! yivacy_tests {
             decode_engine_response_frame, encode_framed_engine_request_into, ClientRole,
         };
         use yivacy_ipc::{
-            CandidateItem, CandidateSnapshot, ScreenRect, UiPush, FRAME_HEADER_BYTES,
+            CandidateItem, CandidateSnapshot, ScreenRect, UiPush, CANDIDATES_PER_TRANSFER_PAGE, FRAME_HEADER_BYTES,
         };
         use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
 
@@ -240,7 +240,7 @@ macro_rules! yivacy_tests {
             });
             let deadline = std::time::Instant::now() + timeout;
             let mut control = PipeStream::connect(&pipe_name, timeout).unwrap();
-            handshake(&mut control, "settings-test", deadline).unwrap();
+            handshake(&mut control, deadline).unwrap();
             let imported = exchange(&mut control, &EngineRequest::UserDictionaryImport {
                 stage: stage_name.clone(),
             }, deadline);
@@ -371,7 +371,6 @@ macro_rules! yivacy_tests {
                 &mut ui,
                 1,
                 &EngineRequest::Hello {
-                    client_id: "ui-1".into(),
                     role: ClientRole::Ui,
                 },
             );
@@ -382,7 +381,6 @@ macro_rules! yivacy_tests {
                 &mut tsf,
                 1,
                 &EngineRequest::Hello {
-                    client_id: "tsf-1".into(),
                     role: ClientRole::Tsf,
                 },
             );

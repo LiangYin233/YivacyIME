@@ -599,8 +599,7 @@ pub unsafe extern "C" fn yivacy_learning_store_set_override(
             store.inner.set_override(
                 code.to_owned(),
                 text.to_owned(),
-                kind,
-                CandidateOverride::new(kind).weight,
+                CandidateOverride::new(kind),
             )
         }
         #[cfg(not(feature = "user-learning"))]

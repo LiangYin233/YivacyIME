@@ -4,6 +4,7 @@ use super::{
     explicit_entry, parse_rime_row, parse_weight, scan_yaml_header, BuildState, ColumnLayout,
     DictionaryEntry, MAX_CODE_LENGTH,
 };
+use std::borrow::Cow;
 use std::fmt::Write;
 use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryTransferRow};
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
@@ -103,10 +104,15 @@ pub fn render_user_dictionary(mut entries: Vec<UserDictionaryTransferRow>) -> (S
             skipped += 1;
             continue;
         }
-        let code = if row.reading.concat() == row.code {
-            row.reading.join(" ")
+        let code: Cow<'_, str> = if row
+            .reading
+            .iter()
+            .flat_map(|part| part.bytes())
+            .eq(row.code.bytes())
+        {
+            Cow::Owned(row.reading.join(" "))
         } else {
-            row.code.clone()
+            Cow::Borrowed(&row.code)
         };
         // A standalone dictionary row must restore the same key through the importer.
         let Ok(entry) = explicit_entry(false, &row.text, &code, 0) else {

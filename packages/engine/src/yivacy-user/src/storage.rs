@@ -4,7 +4,9 @@ use super::data::{
     valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
     UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
-use super::overlay::{ContextMutation, EventMutation, LayerEntry, PhraseMutation, UserOverlay};
+use super::overlay::{
+    ContextMutation, EventMutation, LayerEntry, PhraseMutation, PhraseOperation, UserOverlay,
+};
 use super::policy::{Counters, StoreLimits};
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
@@ -576,15 +578,16 @@ pub(super) fn write_mutations(
                     .execute(params![factor, min_eff])
                     .map_err(map_io)?;
             }
-            for phrase in &mutation.phrases {
-                match phrase {
-                    PhraseMutation::UpsertFrequency {
-                        code,
-                        text,
-                        counters,
-                        source,
-                        reading,
-                    } => {
+            for PhraseMutation {
+                code,
+                text,
+                counters,
+                reading,
+                operation,
+            } in &mutation.phrases
+            {
+                match operation {
+                    PhraseOperation::Frequency(source) => {
                         entry_stmt
                             .execute(params![
                                 code,
@@ -596,18 +599,7 @@ pub(super) fn write_mutations(
                             ])
                             .map_err(map_io)?;
                     }
-                    PhraseMutation::UpsertPermanent {
-                        code,
-                        text,
-                        counters,
-                        reading,
-                    }
-                    | PhraseMutation::Promote {
-                        code,
-                        text,
-                        counters,
-                        reading,
-                    } => {
+                    PhraseOperation::Permanent | PhraseOperation::Promote => {
                         perm_stmt
                             .execute(params![
                                 code,
@@ -617,7 +609,7 @@ pub(super) fn write_mutations(
                                 encode_reading(reading),
                             ])
                             .map_err(map_io)?;
-                        if matches!(phrase, PhraseMutation::Promote { .. }) {
+                        if matches!(operation, PhraseOperation::Promote) {
                             delete_entry_stmt
                                 .execute(params![code, text])
                                 .map_err(map_io)?;

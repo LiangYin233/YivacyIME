@@ -189,7 +189,7 @@ impl<'a> CandidateRanker<'a> {
         if !params.enabled {
             return None;
         }
-        if !self.analysis.full_spelling_coverage || self.analysis.weak_full_spelling {
+        if !self.analysis.has_confident_full_spelling() {
             return Some((binding, RerankChannel::Variant));
         }
         let min_code_len = usize::from(params.min_code_len);
@@ -206,8 +206,7 @@ impl<'a> CandidateRanker<'a> {
     fn is_rerank_eligible(&self, entry: &RankedEntry, max_candidate_chars: usize) -> bool {
         usize::from(entry.candidate.consumed_code_len) == self.input_code_len
             && entry.candidate.source == CandidateSource::Dictionary
-            && (!self.analysis.full_spelling_coverage
-                || self.analysis.weak_full_spelling
+            && (!self.analysis.has_confident_full_spelling()
                 || (!entry.candidate.is_correction() && !entry.candidate.is_abbreviation()))
             && !entry.is_prefix_completion
             && !entry.uses_penalized_embedded_literal

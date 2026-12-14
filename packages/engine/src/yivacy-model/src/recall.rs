@@ -150,14 +150,14 @@ pub(crate) fn abbreviation_candidates(
                     return None;
                 }
                 let mut accepted = false;
-                rules.for_each_abbreviation_prefix(&code, |length| {
+                rules.for_each_abbreviation_prefix(code, |length| {
                     accepted |= length == 1;
                 });
                 if !accepted {
                     continue;
                 }
                 let spelling_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
-                for entry in dictionary.lookup(&code, usize::MAX) {
+                for entry in dictionary.lookup(code, usize::MAX) {
                     if is_cancelled(cancellation) {
                         return None;
                     }
@@ -169,7 +169,7 @@ pub(crate) fn abbreviation_candidates(
                     collector.push_entry(
                         entry,
                         consumed_code_len,
-                        &code,
+                        code,
                         spelling_penalty,
                         vec![CandidateAttribute::Abbreviation],
                         CandidateMatchKind::Abbreviation,
@@ -231,65 +231,49 @@ fn retain_stratified_abbreviation_words(
     candidates: &mut Vec<RankedEntry>,
     limit: usize,
 ) {
-    let mut singles = Vec::new();
-    let mut words = Vec::new();
-    for item in candidates.drain(..) {
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut word_count = 0;
+    for (index, item) in candidates.iter().enumerate() {
         if yivacy_types::is_single_candidate_char(&item.candidate.text) {
-            singles.push(item);
+            continue;
+        }
+        word_count += 1;
+        let syl_len = item
+            .key_id
+            .map_or(0, |key_id| dictionary.key_syllables(key_id).len());
+        if let Some((_, indices)) = groups.iter_mut().find(|(len, _)| *len == syl_len) {
+            indices.push(index);
         } else {
-            words.push(item);
+            groups.push((syl_len, vec![index]));
         }
     }
-    if words.len() > limit {
-        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-        for (index, item) in words.iter().enumerate() {
-            let syl_len = item
-                .key_id
-                .map_or(0, |key_id| dictionary.key_syllables(key_id).len());
-            if let Some((_, indices)) = groups.iter_mut().find(|(len, _)| *len == syl_len) {
-                indices.push(index);
-            } else {
-                groups.push((syl_len, vec![index]));
+    if word_count <= limit {
+        return;
+    }
+    let mut reserved = vec![false; candidates.len()];
+    let mut remaining = limit;
+    for round in 0..ABBREVIATION_STRATA_RESERVE {
+        for (_, indices) in &groups {
+            if remaining == 0 {
+                break;
             }
-        }
-        if groups.len() > 1 {
-            let mut keep = vec![false; words.len()];
-            let mut kept_count = 0usize;
-            for round in 0..ABBREVIATION_STRATA_RESERVE {
-                for (_, indices) in &groups {
-                    if kept_count >= limit {
-                        break;
-                    }
-                    if let Some(&idx) = indices.get(round) {
-                        if !keep[idx] {
-                            keep[idx] = true;
-                            kept_count += 1;
-                        }
-                    }
-                }
+            if let Some(&index) = indices.get(round) {
+                reserved[index] = true;
+                remaining -= 1;
             }
-            for item_keep in &mut keep {
-                if kept_count >= limit {
-                    break;
-                }
-                if !*item_keep {
-                    *item_keep = true;
-                    kept_count += 1;
-                }
-            }
-            let mut idx = 0usize;
-            words.retain(|_| {
-                let retained = keep[idx];
-                idx += 1;
-                retained
-            });
-        } else {
-            words.truncate(limit);
         }
     }
-    candidates.extend(singles);
-    candidates.extend(words);
-    candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
+    let mut index = 0;
+    candidates.retain(|item| {
+        let keep = reserved[index] || yivacy_types::is_single_candidate_char(&item.candidate.text);
+        index += 1;
+        if keep || remaining == 0 {
+            keep
+        } else {
+            remaining -= 1;
+            true
+        }
+    });
 }
 
 struct PrefixBaseScore {
@@ -425,7 +409,7 @@ pub(crate) fn prefix_candidates(
             {
                 recall.collect(
                     root,
-                    &dictionary.exact_code_range(&full_code),
+                    &dictionary.exact_code_range(full_code),
                     PrefixRowClass::Single,
                 )?;
             }

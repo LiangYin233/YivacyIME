@@ -72,7 +72,7 @@ fn merge_phrase_entry(
     row: UserDataEntry,
     limits: &StoreLimits,
     conflicts: &mut u64,
-    upsert: impl FnOnce(Counters, String) -> Result<(), YivacyError>,
+    upsert: impl FnOnce(&str, &str, Counters, String) -> Result<(), YivacyError>,
     counts: &mut MergeCounts,
 ) -> Result<(), YivacyError> {
     let incoming = Counters::from_raw(row.frequency, row.effective_frequency, limits);
@@ -88,7 +88,7 @@ fn merge_phrase_entry(
         .map_err(map_io)?;
     match existing {
         None => {
-            upsert(incoming, encode_reading(&row.reading))?;
+            upsert(&row.code, &row.text, incoming, encode_reading(&row.reading))?;
             counts.added += 1;
         }
         Some((freq, eff, raw_reading)) => {
@@ -98,7 +98,12 @@ fn merge_phrase_entry(
                 merge_reading(decode_reading(&raw_reading), row.reading, conflicts);
             let changed = count_changed || reading_changed;
             if changed {
-                upsert(merged_counters, encode_reading(&merged_reading))?;
+                upsert(
+                    &row.code,
+                    &row.text,
+                    merged_counters,
+                    encode_reading(&merged_reading),
+                )?;
             }
             counts.record_update(changed);
         }
@@ -263,8 +268,6 @@ pub(super) fn merge_export(
             .map_err(map_io)?;
 
         for row in backup.entries {
-            let code = row.code.clone();
-            let text = row.text.clone();
             match row.layer {
                 UserDictionaryLayer::Permanent => {
                     merge_phrase_entry(
@@ -272,7 +275,7 @@ pub(super) fn merge_export(
                         row,
                         limits,
                         &mut report.reading_conflicts,
-                        |counters, reading| {
+                        |code, text, counters, reading| {
                             upsert_perm
                                 .execute(params![
                                     code,
@@ -294,7 +297,7 @@ pub(super) fn merge_export(
                         row,
                         limits,
                         &mut report.reading_conflicts,
-                        |counters, reading| {
+                        |code, text, counters, reading| {
                             upsert_freq
                                 .execute(params![
                                     code,

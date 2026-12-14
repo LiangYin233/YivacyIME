@@ -153,6 +153,24 @@ impl Session {
         )
     }
 
+    fn composing_with_stale_candidates(&self) -> bool {
+        self.is_composing() && !self.candidates_current
+    }
+
+    fn num_extension_text(&self, stroke: KeyStroke) -> Option<&'static str> {
+        if self.is_num_extension_mode() && stroke.modifiers.0 == 0 {
+            num_mode_numpad_text(stroke.virtual_key)
+        } else {
+            None
+        }
+    }
+
+    fn refresh_routing_candidates(&mut self) -> Result<(), YivacyError> {
+        let computation = self.compute_candidates_sync()?;
+        self.publish_computation(computation, None);
+        Ok(())
+    }
+
     /// Returns whether routing `event` requires up-to-date candidates.
     #[must_use]
     pub fn event_requires_candidates(
@@ -160,14 +178,10 @@ impl Session {
         event: KeyInputEvent,
         context: &KeyRoutingContext,
     ) -> bool {
-        if !self.is_composing() || self.candidates_current {
-            return false;
-        }
         match event.phase {
             KeyEventPhase::Down => {
-                if self.is_num_extension_mode()
-                    && event.stroke.modifiers.0 == 0
-                    && num_mode_numpad_text(event.stroke.virtual_key).is_some()
+                if !self.composing_with_stale_candidates()
+                    || self.num_extension_text(event.stroke).is_some()
                 {
                     return false;
                 }
@@ -186,8 +200,7 @@ impl Session {
 
     fn key_up_needs_candidates(&self, stroke: KeyStroke, context: &KeyRoutingContext) -> bool {
         !context.tap_chorded
-            && self.is_composing()
-            && !self.candidates_current
+            && self.composing_with_stale_candidates()
             && self
                 .key_state
                 .tap_mapping_gesture
@@ -206,13 +219,11 @@ impl Session {
         // before this one is only visible through the held modifiers.
         let other_keys_down = stroke.modifiers.0 & !own_modifier(stroke.virtual_key) != 0;
 
-        if self.is_num_extension_mode() && stroke.modifiers.0 == 0 {
-            if let Some(text) = num_mode_numpad_text(stroke.virtual_key) {
-                self.key_state
-                    .tap_mapping_gesture
-                    .on_key_down(stroke, None, other_keys_down);
-                return self.execute_edit(identity, Action::InsertText(text.to_owned()));
-            }
+        if let Some(text) = self.num_extension_text(stroke) {
+            self.key_state
+                .tap_mapping_gesture
+                .on_key_down(stroke, None, other_keys_down);
+            return self.execute_edit(identity, Action::InsertText(text.to_owned()));
         }
 
         let composing = self.is_composing();
@@ -240,9 +251,8 @@ impl Session {
             return Ok(self.pass_through(identity));
         }
 
-        if composing && !self.candidates_current && output_requires_candidates(&output) {
-            let computation = self.compute_candidates_sync()?;
-            self.publish_computation(computation, None);
+        if self.composing_with_stale_candidates() && output_requires_candidates(&output) {
+            self.refresh_routing_candidates()?;
         }
         self.execute_key_output(
             mapping_index,
@@ -261,8 +271,7 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
         if self.key_up_needs_candidates(stroke, context) {
-            let computation = self.compute_candidates_sync()?;
-            self.publish_computation(computation, None);
+            self.refresh_routing_candidates()?;
         }
         let Some((mapping_index, output)) = self
             .key_state

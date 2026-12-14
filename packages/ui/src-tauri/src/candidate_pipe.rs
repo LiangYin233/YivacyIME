@@ -13,7 +13,7 @@ use yivacy_ipc::{
 };
 #[cfg(windows)]
 use yivacy_winpipe::{
-    engine::handshake_with_role, read_frame_after_idle, write_preframed_timeout, PipeStream,
+    engine::handshake_with_role, read_frame_after_idle_into, write_preframed_timeout, PipeStream,
 };
 
 #[cfg(windows)]
@@ -323,7 +323,6 @@ pub fn start_client(
     use std::thread;
 
     let callback = Arc::new(callback);
-    let client_id = format!("ui-{}", std::process::id());
     thread::Builder::new()
         .name("yivacy-ui-pipe".to_owned())
         .spawn(move || loop {
@@ -333,7 +332,6 @@ pub fn start_client(
             };
             if handshake_with_role(
                 &mut stream,
-                &client_id,
                 ClientRole::Ui,
                 std::time::Instant::now() + HANDSHAKE_TIMEOUT,
             )
@@ -361,7 +359,10 @@ pub fn start_client(
             callback(CandidatePipeEvent::Connected(sender.clone()));
 
             let mut stop_process = false;
-            while let Ok(Some(frame)) = read_frame_after_idle(&mut stream, READ_FRAME_TIMEOUT) {
+            let mut frame = Vec::new();
+            while let Ok(true) =
+                read_frame_after_idle_into(&mut stream, READ_FRAME_TIMEOUT, &mut frame)
+            {
                 let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
                     break;
                 };

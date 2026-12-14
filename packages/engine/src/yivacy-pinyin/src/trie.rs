@@ -30,6 +30,14 @@ pub struct SyllableTrie {
 }
 
 impl SyllableTrie {
+    #[must_use]
+    pub fn get_group_index(&self, reading: &[String]) -> Option<usize> {
+        let node = reading
+            .iter()
+            .try_fold(self.root(), |node, syllable| self.child(node, syllable))?;
+        self.group_index(node)
+    }
+
     /// Inserts `reading` mapped to `group_index` and propagates `priority` along its path.
     pub fn insert(&mut self, reading: &[String], group_index: usize, priority: i32) {
         if reading.is_empty() {

@@ -24,6 +24,7 @@ windows-core.workspace = true
 yivacy-winres.workspace = true
 
 [dev-dependencies]
+yivacy-winpipe = { workspace = true, features = ["test-support"] }
 yivacy-host.workspace = true
 
 [lints]

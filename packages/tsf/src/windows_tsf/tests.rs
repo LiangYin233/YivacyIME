@@ -246,7 +246,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn shared_state_tracks_teardown_and_focus_cleanup() {
-            let state = SharedState::new("tsf-mod-test".into());
+            let state = SharedState::new();
             assert!(state.presenter.custom_ui());
             assert!(state.mode.input_open());
             state.presenter.show_host_ui(false);

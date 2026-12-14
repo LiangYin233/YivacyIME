@@ -23,6 +23,7 @@ yivacy-winpipe.workspace = true
 yivacy-winres.workspace = true
 
 [dev-dependencies]
+yivacy-winpipe = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 yivacy-dict.workspace = true
 

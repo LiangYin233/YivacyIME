@@ -168,7 +168,7 @@ macro_rules! yivacy_tests {
                     let framed = frame_bytes(frame).unwrap();
                     assert!(control.send(connection, &framed));
                     if frame == b"bye" {
-                        control.shutdown_after_flush(connection, Duration::from_secs(1));
+                        control.shutdown_after_flush(Duration::from_secs(1));
                     }
                 }
                 fn on_disconnect(&mut self, _connection: u64, _control: &mut ReactorControl<'_>) {}
@@ -271,7 +271,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn engine_pipe_exchange_once_probe_and_rejection_paths_work() {
             let unreachable = unique_pipe("none");
-            assert!(!probe_ready_on(&unreachable, "probe", Duration::from_millis(30)));
+            assert!(!probe_ready_on(&unreachable, Duration::from_millis(30)));
 
             // 1. Happy path: Hello + Status exchange
             let pipe = unique_pipe("ok");
@@ -287,7 +287,7 @@ macro_rules! yivacy_tests {
                     .unwrap();
                     assert!(matches!(
                         hello_req,
-                        EngineRequest::Hello { ref client_id, .. } if client_id == "cli-1"
+                        EngineRequest::Hello { role: ClientRole::Control }
                     ));
                     let mut framed = Vec::new();
                     encode_framed_engine_response_into(
@@ -328,7 +328,6 @@ macro_rules! yivacy_tests {
 
             let resp = exchange_once_on(
                 &pipe,
-                "cli-1",
                 &EngineRequest::Status,
                 Duration::from_secs(2),
                 Duration::from_secs(2),
@@ -363,7 +362,6 @@ macro_rules! yivacy_tests {
             });
             let err = connect_on(
                 &bad_pipe,
-                "cli-2",
                 Duration::from_secs(2),
                 Instant::now() + Duration::from_secs(2),
             )

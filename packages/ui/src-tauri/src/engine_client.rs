@@ -29,13 +29,12 @@ fn exchange_error(error: engine::ExchangeError) -> UiError {
 }
 
 fn exchange_expect<T>(
-    client_id: &str,
     request: &EngineRequest,
     exchange_timeout: Duration,
     prefix: &str,
     pick: impl FnOnce(EngineResponse) -> Option<T>,
 ) -> Result<T, UiError> {
-    let response = engine::exchange_once(client_id, request, CONNECT_TIMEOUT, exchange_timeout)
+    let response = engine::exchange_once(request, CONNECT_TIMEOUT, exchange_timeout)
         .map_err(exchange_error)?;
     expect_response(response, prefix, pick)
 }
@@ -55,7 +54,6 @@ fn expect_response<T>(
 
 pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
     exchange_expect(
-        "settings-ui-status",
         &EngineRequest::Status,
         DEFAULT_EXCHANGE_TIMEOUT,
         "engine_status",
@@ -90,7 +88,6 @@ fn expect_page(response: EngineResponse) -> Result<UserDictionaryPageResponse, U
 }
 
 pub(crate) fn exchange_user_dictionary_page(
-    client_id: &str,
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
@@ -98,7 +95,6 @@ pub(crate) fn exchange_user_dictionary_page(
     search: &str,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     exchange_expect(
-        client_id,
         &page_request(layer, offset, page_size, sort, search),
         DEFAULT_EXCHANGE_TIMEOUT,
         "user_dictionary",
@@ -110,12 +106,10 @@ pub(crate) fn exchange_user_dictionary_page(
 }
 
 pub(crate) fn exchange_candidate_override_page(
-    client_id: &str,
     offset: u64,
     page_size: u8,
 ) -> Result<CandidateOverridePageResponse, UiError> {
     exchange_expect(
-        client_id,
         &EngineRequest::CandidateOverridePage { offset, page_size },
         DEFAULT_EXCHANGE_TIMEOUT,
         "candidate_override",
@@ -127,12 +121,8 @@ pub(crate) fn exchange_candidate_override_page(
 }
 
 pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
-    let mut stream = engine::connect(
-        "settings-ui-user-dictionary-counts",
-        CONNECT_TIMEOUT,
-        DEFAULT_EXCHANGE_TIMEOUT,
-    )
-    .map_err(exchange_error)?;
+    let mut stream =
+        engine::connect(CONNECT_TIMEOUT, DEFAULT_EXCHANGE_TIMEOUT).map_err(exchange_error)?;
     let deadline = std::time::Instant::now() + DEFAULT_EXCHANGE_TIMEOUT;
     let mut fetch_total = |layer| -> Result<u64, UiError> {
         let response = engine::exchange(
@@ -149,12 +139,8 @@ pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiE
     })
 }
 
-pub(crate) fn exchange_user_dictionary_ack(
-    request: &EngineRequest,
-    client_id: &str,
-) -> Result<(), UiError> {
+pub(crate) fn exchange_user_dictionary_ack(request: &EngineRequest) -> Result<(), UiError> {
     exchange_expect(
-        client_id,
         request,
         DEFAULT_EXCHANGE_TIMEOUT,
         "user_dictionary",
@@ -167,7 +153,6 @@ pub(crate) fn exchange_user_dictionary_transfer<T>(
     reply: impl FnOnce(EngineResponse) -> Option<T>,
 ) -> Result<T, UiError> {
     exchange_expect(
-        "settings-ui-dictionary-transfer",
         request,
         DICTIONARY_TRANSFER_TIMEOUT,
         "user_dictionary",
@@ -192,7 +177,6 @@ pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Op
 
 pub(crate) fn request_engine_shutdown() -> Result<(), UiError> {
     exchange_expect(
-        "settings-ui-restart",
         &EngineRequest::Shutdown { include_ui: false },
         SHUTDOWN_EXCHANGE_TIMEOUT,
         "engine_shutdown",

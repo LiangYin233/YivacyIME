@@ -2,10 +2,7 @@
 
 use super::data::valid_entry;
 use yivacy_rules::learning_defaults;
-use yivacy_types::{
-    authoritative_reading, is_valid_entry_text, learning_phrase_code, CandidateSource,
-    LearningEvent, LearningToken, PhraseLearningMode,
-};
+use yivacy_types::{is_valid_entry_text, LearningEvent, LearningToken, PhraseLearningMode};
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +22,12 @@ pub(super) struct StoreLimits {
 }
 
 impl StoreLimits {
+    pub(super) fn eviction_count(&self, size: usize) -> usize {
+        (self.max_context_entries * self.context_eviction_batch_percent / 100)
+            .max(1)
+            .min(size)
+    }
+
     pub(super) const DEFAULT: Self = Self {
         count_limit: learning_defaults::COUNT_LIMIT,
         max_context_entries: learning_defaults::MAX_CONTEXT_ENTRIES,
@@ -113,34 +116,22 @@ pub(super) fn promotion_threshold(text: &str) -> i64 {
 
 /// What one accepted event contributes to phrase and context tables.
 pub(super) struct EventPlan<'a> {
-    pub(super) code: String,
-    pub(super) text: &'a str,
-    pub(super) reading: Vec<String>,
     pub(super) tokens: Vec<&'a LearningToken>,
     pub(super) weight: f64,
-    pub(super) phrase_mode: PhraseLearningMode,
     pub(super) previous_word: Option<&'a str>,
-    pub(super) source: CandidateSource,
 }
 
 impl<'a> EventPlan<'a> {
     pub(super) fn new(event: &'a LearningEvent) -> Self {
         let tokens = learning_tokens(event);
-        let reading = authoritative_reading(&tokens);
-        let code = learning_phrase_code(&event.code, &reading);
         let previous_word = event
             .previous_word
             .as_deref()
             .filter(|word| is_valid_entry_text(word));
         Self {
-            code,
-            text: &event.text,
-            reading,
             tokens,
             weight: event_observation_weight(event),
-            phrase_mode: event.phrase_mode,
             previous_word,
-            source: event.source,
         }
     }
 

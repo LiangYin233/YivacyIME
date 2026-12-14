@@ -1,6 +1,6 @@
 //! Bounded pinyin syllable graph construction and reading matching.
 
-use crate::correction::build_syllable_variants_with_rules;
+use crate::correction::visit_syllable_variants;
 use crate::rules::{default_spelling_rules, SpellingRules};
 use crate::trie::ReadingTrie;
 use crate::{
@@ -599,9 +599,8 @@ fn build_graph_edges_for_start(
         } else {
             max_correction_edits
         };
-        let variants = build_syllable_variants_with_rules(query, edits, rules);
-        for (variant, correction_edits, match_penalty) in variants {
-            let canonical = match variant.as_ref() {
+        let mut add_variant = |variant: &str, correction_edits, match_penalty| {
+            let canonical = match variant {
                 "lue" => "lve",
                 "nue" => "nve",
                 other => other,
@@ -669,7 +668,8 @@ fn build_graph_edges_for_start(
                     }
                 }
             }
-        }
+        };
+        visit_syllable_variants(query, edits, rules, &mut add_variant);
     }
     dedup_and_sort_edges(&mut edges, &mut abbreviation_edges);
     (edges, abbreviation_edges)

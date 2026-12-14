@@ -46,8 +46,6 @@ function getPreviewUserDictionaryPage(
 ): UserDictionaryPage {
   const entries = previewUserDictionaryEntries[layer];
   return {
-    layer,
-    offset,
     total_count: entries.length,
     entries: entries.slice(offset, offset + pageSize),
   };

@@ -150,8 +150,7 @@ macro_rules! yivacy_tests {
                 }
             });
 
-            let client = EngineClient::start_on_pipe("tsf-test", pipe).unwrap();
-            assert_eq!(client.client_id(), "tsf-test");
+            let client = EngineClient::start_on_pipe(pipe).unwrap();
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.health().connected);
             assert!(!crate::debug::is_enabled());

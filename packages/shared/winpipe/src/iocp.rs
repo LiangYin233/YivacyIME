@@ -204,7 +204,6 @@ mod imp {
         read_in_flight: bool,
         write_in_flight: bool,
         close_after_write: bool,
-        closing: bool,
     }
 
     impl Connection {
@@ -232,7 +231,7 @@ mod imp {
         draining: HashMap<u64, Connection>,
         pending_disconnects: VecDeque<u64>,
         stopping: bool,
-        shutdown_target: Option<(u64, Instant)>,
+        shutdown_deadline: Option<Instant>,
     }
 
     /// Control surface passed to [`ReactorHandler`] callbacks.
@@ -253,9 +252,6 @@ mod imp {
             let Some(conn) = self.core.connections.get_mut(&connection) else {
                 return false;
             };
-            if conn.closing {
-                return false;
-            }
             let Some(total) =
                 next_pending_write_bytes(conn.pending_write_bytes, framed_bytes.len())
             else {
@@ -280,9 +276,6 @@ mod imp {
             let Some(conn) = self.core.connections.get_mut(&connection) else {
                 return;
             };
-            if conn.closing {
-                return;
-            }
             if conn.write_in_flight || !conn.write_pending.is_empty() {
                 conn.close_after_write = true;
             } else {
@@ -292,41 +285,16 @@ mod imp {
 
         /// Stops accepting new connections, closes idle connections, flushes queued
         /// writes on remaining connections, and exits [`PipeReactor::run`] once
-        /// `connection` and any flushing peers finish or `timeout` expires.
-        pub fn shutdown_after_flush(&mut self, connection: u64, timeout: Duration) {
+        /// all pending writes finish or `timeout` expires.
+        pub fn shutdown_after_flush(&mut self, timeout: Duration) {
             self.core.stopping = true;
             self.core.accept_retry_at = None;
             self.core.cancel_pending_accept();
-            let others: Vec<u64> = self
-                .core
-                .connections
-                .keys()
-                .copied()
-                .filter(|&id| id != connection)
-                .collect();
-            for other in others {
-                let flushing = self.core.connections.get_mut(&other).is_some_and(|conn| {
-                    if conn.write_in_flight || !conn.write_pending.is_empty() {
-                        conn.close_after_write = true;
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if !flushing {
-                    self.core.begin_close(other);
-                }
+            self.core.shutdown_deadline = Some(Instant::now() + timeout);
+            let connections: Vec<_> = self.core.connections.keys().copied().collect();
+            for connection in connections {
+                self.close_after_write(connection);
             }
-            let deadline = Instant::now() + timeout;
-            if let Some(conn) = self.core.connections.get_mut(&connection) {
-                if conn.write_in_flight || !conn.write_pending.is_empty() {
-                    conn.close_after_write = true;
-                    self.core.shutdown_target = Some((connection, deadline));
-                    return;
-                }
-            }
-            self.core.shutdown_target = Some((connection, deadline));
-            self.core.begin_close(connection);
         }
     }
 
@@ -378,7 +346,7 @@ mod imp {
                 draining: HashMap::new(),
                 pending_disconnects: VecDeque::new(),
                 stopping: false,
-                shutdown_target: None,
+                shutdown_deadline: None,
             };
 
             core.ensure_accepting(&mut handler);
@@ -465,7 +433,7 @@ mod imp {
             if !self.stopping {
                 return false;
             }
-            if let Some((_, deadline)) = self.shutdown_target {
+            if let Some(deadline) = self.shutdown_deadline {
                 if Instant::now() >= deadline {
                     return true;
                 }
@@ -484,7 +452,7 @@ mod imp {
         fn next_wait_millis(&self) -> u32 {
             let now = Instant::now();
             let mut earliest: Option<Instant> = self.accept_retry_at;
-            if let Some((_, deadline)) = self.shutdown_target {
+            if let Some(deadline) = self.shutdown_deadline {
                 earliest = Some(earliest.map_or(deadline, |cur| cur.min(deadline)));
             }
             for conn in self.connections.values() {
@@ -634,20 +602,13 @@ mod imp {
                     read_in_flight: false,
                     write_in_flight: false,
                     close_after_write: false,
-                    closing: false,
                 },
             );
             {
                 let mut control = ReactorControl { core: self };
                 handler.on_connect(connection_id, client_pid, &mut control);
             }
-            if self
-                .connections
-                .get(&connection_id)
-                .is_some_and(|conn| !conn.closing)
-            {
-                self.start_read(connection_id);
-            }
+            self.start_read(connection_id);
             self.flush_disconnects(handler);
         }
 
@@ -655,7 +616,7 @@ mod imp {
             let Some(handle) = self
                 .connections
                 .get(&connection_id)
-                .and_then(|conn| (!conn.closing && !conn.read_in_flight).then(|| conn.handle()))
+                .and_then(|conn| (!conn.read_in_flight).then(|| conn.handle()))
             else {
                 return;
             };
@@ -687,9 +648,10 @@ mod imp {
         }
 
         fn start_write(&mut self, connection_id: u64) {
-            let should_start = self.connections.get(&connection_id).is_some_and(|conn| {
-                !conn.closing && !conn.write_in_flight && !conn.write_pending.is_empty()
-            });
+            let should_start = self
+                .connections
+                .get(&connection_id)
+                .is_some_and(|conn| !conn.write_in_flight && !conn.write_pending.is_empty());
             if !should_start {
                 return;
             }
@@ -707,11 +669,7 @@ mod imp {
         }
 
         fn submit_write(&mut self, connection_id: u64, op: Box<IoOperation>) {
-            let Some(handle) = self
-                .connections
-                .get(&connection_id)
-                .and_then(|conn| (!conn.closing).then(|| conn.handle()))
-            else {
+            let Some(handle) = self.connections.get(&connection_id).map(Connection::handle) else {
                 self.ops.recycle(op);
                 return;
             };
@@ -792,13 +750,7 @@ mod imp {
                     }
                     self.consume_read_bytes(connection_id, &op.buf[..bytes], handler);
                     self.ops.recycle(op);
-                    if self
-                        .connections
-                        .get(&connection_id)
-                        .is_some_and(|conn| !conn.closing)
-                    {
-                        self.start_read(connection_id);
-                    }
+                    self.start_read(connection_id);
                     self.flush_disconnects(handler);
                 }
                 OpKind::Write(connection_id) => {
@@ -822,20 +774,13 @@ mod imp {
                     }
                     debug_assert!(conn.pending_write_bytes >= bytes);
                     conn.pending_write_bytes -= bytes;
-                    let complete = op.write_complete();
-                    let continue_write = !complete && !conn.closing;
-                    let start_next = complete && !conn.write_pending.is_empty() && !conn.closing;
-                    let close_after_write =
-                        complete && conn.close_after_write && conn.write_pending.is_empty();
-                    if continue_write {
+                    if !op.write_complete() {
                         self.submit_write(connection_id, op);
                     } else {
                         self.ops.recycle(op);
-                        if !complete {
-                            self.begin_close(connection_id);
-                        } else if start_next {
+                        if !conn.write_pending.is_empty() {
                             self.start_write(connection_id);
-                        } else if close_after_write {
+                        } else if conn.close_after_write {
                             self.begin_close(connection_id);
                         }
                     }
@@ -888,11 +833,7 @@ mod imp {
                     let mut control = ReactorControl { core: self };
                     handler.on_frame(connection_id, &data[frame_start..frame_end], &mut control);
                 }
-                if self
-                    .connections
-                    .get(&connection_id)
-                    .is_none_or(|conn| conn.closing)
-                {
+                if !self.connections.contains_key(&connection_id) {
                     return;
                 }
             }
@@ -925,7 +866,6 @@ mod imp {
 
         fn begin_close(&mut self, connection_id: u64) {
             if let Some(mut conn) = self.connections.remove(&connection_id) {
-                conn.closing = true;
                 conn.read_deadline = None;
                 conn.write_deadline = None;
                 // SAFETY: `conn.handle()` is a valid pipe handle owned by `conn`.
@@ -1072,7 +1012,7 @@ mod imp {
 
         pub fn close_after_write(&mut self, _connection: u64) {}
 
-        pub fn shutdown_after_flush(&mut self, _connection: u64, _timeout: std::time::Duration) {}
+        pub fn shutdown_after_flush(&mut self, _timeout: std::time::Duration) {}
     }
 
     pub trait ReactorHandler {

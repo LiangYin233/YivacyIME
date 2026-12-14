@@ -281,7 +281,7 @@ mod windows_runtime {
 
     fn runtime_ipc_status(directory: &Path) -> io::Result<(bool, bool)> {
         let roots = [directory.to_path_buf()];
-        let mut pipe = connect_verified_engine_pipe("yivacy-cli-verify", &roots)?;
+        let mut pipe = connect_verified_engine_pipe(&roots)?;
         match engine_transport::exchange(
             &mut pipe,
             &EngineRequest::Status,
@@ -304,7 +304,7 @@ mod windows_runtime {
         }
     }
 
-    fn connect_verified_engine_pipe(client_id: &str, roots: &[PathBuf]) -> io::Result<PipeStream> {
+    fn connect_verified_engine_pipe(roots: &[PathBuf]) -> io::Result<PipeStream> {
         let mut pipe =
             PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT).map_err(io::Error::other)?;
         let pid = pipe.server_process_id()?;
@@ -316,13 +316,13 @@ mod windows_runtime {
                 roots
             )));
         }
-        let _ = engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
+        let _ = engine_transport::handshake(&mut pipe, Instant::now() + IPC_TIMEOUT)
             .map_err(io::Error::from)?;
         Ok(pipe)
     }
 
     fn request_engine_shutdown(roots: &[PathBuf], include_ui: bool) {
-        let Ok(mut pipe) = connect_verified_engine_pipe("yivacy-cli-stop", roots) else {
+        let Ok(mut pipe) = connect_verified_engine_pipe(roots) else {
             return;
         };
         let _ = engine_transport::exchange(

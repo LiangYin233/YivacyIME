@@ -5,9 +5,9 @@ use yivacy_ipc::engine::{KeyEventPhase, KeyStroke, TeardownPolicy};
 impl SharedState {
     fn ensure_connections(&self) {
         if self.engine.borrow().is_none() {
-            match EngineClient::start(self.client_id.clone()) {
+            match EngineClient::start() {
                 Ok(client) => {
-                    tsf_debug!("engine client started for client {}", client.client_id());
+                    tsf_debug!("engine client started");
                     client.set_action_waker(self.action_waker.get());
                     self.engine.borrow_mut().replace(client);
                 }

@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 yivacy-rules.workspace = true
 rmp-serde.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 
 [dev-dependencies]
 serde_json.workspace = true

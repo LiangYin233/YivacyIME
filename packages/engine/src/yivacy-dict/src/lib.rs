@@ -34,6 +34,14 @@ impl DictionaryEntry {
             .into_iter()
             .map(|syllable| canonicalize_syllable(&syllable.into()))
             .collect();
+        Self::from_canonical_syllables(text, syllables, weight)
+    }
+
+    pub fn from_canonical_syllables(
+        text: impl Into<String>,
+        syllables: Vec<String>,
+        weight: i32,
+    ) -> Self {
         let code = syllables.concat();
         Self {
             text: text.into(),

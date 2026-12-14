@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::engine::{
             decode_engine_response_frame, encode_framed_engine_response_into,
-            encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into,
+            encode_ui_push_frames_into,
             EngineResponse,
         };
 
@@ -83,8 +83,13 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             let mut framed_borrowed = Vec::new();
-            encode_framed_ui_push_snapshot_into(&full, &candidates, &mut framed_borrowed).unwrap();
+            let borrowed = full.with_candidates(candidates.as_slice());
+            encode_ui_push_frames_into(&UiPush::Snapshot(borrowed), &mut framed_borrowed).unwrap();
             assert_eq!(framed_owned, framed_borrowed);
+            let shared = full.with_candidates(std::sync::Arc::<[CandidateItem]>::from(candidates.as_slice()));
+            let mut framed_shared = Vec::new();
+            encode_ui_push_frames_into(&UiPush::Snapshot(shared), &mut framed_shared).unwrap();
+            assert_eq!(framed_owned, framed_shared);
 
             let mut append_owned = Vec::new();
             encode_framed_engine_response_into(
@@ -96,7 +101,10 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             let mut append_borrowed = Vec::new();
-            encode_framed_ui_push_append_into(&candidates, &mut append_borrowed).unwrap();
+            encode_ui_push_frames_into(
+                &UiPush::Append { candidates: candidates.as_slice() },
+                &mut append_borrowed,
+            ).unwrap();
             assert_eq!(append_owned, append_borrowed);
         }
     };

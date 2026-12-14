@@ -778,14 +778,7 @@ impl Session {
             PlannedPublish::Retain {
                 candidates_current: self.candidates_current,
             }
-        } else if next_mode.is_selecting() {
-            // The mode menu is a small registry projection; compute it on the
-            // foreground path so the clickable selection appears immediately.
-            PlannedPublish::Computed(Box::new(self.compute_candidates_for(
-                code,
-                &self.selection_history[..effective_history_len],
-            )?))
-        } else if refresh == CandidateRefresh::Deferred {
+        } else if refresh == CandidateRefresh::Deferred && !next_mode.is_selecting() {
             if was_mode.is_selecting() {
                 // Leaving the menu for a provider mode: drop the menu labels
                 // immediately instead of showing them as stale candidates.

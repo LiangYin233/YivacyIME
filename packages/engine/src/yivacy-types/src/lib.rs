@@ -79,17 +79,19 @@ pub fn text_unit_len(text: &str) -> usize {
 pub fn valid_reading(reading: &[String]) -> bool {
     reading.len() <= 256
         && reading.iter().map(String::len).sum::<usize>() <= 1_024
-        && reading.iter().all(|syllable| {
-            !syllable.is_empty()
-                && syllable.len() <= 64
-                && !syllable.chars().any(char::is_whitespace)
-        })
+        && reading.iter().all(|syllable| valid_reading_part(syllable))
 }
+
+fn valid_reading_part(syllable: &str) -> bool {
+    !syllable.is_empty() && syllable.len() <= 64 && !syllable.chars().any(char::is_whitespace)
+}
+
+const MAX_ENTRY_CODE_BYTES: usize = 256;
 
 /// Checks the code that keys a learned phrase or a candidate override.
 #[must_use]
 pub fn valid_entry_code(code: &str) -> bool {
-    !code.is_empty() && code.len() <= 256
+    !code.is_empty() && code.len() <= MAX_ENTRY_CODE_BYTES
 }
 
 /// Returns the canonical reading of a decoded token path, or empty when any
@@ -503,17 +505,39 @@ pub trait ContextScoreSnapshot: Send + Sync {
     }
 }
 
+fn override_reading<'a>(
+    token_path: &[LearningToken],
+    buffer: &'a mut [u8; MAX_ENTRY_CODE_BYTES],
+) -> Option<&'a str> {
+    let mut length = 0;
+    for token in token_path {
+        if token.reading.is_empty() {
+            return None;
+        }
+        for part in &token.reading {
+            if !valid_reading_part(part) {
+                return None;
+            }
+            let end = length + part.len();
+            buffer
+                .get_mut(length..end)?
+                .copy_from_slice(part.as_bytes());
+            length = end;
+        }
+    }
+    std::str::from_utf8(&buffer[..length])
+        .ok()
+        .filter(|code| valid_entry_code(code))
+}
+
 /// Returns the phrase code that keys one candidate's override.
 ///
 /// Mirrors the learning writer's key, so a stored override and a freshly
 /// derived key agree for the same decoded token path.
 #[must_use]
 pub fn candidate_override_code(raw_code: &str, token_path: &[LearningToken]) -> String {
-    let tokens: Vec<&LearningToken> = token_path.iter().collect();
-    learning_phrase_code(
-        &raw_code.to_ascii_lowercase(),
-        &authoritative_reading(&tokens),
-    )
+    override_reading(token_path, &mut [0; MAX_ENTRY_CODE_BYTES])
+        .map_or_else(|| raw_code.to_ascii_lowercase(), str::to_owned)
 }
 
 /// Looks a candidate's override up under its canonical reading, then its raw code.
@@ -527,17 +551,27 @@ pub fn lookup_candidate_override(
     canonical_text: &str,
     token_path: &[LearningToken],
 ) -> Option<(String, CandidateOverride)> {
-    let code = candidate_override_code(raw_code, token_path);
-    let raw_code = raw_code.to_ascii_lowercase();
+    let mut reading = [0; MAX_ENTRY_CODE_BYTES];
+    let canonical = override_reading(token_path, &mut reading);
+    if let Some(code) = canonical {
+        if let Some(entry) = snapshot.candidate_override(code, canonical_text) {
+            return Some((code.to_owned(), entry));
+        }
+    }
+    if !valid_entry_code(raw_code) {
+        return None;
+    }
+    let mut buffer = [0; MAX_ENTRY_CODE_BYTES];
+    let normalized = &mut buffer[..raw_code.len()];
+    normalized.copy_from_slice(raw_code.as_bytes());
+    normalized.make_ascii_lowercase();
+    let code = std::str::from_utf8(normalized).ok()?;
+    if canonical == Some(code) {
+        return None;
+    }
     snapshot
-        .candidate_override(&code, canonical_text)
-        .map(|entry| (code.clone(), entry))
-        .or_else(|| {
-            (code != raw_code)
-                .then(|| snapshot.candidate_override(&raw_code, canonical_text))
-                .flatten()
-                .map(|entry| (raw_code, entry))
-        })
+        .candidate_override(code, canonical_text)
+        .map(|entry| (code.to_owned(), entry))
 }
 
 pub use yivacy_rules::CandidateAction;

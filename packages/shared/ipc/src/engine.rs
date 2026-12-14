@@ -37,8 +37,7 @@ pub use yivacy_rules::{
     KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
     KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, TeardownPolicy,
     UserDictionaryClearScope, UserDictionaryImportBatch, UserDictionaryImportReport,
-    UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry, UserDictionarySort,
-    UserDictionaryTransferRow,
+    UserDictionaryLayer, UserDictionaryRow, UserDictionarySort, UserDictionaryTransferRow,
 };
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -155,7 +154,6 @@ pub struct CandidateActionRequest {
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineRequest {
     Hello {
-        client_id: String,
         #[serde(default)]
         role: ClientRole,
     },
@@ -264,21 +262,14 @@ pub enum EngineResponse {
     UserDictionaryImported(UserDictionaryImportReport),
 }
 
-/// A bounded page from one user dictionary layer.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDictionaryPageResponse {
-    pub layer: UserDictionaryLayer,
-    pub offset: u64,
+pub struct PageResponse<T> {
     pub total_count: u64,
-    pub entries: Vec<UserDictionaryEntry>,
+    pub entries: Vec<T>,
 }
 
-/// A bounded page of stored candidate overrides.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CandidateOverridePageResponse {
-    pub total_count: u64,
-    pub entries: Vec<CandidateOverrideRow>,
-}
+pub type UserDictionaryPageResponse = PageResponse<UserDictionaryRow>;
+pub type CandidateOverridePageResponse = PageResponse<CandidateOverrideRow>;
 
 /// Result of routing one key. A pass-through result may carry a `TextEdit` that
 /// commits the current raw pre-edit before Windows receives the original key.
@@ -315,8 +306,7 @@ pub struct EngineStatus {
 
 pub use crate::codec::{
     decode_engine_request_frame, decode_engine_response_frame, encode_framed_engine_request_into,
-    encode_framed_engine_response_into, encode_framed_ui_push_append_into,
-    encode_framed_ui_push_snapshot_into,
+    encode_framed_engine_response_into, encode_ui_push_frames_into,
 };
 
 #[cfg(test)]

@@ -133,41 +133,27 @@ pub fn exchange(
 
 pub fn handshake_with_role(
     stream: &mut PipeStream,
-    client_id: &str,
     role: ClientRole,
     deadline: Instant,
 ) -> Result<EngineHello, ExchangeError> {
-    match exchange(
-        stream,
-        &EngineRequest::Hello {
-            client_id: client_id.to_owned(),
-            role,
-        },
-        deadline,
-    )? {
+    match exchange(stream, &EngineRequest::Hello { role }, deadline)? {
         EngineResponse::Hello(hello) => Ok(hello),
         EngineResponse::Error { code } => Err(ExchangeError::Rejected(code)),
         _ => Err(ExchangeError::UnexpectedGreeting),
     }
 }
 
-pub fn handshake(
-    stream: &mut PipeStream,
-    client_id: &str,
-    deadline: Instant,
-) -> Result<EngineHello, ExchangeError> {
-    handshake_with_role(stream, client_id, ClientRole::Control, deadline)
+pub fn handshake(stream: &mut PipeStream, deadline: Instant) -> Result<EngineHello, ExchangeError> {
+    handshake_with_role(stream, ClientRole::Control, deadline)
 }
 
 /// Opens the local engine Named Pipe and completes the `Hello` handshake.
 pub fn connect(
-    client_id: &str,
     connect_timeout: Duration,
     handshake_timeout: Duration,
 ) -> Result<PipeStream, ExchangeError> {
     connect_on(
         ENGINE_PIPE_NAME,
-        client_id,
         connect_timeout,
         Instant::now() + handshake_timeout,
     )
@@ -175,51 +161,42 @@ pub fn connect(
 
 /// Connects, handshakes, and performs one request/response exchange on the engine pipe.
 pub fn exchange_once(
-    client_id: &str,
     request: &EngineRequest,
     connect_timeout: Duration,
     exchange_timeout: Duration,
 ) -> Result<EngineResponse, ExchangeError> {
-    exchange_once_on(
-        ENGINE_PIPE_NAME,
-        client_id,
-        request,
-        connect_timeout,
-        exchange_timeout,
-    )
+    exchange_once_on(ENGINE_PIPE_NAME, request, connect_timeout, exchange_timeout)
 }
 
 /// Checks whether the engine Named Pipe accepts a connection and `Hello` greeting within `timeout`.
-pub fn probe_ready(client_id: &str, timeout: Duration) -> bool {
-    probe_ready_on(ENGINE_PIPE_NAME, client_id, timeout)
+pub fn probe_ready(timeout: Duration) -> bool {
+    probe_ready_on(ENGINE_PIPE_NAME, timeout)
 }
 
 fn connect_on(
     pipe_name: &str,
-    client_id: &str,
     connect_timeout: Duration,
     handshake_deadline: Instant,
 ) -> Result<PipeStream, ExchangeError> {
     let mut stream =
         PipeStream::connect(pipe_name, connect_timeout).map_err(ExchangeError::Connect)?;
-    let _ = handshake(&mut stream, client_id, handshake_deadline)?;
+    let _ = handshake(&mut stream, handshake_deadline)?;
     Ok(stream)
 }
 
 fn exchange_once_on(
     pipe_name: &str,
-    client_id: &str,
     request: &EngineRequest,
     connect_timeout: Duration,
     exchange_timeout: Duration,
 ) -> Result<EngineResponse, ExchangeError> {
     let deadline = Instant::now() + exchange_timeout;
-    let mut stream = connect_on(pipe_name, client_id, connect_timeout, deadline)?;
+    let mut stream = connect_on(pipe_name, connect_timeout, deadline)?;
     exchange(&mut stream, request, deadline)
 }
 
-fn probe_ready_on(pipe_name: &str, client_id: &str, timeout: Duration) -> bool {
-    connect_on(pipe_name, client_id, timeout, Instant::now() + timeout).is_ok()
+fn probe_ready_on(pipe_name: &str, timeout: Duration) -> bool {
+    connect_on(pipe_name, timeout, Instant::now() + timeout).is_ok()
 }
 
 #[cfg(test)]

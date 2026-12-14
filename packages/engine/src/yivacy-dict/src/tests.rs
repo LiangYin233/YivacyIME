@@ -372,7 +372,7 @@ macro_rules! yivacy_tests {
 
             // `single_syllable_codes_for_initial` returns pinyin syllables only.
             let m_codes: Vec<_> = dict.single_syllable_codes_for_initial('m').collect();
-            assert!(!m_codes.iter().any(|c| c == "marblue"));
+            assert!(!m_codes.contains(&"marblue"));
 
             // Prefix index treats ASCII 'A' as a word (not SingleChar) and uses unit lengths.
             let a_range = dict.exact_code_range("a");

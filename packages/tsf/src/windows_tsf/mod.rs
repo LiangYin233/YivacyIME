@@ -128,7 +128,6 @@ fn variant_i4(value: i32) -> windows::Win32::System::Variant::VARIANT {
 
 static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
 static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
-static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
 #[cfg(test)]
 static COM_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Keeps the COM DLL loaded while an implementation object is alive.
@@ -215,7 +214,6 @@ struct SharedState {
     presenter: Rc<CandidatePresenter>,
     action_waker: Cell<Option<ThreadWaker>>,
     self_weak: Weak<SharedState>,
-    client_id: String,
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
     active_context: RefCell<Option<ContextState>>,
@@ -311,12 +309,11 @@ impl Drop for ContextState {
 }
 
 impl SharedState {
-    fn new(client_id: String) -> Rc<Self> {
+    fn new() -> Rc<Self> {
         Rc::new_cyclic(|self_weak| Self {
             presenter: CandidatePresenter::new(),
             action_waker: Cell::new(None),
             self_weak: self_weak.clone(),
-            client_id,
             engine: RefCell::new(None),
             generation: Cell::new(0),
             active_context: RefCell::new(None),
@@ -406,14 +403,6 @@ impl SharedState {
         } else if let Some(waker) = self.action_waker.get() {
             let _ = waker.wake();
         }
-    }
-
-    fn client_id() -> String {
-        format!(
-            "tsf-{:x}-{:x}",
-            std::process::id(),
-            CLIENT_SERIAL.fetch_add(1, Ordering::SeqCst)
-        )
     }
 
     /// Marks this thread as inside one of our callbacks.

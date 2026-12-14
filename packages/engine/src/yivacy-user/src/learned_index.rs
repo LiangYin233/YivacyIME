@@ -1,6 +1,5 @@
 //! Syllable-trie index of user-learned phrases with canonical readings.
 
-use std::collections::BTreeMap;
 use yivacy_pinyin::SyllableTrie;
 use yivacy_types::{
     is_valid_entry_text, LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie,
@@ -11,7 +10,6 @@ use yivacy_types::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LearnedWordIndex {
     groups: Vec<LearnedWordGroup>,
-    group_by_reading: BTreeMap<Vec<String>, usize>,
     trie: SyllableTrie,
 }
 
@@ -20,31 +18,25 @@ impl LearnedWordIndex {
     /// same deterministic preference order used by learned phrase ranking.
     ///
     /// Rows with a blank code, empty text, or text over the entry limit are skipped.
-    pub fn new(words: Vec<LearnedWord>) -> Self {
+    pub fn new(words: impl IntoIterator<Item = LearnedWord>) -> Self {
         let mut index = Self::default();
-        let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
         for word in words {
-            if word.code.is_empty() || !is_valid_entry_text(&word.text) {
+            if word.code.is_empty() || word.reading.is_empty() || !is_valid_entry_text(&word.text) {
                 continue;
             }
-            if !word.reading.is_empty() {
-                grouped.entry(word.reading.clone()).or_default().push(word);
+            if let Some(group) = index.trie.get_group_index(&word.reading) {
+                index.groups[group].words.push(word);
+            } else {
+                index.insert_group(word);
             }
         }
-        if grouped.is_empty() {
-            return index;
-        }
-        index.groups.reserve(grouped.len());
-        for (reading, mut group_words) in grouped {
-            group_words.sort_by(LearnedWord::preference_order);
-            let max_priority = group_words[0].preference_q16;
-            let group_index = index.groups.len();
-            index.group_by_reading.insert(reading.clone(), group_index);
-            index.trie.insert(&reading, group_index, max_priority);
-            index.groups.push(LearnedWordGroup {
-                reading,
-                words: group_words,
-            });
+        for group in &mut index.groups {
+            if group.words.len() > 1 {
+                group.words.sort_by(LearnedWord::preference_order);
+                index
+                    .trie
+                    .update_priority(&group.reading, group.words[0].preference_q16);
+            }
         }
         index
     }
@@ -62,7 +54,7 @@ impl LearnedWordIndex {
         if word.reading.is_empty() {
             return;
         }
-        if let Some(&idx) = self.group_by_reading.get(&word.reading) {
+        if let Some(idx) = self.trie.get_group_index(&word.reading) {
             let words = &mut self.groups[idx].words;
             if let Some(existing) = words
                 .iter_mut()
@@ -78,16 +70,17 @@ impl LearnedWordIndex {
             self.trie
                 .update_priority(&self.groups[idx].reading, max_priority);
         } else {
-            let reading = word.reading.clone();
-            let priority = word.preference_q16;
-            let group_index = self.groups.len();
-            self.group_by_reading.insert(reading.clone(), group_index);
-            self.trie.insert(&reading, group_index, priority);
-            self.groups.push(LearnedWordGroup {
-                reading,
-                words: vec![word],
-            });
+            self.insert_group(word);
         }
+    }
+
+    fn insert_group(&mut self, word: LearnedWord) {
+        self.trie
+            .insert(&word.reading, self.groups.len(), word.preference_q16);
+        self.groups.push(LearnedWordGroup {
+            reading: word.reading.clone(),
+            words: vec![word],
+        });
     }
 }
 

@@ -184,14 +184,12 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -294,7 +292,6 @@ macro_rules! yivacy_tests {
             let reconnect = host.handle_with_step(
                 3,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
@@ -363,7 +360,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "c".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -398,14 +394,12 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -438,7 +432,11 @@ macro_rules! yivacy_tests {
                 [HostPush::Ui {
                     push: UiPush::Snapshot(s),
                     ..
-                }] => (s.candidates[0].id, s.revision),
+                }] => {
+                    let projection = &host.session.as_ref().unwrap().projection;
+                    assert!(Arc::ptr_eq(&s.candidates, &projection.candidates));
+                    (s.candidates[0].id, s.revision)
+                }
                 other => panic!("expected coalesced UiPush::Snapshot, got {other:?}"),
             };
 
@@ -452,6 +450,7 @@ macro_rules! yivacy_tests {
                     snapshot_revision: rev,
                 },
             );
+            assert!(select_step.replies.is_empty());
             assert!(matches!(
                 select_step.pushes.as_slice(),
                 [
@@ -490,14 +489,12 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -594,17 +591,6 @@ macro_rules! yivacy_tests {
                 host.handle(
                     1,
                     EngineRequest::Hello {
-                        client_id: "BAD ID".into(),
-                        role: ClientRole::Tsf,
-                    },
-                ),
-                EngineResponse::Error { code } if code == ProtocolErrorCode::InvalidPayload.as_u32()
-            ));
-            assert!(matches!(
-                host.handle(
-                    1,
-                    EngineRequest::Hello {
-                        client_id: "tsf-1".into(),
                         role: ClientRole::Tsf,
                     },
                 ),
@@ -615,7 +601,6 @@ macro_rules! yivacy_tests {
                 host.handle(
                     2,
                     EngineRequest::Hello {
-                        client_id: "tsf-2".into(),
                         role: ClientRole::Tsf,
                     },
                 ),
@@ -628,7 +613,6 @@ macro_rules! yivacy_tests {
             let ui_hello = host.handle_with_step(
                 3,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
@@ -673,16 +657,21 @@ macro_rules! yivacy_tests {
                 std::process::id(),
                 EngineRequest::Shutdown { include_ui: false },
             );
-            assert_eq!(restart_only.shutdown_connection, Some(3));
+            assert!(restart_only.shutdown);
+            assert_eq!(
+                restart_only.replies,
+                [(ReplyTarget { connection: 3, request_id: 10 }, EngineResponse::Shutdown)]
+            );
             assert!(restart_only.pushes.is_empty());
 
             let full_stop = host.handle_request(
-                11,
+                0,
                 1,
                 std::process::id(),
                 EngineRequest::Shutdown { include_ui: true },
             );
-            assert_eq!(full_stop.shutdown_connection, Some(1));
+            assert!(full_stop.shutdown);
+            assert!(full_stop.replies.is_empty());
             assert!(matches!(
                 full_stop.pushes.as_slice(),
                 [HostPush::Ui {
@@ -731,7 +720,7 @@ macro_rules! yivacy_tests {
             assert!(bytes.len() > yivacy_ipc::MAX_REQUEST_BYTES);
             std::fs::write(&payload, bytes).unwrap();
             host.handle(1, EngineRequest::Hello {
-                client_id: "settings-test".into(), role: ClientRole::Control,
+                role: ClientRole::Control,
             });
             let import = EngineRequest::UserDictionaryImport { stage: name.clone() };
             assert_eq!(host.handle(1, import.clone()), EngineResponse::UserDictionaryImported(
@@ -790,7 +779,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "cli".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -924,7 +912,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "settings-test".into(),
                     role: ClientRole::Control,
                 },
             );
@@ -1010,14 +997,12 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1174,14 +1159,12 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1288,7 +1271,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "c1".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1316,7 +1298,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "c1".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1351,7 +1332,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "c1".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1395,7 +1375,6 @@ macro_rules! yivacy_tests {
             let _ = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "c1".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1451,7 +1430,6 @@ macro_rules! yivacy_tests {
             let hello = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1545,7 +1523,6 @@ macro_rules! yivacy_tests {
             let ui_hello = host.handle_with_step(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
@@ -1561,7 +1538,6 @@ macro_rules! yivacy_tests {
             let second_hello = host.handle(
                 3,
                 EngineRequest::Hello {
-                    client_id: "tsf-2".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1606,7 +1582,6 @@ macro_rules! yivacy_tests {
             let hello = host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );
@@ -1638,14 +1613,12 @@ macro_rules! yivacy_tests {
             let _ = connected_host.handle(
                 2,
                 EngineRequest::Hello {
-                    client_id: "ui".into(),
                     role: ClientRole::Ui,
                 },
             );
             let _ = connected_host.handle(
                 1,
                 EngineRequest::Hello {
-                    client_id: "tsf".into(),
                     role: ClientRole::Tsf,
                 },
             );

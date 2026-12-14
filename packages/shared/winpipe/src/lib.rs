@@ -7,7 +7,7 @@ pub mod iocp;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
-pub const FRAME_HEADER_BYTES: usize = 4;
+pub use yivacy_ipc::FRAME_HEADER_BYTES;
 /// Largest frame accepted on a local pipe. Alias of
 /// [`yivacy_ipc::MAX_REQUEST_BYTES`], the single 1 MiB definition.
 pub use yivacy_ipc::MAX_REQUEST_BYTES as MAX_FRAME_BYTES;
@@ -163,6 +163,7 @@ fn write_frame_timeout(
 /// that sends a frame in fragments cannot extend the budget by sending each
 /// fragment just before a fresh timeout. A peer close at a frame boundary is
 /// EOF; closing during a header or payload is an invalid frame.
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_frame_timeout(
     reader: &mut PipeStream,
     timeout: Duration,
@@ -189,21 +190,6 @@ pub(crate) fn read_frame_timeout_into(
     {
         let _ = (reader, timeout, out);
         Err(PipeError::Unsupported)
-    }
-}
-
-/// Waits indefinitely for the first frame byte, then applies `timeout` to the rest.
-///
-/// Framing and error handling match [`read_frame_timeout`].
-pub fn read_frame_after_idle(
-    reader: &mut PipeStream,
-    timeout: Duration,
-) -> Result<Option<Vec<u8>>, PipeError> {
-    let mut payload = Vec::new();
-    if read_frame_after_idle_into(reader, timeout, &mut payload)? {
-        Ok(Some(payload))
-    } else {
-        Ok(None)
     }
 }
 
@@ -461,19 +447,15 @@ pub(crate) mod windows_pipe {
     use std::time::{Duration, Instant};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_IO_PENDING, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING,
     };
     #[cfg(test)]
     use windows::Win32::System::Pipes::PeekNamedPipe;
-    use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    };
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
         CreateEventW, GetCurrentProcessId, ResetEvent, WaitForSingleObject, INFINITE,
@@ -770,6 +752,7 @@ pub(crate) mod windows_pipe {
             }
         }
 
+        #[cfg(any(test, feature = "test-support"))]
         pub fn server_timeout(
             name: &str,
             first_instance: bool,
@@ -778,11 +761,20 @@ pub(crate) mod windows_pipe {
             Self::server_until(name, first_instance, InstantDeadline::after(timeout))
         }
 
+        #[cfg(any(test, feature = "test-support"))]
         fn server_until(
             name: &str,
             first_instance: bool,
             deadline: InstantDeadline,
         ) -> Result<Self, PipeError> {
+            use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+            };
+            use windows::Win32::System::Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+            };
             let wide = session_scoped_name(name)?;
             let security = pipe_security_for_name(name).map_err(PipeError::Io)?;
             let pipe_mode =
@@ -1228,6 +1220,7 @@ impl PipeStream {
         Err(PipeError::Unsupported)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn server_timeout(
         _name: &str,
         _first_instance: bool,

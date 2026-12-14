@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
 use yivacy_rules::{
-    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, UserDictionaryImportBatch,
+    CandidateOverride, CandidateOverridePage, UserDictionaryImportBatch,
     UserDictionaryImportReport, UserDictionarySort,
 };
 use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
@@ -62,12 +62,7 @@ impl LearningSink for LearningStore {
         text: &str,
         candidate_override: CandidateOverride,
     ) -> Result<(), YivacyError> {
-        self.set_override(
-            code.to_owned(),
-            text.to_owned(),
-            candidate_override.kind,
-            candidate_override.weight,
-        )
+        self.set_override(code.to_owned(), text.to_owned(), candidate_override)
     }
 
     fn clear_candidate_override(&self, code: &str, text: &str) -> Result<(), YivacyError> {
@@ -256,8 +251,7 @@ impl LearningStore {
         &self,
         code: String,
         text: String,
-        kind: CandidateOverrideKind,
-        weight: i32,
+        candidate_override: CandidateOverride,
     ) -> Result<(), YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
             let reloaded = upsert_override(
@@ -265,7 +259,7 @@ impl LearningStore {
                 sync.limits,
                 &code,
                 &text,
-                CandidateOverride { kind, weight },
+                candidate_override,
             )?;
             Ok(((), reloaded))
         })

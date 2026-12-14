@@ -60,7 +60,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
             if !outer.is_null() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
-            let state = SharedState::new(SharedState::client_id());
+            let state = SharedState::new();
             let service: windows::Win32::UI::TextServices::ITfTextInputProcessorEx = TextService {
                 _lifetime: ObjectLifetime::new(),
                 state,

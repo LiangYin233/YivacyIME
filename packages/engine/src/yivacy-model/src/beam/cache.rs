@@ -110,7 +110,14 @@ pub(super) fn compute_reusable_horizon(
                 .zip(prev_learned.iter())
                 .any(|((left, right), prev_words)| {
                     left != &right.edge
-                        || *prev_words != learned_bucket_word_ptrs(right.learned_bucket.as_ref())
+                        || match (prev_words, &right.learned_bucket) {
+                            (Some(saved), Some(bucket)) => saved
+                                .iter()
+                                .copied()
+                                .ne(bucket.iter().map(|&word| std::ptr::from_ref(word) as usize)),
+                            (None, None) => false,
+                            _ => true,
+                        }
                 })
         {
             break;

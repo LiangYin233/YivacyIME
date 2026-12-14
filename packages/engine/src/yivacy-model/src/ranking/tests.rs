@@ -351,8 +351,12 @@ macro_rules! yivacy_tests {
 
             // The trailing Octagram context word comes from the composition, the
             // preceding one from the last committed token.
-            assert_eq!(ranker.root_previous_word, "喜欢");
-            assert_eq!(ranker.root_last_word, "吃");
+            let (previous, last) = resolve_initial_octagram_words(
+                ranker.scoring.initial_context,
+                ranker.scoring.octagram_context,
+            );
+            assert_eq!(previous, "喜欢");
+            assert_eq!(last, "吃");
             // Session history carries committed token text only, never the
             // composition's Octagram context.
             assert_eq!(ranker.root_history.tokens, ["吃".to_owned()].into());

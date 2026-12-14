@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use yivacy_rules::{learning_defaults, CandidateOverride};
 use yivacy_types::{
-    learning_phrase_code, CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer,
-    LearningEvent, PhraseLearningMode,
+    authoritative_reading, learning_phrase_code, CandidateSource, ContextScoreSnapshot,
+    LearnedWord, LearnedWordLayer, LearningEvent, PhraseLearningMode,
 };
 
 static NEXT_USER_OVERLAY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
@@ -89,26 +89,19 @@ pub(super) struct EventMutation {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum PhraseMutation {
-    UpsertFrequency {
-        code: String,
-        text: String,
-        counters: Counters,
-        source: CandidateSource,
-        reading: Vec<String>,
-    },
-    UpsertPermanent {
-        code: String,
-        text: String,
-        counters: Counters,
-        reading: Vec<String>,
-    },
-    Promote {
-        code: String,
-        text: String,
-        counters: Counters,
-        reading: Vec<String>,
-    },
+pub(super) struct PhraseMutation {
+    pub(super) code: String,
+    pub(super) text: String,
+    pub(super) counters: Counters,
+    pub(super) reading: Vec<String>,
+    pub(super) operation: PhraseOperation,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PhraseOperation {
+    Frequency(CandidateSource),
+    Permanent,
+    Promote,
 }
 
 #[derive(Clone, Debug)]
@@ -192,17 +185,12 @@ impl UserOverlay {
             .entry(text.to_owned())
             .or_default();
 
-        let phrase_mutation = if let Some(perm) = state.permanent.as_mut() {
+        let (operation, counters, stored_reading) = if let Some(perm) = state.permanent.as_mut() {
             perm.counters = perm.counters.advanced(&self.limits, weight);
             if !reading.is_empty() {
                 perm.reading = reading.to_vec();
             }
-            PhraseMutation::UpsertPermanent {
-                code: code.to_owned(),
-                text: text.to_owned(),
-                counters: perm.counters,
-                reading: reading.to_vec(),
-            }
+            (PhraseOperation::Permanent, perm.counters, reading.to_vec())
         } else {
             let counters = state
                 .frequency
@@ -226,25 +214,18 @@ impl UserOverlay {
                     counters,
                     reading: reading.clone(),
                 });
-                PhraseMutation::Promote {
-                    code: code.to_owned(),
-                    text: text.to_owned(),
-                    counters,
-                    reading,
-                }
+                (PhraseOperation::Promote, counters, reading)
             } else {
                 let entry = state.frequency.get_or_insert_with(LayerEntry::default);
                 entry.counters = counters;
                 if !reading.is_empty() {
                     entry.reading = reading.to_vec();
                 }
-                PhraseMutation::UpsertFrequency {
-                    code: code.to_owned(),
-                    text: text.to_owned(),
+                (
+                    PhraseOperation::Frequency(source),
                     counters,
-                    source,
-                    reading: reading.to_vec(),
-                }
+                    reading.to_vec(),
+                )
             }
         };
 
@@ -259,7 +240,13 @@ impl UserOverlay {
             preference_q16,
             permanent,
         });
-        phrase_mutation
+        PhraseMutation {
+            code: code.to_owned(),
+            text: text.to_owned(),
+            counters,
+            reading: stored_reading,
+            operation,
+        }
     }
 
     fn apply_decay(&mut self) {
@@ -304,27 +291,29 @@ impl UserOverlay {
         if self.unigrams.is_empty() {
             return;
         }
-        let evict_count =
-            (self.limits.max_context_entries * self.limits.context_eviction_batch_percent / 100)
-                .max(1)
-                .min(self.unigrams.len());
-        let mut candidates: Vec<(f64, i64, String)> = self
+        let evict_count = self.limits.eviction_count(self.unigrams.len());
+        let mut candidates: Vec<_> = self
             .unigrams
             .iter()
             .map(|(word, state)| {
                 (
                     state.counters.effective_frequency,
                     state.counters.frequency,
-                    word.clone(),
+                    word.as_str(),
                 )
             })
             .collect();
         candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.2.cmp(b.2))
         });
-        for (_, _, victim) in candidates.into_iter().take(evict_count) {
+        let victims: Vec<_> = candidates
+            .into_iter()
+            .take(evict_count)
+            .map(|(_, _, word)| word.to_owned())
+            .collect();
+        for victim in victims {
             self.unigrams.remove(&victim);
             contexts.push(ContextMutation::DeleteUnigram { word: victim });
         }
@@ -345,11 +334,8 @@ impl UserOverlay {
         if self.bigram_count == 0 {
             return;
         }
-        let evict_count =
-            (self.limits.max_context_entries * self.limits.context_eviction_batch_percent / 100)
-                .max(1)
-                .min(self.bigram_count);
-        let mut candidates: Vec<(f64, i64, String, String)> = self
+        let evict_count = self.limits.eviction_count(self.bigram_count);
+        let mut candidates: Vec<_> = self
             .outgoing
             .iter()
             .flat_map(|(prev, out)| {
@@ -357,8 +343,8 @@ impl UserOverlay {
                     (
                         counters.effective_frequency,
                         counters.frequency,
-                        prev.clone(),
-                        next.clone(),
+                        prev.as_str(),
+                        next.as_str(),
                     )
                 })
             })
@@ -366,10 +352,15 @@ impl UserOverlay {
         candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.2.cmp(b.2))
+                .then_with(|| a.3.cmp(b.3))
         });
-        for (_, _, prev, next) in candidates.into_iter().take(evict_count) {
+        let victims: Vec<_> = candidates
+            .into_iter()
+            .take(evict_count)
+            .map(|(_, _, prev, next)| (prev.to_owned(), next.to_owned()))
+            .collect();
+        for (prev, next) in victims {
             if let Some(out) = self.outgoing.get_mut(&prev) {
                 if out.transitions.remove(&next).is_some() {
                     self.bigram_count -= 1;
@@ -407,16 +398,18 @@ impl UserOverlay {
 
         let plan = EventPlan::new(event);
         let mut phrases = Vec::new();
-        match plan.phrase_mode {
+        match event.phrase_mode {
             PhraseLearningMode::ContextOnly => {}
             PhraseLearningMode::FrequencyOnly | PhraseLearningMode::PromoteWhenMature => {
+                let reading = authoritative_reading(&plan.tokens);
+                let code = learning_phrase_code(&event.code, &reading);
                 phrases.push(self.apply_phrase(
-                    &plan.code,
-                    plan.text,
-                    &plan.reading,
+                    &code,
+                    &event.text,
+                    &reading,
                     plan.weight,
-                    plan.phrase_mode,
-                    plan.source,
+                    event.phrase_mode,
+                    event.source,
                 ));
             }
         }
@@ -435,7 +428,7 @@ impl UserOverlay {
                     &token.reading,
                     plan.weight,
                     PhraseLearningMode::FrequencyOnly,
-                    plan.source,
+                    event.source,
                 ));
             }
         }
@@ -567,18 +560,18 @@ impl UserOverlay {
     }
 
     pub(super) fn rebuild_learned_word_index(&mut self) {
-        let mut words = Vec::new();
-        for (code, by_text) in &self.phrases {
-            for (text, state) in by_text {
-                words.push(LearnedWord {
+        let words = self.phrases.iter().flat_map(|(code, by_text)| {
+            by_text.iter().filter_map(move |(text, state)| {
+                let reading = state.effective_reading();
+                (!reading.is_empty()).then(|| LearnedWord {
                     code: code.clone(),
                     text: text.clone(),
-                    reading: state.effective_reading().to_vec(),
+                    reading: reading.to_vec(),
                     preference_q16: state.preference_q16,
                     permanent: state.permanent.is_some(),
-                });
-            }
-        }
+                })
+            })
+        });
         self.learned_word_index = LearnedWordIndex::new(words);
     }
 

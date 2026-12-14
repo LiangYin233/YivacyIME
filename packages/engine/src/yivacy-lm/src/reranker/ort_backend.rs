@@ -253,7 +253,7 @@ impl OrtLmScorer {
             return None;
         }
         let mut results = vec![(0.0f32, 0.0f32); texts.len()];
-        let mut uncached_indices: Vec<usize> = Vec::new();
+        let mut uncached_indices = Vec::new();
         let mut uncached_map: HashMap<&str, usize> = HashMap::default();
         let mut uncached_texts: Vec<&str> = Vec::new();
 
@@ -266,12 +266,12 @@ impl OrtLmScorer {
                 if let Some(cached) = cache.get(left_context, text) {
                     results[index] = cached;
                 } else {
-                    if !uncached_map.contains_key(text) {
+                    let unique_idx = *uncached_map.entry(text).or_insert_with(|| {
                         let unique_id = uncached_texts.len();
-                        uncached_map.insert(text, unique_id);
                         uncached_texts.push(text);
-                    }
-                    uncached_indices.push(index);
+                        unique_id
+                    });
+                    uncached_indices.push((index, unique_idx));
                 }
             }
         }
@@ -290,9 +290,8 @@ impl OrtLmScorer {
                 cache.insert((left_context.to_owned(), text.to_owned()), score);
             }
         }
-        for index in uncached_indices {
-            let unique_id = uncached_map[texts[index]];
-            results[index] = computed[unique_id];
+        for (index, unique_idx) in uncached_indices {
+            results[index] = computed[unique_idx];
         }
         Some(results)
     }

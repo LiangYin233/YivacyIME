@@ -1,5 +1,6 @@
 //! Projection from internal session state onto the single-pipe engine contract.
 
+use std::sync::Arc;
 use yivacy_engine::{Candidate, CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus};
 use yivacy_ipc::engine::{TeardownPolicy, TextEdit};
 use yivacy_ipc::{CandidateItem, CandidateTag, HostCandidateBatch, HostCandidateItem};
@@ -20,7 +21,7 @@ pub fn text_edit(snapshot: &Snapshot, teardown_policy: TeardownPolicy) -> TextEd
 }
 
 /// Candidate rows projected for the custom UI candidate window.
-pub fn candidate_items(snapshot: &Snapshot) -> Vec<CandidateItem> {
+pub fn candidate_items(snapshot: &Snapshot) -> Arc<[CandidateItem]> {
     snapshot.candidates.iter().map(candidate_item).collect()
 }
 

@@ -1,7 +1,7 @@
 //! Blocked-candidate pruning, final projection, and learning-path resolution.
 
 use super::{CandidateRanker, RankedEntry};
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
@@ -52,6 +52,7 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
+        let mut remaining_lengths = FxHashMap::default();
         let mut displayed = projection
             .is_some()
             .then(|| HashSet::with_capacity_and_hasher(ranked.len(), Default::default()));
@@ -75,13 +76,13 @@ impl<'a> CandidateRanker<'a> {
             let within_limit = if consumed == self.input_code_len {
                 display_utf16 <= MAX_COMMIT_UTF16
             } else {
-                display_utf16
-                    + code
-                        .chars()
+                let remaining = remaining_lengths.entry(consumed).or_insert_with(|| {
+                    code.chars()
                         .skip(consumed)
                         .map(char::len_utf16)
                         .sum::<usize>()
-                    <= MAX_PREEDIT_UTF16
+                });
+                display_utf16 + *remaining <= MAX_PREEDIT_UTF16
             };
             if !within_limit
                 || displayed.as_mut().is_some_and(|seen| {

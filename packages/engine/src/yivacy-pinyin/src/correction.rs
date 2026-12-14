@@ -2,7 +2,6 @@
 
 use crate::rules::SpellingRules;
 use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 32_768;
@@ -269,26 +268,22 @@ fn add_explicit_derivation_variants(table: &mut OneEditTable) {
     }
 }
 
-pub(crate) fn build_syllable_variants_with_rules<'a>(
-    typed: &'a str,
+pub(crate) fn visit_syllable_variants(
+    typed: &str,
     max_edits: u8,
-    rules: &'a SpellingRules,
-) -> Vec<(Cow<'a, str>, u8, i32)> {
-    if max_edits == 0 {
-        return vec![(Cow::Borrowed(typed), 0, 0)];
-    }
-    if max_edits == 1 {
-        let mut variants =
-            Vec::with_capacity(1 + rules.one_edit_variants.get(typed).map_or(0, Vec::len));
-        variants.push((Cow::Borrowed(typed), 0, 0));
-        if let Some(targets) = rules.one_edit_variants.get(typed) {
-            variants.extend(
-                targets
-                    .iter()
-                    .map(|&(target, penalty)| (Cow::Borrowed(target), 1, penalty)),
-            );
+    rules: &SpellingRules,
+    mut visit: impl FnMut(&str, u8, i32),
+) {
+    if max_edits <= 1 {
+        visit(typed, 0, 0);
+        if max_edits == 1 {
+            if let Some(targets) = rules.one_edit_variants.get(typed) {
+                for &(target, penalty) in targets {
+                    visit(target, 1, penalty);
+                }
+            }
         }
-        return variants;
+        return;
     }
 
     let mut best_edits = BTreeMap::from([(typed.to_owned(), (0u8, 0i32))]);
@@ -312,10 +307,9 @@ pub(crate) fn build_syllable_variants_with_rules<'a>(
         );
     }
 
-    best_edits
-        .into_iter()
-        .map(|(spelling, (edits, match_penalty))| (Cow::Owned(spelling), edits, match_penalty))
-        .collect()
+    for (spelling, (edits, match_penalty)) in best_edits {
+        visit(&spelling, edits, match_penalty);
+    }
 }
 
 fn enqueue_ascii_bytes(

@@ -18,11 +18,10 @@ pub(crate) mod engine_host;
 use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
 pub use engine_host::{EngineHost, HostOptions, UiOpenTarget};
 use yivacy_ipc::engine::{
-    decode_engine_request_frame, encode_framed_engine_response_into,
-    encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, error_code, ClientRole,
-    EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
+    decode_engine_request_frame, encode_framed_engine_response_into, encode_ui_push_frames_into,
+    error_code, ClientRole, EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
 };
-use yivacy_ipc::{ProtocolErrorCode, UiPush, CANDIDATES_PER_TRANSFER_PAGE};
+use yivacy_ipc::ProtocolErrorCode;
 use yivacy_winpipe::iocp::{
     PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
 };
@@ -169,29 +168,6 @@ struct DictionaryTransfer {
     worker: thread::JoinHandle<()>,
 }
 
-pub(crate) fn encode_ui_push_frames_into(push: &UiPush, out: &mut Vec<u8>) -> Result<(), String> {
-    out.clear();
-    match push {
-        UiPush::Snapshot(snapshot) => {
-            let candidates = snapshot.candidates.as_slice();
-            if snapshot.visible && candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
-                let (head, tail) = candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
-                encode_framed_ui_push_snapshot_into(snapshot, head, out)
-                    .map_err(|error| format!("encode {}", error.as_u32()))?;
-                return encode_framed_ui_push_append_into(tail, out)
-                    .map_err(|error| format!("encode {}", error.as_u32()));
-            }
-            encode_framed_ui_push_snapshot_into(snapshot, candidates, out)
-                .map_err(|error| format!("encode {}", error.as_u32()))
-        }
-        UiPush::Append { candidates } => encode_framed_ui_push_append_into(candidates, out)
-            .map_err(|error| format!("encode {}", error.as_u32())),
-        // Metadata-only pushes carry no candidate vector, so the owned encoding is free.
-        other => encode_framed_engine_response_into(0, &EngineResponse::UiPush(other.clone()), out)
-            .map_err(|error| format!("encode {}", error.as_u32())),
-    }
-}
-
 fn verify_ui_client_identity(pid: u32) -> bool {
     if !matches!(is_process_app_container(pid), Ok(false)) {
         return false;
@@ -333,7 +309,7 @@ impl ServerCore {
                         Err(error) => {
                             self.logger.connection_warn(
                                 connection,
-                                format_args!("ui push encode failed ({error})"),
+                                format_args!("ui push encode failed ({})", error.as_u32()),
                             );
                             control.close(connection);
                         }
@@ -343,8 +319,18 @@ impl ServerCore {
         }
     }
 
+    fn send_replies(
+        &mut self,
+        replies: Vec<(ReplyTarget, EngineResponse)>,
+        control: &mut ReactorControl<'_>,
+    ) {
+        for (target, response) in replies {
+            self.send_response(target.connection, target.request_id, &response, control);
+        }
+    }
+
     fn dispatch_step(&mut self, step: HostStep, control: &mut ReactorControl<'_>) {
-        if let Some(shutdown_conn) = step.shutdown_connection {
+        if step.shutdown {
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
                 self.logger.log(
@@ -356,24 +342,13 @@ impl ServerCore {
                 );
             }
             self.send_pushes(step.pushes, control);
-            for (target, response) in step.replies {
-                if target.request_id != 0 {
-                    self.send_response(target.connection, target.request_id, &response, control);
-                }
-            }
-            control.shutdown_after_flush(
-                shutdown_conn,
-                Duration::from_millis(self.parameters.shutdown_ack_timeout_ms),
-            );
+            self.send_replies(step.replies, control);
+            control.shutdown_after_flush(Duration::from_millis(
+                self.parameters.shutdown_ack_timeout_ms,
+            ));
             return;
         }
-
-        for (target, response) in step.replies {
-            if target.request_id != 0 {
-                self.send_response(target.connection, target.request_id, &response, control);
-            }
-        }
-
+        self.send_replies(step.replies, control);
         self.send_pushes(step.pushes, control);
         for conn in step.close_connections {
             self.connections.remove(&conn);
@@ -480,7 +455,6 @@ impl ReactorHandler for ServerCore {
             request,
             EngineRequest::Hello {
                 role: ClientRole::Ui,
-                ..
             }
         ) && !verify_ui_client_identity(process_id)
         {

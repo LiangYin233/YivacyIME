@@ -596,7 +596,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn empty_candidate_view_serializes_candidates_array_and_null_selected_id() {
-            let snapshot = CandidateSnapshot {
+            let snapshot: CandidateSnapshot = CandidateSnapshot {
                 revision: 1,
                 generation: 0,
                 selected_id: None,

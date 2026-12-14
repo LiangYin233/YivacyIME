@@ -107,8 +107,6 @@ type UserDictionaryEntry = {
 };
 
 export type UserDictionaryPage = {
-  layer: UserDictionaryLayer;
-  offset: number;
   total_count: number;
   entries: UserDictionaryEntry[];
 };

@@ -890,6 +890,7 @@ macro_rules! yivacy_tests {
         }
     };
     (learning_store) => {
+        use yivacy_rules::CandidateOverrideKind;
         yivacy_tests!(support);
         use super::*;
         use crate::data::{
@@ -1132,16 +1133,14 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "nihao".into(),
                     "你好".into(),
-                    CandidateOverrideKind::Pinned,
-                    0,
+                    CandidateOverride::new(CandidateOverrideKind::Pinned),
                 )
                 .unwrap();
             store
                 .set_override(
                     "shijie".into(),
                     "世界".into(),
-                    CandidateOverrideKind::Blocked,
-                    0,
+                    CandidateOverride::new(CandidateOverrideKind::Blocked),
                 )
                 .unwrap();
 
@@ -1171,8 +1170,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "nihao".into(),
                     "你好".into(),
-                    CandidateOverrideKind::Blocked,
-                    0,
+                    CandidateOverride::new(CandidateOverrideKind::Blocked),
                 )
                 .unwrap();
             assert_eq!(store.override_page(0, 8).unwrap().total_count, 2);
@@ -1206,8 +1204,7 @@ macro_rules! yivacy_tests {
                     .set_override(
                         String::new(),
                         "你好".into(),
-                        CandidateOverrideKind::Pinned,
-                        0
+                        CandidateOverride::new(CandidateOverrideKind::Pinned)
                     )
                     .unwrap_err()
                     .code(),
@@ -1408,8 +1405,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "nihao".into(),
                     "你好".into(),
-                    CandidateOverrideKind::Pinned,
-                    0,
+                    CandidateOverride::new(CandidateOverrideKind::Pinned),
                 )
                 .unwrap();
             source.flush().unwrap();

@@ -5,7 +5,7 @@
 //! Structs travel as maps keyed by field name so `skip_serializing_if` and
 //! adjacently tagged enums round-trip; envelopes are `(request_id, body)`.
 
-use crate::candidate::{CandidateItem, CandidateSnapshot, ScreenRect};
+use crate::candidate::{CandidateItem, UiPush, CANDIDATES_PER_TRANSFER_PAGE};
 use crate::engine::{EngineRequest, EngineResponse};
 use crate::{ProtocolErrorCode, FRAME_HEADER_BYTES, MAX_REQUEST_BYTES};
 use serde::de::DeserializeOwned;
@@ -60,27 +60,9 @@ fn deserialize_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ProtocolErr
 }
 
 #[derive(Serialize)]
-struct BorrowedCandidateSnapshot<'a> {
-    revision: u64,
-    generation: u64,
-    selected_id: Option<u32>,
-    visible: bool,
-    selectable: bool,
-    anchor: ScreenRect,
-    candidates: &'a [CandidateItem],
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
-enum BorrowedUiPush<'a> {
-    Snapshot(BorrowedCandidateSnapshot<'a>),
-    Append { candidates: &'a [CandidateItem] },
-}
-
-#[derive(Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-enum BorrowedEnginePush<'a> {
-    UiPush(BorrowedUiPush<'a>),
+enum BorrowedEnginePush<'a, C> {
+    UiPush(&'a UiPush<C>),
 }
 
 /// Decodes one multiplexed `(request_id, EngineRequest)` frame payload.
@@ -115,33 +97,29 @@ pub fn encode_framed_engine_response_into(
     encode_framed_into(out, |buf| serialize_into(&(request_id, response), buf))
 }
 
-/// Appends a length-prefixed `UiPush::Snapshot` notification (`request_id == 0`) from a borrowed slice.
-pub fn encode_framed_ui_push_snapshot_into(
-    snapshot: &CandidateSnapshot,
-    candidates: &[CandidateItem],
+pub fn encode_ui_push_frames_into<C: AsRef<[CandidateItem]> + Serialize>(
+    push: &UiPush<C>,
     out: &mut Vec<u8>,
 ) -> Result<(), ProtocolErrorCode> {
-    encode_framed_into(out, |buf| {
-        let msg = BorrowedEnginePush::UiPush(BorrowedUiPush::Snapshot(BorrowedCandidateSnapshot {
-            revision: snapshot.revision,
-            generation: snapshot.generation,
-            selected_id: snapshot.selected_id,
-            visible: snapshot.visible,
-            selectable: snapshot.selectable,
-            anchor: snapshot.anchor,
-            candidates,
-        }));
-        serialize_into(&(0u64, &msg), buf)
-    })
+    out.clear();
+    if let UiPush::Snapshot(snapshot) = push {
+        let candidates = snapshot.candidates.as_ref();
+        if snapshot.visible && candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            let (head, tail) = candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
+            let preview = snapshot.with_candidates(head);
+            encode_ui_frame(&UiPush::Snapshot(preview), out)?;
+            return encode_ui_frame(&UiPush::Append { candidates: tail }, out);
+        }
+    }
+    encode_ui_frame(push, out)
 }
 
-/// Appends a length-prefixed `UiPush::Append` notification (`request_id == 0`) from a borrowed slice.
-pub fn encode_framed_ui_push_append_into(
-    candidates: &[CandidateItem],
+fn encode_ui_frame<C: Serialize>(
+    push: &UiPush<C>,
     out: &mut Vec<u8>,
 ) -> Result<(), ProtocolErrorCode> {
     encode_framed_into(out, |buf| {
-        let msg = BorrowedEnginePush::UiPush(BorrowedUiPush::Append { candidates });
+        let msg = BorrowedEnginePush::UiPush(push);
         serialize_into(&(0u64, &msg), buf)
     })
 }

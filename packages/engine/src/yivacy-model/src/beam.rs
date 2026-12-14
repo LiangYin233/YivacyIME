@@ -1242,24 +1242,21 @@ fn build_beam_edges<'user>(
             }
         }
         let budget = decoder_defaults::MAX_SEGMENT_EDGES;
-        let mut selected = 0usize;
-        let mut round = 0usize;
-        while selected < budget {
-            let mut added_any = false;
-            for (slot, edges) in by_start.iter().flatten().enumerate() {
-                if let Some(&edge) = edges.get(round) {
-                    edges_by_start[slot / 2].push(plain_beam_edge(edge.clone()));
-                    selected += 1;
-                    added_any = true;
-                    if selected == budget {
-                        break;
-                    }
-                }
+        let mut active: Vec<_> = by_start
+            .iter()
+            .flatten()
+            .filter(|bucket| !bucket.is_empty())
+            .map(Vec::as_slice)
+            .collect();
+        let mut remaining = budget;
+        while remaining > 0 && !active.is_empty() {
+            for bucket in active.iter_mut().take(remaining) {
+                let edge = bucket[0];
+                edges_by_start[edge.start].push(plain_beam_edge(edge.clone()));
+                *bucket = &bucket[1..];
+                remaining -= 1;
             }
-            if !added_any {
-                break;
-            }
-            round += 1;
+            active.retain(|bucket| !bucket.is_empty());
         }
     }
     if let Some(user_context) = scoring.user_context {

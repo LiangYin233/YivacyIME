@@ -110,14 +110,7 @@ pub(crate) async fn settings_get_user_dictionary_page(
     search: String,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     super::run_blocking("user_dictionary_page_task_failed", move || {
-        exchange_user_dictionary_page(
-            "settings-ui-user-dictionary-page",
-            layer,
-            offset,
-            page_size,
-            sort,
-            &search,
-        )
+        exchange_user_dictionary_page(layer, offset, page_size, sort, &search)
     })
     .await?
 }
@@ -198,13 +191,9 @@ pub(crate) fn candidate_get_tags(settings: State<'_, SettingsStateStore>) -> Can
 
 async fn send_user_request(
     request: EngineRequest,
-    client_id: &'static str,
     task_error: &'static str,
 ) -> Result<bool, UiError> {
-    super::run_blocking(task_error, move || {
-        exchange_user_dictionary_ack(&request, client_id)
-    })
-    .await??;
+    super::run_blocking(task_error, move || exchange_user_dictionary_ack(&request)).await??;
     Ok(true)
 }
 
@@ -216,7 +205,6 @@ pub(crate) async fn settings_delete_user_entry(
 ) -> Result<bool, UiError> {
     send_user_request(
         EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
-        "settings-ui-user-dictionary-delete",
         "user_dictionary_delete_task_failed",
     )
     .await
@@ -228,7 +216,6 @@ pub(crate) async fn settings_clear_user_dictionary(
 ) -> Result<bool, UiError> {
     send_user_request(
         EngineRequest::UserDictionaryClear { scope },
-        "settings-ui-user-dictionary-clear",
         "user_dictionary_clear_task_failed",
     )
     .await
@@ -240,7 +227,7 @@ pub(crate) async fn settings_get_candidate_override_page(
     page_size: u8,
 ) -> Result<CandidateOverridePageResponse, UiError> {
     super::run_blocking("candidate_override_page_task_failed", move || {
-        exchange_candidate_override_page("settings-ui-candidate-override-page", offset, page_size)
+        exchange_candidate_override_page(offset, page_size)
     })
     .await?
 }
@@ -252,7 +239,6 @@ pub(crate) async fn settings_clear_candidate_override(
 ) -> Result<bool, UiError> {
     send_user_request(
         EngineRequest::CandidateOverrideClear { code, text },
-        "settings-ui-candidate-override-clear",
         "candidate_override_clear_task_failed",
     )
     .await
@@ -262,7 +248,6 @@ pub(crate) async fn settings_clear_candidate_override(
 pub(crate) async fn settings_clear_all_candidate_overrides() -> Result<bool, UiError> {
     send_user_request(
         EngineRequest::CandidateOverrideClearAll,
-        "settings-ui-candidate-override-clear-all",
         "candidate_override_clear_all_task_failed",
     )
     .await
@@ -338,7 +323,6 @@ pub(crate) async fn settings_open_guide_link(link: GuideExternalLink) -> Result<
 pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
     send_user_request(
         EngineRequest::UserDataExport { path },
-        "settings-ui-user-data-export",
         "user_data_export_task_failed",
     )
     .await

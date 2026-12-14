@@ -21,12 +21,11 @@ use crate::timings::CandidateStageTimings;
 use merge::merge_regular_and_corrections;
 use policy::{
     apply_incomplete_code_penalty, apply_prefix_penalties, candidate_has_learning_preference,
-    retain_non_direct, CandidateRole,
+    CandidateRole,
 };
 use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
 use rustc_hash::FxHashSet as HashSet;
-use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
@@ -105,8 +104,6 @@ pub(crate) struct CandidateRanker<'a> {
     scoring: BeamScoringContext<'a>,
     reranker: Option<RerankerBinding<'a>>,
     /// Root Octagram context: the two trailing committed words.
-    root_previous_word: Cow<'a, str>,
-    root_last_word: Cow<'a, str>,
     /// Committed session history every recalled candidate is scored against.
     root_history: HistorySnapshot,
     root_octagram_context: Option<PreparedOctagramContext>,
@@ -154,8 +151,6 @@ impl<'a> CandidateRanker<'a> {
             model_settings,
             scoring,
             reranker,
-            root_previous_word,
-            root_last_word,
             root_history,
             root_octagram_context,
             direct_texts: HashSet::default(),
@@ -238,7 +233,6 @@ impl<'a> CandidateRanker<'a> {
             entry.lookup_code =
                 (entry.candidate.code != code).then(|| entry.candidate.code.clone());
         }
-        retain_non_direct(&mut abbreviations, self.input_code_len, &self.direct_texts);
         self.candidates.extend(abbreviations);
     }
 
@@ -293,7 +287,6 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn record_prefixes(&mut self, mut prefixes: Vec<RankedEntry>) {
-        retain_non_direct(&mut prefixes, self.input_code_len, &self.direct_texts);
         for entry in &mut prefixes {
             if entry.candidate.code.chars().count() > self.flattened_code_len {
                 entry.is_prefix_completion = true;
@@ -368,8 +361,6 @@ impl<'a> CandidateRanker<'a> {
             &candidate.text,
             ends_input,
             &self.scoring,
-            &self.root_previous_word,
-            &self.root_last_word,
             &self.root_history,
             self.model_settings,
             self.root_octagram_context.as_ref(),

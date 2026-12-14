@@ -24,17 +24,6 @@ pub(super) enum CandidateRole {
     ExactWord,
 }
 
-pub(super) fn retain_non_direct(
-    entries: &mut Vec<RankedEntry>,
-    input_code_len: usize,
-    direct_texts: &HashSet<String>,
-) {
-    entries.retain(|entry| {
-        usize::from(entry.candidate.consumed_code_len) != input_code_len
-            || !direct_texts.contains(entry.candidate.text.as_str())
-    });
-}
-
 fn sentence_syllable_count(entry: &RankedEntry) -> usize {
     entry
         .token_path

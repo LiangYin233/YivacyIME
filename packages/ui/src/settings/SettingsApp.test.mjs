@@ -217,15 +217,11 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
         pageQueries.push({ layer: args.layer, offset: args.offset });
         if (args.layer === "permanent") {
           return {
-            layer: "permanent",
-            offset: args.offset,
             total_count: permanentEntries.length,
             entries: permanentEntries.slice(args.offset, args.offset + args.pageSize),
           };
         }
         return {
-          layer: "frequency",
-          offset: args.offset,
           total_count: frequencyEntries.length,
           entries: frequencyEntries.slice(args.offset, args.offset + args.pageSize),
         };
@@ -315,7 +311,7 @@ test("UserPage imports and exports permanent dictionary files and gates the clea
       }
       if (cmd === "settings_get_user_dictionary_page") {
         const rows = args.layer === "permanent" ? entries.slice() : [];
-        return { layer: args.layer, offset: args.offset, total_count: rows.length, entries: rows };
+        return { total_count: rows.length, entries: rows };
       }
       if (cmd === "plugin:dialog|open" || cmd === "plugin:dialog|save") {
         assert.deepEqual(args.options.filters, [{ name: "词典文件", extensions: ["yaml"] }]);

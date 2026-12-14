@@ -130,7 +130,6 @@ impl SyncWaiter {
 
 struct Shared {
     pipe_name: String,
-    client_id: String,
     write_state: ConnectionMutex<Option<ActiveWrite>>,
     sync_call_lock: ConnectionMutex<()>,
     sync_waiter: SyncWaiter,
@@ -180,14 +179,13 @@ pub struct EngineClient {
 }
 
 impl EngineClient {
-    pub fn start(client_id: impl Into<String>) -> std::io::Result<Self> {
-        Self::start_on_pipe(client_id, ENGINE_PIPE_NAME.to_owned())
+    pub fn start() -> std::io::Result<Self> {
+        Self::start_on_pipe(ENGINE_PIPE_NAME.to_owned())
     }
 
-    fn start_on_pipe(client_id: impl Into<String>, pipe_name: String) -> std::io::Result<Self> {
+    fn start_on_pipe(pipe_name: String) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             pipe_name,
-            client_id: client_id.into(),
             write_state: ConnectionMutex::new(None),
             sync_call_lock: ConnectionMutex::new(()),
             sync_waiter: SyncWaiter::new(),
@@ -213,10 +211,6 @@ impl EngineClient {
             shared,
             worker: Some(worker),
         })
-    }
-
-    pub fn client_id(&self) -> &str {
-        &self.shared.client_id
     }
 
     pub fn set_action_waker(&self, waker: Option<ThreadWaker>) {
@@ -451,12 +445,7 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
         return None;
     }
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let greeting = engine_transport::handshake_with_role(
-        &mut stream,
-        &shared.client_id,
-        ClientRole::Tsf,
-        deadline,
-    );
+    let greeting = engine_transport::handshake_with_role(&mut stream, ClientRole::Tsf, deadline);
     match greeting {
         Ok(hello) => {
             let reader_stream = stream.clone();

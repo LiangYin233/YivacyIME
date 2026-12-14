@@ -43,12 +43,7 @@ pub(super) fn engine_command(command: EngineCommand) -> i32 {
             EngineCommand::Status => ("status", EngineRequest::Status),
             EngineCommand::Stop => ("stop", EngineRequest::Shutdown { include_ui: false }),
         };
-        match exchange_once(
-            "yivacy-cli",
-            &request,
-            Duration::from_millis(500),
-            Duration::from_secs(5),
-        ) {
+        match exchange_once(&request, Duration::from_millis(500), Duration::from_secs(5)) {
             Ok(EngineResponse::Status(status)) => match serde_json::to_string_pretty(&status) {
                 Ok(json) => {
                     println!("{json}");

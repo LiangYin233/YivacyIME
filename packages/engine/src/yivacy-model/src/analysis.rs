@@ -448,10 +448,12 @@ impl SegmentationAnalysis {
         );
     }
 
+    pub(super) fn has_confident_full_spelling(&self) -> bool {
+        self.full_spelling_coverage && !self.weak_full_spelling
+    }
+
     pub(super) fn correction_edit_penalty_q16(&self) -> i32 {
-        effective_correction_edit_penalty_q16(
-            self.full_spelling_coverage && !self.weak_full_spelling,
-        )
+        effective_correction_edit_penalty_q16(self.has_confident_full_spelling())
     }
 
     pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
@@ -753,8 +755,8 @@ fn apply_segment_edge_budget(
                 cancellation,
             )?
         };
+        ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     }
-    ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     Some((ranked_edges, post_full_spelling))
 }
 

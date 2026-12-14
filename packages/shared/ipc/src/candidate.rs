@@ -116,7 +116,7 @@ pub struct HostCandidateBatch {
 /// `candidates` starts the ordered result set. A following `UiPush::Append`
 /// frame supplies remaining rows; the window owns display pagination and the highlight.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CandidateSnapshot {
+pub struct CandidateSnapshot<C = Vec<CandidateItem>> {
     /// Candidate list revision assigned by the engine server.
     pub revision: u64,
     /// Candidate batch the rows belong to, as published by the engine.
@@ -128,7 +128,21 @@ pub struct CandidateSnapshot {
     /// False while the displayed candidates are retained from an older input.
     pub selectable: bool,
     pub anchor: ScreenRect,
-    pub candidates: Vec<CandidateItem>,
+    pub candidates: C,
+}
+
+impl<C> CandidateSnapshot<C> {
+    pub(crate) fn with_candidates<T>(&self, candidates: T) -> CandidateSnapshot<T> {
+        CandidateSnapshot {
+            revision: self.revision,
+            generation: self.generation,
+            selected_id: self.selected_id,
+            visible: self.visible,
+            selectable: self.selectable,
+            anchor: self.anchor,
+            candidates,
+        }
+    }
 }
 
 /// Metadata update that retains the current candidate contents and layout.
@@ -174,9 +188,9 @@ impl CandidateIntent {
 /// Server -> UI async push messages (`request_id == 0`) carried on the engine pipe.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
-pub enum UiPush {
-    Snapshot(CandidateSnapshot),
-    Append { candidates: Vec<CandidateItem> },
+pub enum UiPush<C = Vec<CandidateItem>> {
+    Snapshot(CandidateSnapshot<C>),
+    Append { candidates: C },
     State(CandidateStateUpdate),
     Intent(CandidateIntent),
     OpenSettings,

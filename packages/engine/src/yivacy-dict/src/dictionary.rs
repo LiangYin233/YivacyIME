@@ -391,10 +391,12 @@ impl MemoryDictionary {
         PrefixIndexNode::root(self)
     }
 
-    pub fn single_syllable_codes_for_initial(&self, initial: char) -> std::vec::IntoIter<String> {
+    pub fn single_syllable_codes_for_initial(
+        &self,
+        initial: char,
+    ) -> impl Iterator<Item = &str> + '_ {
         let root = self.node(0);
-        let mut codes = Vec::new();
-        for child_idx in self.trie_child_range(root) {
+        self.trie_child_range(root).filter_map(move |child_idx| {
             let child = self.node(child_idx);
             if child.label_len == 1
                 && child.terminal_id != EMPTY_ID
@@ -405,11 +407,11 @@ impl MemoryDictionary {
                         .u16_at(self.bytes(), section::SPELLING_LABELS, child.label_start);
                 let syllable = self.syllable_text(usize::from(syllable_id));
                 if syllable.starts_with(initial) && yivacy_pinyin::is_pinyin_syllable(syllable) {
-                    codes.push(syllable.to_owned());
+                    return Some(syllable);
                 }
             }
-        }
-        codes.into_iter()
+            None
+        })
     }
 }
 

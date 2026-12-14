@@ -109,7 +109,6 @@ pub(super) fn request_settings_window() {
     allow_foreground_window();
     let sent = matches!(
         engine_transport::exchange_once(
-            "tsf-settings",
             &EngineRequest::OpenSettings,
             Duration::from_millis(250),
             Duration::from_millis(800),

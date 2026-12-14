@@ -17,15 +17,14 @@ use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
 use yivacy_ipc::engine::{
-    error_code, CandidateAction, CandidateOverridePageResponse, ClientRole, EngineHello,
-    EngineRequest, EngineResponse, EngineStatus, InputMode, KeyCandidateViewport,
-    KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest, TextEdit,
-    UserDictionaryDeleteRequest, UserDictionaryPageResponse,
+    error_code, CandidateOverridePageResponse, ClientRole, EngineHello, EngineRequest,
+    EngineResponse, EngineStatus, InputMode, KeyCandidateViewport, KeyDecisionResponse, KeyEffect,
+    KeyPreflightRule, KeyRouteRequest, TextEdit, UserDictionaryDeleteRequest,
+    UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
-    validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
-    CandidateStateUpdate, CandidateViewport, HostCandidateBatch, ProtocolErrorCode, ScreenRect,
-    UiPush,
+    CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
+    CandidateViewport, HostCandidateBatch, ProtocolErrorCode, ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
 
@@ -136,7 +135,7 @@ pub(crate) enum HostPush {
     },
     Ui {
         connection: ConnectionId,
-        push: UiPush,
+        push: UiPush<Arc<[CandidateItem]>>,
     },
 }
 
@@ -148,7 +147,7 @@ pub enum UiOpenTarget {
 }
 
 impl UiOpenTarget {
-    fn into_push(self) -> UiPush {
+    fn into_push(self) -> UiPush<Arc<[CandidateItem]>> {
         match self {
             Self::Settings => UiPush::OpenSettings,
             Self::Guide => UiPush::OpenGuide,
@@ -164,7 +163,7 @@ pub(crate) struct HostStep {
     pub(crate) close_connections: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
     pub(crate) dictionary_transfer: Option<HostDictionaryTransfer>,
-    pub(crate) shutdown_connection: Option<ConnectionId>,
+    pub(crate) shutdown: bool,
     pub(crate) spawn_ui: Option<UiOpenTarget>,
 }
 
@@ -216,19 +215,15 @@ impl HostDictionaryTransfer {
 
 impl HostStep {
     fn reply(connection: ConnectionId, request_id: u64, response: EngineResponse) -> Self {
-        Self {
-            replies: vec![(
-                ReplyTarget {
-                    connection,
-                    request_id,
-                },
-                response,
-            )],
-            ..Self::default()
-        }
+        let mut step = Self::default();
+        step.push_reply(connection, request_id, response);
+        step
     }
 
     fn push_reply(&mut self, connection: ConnectionId, request_id: u64, response: EngineResponse) {
+        if request_id == 0 {
+            return;
+        }
         self.replies.push((
             ReplyTarget {
                 connection,
@@ -263,7 +258,7 @@ struct DeliveredHost {
 struct CandidateProjection {
     snapshot_revision: u64,
     generation: u64,
-    candidates: Vec<CandidateItem>,
+    candidates: Arc<[CandidateItem]>,
     visible: bool,
     selectable: bool,
     pages: Vec<u32>,
@@ -288,7 +283,7 @@ impl CandidateProjection {
 
     fn clear(&mut self, generation: u64) {
         self.generation = generation;
-        self.candidates.clear();
+        self.candidates = Arc::default();
         self.visible = false;
         self.selectable = false;
         self.pages.clear();
@@ -330,7 +325,7 @@ impl CandidateProjection {
         false
     }
 
-    fn to_ui_snapshot(&self, anchor: ScreenRect) -> CandidateSnapshot {
+    fn to_ui_snapshot(&self, anchor: ScreenRect) -> CandidateSnapshot<Arc<[CandidateItem]>> {
         let selected_id = self
             .selected_id()
             .or_else(|| self.candidates.first().map(|item| item.id));
@@ -341,7 +336,7 @@ impl CandidateProjection {
             visible: self.visible,
             selectable: self.selectable,
             anchor,
-            candidates: self.candidates.clone(),
+            candidates: Arc::clone(&self.candidates),
         }
     }
 
@@ -811,7 +806,7 @@ impl EngineHost {
         let mut all_pushes = std::mem::take(&mut step.pushes);
         let mut all_closes = std::mem::take(&mut step.close_connections);
         let mut spawn_ui = step.spawn_ui;
-        let shutdown = step.shutdown_connection;
+        let shutdown = step.shutdown;
         loop {
             if step.work.is_none() {
                 if let Some(transfer) = step.dictionary_transfer.take() {
@@ -820,7 +815,7 @@ impl EngineHost {
                 step.pushes = all_pushes;
                 step.close_connections = all_closes;
                 step.spawn_ui = spawn_ui;
-                step.shutdown_connection = shutdown;
+                step.shutdown = shutdown;
                 return step;
             }
             let work = step.work.take().expect("work checked");
@@ -841,8 +836,8 @@ impl EngineHost {
         process_id: u32,
         request: EngineRequest,
     ) -> HostStep {
-        if let EngineRequest::Hello { client_id, role } = request {
-            return self.hello(request_id, connection, process_id, client_id, role);
+        if let EngineRequest::Hello { role } = request {
+            return self.hello(request_id, connection, process_id, role);
         }
 
         let Some(role) = self.client_role(connection) else {
@@ -875,20 +870,24 @@ impl EngineHost {
             EngineRequest::UiSelect {
                 candidate_id,
                 snapshot_revision,
-            } => self.ui_select(
+            } => self.update_ui_candidate(
                 request_id,
                 connection,
                 role,
                 candidate_id,
                 snapshot_revision,
+                Session::select_candidate_deferred,
             ),
-            EngineRequest::UiCandidateAction(action) => self.ui_candidate_action(
+            EngineRequest::UiCandidateAction(action) => self.update_ui_candidate(
                 request_id,
                 connection,
                 role,
                 action.candidate_id,
                 action.snapshot_revision,
-                action.action,
+                |session, candidate_id| {
+                    session.apply_candidate_action(candidate_id, action.action)?;
+                    session.refresh_candidates()
+                },
             ),
             EngineRequest::UiViewport(viewport) => {
                 self.ui_viewport(request_id, connection, role, viewport)
@@ -984,17 +983,8 @@ impl EngineHost {
                 }
             }
             EngineRequest::Shutdown { include_ui } => {
-                let mut step = HostStep {
-                    replies: vec![(
-                        ReplyTarget {
-                            connection,
-                            request_id,
-                        },
-                        EngineResponse::Shutdown,
-                    )],
-                    shutdown_connection: Some(connection),
-                    ..HostStep::default()
-                };
+                let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
+                step.shutdown = true;
                 if include_ui {
                     if let Some(ui) = self.ui_connection {
                         step.pushes.push(HostPush::Ui {
@@ -1134,16 +1124,8 @@ impl EngineHost {
         request_id: u64,
         connection: ConnectionId,
         process_id: u32,
-        client_id: String,
         role: ClientRole,
     ) -> HostStep {
-        if !validate_identifier(&client_id) {
-            return HostStep::reply(
-                connection,
-                request_id,
-                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
-            );
-        }
         let mut step = self.disconnect(connection);
         self.clients.insert(connection, Client { process_id, role });
         step.push_reply(
@@ -1461,13 +1443,14 @@ impl EngineHost {
         }
     }
 
-    fn ui_select(
+    fn update_ui_candidate(
         &mut self,
         request_id: u64,
         connection: ConnectionId,
         role: ClientRole,
         candidate_id: u32,
         snapshot_revision: u64,
+        update: impl FnOnce(&mut Session, u32) -> Result<Arc<Snapshot>, YivacyError>,
     ) -> HostStep {
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         if role != ClientRole::Ui || self.ui_connection != Some(connection) {
@@ -1485,61 +1468,11 @@ impl EngineHost {
         {
             return step;
         }
-        let Ok(result) = active.session.select_candidate_deferred(candidate_id) else {
+        let Ok(result) = update(&mut active.session, candidate_id) else {
             return step;
         };
         let (edit, composition_ended) =
             active.apply_text_update(&result, &mut self.next_snapshot_revision);
-        step.pushes.push(HostPush::Tsf {
-            connection: active.owner,
-            response: EngineResponse::PushEdit(edit),
-        });
-        self.reconcile_after_snapshot(composition_ended, &mut step);
-        step
-    }
-
-    /// Applies one user action to a displayed candidate and republishes the list.
-    ///
-    /// The engine recomputes the override key from the candidate itself, so the
-    /// window only identifies the row. `refresh_candidates` runs synchronously
-    /// here and blocks this request thread for the candidate computation.
-    fn ui_candidate_action(
-        &mut self,
-        request_id: u64,
-        connection: ConnectionId,
-        role: ClientRole,
-        candidate_id: u32,
-        snapshot_revision: u64,
-        action: CandidateAction,
-    ) -> HostStep {
-        let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
-        if role != ClientRole::Ui || self.ui_connection != Some(connection) {
-            return step;
-        }
-        let Some(active) = self.session.as_mut() else {
-            return step;
-        };
-        if !active.custom_ui()
-            || !active.projection.visible
-            || !active.projection.selectable
-            || active.projection.snapshot_revision != snapshot_revision
-            || !active.session.candidates_current()
-            || !active.projection.contains_candidate(candidate_id)
-        {
-            return step;
-        }
-        if active
-            .session
-            .apply_candidate_action(candidate_id, action)
-            .is_err()
-        {
-            return step;
-        }
-        let Ok(snapshot) = active.session.refresh_candidates() else {
-            return step;
-        };
-        let (edit, composition_ended) =
-            active.apply_text_update(&snapshot, &mut self.next_snapshot_revision);
         step.pushes.push(HostPush::Tsf {
             connection: active.owner,
             response: EngineResponse::PushEdit(edit),
@@ -1589,8 +1522,6 @@ impl EngineHost {
             .with_learning(|store| store.dictionary_page(layer, offset, page_size, sort, search))
         {
             Ok(page) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
-                layer,
-                offset,
                 total_count: page.total_count,
                 entries: page.entries,
             }),

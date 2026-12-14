@@ -527,10 +527,12 @@ fn explicit_entry(
             .iter()
             .map(|token| canonicalize_syllable(token))
             .collect();
-        canonical
-            .iter()
-            .any(|token| is_pinyin_syllable(token))
-            .then_some(canonical)
+        if canonical.iter().any(|token| is_pinyin_syllable(token)) {
+            return Ok(DictionaryEntry::from_canonical_syllables(
+                text, canonical, weight,
+            ));
+        }
+        None
     } else if !text.is_ascii() {
         infer_reading(text, &flatten_code(&raw_joined))
     } else {

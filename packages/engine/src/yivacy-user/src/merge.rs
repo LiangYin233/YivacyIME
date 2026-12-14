@@ -1,43 +1,22 @@
 //! Backup union directly inside SQLite. No input text enters diagnostics.
 
-use super::data::{
-    UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryLayer,
-};
+use super::data::{UserContextBigram, UserDataEntry, UserDataExport, UserDictionaryLayer};
 use super::overlay::UserOverlay;
 use super::policy::{Counters, StoreLimits};
 use super::storage::{
     commit_with_overlay, decode_reading, encode_reading, map_io, source_value,
-    UPSERT_CONTEXT_BIGRAM_SQL, UPSERT_CONTEXT_UNIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
+    UPSERT_CONTEXT_BIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_rules::{MergeCounts, UserDataMergeReport};
+use yivacy_types::YivacyError;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct MergeCounts {
-    pub added: u64,
-    pub updated: u64,
-    pub unchanged: u64,
-}
-
-impl MergeCounts {
-    fn record_update(&mut self, changed: bool) {
-        if changed {
-            self.updated += 1;
-        } else {
-            self.unchanged += 1;
-        }
+fn record_update(counts: &mut MergeCounts, changed: bool) {
+    if changed {
+        counts.updated += 1;
+    } else {
+        counts.unchanged += 1;
     }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDataMergeReport {
-    pub permanent: MergeCounts,
-    pub frequency: MergeCounts,
-    pub context_unigrams: MergeCounts,
-    pub context_bigrams: MergeCounts,
-    pub overrides: MergeCounts,
-    pub reading_conflicts: u64,
 }
 
 fn merge_reading(
@@ -105,130 +84,54 @@ fn merge_phrase_entry(
                     encode_reading(&merged_reading),
                 )?;
             }
-            counts.record_update(changed);
+            record_update(counts, changed);
         }
     }
     Ok(())
 }
 
-trait ContextMergeRow {
-    const COUNT_SQL: &'static str;
-    const SELECT_SQL: &'static str;
-    const UPSERT_SQL: &'static str;
-    fn raw_counters(&self) -> (i64, f64);
-    fn select(&self, stmt: &mut rusqlite::Statement<'_>)
-        -> Result<Option<(i64, f64)>, YivacyError>;
-    fn upsert(
-        &self,
-        stmt: &mut rusqlite::Statement<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError>;
-}
-
-impl ContextMergeRow for UserContextUnigram {
-    const COUNT_SQL: &'static str = "SELECT COUNT(*) FROM user_context_unigram";
-    const SELECT_SQL: &'static str =
-        "SELECT frequency, effective_frequency FROM user_context_unigram WHERE word = ?1";
-    const UPSERT_SQL: &'static str = UPSERT_CONTEXT_UNIGRAM_SQL;
-
-    fn raw_counters(&self) -> (i64, f64) {
-        (self.frequency, self.effective_frequency)
-    }
-
-    fn select(
-        &self,
-        stmt: &mut rusqlite::Statement<'_>,
-    ) -> Result<Option<(i64, f64)>, YivacyError> {
-        stmt.query_row(params![self.word], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(map_io)
-    }
-
-    fn upsert(
-        &self,
-        stmt: &mut rusqlite::Statement<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError> {
-        stmt.execute(params![
-            self.word,
-            counters.frequency,
-            counters.effective_frequency
-        ])
-        .map_err(map_io)?;
-        Ok(())
-    }
-}
-
-impl ContextMergeRow for UserContextBigram {
-    const COUNT_SQL: &'static str = "SELECT COUNT(*) FROM user_context_bigram";
-    const SELECT_SQL: &'static str =
-        "SELECT frequency, effective_frequency FROM user_context_bigram \
-         WHERE previous_word = ?1 AND next_word = ?2";
-    const UPSERT_SQL: &'static str = UPSERT_CONTEXT_BIGRAM_SQL;
-
-    fn raw_counters(&self) -> (i64, f64) {
-        (self.frequency, self.effective_frequency)
-    }
-
-    fn select(
-        &self,
-        stmt: &mut rusqlite::Statement<'_>,
-    ) -> Result<Option<(i64, f64)>, YivacyError> {
-        stmt.query_row(params![self.previous_word, self.next_word], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()
-        .map_err(map_io)
-    }
-
-    fn upsert(
-        &self,
-        stmt: &mut rusqlite::Statement<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError> {
-        stmt.execute(params![
-            self.previous_word,
-            self.next_word,
-            counters.frequency,
-            counters.effective_frequency
-        ])
-        .map_err(map_io)?;
-        Ok(())
-    }
-}
-
-fn merge_context_rows<T: ContextMergeRow>(
+fn merge_context_rows(
     transaction: &rusqlite::Transaction<'_>,
-    rows: Vec<T>,
+    rows: Vec<UserContextBigram>,
     limits: &StoreLimits,
     counts: &mut MergeCounts,
 ) -> Result<(), YivacyError> {
-    let mut count = transaction
-        .query_row(T::COUNT_SQL, [], |r| r.get::<_, i64>(0))
-        .map_err(map_io)? as usize;
-    let mut select = transaction.prepare_cached(T::SELECT_SQL).map_err(map_io)?;
-    let mut upsert = transaction.prepare_cached(T::UPSERT_SQL).map_err(map_io)?;
+    let mut select = transaction
+        .prepare_cached(
+            "SELECT frequency, effective_frequency FROM user_context_bigram \
+             WHERE previous_word = ?1 AND next_word = ?2",
+        )
+        .map_err(map_io)?;
+    let mut upsert = transaction
+        .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
+        .map_err(map_io)?;
     for row in rows {
-        let (frequency, effective_frequency) = row.raw_counters();
-        let incoming = Counters::from_raw(frequency, effective_frequency, limits);
-        match row.select(&mut select)? {
-            None => {
-                if count >= limits.max_context_entries {
-                    return Err(YivacyError::new(ErrorCode::ResourceLimit));
-                }
-                row.upsert(&mut upsert, incoming)?;
-                count += 1;
-                counts.added += 1;
+        let incoming = Counters::from_raw(row.frequency, row.effective_frequency, limits);
+        let existing = select
+            .query_row(params![row.previous_word, row.next_word], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(map_io)?;
+        let counters = if let Some((freq, eff)) = existing {
+            let (merged, changed) = merge_counters(Counters::from_raw(freq, eff, limits), incoming);
+            record_update(counts, changed);
+            if !changed {
+                continue;
             }
-            Some((freq, eff)) => {
-                let (merged, changed) =
-                    merge_counters(Counters::from_raw(freq, eff, limits), incoming);
-                if changed {
-                    row.upsert(&mut upsert, merged)?;
-                }
-                counts.record_update(changed);
-            }
-        }
+            merged
+        } else {
+            counts.added += 1;
+            incoming
+        };
+        upsert
+            .execute(params![
+                row.previous_word,
+                row.next_word,
+                counters.frequency,
+                counters.effective_frequency
+            ])
+            .map_err(map_io)?;
     }
     Ok(())
 }
@@ -318,12 +221,6 @@ pub(super) fn merge_export(
 
         merge_context_rows(
             &transaction,
-            backup.context_unigrams,
-            limits,
-            &mut report.context_unigrams,
-        )?;
-        merge_context_rows(
-            &transaction,
             backup.context_bigrams,
             limits,
             &mut report.context_bigrams,
@@ -349,6 +246,25 @@ pub(super) fn merge_export(
         }
     }
 
+    for (table, keys) in [
+        ("user_entry", "code, text"),
+        ("user_context_bigram", "previous_word, next_word"),
+    ] {
+        let count: i64 = transaction
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(map_io)?;
+        if count > limits.max_context_entries as i64 {
+            let sql = format!(
+                "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table}
+                ORDER BY effective_frequency, frequency, {keys} LIMIT ?1)"
+            );
+            transaction
+                .execute(&sql, [count - limits.max_context_entries as i64])
+                .map_err(map_io)?;
+        }
+    }
     let overlay = commit_with_overlay(transaction, *limits)?;
     Ok((report, overlay))
 }

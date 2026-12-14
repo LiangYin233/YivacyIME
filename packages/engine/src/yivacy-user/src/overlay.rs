@@ -3,8 +3,8 @@
 use super::data::valid_entry;
 use super::learned_index::LearnedWordIndex;
 use super::policy::{
-    context_score_q16_from_counts, is_admissible_event, preference_q16, promotion_threshold,
-    ContextKey, Counters, EventPlan, StoreLimits,
+    context_score_q16_from_counts, is_admissible_event, is_mature_permanent, preference_q16,
+    Counters, EventPlan, StoreLimits,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,15 +35,38 @@ pub(super) struct PhraseState {
 }
 
 impl PhraseState {
-    pub(super) fn refresh_preference(&mut self) {
-        let freq_pref = self.frequency.as_ref().map_or(0, |entry| {
+    fn mature(&self, text: &str) -> bool {
+        self.permanent
+            .as_ref()
+            .is_some_and(|entry| is_mature_permanent(text, entry.counters.frequency))
+    }
+
+    fn refresh_preference(&mut self, text: &str) {
+        self.preference_q16 = self.frequency.as_ref().map_or(0, |entry| {
             preference_q16(entry.counters.effective_frequency)
         });
-        let perm_pref = self.permanent.as_ref().map_or(0, |entry| {
-            preference_q16(entry.counters.effective_frequency)
-                .max(learning_defaults::PERMANENT_PREFERENCE_Q16)
-        });
-        self.preference_q16 = freq_pref.max(perm_pref);
+        if let Some(entry) = self.permanent.as_ref().filter(|_| self.mature(text)) {
+            self.preference_q16 = self
+                .preference_q16
+                .max(preference_q16(entry.counters.effective_frequency))
+                .max(learning_defaults::PERMANENT_PREFERENCE_Q16);
+        }
+    }
+
+    fn learned_word(&self, code: &str, text: &str) -> Option<LearnedWord> {
+        let permanent = self.mature(text);
+        let reading = if permanent {
+            self.effective_reading()
+        } else {
+            &self.frequency.as_ref()?.reading
+        };
+        (!reading.is_empty()).then(|| LearnedWord {
+            code: code.to_owned(),
+            text: text.to_owned(),
+            reading: reading.to_vec(),
+            permanent,
+            preference_q16: self.preference_q16,
+        })
     }
 
     pub(super) fn effective_reading(&self) -> &[String] {
@@ -69,12 +92,6 @@ impl PhraseState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct UnigramState {
-    pub(super) counters: Counters,
-    pub(super) preference_q16: i32,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct OutgoingContext {
     pub(super) transitions: BTreeMap<String, Counters>,
     pub(super) count: f64,
@@ -89,34 +106,30 @@ pub(super) struct EventMutation {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct PhraseMutation {
-    pub(super) code: String,
-    pub(super) text: String,
-    pub(super) counters: Counters,
-    pub(super) reading: Vec<String>,
-    pub(super) operation: PhraseOperation,
+pub(super) enum PhraseMutation {
+    Upsert {
+        code: String,
+        text: String,
+        counters: Counters,
+        reading: Vec<String>,
+        operation: PhraseOperation,
+    },
+    DeleteFrequency(String, String),
+    DeleteProbation(String, String),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PhraseOperation {
     Frequency(CandidateSource),
     Permanent,
-    Promote,
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum ContextMutation {
-    Unigram {
-        word: String,
-        counters: Counters,
-    },
     Bigram {
         previous_word: String,
         next_word: String,
         counters: Counters,
-    },
-    DeleteUnigram {
-        word: String,
     },
     DeleteBigram {
         previous_word: String,
@@ -134,9 +147,9 @@ pub struct UserOverlay {
     pub(super) limits: StoreLimits,
     pub(super) events_since_decay: u64,
     pub(super) phrases: BTreeMap<String, BTreeMap<String, PhraseState>>,
-    pub(super) unigrams: BTreeMap<String, UnigramState>,
+    pub(super) word_unigrams: BTreeMap<String, f64>,
     pub(super) total_unigrams: f64,
-    pub(super) max_word_preference_q16: i32,
+    pub(super) frequency_count: usize,
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
     pub(super) bigram_count: usize,
     pub(super) overrides: BTreeMap<String, BTreeMap<String, CandidateOverride>>,
@@ -150,9 +163,9 @@ impl Default for UserOverlay {
             limits: StoreLimits::default(),
             events_since_decay: 0,
             phrases: BTreeMap::new(),
-            unigrams: BTreeMap::new(),
+            word_unigrams: BTreeMap::new(),
             total_unigrams: 0.0,
-            max_word_preference_q16: 0,
+            frequency_count: 0,
             outgoing: BTreeMap::new(),
             bigram_count: 0,
             overrides: BTreeMap::new(),
@@ -168,114 +181,94 @@ impl UserOverlay {
         let _ = self.apply_event(event);
     }
 
-    /// Records one phrase observation and returns its persisted mutation.
     fn apply_phrase(
         &mut self,
         code: &str,
         text: &str,
         reading: &[String],
         weight: f64,
-        phrase_mode: PhraseLearningMode,
-        source: CandidateSource,
-    ) -> PhraseMutation {
+        operation: PhraseOperation,
+        mutations: &mut Vec<PhraseMutation>,
+    ) {
+        let existing = self.phrases.get(code).and_then(|entries| entries.get(text));
+        let permanent = matches!(operation, PhraseOperation::Permanent)
+            || existing.is_some_and(|state| state.permanent.is_some());
+        if !permanent && existing.is_none() {
+            if self.limits.max_context_entries == 0 {
+                return;
+            }
+            if self.frequency_count >= self.limits.max_context_entries {
+                self.evict_coldest_entries(mutations);
+            }
+            self.frequency_count += 1;
+        }
         let state = self
             .phrases
             .entry(code.to_owned())
             .or_default()
             .entry(text.to_owned())
             .or_default();
-
-        let (operation, counters, stored_reading) = if let Some(perm) = state.permanent.as_mut() {
-            perm.counters = perm.counters.advanced(&self.limits, weight);
-            if !reading.is_empty() {
-                perm.reading = reading.to_vec();
-            }
-            (PhraseOperation::Permanent, perm.counters, reading.to_vec())
+        let was_active = !permanent || state.mature(text);
+        let entry = if permanent {
+            &mut state.permanent
         } else {
-            let counters = state
-                .frequency
-                .as_ref()
-                .map_or(Counters::default(), |entry| entry.counters)
-                .advanced(&self.limits, weight);
-            let should_promote = phrase_mode == PhraseLearningMode::PromoteWhenMature
-                && counters.frequency >= promotion_threshold(text);
-            if should_promote {
-                let existing_reading = state
-                    .frequency
-                    .take()
-                    .map(|entry| entry.reading)
-                    .unwrap_or_default();
-                let reading = if !reading.is_empty() {
-                    reading.to_vec()
-                } else {
-                    existing_reading
-                };
-                state.permanent = Some(LayerEntry {
-                    counters,
-                    reading: reading.clone(),
-                });
-                (PhraseOperation::Promote, counters, reading)
-            } else {
-                let entry = state.frequency.get_or_insert_with(LayerEntry::default);
-                entry.counters = counters;
-                if !reading.is_empty() {
-                    entry.reading = reading.to_vec();
-                }
-                (
-                    PhraseOperation::Frequency(source),
-                    counters,
-                    reading.to_vec(),
-                )
-            }
+            &mut state.frequency
+        }
+        .get_or_insert_with(LayerEntry::default);
+        let previous = if was_active {
+            entry.counters.effective_frequency
+        } else {
+            0.0
         };
-
-        state.refresh_preference();
-        let preference_q16 = state.preference_q16;
-        let reading = state.effective_reading().to_vec();
-        let permanent = state.permanent.is_some();
-        self.learned_word_index.upsert(LearnedWord {
-            code: code.to_owned(),
-            text: text.to_owned(),
-            reading,
-            preference_q16,
-            permanent,
-        });
-        PhraseMutation {
+        let counters = entry.counters.advanced(&self.limits, weight);
+        entry.counters = counters;
+        if !reading.is_empty() {
+            entry.reading = reading.to_vec();
+        }
+        if !permanent || state.mature(text) {
+            let delta = counters.effective_frequency - previous;
+            *self.word_unigrams.entry(text.to_owned()).or_default() += delta;
+            self.total_unigrams += delta;
+            state.refresh_preference(text);
+            if let Some(word) = state.learned_word(code, text) {
+                self.learned_word_index.upsert(word);
+            }
+        }
+        mutations.push(PhraseMutation::Upsert {
             code: code.to_owned(),
             text: text.to_owned(),
             counters,
-            reading: stored_reading,
-            operation,
-        }
+            reading: reading.to_vec(),
+            operation: if permanent {
+                PhraseOperation::Permanent
+            } else {
+                operation
+            },
+        });
     }
 
-    fn apply_decay(&mut self) {
+    fn apply_decay(&mut self, mutations: &mut Vec<PhraseMutation>) {
         let factor = self.limits.decay_factor;
         let min_eff = self.limits.min_effective_frequency;
-        for by_text in self.phrases.values_mut() {
-            for state in by_text.values_mut() {
+        self.phrases.retain(|code, entries| {
+            entries.retain(|text, state| {
                 if let Some(freq) = state.frequency.as_mut() {
                     freq.counters = freq.counters.decayed(factor, min_eff);
                 }
                 if let Some(perm) = state.permanent.as_mut() {
                     perm.counters = perm.counters.decayed(factor, min_eff);
+                    if perm.counters.effective_frequency == 0.0
+                        && !is_mature_permanent(text, perm.counters.frequency)
+                    {
+                        state.permanent = None;
+                        mutations.push(PhraseMutation::DeleteProbation(code.clone(), text.clone()));
+                    }
                 }
-                state.refresh_preference();
-            }
-        }
-        self.rebuild_learned_word_index();
-
-        let mut total_unigrams = 0.0;
-        let mut max_word_preference_q16 = 0;
-        for slot in self.unigrams.values_mut() {
-            slot.counters = slot.counters.decayed(factor, min_eff);
-            let eff = slot.counters.effective_frequency.max(0.0);
-            slot.preference_q16 = preference_q16(eff);
-            total_unigrams += eff;
-            max_word_preference_q16 = max_word_preference_q16.max(slot.preference_q16);
-        }
-        self.total_unigrams = total_unigrams;
-        self.max_word_preference_q16 = max_word_preference_q16;
+                state.frequency.is_some() || state.permanent.is_some()
+            });
+            !entries.is_empty()
+        });
+        self.rebuild_phrase_indexes();
 
         for out in self.outgoing.values_mut() {
             let mut count = 0.0;
@@ -287,47 +280,54 @@ impl UserOverlay {
         }
     }
 
-    fn evict_coldest_unigrams(&mut self, contexts: &mut Vec<ContextMutation>) {
-        if self.unigrams.is_empty() {
-            return;
-        }
-        let evict_count = self.limits.eviction_count(self.unigrams.len());
-        let mut candidates: Vec<_> = self
-            .unigrams
+    fn evict_coldest_entries(&mut self, mutations: &mut Vec<PhraseMutation>) {
+        let candidates = self
+            .phrases
             .iter()
-            .map(|(word, state)| {
-                (
-                    state.counters.effective_frequency,
-                    state.counters.frequency,
-                    word.as_str(),
-                )
+            .flat_map(|(code, entries)| {
+                entries.iter().filter_map(move |(text, state)| {
+                    let counters = state.frequency.as_ref()?.counters;
+                    Some((
+                        counters.effective_frequency,
+                        counters.frequency,
+                        code.as_str(),
+                        text.as_str(),
+                    ))
+                })
             })
             .collect();
+        for (code, text) in
+            Self::coldest(candidates, self.limits.eviction_count(self.frequency_count))
+        {
+            let entries = self.phrases.get_mut(&code).unwrap();
+            let state = entries.get_mut(&text).unwrap();
+            state.frequency = None;
+            if state.permanent.is_none() {
+                entries.remove(&text);
+            }
+            if entries.is_empty() {
+                self.phrases.remove(&code);
+            }
+            mutations.push(PhraseMutation::DeleteFrequency(code, text));
+        }
+        self.rebuild_phrase_indexes();
+    }
+
+    fn coldest(
+        mut candidates: Vec<(f64, i64, &str, &str)>,
+        evict_count: usize,
+    ) -> Vec<(String, String)> {
         candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| a.2.cmp(b.2))
+                .then_with(|| a.3.cmp(b.3))
         });
-        let victims: Vec<_> = candidates
+        candidates
             .into_iter()
             .take(evict_count)
-            .map(|(_, _, word)| word.to_owned())
-            .collect();
-        for victim in victims {
-            self.unigrams.remove(&victim);
-            contexts.push(ContextMutation::DeleteUnigram { word: victim });
-        }
-        self.total_unigrams = self
-            .unigrams
-            .values()
-            .map(|slot| slot.counters.effective_frequency.max(0.0))
-            .sum();
-        self.max_word_preference_q16 = self
-            .unigrams
-            .values()
-            .map(|slot| slot.preference_q16)
-            .max()
-            .unwrap_or(0);
+            .map(|(_, _, prev, next)| (prev.to_owned(), next.to_owned()))
+            .collect()
     }
 
     fn evict_coldest_bigrams(&mut self, contexts: &mut Vec<ContextMutation>) {
@@ -335,7 +335,7 @@ impl UserOverlay {
             return;
         }
         let evict_count = self.limits.eviction_count(self.bigram_count);
-        let mut candidates: Vec<_> = self
+        let candidates: Vec<_> = self
             .outgoing
             .iter()
             .flat_map(|(prev, out)| {
@@ -349,17 +349,7 @@ impl UserOverlay {
                 })
             })
             .collect();
-        candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(b.2))
-                .then_with(|| a.3.cmp(b.3))
-        });
-        let victims: Vec<_> = candidates
-            .into_iter()
-            .take(evict_count)
-            .map(|(_, _, prev, next)| (prev.to_owned(), next.to_owned()))
-            .collect();
+        let victims = Self::coldest(candidates, evict_count);
         for (prev, next) in victims {
             if let Some(out) = self.outgoing.get_mut(&prev) {
                 if out.transitions.remove(&next).is_some() {
@@ -387,31 +377,33 @@ impl UserOverlay {
             return None;
         }
         self.events_since_decay += 1;
+        let mut phrases = Vec::new();
         let mut decay_factor = None;
         if self.limits.decay_interval_events > 0
             && self.events_since_decay >= self.limits.decay_interval_events
         {
             self.events_since_decay = 0;
-            self.apply_decay();
+            self.apply_decay(&mut phrases);
             decay_factor = Some(self.limits.decay_factor);
         }
 
         let plan = EventPlan::new(event);
-        let mut phrases = Vec::new();
-        match event.phrase_mode {
-            PhraseLearningMode::ContextOnly => {}
-            PhraseLearningMode::FrequencyOnly | PhraseLearningMode::PromoteWhenMature => {
-                let reading = authoritative_reading(&plan.tokens);
-                let code = learning_phrase_code(&event.code, &reading);
-                phrases.push(self.apply_phrase(
-                    &code,
-                    &event.text,
-                    &reading,
-                    plan.weight,
-                    event.phrase_mode,
-                    event.source,
-                ));
-            }
+        let operation = match event.phrase_mode {
+            PhraseLearningMode::ContextOnly => None,
+            PhraseLearningMode::FrequencyOnly => Some(PhraseOperation::Frequency(event.source)),
+            PhraseLearningMode::PromoteWhenMature => Some(PhraseOperation::Permanent),
+        };
+        if let Some(operation) = operation {
+            let reading = authoritative_reading(&plan.tokens);
+            let code = learning_phrase_code(&event.code, &reading);
+            self.apply_phrase(
+                &code,
+                &event.text,
+                &reading,
+                plan.weight,
+                operation,
+                &mut phrases,
+            );
         }
         // Every token in a multi-token commit counts on its own. A token that is
         // already a user word updates its permanent row; any other token gains a
@@ -422,73 +414,44 @@ impl UserOverlay {
                 if !valid_entry(&code, &token.text) {
                     continue;
                 }
-                phrases.push(self.apply_phrase(
+                self.apply_phrase(
                     &code,
                     &token.text,
                     &token.reading,
                     plan.weight,
-                    PhraseLearningMode::FrequencyOnly,
-                    event.source,
-                ));
+                    PhraseOperation::Frequency(event.source),
+                    &mut phrases,
+                );
             }
         }
-
         let mut contexts = Vec::new();
-        for context in plan.context_keys() {
-            match context {
-                ContextKey::Unigram(word) => {
-                    if !self.unigrams.contains_key(word)
-                        && self.unigrams.len() >= self.limits.max_context_entries
-                    {
-                        if self.limits.max_context_entries == 0 {
-                            continue;
-                        }
-                        self.evict_coldest_unigrams(&mut contexts);
-                    }
-                    let slot = self.unigrams.entry(word.to_owned()).or_default();
-                    let old_effective = slot.counters.effective_frequency.max(0.0);
-                    let counters = slot.counters.advanced(&self.limits, plan.weight);
-                    let new_effective = counters.effective_frequency.max(0.0);
-                    slot.counters = counters;
-                    slot.preference_q16 = super::policy::preference_q16(new_effective);
-                    self.total_unigrams += new_effective - old_effective;
-                    self.max_word_preference_q16 =
-                        self.max_word_preference_q16.max(slot.preference_q16);
-                    contexts.push(ContextMutation::Unigram {
-                        word: word.to_owned(),
-                        counters,
-                    });
+        for (previous, next) in plan.bigrams() {
+            let exists = self
+                .outgoing
+                .get(previous)
+                .is_some_and(|out| out.transitions.contains_key(next));
+            if !exists && self.bigram_count >= self.limits.max_context_entries {
+                if self.limits.max_context_entries == 0 {
+                    continue;
                 }
-                ContextKey::Bigram(previous, next) => {
-                    let exists = self
-                        .outgoing
-                        .get(previous)
-                        .is_some_and(|out| out.transitions.contains_key(next));
-                    if !exists && self.bigram_count >= self.limits.max_context_entries {
-                        if self.limits.max_context_entries == 0 {
-                            continue;
-                        }
-                        self.evict_coldest_bigrams(&mut contexts);
-                    }
-                    let out = self.outgoing.entry(previous.to_owned()).or_default();
-                    let prev_counters = out.transitions.get(next).copied().unwrap_or_default();
-                    let old_effective = prev_counters.effective_frequency.max(0.0);
-                    let counters = prev_counters.advanced(&self.limits, plan.weight);
-                    let new_effective = counters.effective_frequency.max(0.0);
-                    out.transitions.insert(next.to_owned(), counters);
-                    out.count += new_effective - old_effective;
-                    if !exists {
-                        self.bigram_count += 1;
-                    }
-                    contexts.push(ContextMutation::Bigram {
-                        previous_word: previous.to_owned(),
-                        next_word: next.to_owned(),
-                        counters,
-                    });
-                }
+                self.evict_coldest_bigrams(&mut contexts);
             }
+            let out = self.outgoing.entry(previous.to_owned()).or_default();
+            let prev_counters = out.transitions.get(next).copied().unwrap_or_default();
+            let old_effective = prev_counters.effective_frequency.max(0.0);
+            let counters = prev_counters.advanced(&self.limits, plan.weight);
+            let new_effective = counters.effective_frequency.max(0.0);
+            out.transitions.insert(next.to_owned(), counters);
+            out.count += new_effective - old_effective;
+            if !exists {
+                self.bigram_count += 1;
+            }
+            contexts.push(ContextMutation::Bigram {
+                previous_word: previous.to_owned(),
+                next_word: next.to_owned(),
+                counters,
+            });
         }
-
         self.owner_id = next_user_overlay_owner_id();
         Some(EventMutation {
             decay_factor,
@@ -516,21 +479,6 @@ impl UserOverlay {
         if let Some(perm) = permanent {
             state.permanent = Some(perm);
         }
-        state.refresh_preference();
-    }
-
-    pub(super) fn insert_loaded_unigram(&mut self, word: String, counters: Counters) {
-        let effective = counters.effective_frequency.max(0.0);
-        let preference_q16 = preference_q16(effective);
-        self.total_unigrams += effective;
-        self.max_word_preference_q16 = self.max_word_preference_q16.max(preference_q16);
-        self.unigrams.insert(
-            word,
-            UnigramState {
-                counters,
-                preference_q16,
-            },
-        );
     }
 
     pub(super) fn insert_loaded_bigram(
@@ -559,18 +507,28 @@ impl UserOverlay {
             .insert(text, candidate_override);
     }
 
-    pub(super) fn rebuild_learned_word_index(&mut self) {
-        let words = self.phrases.iter().flat_map(|(code, by_text)| {
-            by_text.iter().filter_map(move |(text, state)| {
-                let reading = state.effective_reading();
-                (!reading.is_empty()).then(|| LearnedWord {
-                    code: code.clone(),
-                    text: text.clone(),
-                    reading: reading.to_vec(),
-                    preference_q16: state.preference_q16,
-                    permanent: state.permanent.is_some(),
-                })
-            })
+    pub(super) fn rebuild_phrase_indexes(&mut self) {
+        self.word_unigrams.clear();
+        self.frequency_count = 0;
+        for entries in self.phrases.values_mut() {
+            for (text, state) in entries {
+                state.refresh_preference(text);
+                if let Some(freq) = &state.frequency {
+                    self.frequency_count += 1;
+                    *self.word_unigrams.entry(text.clone()).or_default() +=
+                        freq.counters.effective_frequency;
+                }
+                if let Some(perm) = state.permanent.as_ref().filter(|_| state.mature(text)) {
+                    *self.word_unigrams.entry(text.clone()).or_default() +=
+                        perm.counters.effective_frequency;
+                }
+            }
+        }
+        self.total_unigrams = self.word_unigrams.values().sum();
+        let words = self.phrases.iter().flat_map(|(code, entries)| {
+            entries
+                .iter()
+                .filter_map(move |(text, state)| state.learned_word(code, text))
         });
         self.learned_word_index = LearnedWordIndex::new(words);
     }
@@ -605,9 +563,9 @@ impl UserOverlay {
     pub(super) fn clear(&mut self) {
         self.events_since_decay = 0;
         self.phrases.clear();
-        self.unigrams.clear();
+        self.word_unigrams.clear();
         self.total_unigrams = 0.0;
-        self.max_word_preference_q16 = 0;
+        self.frequency_count = 0;
         self.outgoing.clear();
         self.bigram_count = 0;
         self.overrides.clear();
@@ -622,10 +580,7 @@ impl ContextScoreSnapshot for UserOverlay {
     }
 
     fn has_ranking_data(&self) -> bool {
-        !self.unigrams.is_empty()
-            || !self.outgoing.is_empty()
-            || !self.phrases.is_empty()
-            || !self.overrides.is_empty()
+        !self.outgoing.is_empty() || !self.phrases.is_empty() || !self.overrides.is_empty()
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {
@@ -645,15 +600,16 @@ impl ContextScoreSnapshot for UserOverlay {
         let Some(outgoing) = self.outgoing.get(previous_word) else {
             return 0;
         };
-        let vocabulary = self.unigrams.len().max(1) as f64;
+        let vocabulary = self.word_unigrams.len().max(1) as f64;
         let transition = outgoing
             .transitions
             .get(next_word)
             .map_or(0.0, |counters| counters.effective_frequency.max(0.0));
         let unigram = self
-            .unigrams
+            .word_unigrams
             .get(next_word)
-            .map_or(0.0, |entry| entry.counters.effective_frequency.max(0.0));
+            .copied()
+            .unwrap_or_default();
         context_score_q16_from_counts(
             transition,
             outgoing.count,
@@ -661,12 +617,6 @@ impl ContextScoreSnapshot for UserOverlay {
             vocabulary,
             self.total_unigrams,
         )
-    }
-
-    fn word_preference_q16(&self, word: &str) -> i32 {
-        self.unigrams
-            .get(word)
-            .map_or(0, |entry| entry.preference_q16)
     }
 
     fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
@@ -685,7 +635,7 @@ impl ContextScoreSnapshot for UserOverlay {
         let mut context_upper = 0;
         if let Some(previous) = history.last().filter(|word| !word.is_empty()) {
             if let Some(outgoing) = self.outgoing.get(previous) {
-                let vocabulary = self.unigrams.len().max(1) as f64;
+                let vocabulary = self.word_unigrams.len().max(1) as f64;
                 // A unigram without an observed transition can only reduce the
                 // score relative to a word missing from both maps.
                 context_upper = context_score_q16_from_counts(
@@ -709,7 +659,7 @@ impl ContextScoreSnapshot for UserOverlay {
             .max()
             .unwrap_or_default();
         let weighted_context = context_upper.saturating_mul(i32::from(weight_percent)) / 100;
-        Some(weighted_context.saturating_add(self.max_word_preference_q16.max(phrase_upper)))
+        Some(weighted_context.saturating_add(phrase_upper))
     }
 
     fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
@@ -720,7 +670,7 @@ impl ContextScoreSnapshot for UserOverlay {
         self.phrases
             .get(code)
             .and_then(|entries| entries.get(text))
-            .is_some_and(|state| state.permanent.is_some())
+            .is_some_and(|state| state.mature(text))
     }
 
     fn has_learned_phrase(&self, code: &str, text: &str) -> bool {

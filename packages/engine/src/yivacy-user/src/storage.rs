@@ -1,20 +1,20 @@
 //! SQLite schema, dictionary management, and learning persistence.
 
 use super::data::{
-    valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
-    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+    valid_entry, UserContextBigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
 use super::overlay::{
     ContextMutation, EventMutation, LayerEntry, PhraseMutation, PhraseOperation, UserOverlay,
 };
-use super::policy::{Counters, StoreLimits};
-use rusqlite::{params, Connection, Transaction};
+use super::policy::{is_mature_permanent, Counters, StoreLimits};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
     CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
-    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionarySort,
-    UserDictionaryTransferRow,
+    UserContextBigramPage, UserContextBigramRow, UserDictionaryImportBatch,
+    UserDictionaryImportReport, UserDictionarySort, UserDictionaryTransferRow,
 };
 use yivacy_types::{valid_reading, CandidateSource, ErrorCode, YivacyError};
 
@@ -72,10 +72,6 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
                effective_frequency REAL NOT NULL DEFAULT 0.0,\
                reading TEXT NOT NULL DEFAULT '',\
                PRIMARY KEY(code, text)\
-             );\
-             CREATE TABLE IF NOT EXISTS user_context_unigram (\
-               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL,\
-               effective_frequency REAL NOT NULL DEFAULT 0.0\
              );\
              CREATE TABLE IF NOT EXISTS user_context_bigram (\
                previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
@@ -216,11 +212,11 @@ fn visit_frequency_phrase_rows(
     let mut statement = connection
         .prepare(
             "SELECT code, text, frequency, effective_frequency, source, reading \
-             FROM user_entry ORDER BY code, text",
+             FROM user_entry ORDER BY effective_frequency DESC, code, text LIMIT ?1",
         )
         .map_err(map_io)?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([limits.max_context_entries as i64], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -267,30 +263,6 @@ fn visit_permanent_phrase_rows(
         }
         Ok(())
     })
-}
-
-fn visit_context_unigram_rows(
-    connection: &Connection,
-    limits: &StoreLimits,
-    mut visit: impl FnMut(String, Counters),
-) -> Result<(), YivacyError> {
-    let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
-    let mut statement = connection
-        .prepare(
-            "SELECT word, frequency, effective_frequency \
-             FROM user_context_unigram ORDER BY effective_frequency DESC, word LIMIT ?1",
-        )
-        .map_err(map_io)?;
-    let mut rows = statement.query(params![limit]).map_err(map_io)?;
-    while let Some(row) = rows.next().map_err(map_io)? {
-        let counters = Counters::from_raw(
-            row.get::<_, i64>(1).map_err(map_io)?,
-            row.get::<_, f64>(2).map_err(map_io)?,
-            limits,
-        );
-        visit(row.get(0).map_err(map_io)?, counters);
-    }
-    Ok(())
 }
 
 fn visit_context_bigram_rows(
@@ -379,14 +351,6 @@ fn read_export_data(
         Ok(())
     })?;
 
-    let mut context_unigrams = Vec::new();
-    visit_context_unigram_rows(connection, limits, |word, counters| {
-        context_unigrams.push(UserContextUnigram {
-            word,
-            frequency: counters.frequency,
-            effective_frequency: counters.effective_frequency,
-        });
-    })?;
     let mut context_bigrams = Vec::new();
     visit_context_bigram_rows(connection, limits, |previous_word, next_word, counters| {
         context_bigrams.push(UserContextBigram {
@@ -402,7 +366,6 @@ fn read_export_data(
 
     Ok(UserDataExport {
         entries,
-        context_unigrams,
         context_bigrams,
         overrides,
     })
@@ -440,9 +403,6 @@ pub(super) fn load_overlay(
         );
         Ok(())
     })?;
-    visit_context_unigram_rows(connection, &limits, |word, counters| {
-        overlay.insert_loaded_unigram(word, counters);
-    })?;
     visit_context_bigram_rows(connection, &limits, |previous_word, next_word, counters| {
         overlay.insert_loaded_bigram(previous_word, next_word, counters);
     })?;
@@ -456,7 +416,7 @@ pub(super) fn load_overlay(
             },
         );
     })?;
-    overlay.rebuild_learned_word_index();
+    overlay.rebuild_phrase_indexes();
     Ok(overlay)
 }
 
@@ -492,12 +452,6 @@ const UPSERT_PERMANENT_PRESERVE_READING_SQL: &str = "\
       reading = CASE WHEN excluded.reading != '' \
                      THEN excluded.reading ELSE user_permanent_entry.reading END";
 
-pub(super) const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
-    INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
-    VALUES (?1, ?2, ?3) \
-    ON CONFLICT(word) DO UPDATE SET \
-      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
-
 pub(super) const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
     INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) \
     VALUES (?1, ?2, ?3, ?4) \
@@ -505,7 +459,6 @@ pub(super) const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
       frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
 const DELETE_ENTRY_SQL: &str = "DELETE FROM user_entry WHERE code = ?1 AND text = ?2";
-const DELETE_CONTEXT_UNIGRAM_SQL: &str = "DELETE FROM user_context_unigram WHERE word = ?1";
 const DELETE_CONTEXT_BIGRAM_SQL: &str =
     "DELETE FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2";
 const DECAY_ENTRY_SQL: &str = "\
@@ -513,9 +466,6 @@ const DECAY_ENTRY_SQL: &str = "\
     CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
 const DECAY_PERMANENT_SQL: &str = "\
     UPDATE user_permanent_entry SET effective_frequency = \
-    CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
-const DECAY_CONTEXT_UNIGRAM_SQL: &str = "\
-    UPDATE user_context_unigram SET effective_frequency = \
     CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
 const DECAY_CONTEXT_BIGRAM_SQL: &str = "\
     UPDATE user_context_bigram SET effective_frequency = \
@@ -534,8 +484,8 @@ pub(super) fn write_mutations(
         let mut decay_perm_stmt = transaction
             .prepare_cached(DECAY_PERMANENT_SQL)
             .map_err(map_io)?;
-        let mut decay_unigram_stmt = transaction
-            .prepare_cached(DECAY_CONTEXT_UNIGRAM_SQL)
+        let mut delete_perm_stmt = transaction
+            .prepare_cached("DELETE FROM user_permanent_entry WHERE code = ?1 AND text = ?2")
             .map_err(map_io)?;
         let mut decay_bigram_stmt = transaction
             .prepare_cached(DECAY_CONTEXT_BIGRAM_SQL)
@@ -549,14 +499,8 @@ pub(super) fn write_mutations(
         let mut delete_entry_stmt = transaction
             .prepare_cached(DELETE_ENTRY_SQL)
             .map_err(map_io)?;
-        let mut unigram_stmt = transaction
-            .prepare_cached(UPSERT_CONTEXT_UNIGRAM_SQL)
-            .map_err(map_io)?;
         let mut bigram_stmt = transaction
             .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
-            .map_err(map_io)?;
-        let mut delete_unigram_stmt = transaction
-            .prepare_cached(DELETE_CONTEXT_UNIGRAM_SQL)
             .map_err(map_io)?;
         let mut delete_bigram_stmt = transaction
             .prepare_cached(DELETE_CONTEXT_BIGRAM_SQL)
@@ -571,63 +515,57 @@ pub(super) fn write_mutations(
                 decay_perm_stmt
                     .execute(params![factor, min_eff])
                     .map_err(map_io)?;
-                decay_unigram_stmt
-                    .execute(params![factor, min_eff])
-                    .map_err(map_io)?;
                 decay_bigram_stmt
                     .execute(params![factor, min_eff])
                     .map_err(map_io)?;
             }
-            for PhraseMutation {
-                code,
-                text,
-                counters,
-                reading,
-                operation,
-            } in &mutation.phrases
-            {
-                match operation {
-                    PhraseOperation::Frequency(source) => {
-                        entry_stmt
-                            .execute(params![
-                                code,
-                                text,
-                                counters.frequency,
-                                counters.effective_frequency,
-                                source_value(*source),
-                                encode_reading(reading),
-                            ])
+            for phrase in &mutation.phrases {
+                match phrase {
+                    PhraseMutation::DeleteFrequency(code, text) => {
+                        delete_entry_stmt
+                            .execute(params![code, text])
                             .map_err(map_io)?;
                     }
-                    PhraseOperation::Permanent | PhraseOperation::Promote => {
-                        perm_stmt
-                            .execute(params![
-                                code,
-                                text,
-                                counters.frequency,
-                                counters.effective_frequency,
-                                encode_reading(reading),
-                            ])
+                    PhraseMutation::DeleteProbation(code, text) => {
+                        delete_perm_stmt
+                            .execute(params![code, text])
                             .map_err(map_io)?;
-                        if matches!(operation, PhraseOperation::Promote) {
-                            delete_entry_stmt
-                                .execute(params![code, text])
+                    }
+                    PhraseMutation::Upsert {
+                        code,
+                        text,
+                        counters,
+                        reading,
+                        operation,
+                    } => match operation {
+                        PhraseOperation::Frequency(source) => {
+                            entry_stmt
+                                .execute(params![
+                                    code,
+                                    text,
+                                    counters.frequency,
+                                    counters.effective_frequency,
+                                    source_value(*source),
+                                    encode_reading(reading),
+                                ])
                                 .map_err(map_io)?;
                         }
-                    }
+                        PhraseOperation::Permanent => {
+                            perm_stmt
+                                .execute(params![
+                                    code,
+                                    text,
+                                    counters.frequency,
+                                    counters.effective_frequency,
+                                    encode_reading(reading),
+                                ])
+                                .map_err(map_io)?;
+                        }
+                    },
                 }
             }
             for context in &mutation.contexts {
                 match context {
-                    ContextMutation::Unigram { word, counters } => {
-                        unigram_stmt
-                            .execute(params![
-                                word,
-                                counters.frequency,
-                                counters.effective_frequency
-                            ])
-                            .map_err(map_io)?;
-                    }
                     ContextMutation::Bigram {
                         previous_word,
                         next_word,
@@ -641,9 +579,6 @@ pub(super) fn write_mutations(
                                 counters.effective_frequency,
                             ])
                             .map_err(map_io)?;
-                    }
-                    ContextMutation::DeleteUnigram { word } => {
-                        delete_unigram_stmt.execute(params![word]).map_err(map_io)?;
                     }
                     ContextMutation::DeleteBigram {
                         previous_word,
@@ -660,13 +595,12 @@ pub(super) fn write_mutations(
     transaction.commit().map_err(map_io)
 }
 
-const FREQUENCY_TABLES: [&str; 3] = ["user_entry", "user_context_unigram", "user_context_bigram"];
+const FREQUENCY_TABLES: [&str; 1] = ["user_entry"];
 const PERMANENT_TABLES: [&str; 1] = ["user_permanent_entry"];
 const OVERRIDE_TABLES: [&str; 1] = ["user_candidate_override"];
-const ALL_TABLES: [&str; 5] = [
+const ALL_TABLES: [&str; 4] = [
     "user_entry",
     "user_permanent_entry",
-    "user_context_unigram",
     "user_context_bigram",
     "user_candidate_override",
 ];
@@ -697,6 +631,7 @@ pub(super) fn clear_user_rows(
     let tables: &[&str] = match scope {
         UserDictionaryClearScope::Frequency => &FREQUENCY_TABLES,
         UserDictionaryClearScope::Permanent => &PERMANENT_TABLES,
+        UserDictionaryClearScope::ContextBigram => &["user_context_bigram"],
         UserDictionaryClearScope::All => &ALL_TABLES,
     };
     clear_tables(&transaction, tables)?;
@@ -710,26 +645,57 @@ fn layer_table(layer: UserDictionaryLayer) -> &'static str {
     }
 }
 
-fn page_order_by(sort: UserDictionarySort) -> &'static str {
-    match sort {
-        UserDictionarySort::Frequency => "frequency DESC, code, text",
-        UserDictionarySort::Insertion => "rowid",
-        UserDictionarySort::Alphabetical => "code, text",
+fn read_page<T>(
+    connection: &Connection,
+    table: &str,
+    offset: u64,
+    page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<(u64, Vec<T>), YivacyError> {
+    let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+    let (first, second) = if table == "user_context_bigram" {
+        ("previous_word", "next_word")
+    } else {
+        ("code", "text")
+    };
+    let search = search.trim();
+    let filter = if search.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " WHERE instr(lower({first}),lower(?1)) > 0 OR instr(lower({second}),lower(?1)) > 0"
+        )
+    };
+    let mut args: Vec<&dyn rusqlite::ToSql> = Vec::new();
+    if !search.is_empty() {
+        args.push(&search);
     }
-}
-
-fn page_predicate(search: &str) -> Option<&'static str> {
-    (!search.is_empty())
-        .then_some("(instr(lower(code), lower(?1)) > 0 OR instr(lower(text), lower(?1)) > 0)")
-}
-
-fn map_dictionary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserDictionaryRow> {
-    let frequency = row.get::<_, Option<i64>>(2)?.map(|value| value as u64);
-    Ok(UserDictionaryRow {
-        code: row.get::<_, String>(0)?,
-        text: row.get::<_, String>(1)?,
-        frequency,
-    })
+    let count = connection
+        .query_row(
+            &format!("SELECT COUNT(*) FROM {table}{filter}"),
+            args.as_slice(),
+            |row| row.get::<_, i64>(0).map(|count| count as u64),
+        )
+        .map_err(map_io)?;
+    if page_size == 0 {
+        return Ok((count, Vec::new()));
+    }
+    let order = match sort {
+        UserDictionarySort::Frequency => format!("frequency DESC, {first}, {second}"),
+        UserDictionarySort::Insertion => "rowid".to_owned(),
+        UserDictionarySort::Alphabetical => format!("{first}, {second}"),
+    };
+    let sql=format!("SELECT {first}, {second}, frequency FROM {table}{filter} ORDER BY {order} LIMIT ? OFFSET ?");
+    args.extend([&page_size as &dyn rusqlite::ToSql, &offset]);
+    let mut statement = connection.prepare(&sql).map_err(map_io)?;
+    let entries = statement
+        .query_map(args.as_slice(), map)
+        .map_err(map_io)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(map_io)?;
+    Ok((count, entries))
 }
 
 pub(super) fn read_dictionary_page(
@@ -740,56 +706,71 @@ pub(super) fn read_dictionary_page(
     sort: UserDictionarySort,
     search: &str,
 ) -> Result<UserDictionaryPage, YivacyError> {
-    let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let table = layer_table(layer);
-    let search = search.trim();
-    let predicate = page_predicate(search);
-    let total_count: i64 = match predicate {
-        Some(predicate) => connection
-            .query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE {predicate}"),
-                params![search],
-                |row| row.get(0),
-            )
-            .map_err(map_io)?,
-        None => connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
+    let (total_count, entries) = read_page(
+        connection,
+        layer_table(layer),
+        offset,
+        page_size,
+        sort,
+        search,
+        |row| {
+            let text: String = row.get(1)?;
+            let frequency: i64 = row.get(2)?;
+            let probation =
+                layer == UserDictionaryLayer::Permanent && !is_mature_permanent(&text, frequency);
+            Ok(UserDictionaryRow {
+                code: row.get(0)?,
+                text,
+                frequency: Some(frequency as u64),
+                probation,
             })
-            .map_err(map_io)?,
-    };
-    if page_size == 0 {
-        return Ok(UserDictionaryPage {
-            total_count: total_count as u64,
-            entries: Vec::new(),
-        });
-    }
-    let order_by = page_order_by(sort);
-    let mut statement = match predicate {
-        Some(predicate) => connection.prepare(&format!(
-            "SELECT code, text, frequency FROM {table} WHERE {predicate} \
-             ORDER BY {order_by} LIMIT ?2 OFFSET ?3"
-        )),
-        None => connection.prepare(&format!(
-            "SELECT code, text, frequency FROM {table} ORDER BY {order_by} LIMIT ?1 OFFSET ?2"
-        )),
-    }
-    .map_err(map_io)?;
-    let rows = match predicate {
-        Some(_) => statement.query_map(
-            params![search, i64::from(page_size), offset],
-            map_dictionary_row,
-        ),
-        None => statement.query_map(params![i64::from(page_size), offset], map_dictionary_row),
-    }
-    .map_err(map_io)?;
-    let entries = rows
-        .map(|row| row.map_err(map_io))
-        .collect::<Result<Vec<_>, _>>()?;
+        },
+    )?;
     Ok(UserDictionaryPage {
-        total_count: total_count as u64,
+        total_count,
         entries,
     })
+}
+
+pub(super) fn read_bigram_page(
+    connection: &Connection,
+    offset: u64,
+    page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
+) -> Result<UserContextBigramPage, YivacyError> {
+    let (total_count, entries) = read_page(
+        connection,
+        "user_context_bigram",
+        offset,
+        page_size,
+        sort,
+        search,
+        |row| {
+            Ok(UserContextBigramRow {
+                previous_word: row.get(0)?,
+                next_word: row.get(1)?,
+                frequency: row.get::<_, i64>(2)? as u64,
+            })
+        },
+    )?;
+    Ok(UserContextBigramPage {
+        total_count,
+        entries,
+    })
+}
+
+pub(super) fn delete_bigram(
+    connection: &mut Connection,
+    limits: StoreLimits,
+    previous_word: &str,
+    next_word: &str,
+) -> Result<(u64, UserOverlay), YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    let deleted = transaction
+        .execute(DELETE_CONTEXT_BIGRAM_SQL, params![previous_word, next_word])
+        .map_err(map_io)?;
+    Ok((deleted as u64, commit_with_overlay(transaction, limits)?))
 }
 
 pub(super) fn delete_dictionary_entry(
@@ -833,7 +814,23 @@ pub(super) fn adjust_dictionary_frequency(
             params![code, text],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
         )
-        .ok();
+        .optional()
+        .map_err(map_io)?;
+    if layer == UserDictionaryLayer::Frequency && current.is_none() {
+        let count: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM user_entry", [], |row| row.get(0))
+            .map_err(map_io)?;
+        if count >= limits.max_context_entries as i64 {
+            let batch = limits.eviction_count(count as usize);
+            transaction
+                .execute(
+                    "DELETE FROM user_entry WHERE rowid IN (SELECT rowid FROM user_entry \
+                     ORDER BY effective_frequency, frequency, code, text LIMIT ?1)",
+                    [batch as i64],
+                )
+                .map_err(map_io)?;
+        }
+    }
     let (frequency, effective_frequency) = match current {
         Some((frequency, effective_frequency)) => (
             frequency.saturating_add(delta).clamp(0, limits.count_limit),

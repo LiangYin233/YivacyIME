@@ -44,15 +44,15 @@ macro_rules! yivacy_tests {
                 .values()
                 .map(|c| c.effective_frequency)
                 .sum();
-            let vocab = overlay.unigrams.len().max(1) as f64;
+            let vocab = overlay.word_unigrams.len().max(1) as f64;
             let transition = outgoing_entry
                 .transitions
                 .get(next)
                 .map_or(0.0, |c| c.effective_frequency);
             let unigram = overlay
-                .unigrams
+                .word_unigrams
                 .get(next)
-                .map_or(0.0, |u| u.counters.effective_frequency);
+                .copied().unwrap_or_default();
             let p_cond = (transition + 1.0) / (outgoing + vocab);
             let p_uni = (unigram + 1.0) / (overlay.total_unigrams + vocab);
             let score = (p_cond / p_uni).log2() * learning_defaults::CONTEXT_Q16_PER_LOG2_POINT;
@@ -87,31 +87,16 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
             assert!(overlay.has_learned_phrase("jiayi", "甲乙"));
             assert!(!overlay.is_permanent_phrase("jiayi", "甲乙"));
-            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_some());
-            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_none());
+            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
+            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
+            assert_eq!(overlay.phrase_bonus_q16("jiayi", "甲乙"), 0);
+            assert!(!overlay.word_unigrams.contains_key("甲乙"));
 
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
             assert!(overlay.is_permanent_phrase("jiayi", "甲乙"));
             assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
             assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
-
-            // Pre-existing frequency entries promote on the second occurrence, preserving
-            // an earlier authoritative reading even if the promoting event has none.
-            let promote_seed = path_event("js", "晋升", &[("j", "晋", &["jin"]), ("s", "升", &["sheng"])]);
-            overlay.increment(&promote_seed);
-            assert!(overlay.phrases["jinsheng"]["晋升"].frequency.is_some());
-            assert!(overlay.phrases["jinsheng"]["晋升"].permanent.is_none());
-            let mut promote_now = path_event("jinsheng", "晋升", &[]);
-            promote_now.phrase_mode = PhraseLearningMode::PromoteWhenMature;
-            overlay.increment(&promote_now);
-            assert_eq!(overlay.frequency("jinsheng", "晋升"), 2);
-            assert!(overlay.phrases["jinsheng"]["晋升"].frequency.is_none());
-            assert!(overlay.phrases["jinsheng"]["晋升"].permanent.is_some());
-            assert_eq!(
-                overlay.phrases["jinsheng"]["晋升"].effective_reading(),
-                ["jin", "sheng"]
-            );
 
             // Longer phrases (> 4 chars) require 3 occurrences to promote to permanent.
             let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
@@ -126,7 +111,6 @@ macro_rules! yivacy_tests {
             assert!(long_state.frequency.is_none());
             assert!(long_state.permanent.is_some());
 
-            // ContextOnly updates unigrams and cross-commit/in-phrase bigrams without creating a phrase.
             let mut context_only = path_event(
                 "zjb",
                 "追加词",
@@ -137,7 +121,7 @@ macro_rules! yivacy_tests {
             overlay.increment(&context_only);
             assert!(!overlay.has_learned_phrase("zhuijiaci", "追加词"));
             assert!(!overlay.has_learned_phrase("zjb", "追加词"));
-            assert!(overlay.word_preference_q16("追") > 0);
+            assert_eq!(overlay.word_preference_q16("追"), 0);
             assert!(overlay.score_q16("甲", "追") > 0);
             assert!(overlay.score_q16("追", "加词") > 0);
 
@@ -155,13 +139,13 @@ macro_rules! yivacy_tests {
                 None,
                 Some(LayerEntry {
                     counters: Counters {
-                        frequency: 0,
+                        frequency: 2,
                         effective_frequency: 0.0,
                     },
                     reading: vec!["bao".into(), "di".into()],
                 }),
             );
-            overlay.rebuild_learned_word_index();
+            overlay.rebuild_phrase_indexes();
 
             let snapshot = overlay.context_score_snapshot();
             assert!(snapshot.has_ranking_data());
@@ -208,8 +192,8 @@ macro_rules! yivacy_tests {
             publish_event_batch(&published, &[ev3]);
             let after_shared = Arc::clone(&published.read().unwrap());
             assert!(!Arc::ptr_eq(&held, &after_shared));
-            assert_eq!(held.word_preference_q16("吗"), 0);
-            assert!(after_shared.word_preference_q16("吗") > 0);
+            assert!(!held.word_unigrams.contains_key("吗"));
+            assert_eq!(after_shared.word_unigrams["吗"], 1.0);
         }
 
         #[test]
@@ -257,7 +241,7 @@ macro_rules! yivacy_tests {
             let permanent_layer = || {
                 Some(LayerEntry {
                     counters: Counters {
-                        frequency: 1,
+                        frequency: 3,
                         effective_frequency: 1.0,
                     },
                     reading: Vec::new(),
@@ -300,15 +284,15 @@ macro_rules! yivacy_tests {
                     },
                 );
             }
-            for (word, count) in [("甲", 6), ("已知", 3)] {
-                overlay.insert_loaded_unigram(
-                    word.into(),
-                    Counters {
-                        frequency: count,
-                        effective_frequency: count as f64,
-                    },
-                );
+            for (code, word, count) in [("jia", "甲", 4), ("j", "甲", 2), ("yz", "已知", 3)] {
+                overlay.insert_loaded_phrase(code.into(), word.into(), Some(LayerEntry {
+                    counters: Counters { frequency: count, effective_frequency: count as f64 },
+                    reading: Vec::new(),
+                }), None);
             }
+            overlay.rebuild_phrase_indexes();
+            assert_eq!(overlay.word_unigrams["甲"], 6.0);
+            assert_eq!(overlay.total_unigrams, 9.0);
             for (prev, next) in [
                 ("甲", "乙"),
                 ("甲", "丙"),
@@ -330,7 +314,7 @@ macro_rules! yivacy_tests {
                     0.0,
                     overlay.outgoing["甲"].count,
                     0.0,
-                    overlay.unigrams.len().max(1) as f64,
+                    overlay.word_unigrams.len().max(1) as f64,
                     overlay.total_unigrams,
                 )
             );
@@ -422,7 +406,6 @@ macro_rules! yivacy_tests {
         use crate::storage::{export_json, open_connection, parse_user_export};
         use crate::writer::publish_event_batch;
         use std::sync::atomic::{AtomicU64, Ordering};
-        use yivacy_types::ErrorCode;
 
         struct TempMergeDb(std::path::PathBuf);
 
@@ -446,10 +429,10 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn merge_export_merges_both_layers_detects_reading_conflicts_and_enforces_capacity() {
+        fn merge_export_merges_both_layers_and_detects_reading_conflicts() {
             let db = TempMergeDb::new();
             let limits = StoreLimits {
-                max_context_entries: 1,
+                max_context_entries: 3,
                 ..StoreLimits::DEFAULT
             };
             let mut conn = open_connection(&limits, &db.0).unwrap();
@@ -515,10 +498,6 @@ macro_rules! yivacy_tests {
             assert_eq!(second.permanent.unchanged, 1);
             assert_eq!(second.permanent.updated, 0);
 
-            // Exceeding max_context_entries fails with ResourceLimit.
-            backup.context_unigrams[0].word = "字".into();
-            let err = merge_export(&mut conn, backup, &limits).unwrap_err();
-            assert_eq!(err.code(), ErrorCode::ResourceLimit);
         }
 
         #[test]
@@ -541,7 +520,6 @@ macro_rules! yivacy_tests {
 
             let backup = UserDataExport {
                 entries: Vec::new(),
-                context_unigrams: Vec::new(),
                 context_bigrams: Vec::new(),
                 overrides: vec![
                     // A stale backup must never unblock or repin a local decision.
@@ -624,15 +602,6 @@ macro_rules! yivacy_tests {
                     }
                 }
             }
-            for row in export.context_unigrams {
-                overlay.insert_loaded_unigram(
-                    row.word,
-                    Counters {
-                        frequency: row.frequency,
-                        effective_frequency: row.effective_frequency,
-                    },
-                );
-            }
             for row in export.context_bigrams {
                 overlay.insert_loaded_bigram(
                     row.previous_word,
@@ -643,7 +612,7 @@ macro_rules! yivacy_tests {
                     },
                 );
             }
-            overlay.rebuild_learned_word_index();
+            overlay.rebuild_phrase_indexes();
             overlay
         }
 
@@ -679,18 +648,6 @@ macro_rules! yivacy_tests {
                 )
                 .unwrap();
             }
-            for (word, frequency, effective_frequency) in [
-                ("甲", 0i64, 0.0f64),
-                ("乙", 4, 3.5),
-                ("丙", over, limits.count_limit as f64 + 1.0),
-            ] {
-                conn.execute(
-                    "INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
-                     VALUES (?1, ?2, ?3)",
-                    params![word, frequency, effective_frequency],
-                )
-                .unwrap();
-            }
             for (previous_word, next_word, frequency, effective_frequency) in [
                 ("甲", "丙", 7i64, 6.0f64),
                 ("乙", "甲", 2, 1.5),
@@ -709,12 +666,8 @@ macro_rules! yivacy_tests {
             let expected = overlay_from_export(export, limits);
 
             assert_eq!(actual.phrases, expected.phrases);
-            assert_eq!(actual.unigrams, expected.unigrams);
+            assert_eq!(actual.word_unigrams, expected.word_unigrams);
             assert_eq!(actual.total_unigrams, expected.total_unigrams);
-            assert_eq!(
-                actual.max_word_preference_q16,
-                expected.max_word_preference_q16
-            );
             assert_eq!(actual.outgoing, expected.outgoing);
             assert_eq!(actual.bigram_count, expected.bigram_count);
             assert_eq!(actual.learned_word_index, expected.learned_word_index);
@@ -754,9 +707,9 @@ macro_rules! yivacy_tests {
             );
 
             // Context rows honour the same LIMIT truncation as the export path.
-            assert_eq!(actual.unigrams.len(), limits.max_context_entries);
+            assert_eq!(actual.frequency_count, limits.max_context_entries);
             assert_eq!(actual.bigram_count, limits.max_context_entries);
-            assert!(!actual.unigrams.contains_key("甲"));
+            assert!(!actual.word_unigrams.contains_key("甲"));
             assert!(!actual.outgoing.contains_key("乙"));
         }
 
@@ -931,6 +884,195 @@ macro_rules! yivacy_tests {
 
         fn plain_event(code: &str, text: &str) -> LearningEvent {
             path_event(code, text, &[])
+        }
+
+        #[test]
+        fn probation_survives_reload_and_matures_on_frequency_only_commit() {
+            let db = TempDb::new("probation");
+            let store = LearningStore::open(db.path()).unwrap();
+            let mut event = path_event("ci", "词", &[("ci", "词", &["ci"])]);
+            event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(store.record(event));
+            store.flush().unwrap();
+            drop(store);
+
+            let store = LearningStore::open(db.path()).unwrap();
+            let page = |layer| store.dictionary_page(
+                layer, 0, 10, UserDictionarySort::Frequency, String::new()
+            ).unwrap();
+            assert_eq!(page(UserDictionaryLayer::Frequency).total_count, 0);
+            assert!(page(UserDictionaryLayer::Permanent).entries[0].probation);
+            let before = store.context_score_snapshot().unwrap();
+            assert!(before.has_learned_phrase("ci", "词"));
+            assert!(!before.is_permanent_phrase("ci", "词"));
+            assert_eq!(before.phrase_bonus_q16("ci", "词"), 0);
+            assert!(before.learned_word_layer().is_none());
+            assert!(store.overlay().word_unigrams.is_empty());
+
+            assert!(store.record(plain_event("ci", "词")));
+            store.flush().unwrap();
+            let row = &page(UserDictionaryLayer::Permanent).entries[0];
+            assert_eq!(row.frequency, Some(2));
+            assert!(!row.probation);
+            assert_eq!(page(UserDictionaryLayer::Frequency).total_count, 0);
+            let after = store.context_score_snapshot().unwrap();
+            assert!(after.is_permanent_phrase("ci", "词"));
+            assert!(after.phrase_bonus_q16("ci", "词") >= learning_defaults::PERMANENT_PREFERENCE_Q16);
+            assert!(after.learned_word_layer().is_some());
+            assert_eq!(store.overlay().word_unigrams["词"], 2.0);
+        }
+
+        #[test]
+        fn decay_deletes_only_cold_probation_rows() {
+            let db = TempDb::new("probation-decay");
+            let limits = StoreLimits {
+                decay_interval_events: 4,
+                decay_factor: 0.0001,
+                ..StoreLimits::DEFAULT
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            for (code, text) in [("a", "甲"), ("b", "乙"), ("b", "乙")] {
+                let mut event = plain_event(code, text);
+                event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+                assert!(store.record(event));
+            }
+            assert!(store.record(plain_event("c", "丙")));
+            store.flush().unwrap();
+            let check = |store: &LearningStore| {
+                let snapshot = store.context_score_snapshot().unwrap();
+                assert!(!snapshot.has_learned_phrase("a", "甲"));
+                assert!(snapshot.is_permanent_phrase("b", "乙"));
+                assert_eq!(snapshot.phrase_bonus_q16("b", "乙"), learning_defaults::PERMANENT_PREFERENCE_Q16);
+                assert_eq!(store.overlay().word_unigrams["乙"], 0.0);
+            };
+            check(&store);
+            drop(store);
+            check(&LearningStore::open(db.path()).unwrap());
+        }
+
+        #[test]
+        fn full_frequency_table_evicts_one_batch_in_key_order() {
+            let db = TempDb::new("frequency-cap");
+            let conn = crate::storage::open_connection(&StoreLimits::DEFAULT, db.path()).unwrap();
+            conn.execute_batch(
+                "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<65536)
+                 INSERT INTO user_entry(code,text,frequency,effective_frequency,source)
+                 SELECT printf('%05d', i), '词', 1, 1.0, 1 FROM seq;"
+            ).unwrap();
+            let store = LearningStore::open(db.path()).unwrap();
+            assert!(store.record(plain_event("00001", "词")));
+            assert!(store.record(plain_event("new", "新")));
+            store.flush().unwrap();
+            let overlay = store.overlay();
+            assert_eq!(overlay.frequency_count, 65_536 - 3_276 + 1);
+            assert_eq!(overlay.frequency("00001", "词"), 2);
+            assert_eq!(overlay.frequency("03277", "词"), 0);
+            assert_eq!(overlay.frequency("03278", "词"), 1);
+            assert_eq!(overlay.word_unigrams["词"], 62_261.0);
+            assert_eq!(overlay.total_unigrams, 62_262.0);
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM user_entry", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 62_261);
+        }
+
+        #[test]
+        fn manual_frequency_insert_evicts_only_on_new_keys() {
+            let db = TempDb::new("manual-cap");
+            let limits = StoreLimits {
+                max_context_entries: 4,
+                context_eviction_batch_percent: 50,
+                ..StoreLimits::DEFAULT
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            let adjust = |code: &str| {
+                store.adjust_dictionary_frequency(
+                    UserDictionaryLayer::Frequency, code.into(), "词".into(), 1,
+                ).unwrap();
+            };
+            for code in ["a", "b", "c", "d", "a"] {
+                adjust(code);
+            }
+            assert_eq!(store.overlay().frequency_count, 4);
+            adjust("e");
+            let page = store.dictionary_page(
+                UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new(),
+            ).unwrap();
+            assert_eq!(page.total_count, 3);
+            assert_eq!(page.entries.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(), ["a", "d", "e"]);
+            assert_eq!(store.overlay().word_unigrams["词"], 4.0);
+        }
+
+        #[test]
+        fn merge_trims_both_tables_before_publishing() {
+            let db = TempDb::new("merge-trim");
+            let limits = StoreLimits { max_context_entries: 2, ..StoreLimits::DEFAULT };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            let mut export = UserDataExport {
+                entries: Vec::new(), context_bigrams: Vec::new(), overrides: Vec::new(),
+            };
+            for (word, frequency, effective_frequency) in [
+                ("a", 2, 1.0), ("b", 2, 1.0), ("c", 1, 2.0), ("d", 1, 1.0)
+            ] {
+                export.entries.push(crate::UserDataEntry {
+                    layer: UserDictionaryLayer::Frequency, code: word.into(), text: word.into(),
+                    reading: Vec::new(), frequency, effective_frequency, source: Some(CandidateSource::Dictionary),
+                });
+                export.context_bigrams.push(crate::UserContextBigram {
+                    previous_word: word.into(), next_word: "x".into(), frequency, effective_frequency,
+                });
+            }
+            store.merge_json(&serde_json::to_vec(&export).unwrap()).unwrap();
+            let overlay = store.overlay();
+            assert_eq!(overlay.frequency_count, 2);
+            assert_eq!(overlay.bigram_count, 2);
+            for word in ["b", "c"] {
+                assert!(overlay.word_unigrams.contains_key(word));
+                assert!(overlay.outgoing.contains_key(word));
+            }
+            let conn = rusqlite::Connection::open(db.path()).unwrap();
+            for table in ["user_entry", "user_context_bigram"] {
+                let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+                assert_eq!(count, 2);
+            }
+        }
+
+        #[test]
+        fn bigram_pages_deletion_and_clear_scopes_are_independent() {
+            use UserDictionaryClearScope::{All, ContextBigram, Frequency, Permanent};
+            use UserDictionarySort::{Alphabetical, Frequency as ByCount, Insertion};
+            let db = TempDb::new("bigram-pages");
+            let store = LearningStore::open(db.path()).unwrap();
+            for (prev, next) in [("Zoo", "One"), ("Alpha", "Two"), ("Beta", "One"), ("Beta", "One")] {
+                let mut event = path_event("x", next, &[("x", next, &[])]);
+                event.previous_word = Some(prev.into());
+                assert!(store.record(event));
+            }
+            let mut event = plain_event("p", "永久");
+            event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(store.record(event));
+            store.set_override("x".into(), "One".into(), CandidateOverride {
+                kind: crate::CandidateOverrideKind::Pinned, weight: 0,
+            }).unwrap();
+            let page = |sort, search: &str| store.bigram_page(0, 1, sort, search.into()).unwrap();
+            assert_eq!(page(Insertion, "").entries[0].previous_word, "Zoo");
+            assert_eq!(page(Alphabetical, "").entries[0].previous_word, "Alpha");
+            assert_eq!(page(ByCount, "").entries[0].frequency, 2);
+            assert_eq!(page(ByCount, "ONE").total_count, 2);
+            assert_eq!(page(ByCount, "aLP").total_count, 1);
+            assert_eq!(store.bigram_page(1, 1, Alphabetical, String::new()).unwrap().entries[0].previous_word, "Beta");
+            assert_eq!(store.delete_bigram("Zoo".into(), "One".into()).unwrap(), 1);
+            assert_eq!(store.delete_bigram("Zoo".into(), "One".into()).unwrap(), 0);
+            assert!(!store.overlay().outgoing.contains_key("Zoo"));
+            let backup = store.export_json().unwrap();
+            for (scope, expected) in [
+                (Frequency, (0, 1, 2, 1)), (Permanent, (2, 0, 2, 1)),
+                (ContextBigram, (2, 1, 0, 1)), (All, (0, 0, 0, 0)),
+            ] {
+                store.merge_json(&backup).unwrap();
+                store.clear_dictionary(scope).unwrap();
+                let overlay = store.overlay();
+                assert_eq!((overlay.frequency_count, overlay.frequency("p", "永久"),
+                    overlay.bigram_count, overlay.overrides.len()), expected);
+            }
         }
 
         #[test]
@@ -1276,7 +1418,6 @@ macro_rules! yivacy_tests {
             assert!(!Arc::ptr_eq(&initial_snap, &after_record));
             assert!(after_record.is_permanent_phrase("perm", "永久"));
 
-            // ContextOnly event persists unigrams & bigrams without adding to phrase tables.
             let mut ctx_only = path_event(
                 "cw",
                 "词尾",
@@ -1297,7 +1438,7 @@ macro_rules! yivacy_tests {
                 > 0);
 
             // Malformed merge JSON (unknown field) fails cleanly without mutating state.
-            let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_unigrams":[],"context_bigrams":[]}"#.as_bytes();
+            let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_bigrams":[],"overrides":[]}"#.as_bytes();
             assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
@@ -1437,7 +1578,8 @@ macro_rules! yivacy_tests {
             let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
 
             // Non-empty authoritative reading persists space-separated and survives empty-reading upserts.
-            let with_reading = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            let mut with_reading = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            with_reading.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             assert!(store.record(with_reading));
             let mut empty_reading = plain_event("jiayi", "甲乙");
             empty_reading.token_path = vec![
@@ -1451,31 +1593,30 @@ macro_rules! yivacy_tests {
             let conn = rusqlite::Connection::open(db.path()).unwrap();
             let stored_reading: String = conn
                 .query_row(
-                    "SELECT reading FROM user_entry WHERE code = 'jiayi' AND text = '甲乙'",
+                    "SELECT reading FROM user_permanent_entry WHERE code = 'jiayi' AND text = '甲乙'",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap();
             assert_eq!(stored_reading, "jia yi");
 
-            // Context capacity limit (2) caps both unigrams and bigrams across batched events.
-            let unigram_count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| row.get(0))
+            let entry_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_entry", [], |row| row.get(0))
                 .unwrap();
             let bigram_count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(unigram_count, 2);
+            assert_eq!(entry_count, 2);
             assert_eq!(bigram_count, 2);
 
-            // Clearing frequency layer resets cached context counts so new context keys are admitted.
+            // Frequency rows can be admitted again after clearing the layer.
             store.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
             assert!(store.record(path_event("xy", "新词", &[("x", "新", &["xin"]), ("y", "词", &["ci"])])));
             store.flush().unwrap();
-            let post_clear_unigrams: i64 = conn
-                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| row.get(0))
+            let post_clear_entries: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_entry", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(post_clear_unigrams, 2);
+            assert_eq!(post_clear_entries, 2);
         }
 
         #[test]
@@ -1508,7 +1649,7 @@ macro_rules! yivacy_tests {
                 assert!((overlay.ranked_frequency("xinyu", "新词") - 1.0).abs() < 1e-12);
                 let snap = store.context_score_snapshot().unwrap();
                 assert!(snap.phrase_bonus_q16("xinyu", "新词") > snap.phrase_bonus_q16("laoci", "老词"));
-                assert!(snap.word_preference_q16("新") > snap.word_preference_q16("老"));
+                assert!(snap.phrase_bonus_q16("xin", "新") > snap.phrase_bonus_q16("lao", "老"));
             }
 
             // 4 more events for "新词" trigger a second decay: "老词" decays 0.75 * 0.25 = 0.1875 < 0.2 -> 0.0.
@@ -1538,8 +1679,8 @@ macro_rules! yivacy_tests {
             assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
             assert_eq!(overlay.frequency("xinyu", "新词"), 5);
             assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
-            assert_eq!(overlay.word_preference_q16("老"), 0);
-            assert!(overlay.word_preference_q16("新") > 0);
+            assert_eq!(overlay.word_unigrams["老"], 0.0);
+            assert_eq!(overlay.word_unigrams["新"], expected_new_eff);
             assert!(overlay.score_q16("新", "语") > 0);
         }
 
@@ -1554,11 +1695,13 @@ macro_rules! yivacy_tests {
             };
             let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
 
-            let ab = path_event("ab", "甲乙", &[("a", "甲", &["jia"]), ("b", "乙", &["yi"])]);
+            let mut ab = path_event("ab", "甲乙", &[("a", "甲", &["jia"]), ("b", "乙", &["yi"])]);
+            ab.phrase_mode = PhraseLearningMode::ContextOnly;
             for _ in 0..3 {
                 assert!(store.record(ab.clone()));
             }
-            let cd = path_event("cd", "丙丁", &[("c", "丙", &["bing"]), ("d", "丁", &["ding"])]);
+            let mut cd = path_event("cd", "丙丁", &[("c", "丙", &["bing"]), ("d", "丁", &["ding"])]);
+            cd.phrase_mode = PhraseLearningMode::ContextOnly;
             assert!(store.record(cd));
 
             let mut ac = path_event("c", "丙", &[("c", "丙", &["bing"])]);
@@ -1573,22 +1716,19 @@ macro_rules! yivacy_tests {
             bd.previous_word = Some("乙".to_owned());
             assert!(store.record(bd));
 
-            // Now unigrams (4): 甲=3, 乙=3, 丙=3, 丁=2.
-            // Bigrams (4): (甲,乙)=3, (甲,丙)=2, (丙,丁)=1, (乙,丁)=1.
-            // Recording 戊己 (2 new unigrams, 1 new bigram) evicts coldest 2 unigrams (丁, 丙)
-            // and coldest 2 bigrams ((丙,丁), (乙,丁)), then admits 戊, 己, and (戊,己).
-            let ef = path_event("ef", "戊己", &[("e", "戊", &["wu"]), ("f", "己", &["ji"])]);
+            let mut ef = path_event("ef", "戊己", &[("e", "戊", &["wu"]), ("f", "己", &["ji"])]);
+            ef.phrase_mode = PhraseLearningMode::ContextOnly;
             assert!(store.record(ef));
             store.flush().unwrap();
 
             let assert_state = |overlay: &UserOverlay| {
-                assert_eq!(overlay.unigrams.len(), 4);
-                assert!(overlay.unigrams.contains_key("甲"));
-                assert!(overlay.unigrams.contains_key("乙"));
-                assert!(overlay.unigrams.contains_key("戊"));
-                assert!(overlay.unigrams.contains_key("己"));
-                assert!(!overlay.unigrams.contains_key("丙"));
-                assert!(!overlay.unigrams.contains_key("丁"));
+                assert_eq!(overlay.word_unigrams.len(), 4);
+                assert!(overlay.word_unigrams.contains_key("甲"));
+                assert!(overlay.word_unigrams.contains_key("乙"));
+                assert!(overlay.word_unigrams.contains_key("戊"));
+                assert!(overlay.word_unigrams.contains_key("己"));
+                assert!(!overlay.word_unigrams.contains_key("丙"));
+                assert!(!overlay.word_unigrams.contains_key("丁"));
                 assert!((overlay.total_unigrams - 8.0).abs() < 1e-12);
 
                 assert_eq!(overlay.bigram_count, 3);

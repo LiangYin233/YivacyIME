@@ -19,12 +19,14 @@ mod writer;
 pub use yivacy_types::{LearningEvent, LearningToken, PhraseLearningMode};
 
 pub use data::{
-    UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
+    UserContextBigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
     UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow, UserDictionarySort,
 };
 pub use learning_store::{LearningStore, QueueStats};
-pub use merge::{MergeCounts, UserDataMergeReport};
 pub use overlay::UserOverlay;
 pub use yivacy_rules::{
     CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
+};
+pub use yivacy_rules::{
+    MergeCounts, UserContextBigramPage, UserContextBigramRow, UserDataMergeReport,
 };

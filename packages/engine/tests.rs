@@ -204,9 +204,18 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // One-shot non-default commit of a 4-char non-dictionary composed phrase ("你好汉语",
-            // ranked after boosted "泥嚎汉语") adds one frequency row per token plus a probation
-            // row for the short phrase, while still recording its internal context unigrams & bigrams.
+            let check_permanent = |text: &str, frequency, probation| {
+                let page = store.dictionary_page(
+                    yivacy_user::UserDictionaryLayer::Permanent, 0, 8,
+                    yivacy_user::UserDictionarySort::Alphabetical, text.into(),
+                ).unwrap();
+                assert_eq!(page.total_count, 1);
+                assert_eq!(page.entries[0].text, text);
+                assert_eq!(page.entries[0].frequency, Some(frequency));
+                assert_eq!(page.entries[0].probation, probation);
+            };
+
+            // A non-default composition starts probation alongside its ordinary tokens.
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_id = composed
                 .candidates
@@ -219,17 +228,11 @@ macro_rules! yivacy_tests {
             let composed_freq = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(composed_freq.total_count, 4);
+            assert_eq!(composed_freq.total_count, 3);
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(1)));
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(1)));
-            assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好汉语" && entry.frequency == Some(1)));
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                0
-            );
+            assert!(composed_freq.entries.iter().all(|entry| !entry.probation && entry.text != "你好汉语"));
+            check_permanent("你好汉语", 1, true);
             assert!(
                 store
                     .context_score_snapshot()
@@ -239,7 +242,7 @@ macro_rules! yivacy_tests {
             );
 
             // Partial-selection commit ("你好" + "开心" + "汉语" = 6 chars, within default max 6)
-            // stages in Frequency probation on 1st & 2nd commits, then promotes to Permanent on 3rd.
+            // reaches maturity on the third commit.
             let long_partial = session
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
@@ -269,20 +272,12 @@ macro_rules! yivacy_tests {
             let freq_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(freq_page.total_count, 6);
-            assert!(freq_page.entries.iter().any(|entry| entry.text == "你好开心汉语" && entry.frequency == Some(1)));
+            assert_eq!(freq_page.total_count, 4);
+            check_permanent("你好开心汉语", 1, true);
             assert!(freq_page.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(2)));
             assert!(freq_page.entries.iter().any(|entry| entry.text == "开心" && entry.frequency == Some(1)));
             assert!(freq_page.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(2)));
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                0
-            );
 
-            // 2nd one-shot commit stays in Frequency probation (freq == 2 < 3 for >4 chars).
             let second_commit = session
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
@@ -290,19 +285,12 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好开心汉语")
-                .expect("probation phrase recalled")
+                .expect("decoder composes the phrase during probation")
                 .id;
             session.commit_candidate(second_id).unwrap();
             store.flush().unwrap();
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                0
-            );
+            check_permanent("你好开心汉语", 2, true);
 
-            // 3rd one-shot commit promotes to Permanent and removes it from Frequency.
             let third_commit = session
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
@@ -310,23 +298,11 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好开心汉语")
-                .expect("probation phrase recalled")
+                .expect("decoder composes the phrase during probation")
                 .id;
             session.commit_candidate(third_id).unwrap();
             store.flush().unwrap();
-            let perm_page = store
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                .unwrap();
-            assert_eq!(perm_page.total_count, 1);
-            assert_eq!(perm_page.entries[0].text, "你好开心汉语");
-            assert_eq!(perm_page.entries[0].frequency, Some(3));
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                5
-            );
+            check_permanent("你好开心汉语", 3, false);
 
             // Follow-up one-shot commit of the already-permanent phrase increments Permanent frequency.
             let again_perm = session
@@ -340,17 +316,13 @@ macro_rules! yivacy_tests {
                 .id;
             session.commit_candidate(perm_id).unwrap();
             store.flush().unwrap();
-            let perm_after = store
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                .unwrap();
-            assert_eq!(perm_after.entries[0].frequency, Some(4));
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                5
-            );
+            check_permanent("你好开心汉语", 4, false);
+            let frequency = store.dictionary_page(
+                yivacy_user::UserDictionaryLayer::Frequency, 0, 8,
+                yivacy_user::UserDictionarySort::Alphabetical, String::new(),
+            ).unwrap();
+            assert_eq!(frequency.total_count, 4);
+            assert!(frequency.entries.iter().all(|entry| entry.text != "你好开心汉语"));
         }
 
         #[test]
@@ -591,23 +563,15 @@ macro_rules! yivacy_tests {
                     String::new(),
                 )
                 .unwrap();
-            assert!(freq
-                .entries
-                .iter()
-                .any(|e| e.text == "泥嚎汉语" && e.frequency == Some(1)));
-            assert_eq!(
-                store_short
-                    .dictionary_page(
-                        yivacy_user::UserDictionaryLayer::Permanent,
-                        0,
-                        16,
-                        yivacy_user::UserDictionarySort::Alphabetical,
-                        String::new(),
-                    )
-                    .unwrap()
-                    .total_count,
-                0
-            );
+            assert!(freq.entries.iter().all(|entry| entry.text != "泥嚎汉语"));
+            let probation = store_short.dictionary_page(
+                yivacy_user::UserDictionaryLayer::Permanent, 0, 16,
+                yivacy_user::UserDictionarySort::Alphabetical, String::new(),
+            ).unwrap();
+            assert_eq!(probation.total_count, 1);
+            assert_eq!(probation.entries[0].text, "泥嚎汉语");
+            assert_eq!(probation.entries[0].frequency, Some(1));
+            assert!(probation.entries[0].probation);
 
             let snap2 = session_short
                 .handle(Action::InsertText("nihaohanyu".into()))
@@ -813,7 +777,16 @@ macro_rules! yivacy_tests {
             session.handle(Action::Reset).unwrap();
             commit_steps(&mut session, "bing", &["丙"]);
             store.flush().unwrap();
-            assert!(store.context_score_snapshot().unwrap().score_q16("开心", "丙") <= 0);
+            let page = store.bigram_page(
+                0, 32, yivacy_user::UserDictionarySort::Alphabetical, "开心".into(),
+            ).unwrap();
+            assert_eq!(page.total_count, page.entries.len() as u64);
+            assert!(page.entries.iter().any(|row| {
+                row.previous_word == "你好" && row.next_word == "开心"
+            }));
+            assert!(!page.entries.iter().any(|row| {
+                row.previous_word == "开心" && row.next_word == "丙"
+            }));
 
             // 2) max_auto_learn_chars = 0 disables auto phrase creation completely.
             let mut zero_params = yivacy_rules::EngineParameters::default();
@@ -2486,11 +2459,25 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // The same word becomes a user dictionary word, so it counts there.
+            // During probation the static dictionary candidate still targets Frequency.
             let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":1}],"unsupported":0}"#.as_bytes();
             store
                 .import_permanent_dictionary(bytes, |_, _| false)
                 .unwrap();
+            let probation = session.refresh_candidates().unwrap();
+            let candidate = probation.candidates.iter().find(|c| c.text == "你好").unwrap();
+            assert!(!candidate.has_attribute(yivacy_types::CandidateAttribute::User));
+            session.apply_candidate_action(candidate.id, CandidateAction::AdjustCount { delta: 1 }).unwrap();
+            let frequency = store.dictionary_page(
+                yivacy_user::UserDictionaryLayer::Frequency, 0, 8,
+                yivacy_user::UserDictionarySort::Alphabetical, String::new(),
+            ).unwrap();
+            assert_eq!(frequency.entries[0].frequency, Some(3));
+
+            // Raising the permanent count to two makes the same candidate a user word.
+            store.adjust_dictionary_frequency(
+                yivacy_user::UserDictionaryLayer::Permanent, "nihao".into(), "你好".into(), 1,
+            ).unwrap();
             session.refresh_candidates().unwrap();
             let refreshed = session.handle(Action::InsertText("".into())).unwrap();
             let user_id = refreshed
@@ -2514,7 +2501,7 @@ macro_rules! yivacy_tests {
                     .unwrap()
                     .entries[0]
                     .frequency,
-                Some(4)
+                Some(5)
             );
         }
 

@@ -44,6 +44,7 @@ pub enum UserDictionaryLayer {
 pub enum UserDictionaryClearScope {
     Frequency,
     Permanent,
+    ContextBigram,
     All,
 }
 
@@ -68,6 +69,37 @@ pub struct UserDictionaryRow {
     pub code: String,
     pub text: String,
     pub frequency: Option<u64>,
+    #[serde(default)]
+    pub probation: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserContextBigramRow {
+    pub previous_word: String,
+    pub next_word: String,
+    pub frequency: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserContextBigramPage {
+    pub total_count: u64,
+    pub entries: Vec<UserContextBigramRow>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MergeCounts {
+    pub added: u64,
+    pub updated: u64,
+    pub unchanged: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataMergeReport {
+    pub permanent: MergeCounts,
+    pub frequency: MergeCounts,
+    pub context_bigrams: MergeCounts,
+    pub overrides: MergeCounts,
+    pub reading_conflicts: u64,
 }
 
 /// What the user asked the engine to do with one displayed candidate.

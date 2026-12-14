@@ -200,6 +200,28 @@ impl LearningStore {
         self.sync(ErrorCode::Io, |_| Ok(()))
     }
 
+    pub fn bigram_page(
+        &self,
+        offset: u64,
+        page_size: u8,
+        sort: UserDictionarySort,
+        search: String,
+    ) -> Result<super::UserContextBigramPage, YivacyError> {
+        self.sync(ErrorCode::Internal, move |sync| {
+            super::storage::read_bigram_page(sync.connection, offset, page_size, sort, &search)
+        })
+    }
+
+    pub fn delete_bigram(
+        &self,
+        previous_word: String,
+        next_word: String,
+    ) -> Result<u64, YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            super::storage::delete_bigram(sync.connection, sync.limits, &previous_word, &next_word)
+        })
+    }
+
     pub fn dictionary_page(
         &self,
         layer: UserDictionaryLayer,

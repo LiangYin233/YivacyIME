@@ -88,13 +88,6 @@ impl Counters {
     }
 }
 
-/// One context key touched by an event.
-#[derive(Clone, Copy)]
-pub(super) enum ContextKey<'a> {
-    Unigram(&'a str),
-    Bigram(&'a str, &'a str),
-}
-
 pub(super) fn is_admissible_event(event: &LearningEvent) -> bool {
     if event.phrase_mode == PhraseLearningMode::ContextOnly {
         event
@@ -112,6 +105,10 @@ pub(super) fn promotion_threshold(text: &str) -> i64 {
     } else {
         learning_defaults::LONG_PHRASE_PROMOTION_THRESHOLD
     }
+}
+
+pub(super) fn is_mature_permanent(text: &str, frequency: i64) -> bool {
+    frequency >= promotion_threshold(text)
 }
 
 /// What one accepted event contributes to phrase and context tables.
@@ -135,21 +132,16 @@ impl<'a> EventPlan<'a> {
         }
     }
 
-    /// Context keys in recording order: every token, optional cross-commit bigram, then every adjacent pair.
-    pub(super) fn context_keys(&self) -> impl Iterator<Item = ContextKey<'a>> + '_ {
+    pub(super) fn bigrams(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
         let cross_commit = self
             .previous_word
             .zip(self.tokens.first())
-            .map(|(previous, first)| ContextKey::Bigram(previous, first.text.as_str()));
-        self.tokens
-            .iter()
-            .map(|token| ContextKey::Unigram(token.text.as_str()))
-            .chain(cross_commit)
-            .chain(
-                self.tokens
-                    .windows(2)
-                    .map(|pair| ContextKey::Bigram(pair[0].text.as_str(), pair[1].text.as_str())),
-            )
+            .map(|(previous, first)| (previous, first.text.as_str()));
+        cross_commit.into_iter().chain(
+            self.tokens
+                .windows(2)
+                .map(|pair| (pair[0].text.as_str(), pair[1].text.as_str())),
+        )
     }
 }
 

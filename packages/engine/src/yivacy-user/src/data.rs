@@ -17,7 +17,6 @@ use yivacy_types::{
 #[serde(deny_unknown_fields)]
 pub struct UserDataExport {
     pub entries: Vec<UserDataEntry>,
-    pub context_unigrams: Vec<UserContextUnigram>,
     pub context_bigrams: Vec<UserContextBigram>,
     /// Documents written before candidate overrides existed parse as empty.
     #[serde(default)]
@@ -46,16 +45,6 @@ pub struct UserDictionaryPage {
     pub entries: Vec<UserDictionaryRow>,
 }
 
-/// One persisted word count used by the contextual ranker.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UserContextUnigram {
-    pub word: String,
-    pub frequency: i64,
-    /// Weighted observation count including selection signals.
-    pub effective_frequency: f64,
-}
-
 /// One persisted adjacent-word transition used by the contextual ranker.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -69,11 +58,6 @@ pub struct UserContextBigram {
 
 impl UserDataExport {
     pub(super) fn validate_with_limits(&self, limits: &StoreLimits) -> Result<(), YivacyError> {
-        if self.context_unigrams.len() > limits.max_context_entries
-            || self.context_bigrams.len() > limits.max_context_entries
-        {
-            return Err(YivacyError::new(ErrorCode::Parse));
-        }
         let mut keys = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             if !valid_entry(&entry.code, &entry.text)
@@ -89,16 +73,6 @@ impl UserDataExport {
             }
             let key = (entry.layer, &entry.code, &entry.text);
             if !keys.insert(key) {
-                return Err(YivacyError::new(ErrorCode::Parse));
-            }
-        }
-        let mut unigram_keys = HashSet::with_capacity(self.context_unigrams.len());
-        for entry in &self.context_unigrams {
-            if !is_valid_entry_text(&entry.word)
-                || !(0..=limits.count_limit).contains(&entry.frequency)
-                || !valid_effective_frequency(limits, entry.effective_frequency)
-                || !unigram_keys.insert(&entry.word)
-            {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }

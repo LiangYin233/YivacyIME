@@ -687,7 +687,7 @@ macro_rules! yivacy_tests {
                     "reading": ["ni", "hao"], "frequency": 3,
                     "effective_frequency": 3.0, "source": null,
                 }],
-                "context_unigrams": [], "context_bigrams": [],
+                "context_bigrams": [], "overrides": [],
             })).unwrap();
             // SAFETY: Valid store and readable JSON buffer.
             assert_eq!(

@@ -6,6 +6,7 @@ import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
+import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import logoUrl from "../../../../assets/logoWithoutBg.svg?no-inline";
@@ -13,7 +14,7 @@ import type { SettingsSection } from "../types";
 import { useSettings } from "./store";
 import { ImportOverlay } from "./components/ImportOverlay";
 import { OverviewPage } from "./sections/OverviewPage";
-import { DictionariesPage } from "./sections/DictionariesPage";
+import { DictionariesPage, DictionaryImportButton } from "./sections/DictionariesPage";
 import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
 import { SystemPage } from "./sections/SystemPage";
@@ -43,7 +44,7 @@ const ENGINE_STATE: Record<EngineState, { label: string; pill: string; dot: stri
 };
 
 export function SettingsApp() {
-  const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, blocking, toast } = useSettings();
+  const { activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartPending, blocking, toast } = useSettings();
   const isGuide = activeSection === "guide";
   const { title, Page } = isGuide ? SECTIONS.overview : SECTIONS[activeSection];
   const restartButtonRef = useRef<HTMLButtonElement>(null);
@@ -129,17 +130,36 @@ export function SettingsApp() {
               </div>
             </div>
           </aside>
-          <main className="settings-main">
-            {/* `.settings-main` is the scroll container so the sidebar stays put;
-                this inner block carries the centred reading width. */}
-            <div className="settings-content">
-              <header className="settings-header">
-                <div>
+          <main className="settings-workspace">
+            <div className="settings-main" key={activeSection}>
+              <div className="settings-content">
+                <header className="settings-header">
                   <h1>{title}</h1>
-                </div>
-              </header>
-              <Page />
+                  {activeSection === "dictionaries" && <DictionaryImportButton />}
+                  {activeSection === "overview" && (
+                    <button
+                      className="settings-header-action"
+                      type="button"
+                      aria-label="刷新设置状态"
+                      disabled={busy}
+                      onClick={() => { void refresh(); void refreshEngineStatus(); }}
+                    >
+                      <RefreshOutlinedIcon fontSize="inherit" aria-hidden="true" />
+                      <span>刷新</span>
+                    </button>
+                  )}
+                </header>
+                <Page />
+              </div>
             </div>
+            {restartPending && (
+              <div className="restart-notice">
+                <span role="status">设置已保存，重启引擎后生效</span>
+                <button type="button" className="secondary-button" disabled={busy} onClick={() => void restartEngine()}>
+                  立即重启
+                </button>
+              </div>
+            )}
           </main>
         </div>
       )}

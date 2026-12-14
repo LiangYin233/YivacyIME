@@ -57,6 +57,18 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     try {
       await flushUi(3);
       assert.equal(mounted.container.querySelector("#candidate-tag-onnx"), null);
+      assert.deepEqual(
+        Array.from(mounted.container.querySelectorAll(".settings-card h2"), (heading) => heading.textContent),
+        ["快捷键", "拼音输入", "个性化与联想", "输出设置"],
+      );
+
+      const fuzzyDisclosure = mounted.container.querySelector('[aria-controls="fuzzy-pinyin-options"]');
+      const fuzzyOptions = mounted.container.querySelector("#fuzzy-pinyin-options");
+      assert.equal(fuzzyDisclosure?.getAttribute("aria-expanded"), "false");
+      assert.equal(fuzzyOptions?.hidden, true);
+      await clickElement(fuzzyDisclosure);
+      assert.equal(fuzzyDisclosure?.getAttribute("aria-expanded"), "true");
+      assert.equal(fuzzyOptions?.hidden, false);
 
       await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));
@@ -89,6 +101,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         { type: "learning", enabled: false },
         { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);
+      assert.doesNotMatch(mounted.container.textContent ?? "", /重启引擎后生效/);
     } finally {
       await mounted.unmount();
     }

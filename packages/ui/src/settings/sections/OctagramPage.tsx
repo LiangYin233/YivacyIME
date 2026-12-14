@@ -23,10 +23,7 @@ export function OctagramPage() {
   };
 
   const setEnabled = async (enabled: boolean) => {
-    await update(
-      { type: "octagram_model_enabled", enabled },
-      enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
-    );
+    await update({ type: "octagram_model_enabled", enabled });
   };
 
   return (
@@ -36,7 +33,7 @@ export function OctagramPage() {
           <div className="lm-card-copy">
             <h2>YivacyIME-LM 神经重排</h2>
             <p className="lm-card-desc">
-              本地 INT8 量化语言模型，融合上下文语义与拼音特征对长句候选端侧精排；重启引擎后生效
+              结合拼音和上下文，在本机调整长句候选的顺序。
             </p>
           </div>
           <Toggle
@@ -44,14 +41,7 @@ export function OctagramPage() {
             ariaLabel="启用 YivacyIME-LM 神经重排"
             checked={settings.reranker_enabled}
             disabled={busy}
-            onChange={(enabled) => {
-              void update(
-                { type: "reranker", enabled },
-                enabled
-                  ? "YivacyIME-LM 神经重排已开启，重启引擎后生效"
-                  : "YivacyIME-LM 神经重排已关闭，重启引擎后生效",
-              );
-            }}
+            onChange={(enabled) => void update({ type: "reranker", enabled })}
           />
         </div>
         <ContextSetting
@@ -103,7 +93,7 @@ export function OctagramPage() {
         <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
         <div>
           <strong>双模型协同精排长句</strong>
-          <p>Octagram 在解码期按词语搭配提升长句召回，YivacyIME-LM 在候选阶段进行端侧语义精排，两者均不修改词典内容。修改设置或更换模型后请重启引擎生效；删除 Octagram 模型时引擎会自动重启。</p>
+          <p>Octagram 根据词语搭配找出候选，YivacyIME-LM 再按语义排序。两者都保留原词典内容。删除模型时，运行中的引擎会自动重启。</p>
         </div>
       </section>
     </div>
@@ -124,17 +114,14 @@ function ContextSetting({ type, id, model, description, checked, disabled }: {
     <div className="lm-panel-footer">
       <div className="lm-card-copy">
         <strong>{label}</strong>
-        <p className="lm-card-desc">{description}，重启引擎后生效</p>
+        <p className="lm-card-desc">{description}</p>
       </div>
       <Toggle
         id={id}
         ariaLabel={`${model} ${label}`}
         checked={checked}
         disabled={disabled}
-        onChange={(enabled) => void update(
-          { type, enabled },
-          `${model} ${label}已${enabled ? "开启" : "关闭"}，重启引擎后生效`,
-        )}
+        onChange={(enabled) => void update({ type, enabled })}
       />
     </div>
   );

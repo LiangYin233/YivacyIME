@@ -1,5 +1,8 @@
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
-import { useState } from "react";
+import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
+import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
+import { useLayoutEffect, useRef, useState } from "react";
+import { candidateListBudget, computePageStarts, measureRowWidths } from "../../candidate/layout";
 import {
   MAX_CANDIDATES_PER_PAGE,
   MAX_CANDIDATE_ANIMATION_MS,
@@ -33,6 +36,60 @@ const durations = [
   { key: "highlight_ms", label: "高亮过渡", max: MAX_CANDIDATE_HIGHLIGHT_MS },
 ] as const;
 
+const PREVIEW_CANDIDATES = ["你好", "您好", "你", "拟好", "霓虹", "泥好", "逆号", "倪好", "妮好"];
+
+function CandidatePreview({ draft, colorMode }: { draft: CandidateUiConfig; colorMode: CandidateColorMode }) {
+  const { layout, candidates_per_page: limit } = draft;
+  const measure = useRef<HTMLOListElement>(null);
+  const preview = useRef<HTMLDivElement>(null);
+  const [page, setPage] = useState(0);
+  const [starts, setStarts] = useState([0, limit]);
+  useLayoutEffect(() => {
+    const viewport = preview.current!;
+    let width = viewport.clientWidth;
+    const resize = () => {
+      const budget = layout === "horizontal" ? candidateListBudget(width) : undefined;
+      setStarts(computePageStarts(measureRowWidths(measure.current), budget, limit));
+      setPage(0);
+    };
+    resize();
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width !== width) {
+        width = entry.contentRect.width;
+        resize();
+      }
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [layout, limit]);
+  const row = (text: string, index: number) => (
+    <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
+      <span className="ordinal">{index + 1}.</span><span className="text">{text}</span>
+    </li>
+  );
+  return (
+    <div className="appearance-preview" ref={preview} style={candidateAppearanceStyle(draft, colorMode)}>
+      <ol className="candidate-measure" aria-hidden="true" ref={measure}>{PREVIEW_CANDIDATES.map(row)}</ol>
+      <div className="candidate-frame candidate-entering">
+        <section className="candidate-surface" data-layout={layout} aria-label="候选框外观预览">
+          <div className="candidate-toolbar">
+            <ol className="candidate-list">{PREVIEW_CANDIDATES.slice(starts[page], starts[page + 1]).map(row)}</ol>
+            <div className="candidate-page-controls">
+              <button type="button" className="candidate-page-button" aria-label="预览上一页" disabled={page === 0} onClick={() => setPage(page - 1)}>
+                <ChevronLeftRoundedIcon aria-hidden="true" fontSize="small" />
+              </button>
+              <span className="page-indicator">{page + 1} / {starts.length - 1}</span>
+              <button type="button" className="candidate-page-button" aria-label="预览下一页" disabled={page === starts.length - 2} onClick={() => setPage(page + 1)}>
+                <ChevronRightRoundedIcon aria-hidden="true" fontSize="small" />
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boolean {
   return left.layout === right.layout
     && left.candidates_per_page === right.candidates_per_page
@@ -44,8 +101,7 @@ function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boo
 }
 
 export function AppearancePage() {
-  const { settings, update } = useSettings();
-  const [edits, setEdits] = useState<CandidateUiConfig | null>(null);
+  const { settings, update, appearanceDraft: edits, setAppearanceDraft: setEdits } = useSettings();
   const saved = settings.candidate_ui;
   const draft = edits ?? saved;
   const changed = !sameCandidateUi(draft, saved);
@@ -59,13 +115,21 @@ export function AppearancePage() {
   const selectedTheme = colorMode === "dark" ? darkTheme : lightTheme;
   const customColors = selectedTheme === undefined;
   const save = () => runPending(async () => {
-    if (await update({ type: "candidate_ui", config: draft }, "候选框外观已保存并生效")) {
+    const config = { ...draft, candidate_menu_enabled: saved.candidate_menu_enabled };
+    if (await update({ type: "candidate_ui", config }, "候选框外观已保存并生效")) {
       setEdits(null);
     }
   });
-  return <div className="page-stack">
-    <section className="panel">
-      <div className="panel-heading"><div><h2>候选显示与外观</h2></div>
+  return <div className="appearance-layout">
+    <section className="panel appearance-preview-panel">
+      <div className="panel-heading">
+        <div><h2>候选框实时预览</h2><p className="appearance-panel-description">按预览区宽度自动分页</p></div>
+        <button className="text-button" onClick={() => setPreviewKey((key) => key + 1)}>重播动画</button>
+      </div>
+      <CandidatePreview key={previewKey} draft={draft} colorMode={colorMode} />
+    </section>
+    <section className="panel appearance-settings-panel">
+      <div className="panel-heading"><div><h2>外观设置</h2></div>
         <button className="text-button" disabled={saving} onClick={() => setDraft({
           ...DEFAULT_CANDIDATE_UI,
           colors: lightTheme ? DEFAULT_CANDIDATE_UI.colors : draft.colors,
@@ -130,8 +194,19 @@ export function AppearancePage() {
               ).map((count) => <option key={count} value={count}>{count} 个</option>)}
             </SettingsSelect>
           </label>
-          <div className="setting-line shortcut-setting">
-            <span><strong>候选标签显示</strong><small>选择要显示的来源、模型与纠错标签，勾选后即时保存</small></span>
+          {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
+            <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>
+            <span className="appearance-duration"><input type="number" min={0} max={max} step={1} value={draft[key]}
+              onChange={(event) => {
+                const value = event.target.valueAsNumber;
+                setDraft({ ...draft, [key]: Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0 });
+              }} /><span>ms</span></span>
+          </label>)}
+        </div>
+        <div className="setting-line shortcut-setting appearance-tag-setting">
+          <span><strong>候选标签显示</strong><small>来源、模型与纠错标签；每次更改后立即保存并生效</small></span>
+          <div className="appearance-tag-controls">
+            <span className="appearance-save-mode appearance-save-mode--instant">即时生效</span>
             <div className="checkbox-group" role="group" aria-label="候选标签显示">
               {CANDIDATE_TAG_OPTIONS.map((option) => {
                 const id = `candidate-tag-${option.id}`;
@@ -158,28 +233,15 @@ export function AppearancePage() {
               })}
             </div>
           </div>
-          {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
-            <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>
-            <span className="appearance-duration"><input type="number" min={0} max={max} step={1} value={draft[key]}
-              onChange={(event) => {
-                const value = event.target.valueAsNumber;
-                setDraft({ ...draft, [key]: Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0 });
-              }} /><span>ms</span></span>
-          </label>)}
         </div>
       </fieldset>
-      <div className="appearance-actions"><button className="primary-button" disabled={!changed || saving} aria-busy={saving} onClick={() => void save()}>{saving ? "正在保存…" : "保存外观"}</button>
-        <span className="panel-meta">{changed ? "有未保存的更改" : "已保存"}</span></div>
-    </section>
-    <section className="panel">
-      <div className="panel-heading"><div><h2>候选框预览</h2></div><button className="text-button" onClick={() => setPreviewKey((key) => key + 1)}>重播入场动画</button></div>
-      <div className="appearance-preview" style={candidateAppearanceStyle(draft, colorMode)}>
-        <div className="candidate-frame candidate-entering" key={previewKey}>
-          <section className="candidate-surface" data-layout={draft.layout} aria-label="候选框外观预览"><div className="candidate-toolbar">
-            <ol className="candidate-list">{["你好", "您好", "你"].slice(0, draft.candidates_per_page).map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
-              <span className="ordinal">{index + 1}.</span><span className="text">{text}</span>
-            </li>)}</ol><span className="page-indicator">1 / {Math.ceil(3 / draft.candidates_per_page)}</span>
-          </div></section>
+      <div className="appearance-actions">
+        <div className="appearance-save-status" role="status" aria-live="polite">
+          {changed ? "有未保存的更改" : "所有更改已保存"}
+        </div>
+        <div className="appearance-action-buttons">
+          <button className="secondary-button" disabled={!changed || saving} onClick={() => setEdits(null)}>取消</button>
+          <button className="primary-button" disabled={!changed || saving} aria-busy={saving} onClick={() => void save()}>{saving ? "正在保存…" : "保存外观"}</button>
         </div>
       </div>
     </section>

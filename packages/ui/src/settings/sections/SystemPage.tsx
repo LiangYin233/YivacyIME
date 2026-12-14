@@ -41,16 +41,17 @@ export function SystemPage() {
   return (
     <div className="page-stack">
       <section className="panel system-preferences-panel">
+        <h2>常规</h2>
         <div className="setting-list">
           <div className="setting-line">
-            <span><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
+            <span className="data-directory"><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
             <button className="row-menu" title="打开数据目录" aria-label="打开数据目录" onClick={() => void openDataDirectory()}><FolderOpenOutlinedIcon fontSize="inherit" /></button>
           </div>
           <label className="setting-line log-level-setting">
             <span><strong>日志级别</strong></span>
-            <SettingsSelect id="log-level" width="fill" value={settings.log_level} onChange={(event) => {
+            <SettingsSelect id="log-level" width="compact" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;
-              void update({ type: "log_level", level }, "日志级别已保存，重启引擎后生效");
+              void update({ type: "log_level", level });
             }}>
               <option value="error">仅错误</option>
               <option value="warn">警告</option>
@@ -61,7 +62,9 @@ export function SystemPage() {
         </div>
       </section>
       <section className="panel status-panel">
-        <div className="panel-heading"><div><h2>引擎运行状态</h2></div></div>
+        <div className="panel-heading"><h2>版本与运行状态</h2>
+          <span className="panel-meta">{engineStatus === undefined ? "检查中" : engineStatus ? "引擎运行中" : "引擎未连接"}</span>
+        </div>
         <div className="status-grid">
           <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
           <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
@@ -90,7 +93,7 @@ export function SystemPage() {
         </ul>
         <div className="privacy-actions">
           <button className="text-button" onClick={() => setActiveSection("user")}>
-            查看 / 清空词典 <ArrowForwardOutlinedIcon fontSize="inherit" />
+            管理用户词典 <ArrowForwardOutlinedIcon fontSize="inherit" />
           </button>
         </div>
       </section>

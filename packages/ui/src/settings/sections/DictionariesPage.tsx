@@ -6,10 +6,25 @@ import { useSettings } from "../store";
 import { useDictionaryImport } from "../useResourceImport";
 import { FileImportSection } from "../components/FileImportSection";
 
-export function DictionariesPage() {
-  const { settings, blocking, update, showToast, setActiveSection } = useSettings();
-  const busy = blocking !== null;
+export function DictionaryImportButton() {
+  const { blocking, update, showToast } = useSettings();
   const { accept, chooseDictionary, handlePreviewDictionary } = useDictionaryImport(update, showToast);
+  return (
+    <FileImportSection
+      label="导入词库"
+      inputId="dictionary-file-input"
+      accept={accept}
+      multiple
+      disabled={blocking !== null}
+      onChoose={() => void chooseDictionary()}
+      onPreviewFileSelected={handlePreviewDictionary}
+    />
+  );
+}
+
+export function DictionariesPage() {
+  const { settings, blocking, update, setActiveSection } = useSettings();
+  const busy = blocking !== null;
   const dictionaries = settings.dictionaries;
   const staleCount = dictionaries.filter((item) => item.stale).length;
   const hasZeroRowDictionary = dictionaries.some((item) => item.rows === 0);
@@ -41,26 +56,14 @@ export function DictionariesPage() {
               {staleCount ? <><span>·</span> {staleCount} 个待重新生成</> : null}
             </div>
           </div>
-          <div className="button-row">
-            <FileImportSection
-              label="导入词库"
-              inputId="dictionary-file-input"
-              accept={accept}
-              multiple
-              disabled={busy}
-              onChoose={() => void chooseDictionary()}
-              onPreviewFileSelected={handlePreviewDictionary}
-            />
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={busy}
-              aria-label="重新生成词库缓存"
-              onClick={() => void rebuildDictionary()}
-            >
-              重新生成
-            </button>
-          </div>
+          <button
+            className="text-button"
+            type="button"
+            disabled={busy}
+            onClick={() => void rebuildDictionary()}
+          >
+            重新生成词库缓存
+          </button>
         </div>
         {dictionaries.length ? (
           <div className="dictionary-list">

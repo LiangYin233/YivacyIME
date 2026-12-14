@@ -14,8 +14,13 @@ const KIND_LABELS: Record<CandidateOverrideKind, string> = {
   pinned: "置顶",
 };
 
+type CandidateOverridePanelProps = {
+  refreshEpoch?: number;
+  onTotalCountChange?: (count: number | null) => void;
+};
+
 /** Stored candidate overrides and the switch that enables the candidate menu. */
-export function CandidateOverridePanel() {
+export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }: CandidateOverridePanelProps) {
   const { settings, update, engineGeneration, showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<CandidateOverridePage | null>(null);
@@ -23,6 +28,7 @@ export function CandidateOverridePanel() {
   const [reload, setReload] = useState(0);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [clearingEntry, setClearingEntry] = useState(false);
   const menuEnabled = settings.candidate_ui.candidate_menu_enabled;
 
   const totalCount = page?.total_count ?? 0;
@@ -44,24 +50,31 @@ export function CandidateOverridePanel() {
     ).then((result) => {
       if (!active) return;
       setPage(result ?? null);
+      onTotalCountChange?.(result?.total_count ?? null);
       setLoading(false);
     });
     return () => { active = false; };
-  }, [effectivePage, reload, engineGeneration, showToast]);
+  }, [effectivePage, reload, refreshEpoch, engineGeneration, onTotalCountChange, showToast]);
 
   const refresh = useCallback(() => setReload((count) => count + 1), []);
 
   const clearOverride = async (code: string, text: string) => {
-    const cleared = await invokeSettings(
-      "settings_clear_candidate_override",
-      { code, text },
-      (message) => showToast(message, "error"),
-    );
-    if (!cleared) return;
-    const nextMaxPage = Math.max(0, Math.ceil(Math.max(0, totalCount - 1) / OVERRIDE_PAGE_SIZE) - 1);
-    if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
-    else refresh();
-    showToast("已解除");
+    if (clearingEntry || clearing) return;
+    setClearingEntry(true);
+    try {
+      const cleared = await invokeSettings(
+        "settings_clear_candidate_override",
+        { code, text },
+        (message) => showToast(message, "error"),
+      );
+      if (!cleared) return;
+      const nextMaxPage = Math.max(0, Math.ceil(Math.max(0, totalCount - 1) / OVERRIDE_PAGE_SIZE) - 1);
+      if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
+      else refresh();
+      showToast("已解除");
+    } finally {
+      setClearingEntry(false);
+    }
   };
 
   const clearAll = async () => {
@@ -99,6 +112,7 @@ export function CandidateOverridePanel() {
                 className="row-menu"
                 title="解除"
                 aria-label={`解除 ${entry.text} 的${KIND_LABELS[entry.kind]}`}
+                disabled={clearingEntry || clearing}
                 onClick={() => void clearOverride(entry.code, entry.text)}
               >
                 <CloseOutlinedIcon fontSize="inherit" />
@@ -109,39 +123,35 @@ export function CandidateOverridePanel() {
 
   return (
     <>
-      <section className="section-band compact-band" aria-label="候选干预操作">
-        <div className="button-row">
-          <button className="secondary-button" onClick={refresh} disabled={loading}>刷新</button>
-          <label className="checkbox-pill" htmlFor="candidate-menu-enabled">
-            <input
-              id="candidate-menu-enabled"
-              type="checkbox"
-              checked={menuEnabled}
-              onChange={(event) => {
-                const candidate_ui = {
-                  ...settings.candidate_ui,
-                  candidate_menu_enabled: event.currentTarget.checked,
-                };
-                void update(
-                  { type: "candidate_ui", config: candidate_ui },
-                  event.currentTarget.checked ? "候选操作菜单已启用" : "候选操作菜单已停用",
-                );
-              }}
-            />
-            <span>启用候选操作菜单</span>
-          </label>
-        </div>
-        <button className="danger-button" id="overrides-clear" disabled={!page || totalCount === 0} onClick={() => setConfirmingClear(true)}>清空全部</button>
-      </section>
-
-      <section className="panel table-panel">
+      <section className="panel table-panel user-data-table user-data-table--overrides" aria-busy={loading || clearingEntry}>
         <div className="table-toolbar">
           <div className="table-summary"><strong>候选干预</strong></div>
           <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+          <div className="user-override-controls">
+            <label className="checkbox-pill" htmlFor="candidate-menu-enabled">
+              <input
+                id="candidate-menu-enabled"
+                type="checkbox"
+                checked={menuEnabled}
+                onChange={(event) => {
+                  const candidate_ui = {
+                    ...settings.candidate_ui,
+                    candidate_menu_enabled: event.currentTarget.checked,
+                  };
+                  void update(
+                    { type: "candidate_ui", config: candidate_ui },
+                    event.currentTarget.checked ? "候选操作菜单已启用" : "候选操作菜单已停用",
+                  );
+                }}
+              />
+              <span>启用候选操作菜单</span>
+            </label>
+            <button className="secondary-button" id="candidate-overrides-refresh" onClick={refresh} disabled={loading || clearingEntry || clearing}>刷新</button>
+          </div>
         </div>
         <div className="user-table-wrap">
           <table aria-label="候选干预项">
-            <thead><tr><th>类型</th><th>词条</th><th>编码</th><th></th></tr></thead>
+            <thead><tr><th scope="col">类型</th><th scope="col">词条</th><th scope="col">编码</th><th scope="col">操作</th></tr></thead>
             <tbody>
               {body}
             </tbody>
@@ -164,11 +174,27 @@ export function CandidateOverridePanel() {
         <div><strong>干预作用于候选</strong><p>在候选窗口中把指针停在某个候选上约半秒即可打开操作菜单，可屏蔽、置顶、增减次数或删除用户词；这里列出全部已保存的干预项。</p></div>
       </section>
 
+      <section className="user-danger-zone" aria-labelledby="overrides-clear-heading">
+        <div>
+          <h2 id="overrides-clear-heading">清空候选干预</h2>
+          <p id="overrides-clear-description">删除全部屏蔽与置顶规则；永久词条和智能调频记录不受影响。此操作无法撤销。</p>
+        </div>
+        <button
+          className="danger-button"
+          id="overrides-clear"
+          aria-describedby="overrides-clear-description"
+          disabled={!page || totalCount === 0 || clearing || clearingEntry}
+          onClick={() => setConfirmingClear(true)}
+        >
+          清空候选干预
+        </button>
+      </section>
+
       {confirmingClear ? (
         <ConfirmDialog
           titleId="clear-overrides-title"
           title="清空全部候选干预？"
-          description={`将解除 ${totalCount} 条屏蔽与置顶干预，此操作无法撤销。`}
+          description={`将删除全部 ${totalCount} 条候选干预（屏蔽与置顶规则）；永久词条和智能调频记录不会删除。此操作无法撤销。`}
           busy={clearing}
           onCancel={() => setConfirmingClear(false)}
           onConfirm={() => void clearAll()}

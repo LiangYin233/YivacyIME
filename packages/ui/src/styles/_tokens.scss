@@ -1,25 +1,21 @@
 /* Surfaces */
-$page-background: #eef8f2;
-$page-text: #223f33;
-$surface: #fbfefc;
-$soft-border: #dcece2;
-$focus-ring: #bfe9d3;
+$page-background: #f7f9f8;
+$page-text: #1d2923;
+$surface: #ffffff;
+$soft-border: #e2e9e5;
+$focus-ring: #4f9668;
 $control-radius: 8px;
-$panel-radius: 13px;
+$panel-radius: 12px;
 
 /* Brand. Filled controls that carry white text use $brand-strong so the label
    reaches 5.3:1; the lighter $brand stays for accents, sliders and borders. */
 $brand: #168b55;
 $brand-strong: #117a49;
 
-/*
- * Text scale. Three steps, each measured against every surface above
- * ($surface, $page-background, #fff, #f7fbf8): primary 10.6:1, secondary
- * 5.9:1, muted 4.8:1. Nothing in the settings UI drops below 4.5:1.
- */
-$text-primary: #223f33;
-$text-secondary: #4a6555;
-$text-muted: #587363;
+/* Text colors retain readable contrast across the neutral surfaces above. */
+$text-primary: #1d2923;
+$text-secondary: #53645b;
+$text-muted: #627269;
 $text-accent: #167a4a;
 $text-danger: #9b4d40;
 

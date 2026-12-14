@@ -8,7 +8,69 @@ import {
   installUiDom,
   loadUiModules,
   mountReact,
+  setSelectValue,
 } from "../test-support.mjs";
+
+test("appearance draft and pending restart survive navigation until saved or restarted", async () => {
+  const state = createSampleSettings();
+  let restartFails = true;
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "settings_get_state") return state;
+      if (cmd === "settings_update") {
+        if (args.change.type === "learning") state.learning_enabled = args.change.enabled;
+        if (args.change.type === "candidate_ui") state.candidate_ui = args.change.config;
+        return structuredClone(state);
+      }
+      if (cmd === "settings_restart_engine") {
+        if (restartFails) throw new Error("restart failed");
+        return { engine_version: "test", dictionary_size: 1 };
+      }
+    },
+  });
+  try {
+    const React = await import("react");
+    const { store: { SettingsProvider }, app: { SettingsApp } } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      app: "src/settings/SettingsApp.tsx",
+    });
+    const mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(SettingsApp)));
+    try {
+      await flushUi(4);
+      const find = (selector) => mounted.container.querySelector(selector);
+      const navigate = (name) => clickElement([...mounted.container.querySelectorAll(".nav-item")].find((item) => item.textContent.includes(name)));
+      await navigate("候选框外观");
+      await setSelectValue(find("#candidate-layout"), "vertical");
+      await navigate("用户词典");
+      await clickElement(find("#user-tab-overrides"));
+      await clickElement(find("#candidate-menu-enabled"));
+      await flushUi(3);
+      assert.equal(find(".restart-notice"), null);
+      await navigate("输入配置");
+      await clickElement(find("#learning-toggle"));
+      await flushUi(3);
+      assert.ok(find(".restart-notice"));
+      await navigate("候选框外观");
+      assert.equal(find("#candidate-layout").value, "vertical");
+      await clickElement(find(".appearance-actions .primary-button"));
+      await flushUi(3);
+      assert.equal(state.candidate_ui.layout, "vertical");
+      assert.equal(state.candidate_ui.candidate_menu_enabled, false);
+      await clickElement(find(".restart-notice button"));
+      await flushUi(3);
+      assert.ok(find(".restart-notice"));
+      restartFails = false;
+      await clickElement(find(".restart-notice button"));
+      await flushUi(3);
+      assert.equal(find(".restart-notice"), null);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
 
 test("SettingsApp handles navigation, inert restart blocking, and corrupt-config recovery", async () => {
   let state = createSampleSettings();
@@ -119,7 +181,7 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
       });
       await flushUi(4);
       assert.equal(shell.hasAttribute("inert"), false);
-      assert.match(mounted.container.querySelector('[role="status"]')?.textContent ?? "", /引擎已重启/);
+      assert.match(mounted.container.querySelector('.toast[role="status"]')?.textContent ?? "", /引擎已重启/);
     } finally {
       await mounted.unmount();
     }
@@ -280,13 +342,15 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
       assert.deepEqual(deleteRequests, [{ layer: "permanent", code: "c9", text: "词9" }]);
       assert.match(mounted.container.textContent, /第 1 \/ 1 页/);
 
+      await clickElement(mounted.container.querySelector("#user-tab-frequency"));
       pageQueries.length = 0;
       await clickElement(mounted.container.querySelector('button[aria-label="删除智能调频记忆词条 词1"]'));
       await flushUi(4);
       assert.deepEqual(pageQueries, [{ layer: "frequency", offset: 0 }]);
       assert.deepEqual(deleteRequests[1], { layer: "frequency", code: "c1", text: "词1" });
-      assert.ok(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词1"]'));
       assert.equal(mounted.container.querySelector('button[aria-label="删除智能调频记忆词条 词1"]'), null);
+      await clickElement(mounted.container.querySelector("#user-tab-permanent"));
+      assert.ok(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词1"]'));
       assert.equal(permanentEntries.length, 8);
     } finally {
       await mounted.unmount();

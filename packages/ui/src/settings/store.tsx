@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { hasTauri, invokeSettings, subscribeSettingsNavigate } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
-import type { ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
+import type { CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
 
 type ToastTone = "success" | "error";
 
@@ -20,6 +20,9 @@ const BLOCKING_CHANGES: Partial<Record<SettingsChange["type"], BlockingOperation
 
 export type SettingsContextValue = {
   settings: SettingsState;
+  appearanceDraft: CandidateUiConfig | null;
+  setAppearanceDraft: (draft: CandidateUiConfig | null) => void;
+  restartPending: boolean;
   activeSection: SettingsSection;
   setActiveSection: (section: SettingsSection) => void;
   engineStatus: EngineRuntimeStatus | null | undefined;
@@ -41,6 +44,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; issues: ConfigIssue[] }
   >(() => ({ kind: "loading" }));
   const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [appearanceDraft, setAppearanceDraft] = useState<CandidateUiConfig | null>(null);
+  const [restartPending, setRestartPending] = useState(false);
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => (
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("guide")
       ? "guide"
@@ -132,6 +137,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             (message) => showToast(message, "error"),
           );
           if (!status) return;
+          setRestartPending(false);
           setEngineStatus(status);
           await readSettings();
           setEngineGeneration((generation) => generation + 1);
@@ -154,6 +160,19 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
           if (!remote) return false;
           setSettings((current) => current === null ? current : ({ ...current, ...remote }));
+          switch (change.type) {
+            case "candidate_ui":
+            case "candidate_tags":
+              break;
+            case "import_dictionary":
+            case "remove_dictionary":
+            case "rebuild_dictionary":
+            case "remove_octagram_model":
+              setRestartPending(false);
+              break;
+            default:
+              setRestartPending(true);
+          }
           if (message) showToast(message);
           return true;
         } finally {
@@ -186,6 +205,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     () => settings
       ? {
           settings,
+          appearanceDraft,
+          setAppearanceDraft,
+          restartPending,
           activeSection,
           setActiveSection,
           engineStatus,
@@ -202,6 +224,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       : null,
     [
       settings,
+      appearanceDraft,
+      restartPending,
       activeSection,
       engineStatus,
       engineGeneration,

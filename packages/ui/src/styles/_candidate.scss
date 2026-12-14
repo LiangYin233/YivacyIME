@@ -14,8 +14,8 @@
     .candidate-surface { animation: candidate-frame-exit var(--candidate-exit, 100ms) cubic-bezier(.4, 0, 1, 1) both; }
   }
 }
-@keyframes candidate-frame-enter { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
-@keyframes candidate-frame-exit { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(.96); } }
+@keyframes candidate-frame-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes candidate-frame-exit { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .candidate-frame {
     &.candidate-entering .candidate-surface,
@@ -35,6 +35,7 @@
   border-radius: tokens.$control-radius;
   color: var(--candidate-muted, #8aa095);
   background: transparent;
+  line-height: 1;
   &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &:disabled { color: var(--candidate-muted, #8aa095); opacity: .42; cursor: default; }
 }
@@ -75,7 +76,7 @@
   & + & { margin-left: contracts.$candidate-row-gap; }
   &:hover, &.selected { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &.disabled { cursor: default; }
-  &.selected .ordinal { color: var(--candidate-accent, #087744); }
+  &.selected .ordinal { color: var(--candidate-accent, #087744); font-weight: 600; }
 }
 .candidate-list-wrap .candidate-row.selected,
 .candidate-list-wrap .candidate-row.selected:hover { background: transparent; }

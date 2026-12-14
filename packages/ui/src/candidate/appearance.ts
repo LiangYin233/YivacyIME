@@ -26,9 +26,9 @@ export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
 };
 
 export const DEFAULT_CANDIDATE_TAGS: CandidateTagConfig = {
-  gram: true,
+  gram: false,
   user: true,
-  onnx: true,
+  onnx: false,
   correction: true,
 };
 

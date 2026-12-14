@@ -246,7 +246,7 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       const visibleAnnotations = () =>
         Array.from(mounted.container.querySelectorAll(`${primarySurface} .candidate-row`))
           .map((row) => row.querySelector(".annotation")?.textContent ?? null);
-      assert.deepEqual(visibleAnnotations(), ["纠错 · gram · onnx · user · hint", "onnx"]);
+      assert.deepEqual(visibleAnnotations(), ["纠错 · user · hint", null]);
 
       assert.ok(dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_get_tags"));
       await act(async () => {

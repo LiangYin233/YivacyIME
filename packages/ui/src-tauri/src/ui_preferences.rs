@@ -103,7 +103,7 @@ impl Default for CandidateUiConfig {
     }
 }
 
-/// Candidate attribute badges shown in the candidate window, all enabled by default.
+/// Candidate attribute badges shown in the candidate window.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateTagConfig {
@@ -115,9 +115,9 @@ pub struct CandidateTagConfig {
 
 impl CandidateTagConfig {
     pub const DEFAULT: Self = Self {
-        gram: true,
+        gram: false,
         user: true,
-        onnx: true,
+        onnx: false,
         correction: true,
     };
 }

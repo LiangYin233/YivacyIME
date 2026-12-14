@@ -200,7 +200,7 @@ export function AppearancePage() {
               onChange={(event) => {
                 const value = event.target.valueAsNumber;
                 setDraft({ ...draft, [key]: Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0 });
-              }} /><span>ms</span></span>
+              }} /></span>
           </label>)}
         </div>
         <div className="setting-line shortcut-setting appearance-tag-setting">

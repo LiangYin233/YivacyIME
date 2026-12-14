@@ -649,7 +649,7 @@ macro_rules! yivacy_tests {
             assert_eq!(prefs.candidate_tags, CandidateTagConfig::DEFAULT);
 
             let partial_tags: UiPreferences =
-                serde_json::from_str(r#"{"candidate_tags":{"onnx":false}}"#).unwrap();
+                serde_json::from_str(r#"{"candidate_tags":{"gram":true}}"#).unwrap();
             assert_eq!(
                 partial_tags.candidate_tags,
                 CandidateTagConfig {

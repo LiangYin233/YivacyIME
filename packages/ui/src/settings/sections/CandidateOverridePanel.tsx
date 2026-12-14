@@ -125,8 +125,10 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
     <>
       <section className="panel table-panel user-data-table user-data-table--overrides" aria-busy={loading || clearingEntry}>
         <div className="table-toolbar">
-          <div className="table-summary"><strong>候选干预</strong></div>
-          <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+          <div className="table-summary">
+            <strong>候选干预</strong>
+            <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+          </div>
           <div className="user-override-controls">
             <label className="checkbox-pill" htmlFor="candidate-menu-enabled">
               <input

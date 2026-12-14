@@ -15,6 +15,10 @@
   &[aria-selected="true"] { border-color: #d4eadc; color: tokens.$brand-strong; background: #e8f5ec; font-weight: 600; }
   &:focus-visible { outline: 2px solid tokens.$focus-ring; outline-offset: 2px; }
 }
+.user-probation {
+  display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 5px;
+  font-size: tokens.$text-xs; color: #794800; background: #fff0cc;
+}
 .user-tab-count {
   min-width: 22px; padding: 2px 6px; border-radius: 10px; color: tokens.$text-accent; background: #d8eee0;
   font-size: tokens.$text-xs; font-variant-numeric: tabular-nums; text-align: center;

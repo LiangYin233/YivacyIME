@@ -108,7 +108,7 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
       await openDialog();
       assert.equal(dialog().tagName, "DIALOG");
       assert.equal(dialog().open, true);
-      assert.match(dialog().textContent, /永久词条和智能调频记录不会删除/);
+      assert.match(dialog().textContent, /永久词条、智能调频与上下文搭配不受影响/);
       // Modality comes from showModal(): the dialog sits in the top layer, so the
       // page behind it is inert instead of merely covered by a role="dialog" div.
       assert.ok(dom.modalDialogs.includes(dialog()));
@@ -216,7 +216,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       if (cmd === "settings_get_engine_status") return null;
       if (cmd === "settings_get_user_dictionary_counts") {
         countsQueries += 1;
-        return { permanent_count: permanentEntries.length, frequency_count: 0 };
+        return { permanent_count: permanentEntries.length, frequency_count: 0, bigram_count: 0 };
       }
       if (cmd === "settings_get_user_dictionary_page") {
         pageQueries.push(args);
@@ -259,7 +259,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       const permanentTab = tabs().find((tab) => tab.id === "user-tab-permanent");
       const frequencyTab = tabs().find((tab) => tab.id === "user-tab-frequency");
       const overridesTab = tabs().find((tab) => tab.id === "user-tab-overrides");
-      assert.equal(tabs().length, 3);
+      assert.equal(tabs().length, 4);
       assert.equal(permanentTab.getAttribute("aria-label"), "永久词条，10 条");
       assert.equal(frequencyTab.querySelector(".user-tab-count"), null);
       assert.equal(overridesTab.getAttribute("aria-label"), "候选干预，2 条");
@@ -307,13 +307,13 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       assert.match(mounted.container.querySelector("#user-panel-permanent").textContent, /第 2 \/ 2 页/);
       assert.equal(pageQueries.at(-1).offset, 8);
 
-      const clearButton = mounted.container.querySelector("#user-clear");
-      assert.match(clearButton.textContent, /永久词条与调频记录/);
-      assert.match(mounted.container.querySelector("#user-clear-description").textContent, /候选干预不受影响/);
+      const clearButton = mounted.container.querySelector("#clear-permanent");
+      assert.match(clearButton.textContent, /清空永久词条/);
+      assert.match(mounted.container.querySelector("#clear-permanent-description").textContent, /候选干预不受影响/);
       await clickElement(clearButton);
       await flushUi(2);
       const clearDialog = mounted.container.querySelector("dialog.confirm-dialog");
-      assert.match(clearDialog.textContent, /候选干预不会删除/);
+      assert.match(clearDialog.textContent, /候选干预不受影响/);
       await clickElement(clearDialog.querySelector(".confirm-cancel"));
 
       const beforeRefresh = { countsQueries, pageQueries: pageQueries.length, candidateQueries };

@@ -4,7 +4,8 @@ import type {
   OctagramModelItem,
   PagingShortcutId,
   SettingsState,
-  UserDictionaryCounts,
+  CandidateOverridePage,
+  UserContextBigramRow,
   UserDictionaryLayer,
   UserDictionaryPage,
 } from "../types";
@@ -16,18 +17,13 @@ const PREVIEW_OCTAGRAM_MODEL: OctagramModelItem = {
   enabled: true,
 };
 
-const PREVIEW_USER_DICTIONARY_COUNTS: UserDictionaryCounts = {
-  permanent_count: 5,
-  frequency_count: 6,
-};
-
 const previewUserDictionaryEntries: Record<UserDictionaryLayer, UserDictionaryPage["entries"]> = {
   permanent: [
     { code: "nihao", text: "你好", frequency: 18 },
     { code: "beijing", text: "北京", frequency: 12 },
     { code: "jintian", text: "今天", frequency: 9 },
     { code: "xiexie", text: "谢谢", frequency: 7 },
-    { code: "mingtian", text: "明天", frequency: 5 },
+    { code: "mingtian", text: "明天", frequency: 5, probation: true },
   ],
   frequency: [
     { code: "zhongguo", text: "中国", frequency: 36 },
@@ -39,16 +35,29 @@ const previewUserDictionaryEntries: Record<UserDictionaryLayer, UserDictionaryPa
   ],
 };
 
-function getPreviewUserDictionaryPage(
-  layer: UserDictionaryLayer,
-  offset: number,
-  pageSize: number,
-): UserDictionaryPage {
-  const entries = previewUserDictionaryEntries[layer];
-  return {
-    total_count: entries.length,
-    entries: entries.slice(offset, offset + pageSize),
-  };
+const previewBigrams: UserContextBigramRow[] = [
+  { previous_word: "今天", next_word: "天气", frequency: 12 },
+  { previous_word: "北京", next_word: "欢迎", frequency: 5 },
+  { previous_word: "明天", next_word: "见", frequency: 9 },
+];
+const previewOverrides: CandidateOverridePage["entries"] = [
+  { code: "nihao", text: "你好", kind: "pinned", weight: 1 },
+];
+const previewBackup = structuredClone({ ...previewUserDictionaryEntries, previewBigrams, previewOverrides });
+
+function restorePreviewRows<T>(rows: T[], backup: T[]) {
+  const unchanged = rows.length;
+  rows.splice(0, rows.length, ...backup);
+  return { added: rows.length - unchanged, updated: 0, unchanged };
+}
+
+function compareKeys(left: string, right: string) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function previewPage<T>(rows: T[], { offset, pageSize }: { offset: number; pageSize: number }) {
+  return { total_count: rows.length, entries: rows.slice(offset, offset + pageSize) };
 }
 
 const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
@@ -229,18 +238,74 @@ export function invokePreviewSettings<K extends SettingsCommand>(
       return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
     case "candidate_get_ui_config":
       return structuredClone(ensurePreviewSettings().candidate_ui) as CommandResult<K>;
-    case "settings_get_candidate_override_page":
-      return { total_count: 0, entries: [] } as CommandResult<K>;
     case "candidate_get_tags":
       return structuredClone(ensurePreviewSettings().candidate_tags) as CommandResult<K>;
     case "settings_get_engine_status":
       return null as CommandResult<K>;
     case "settings_get_user_dictionary_counts":
-      return { ...PREVIEW_USER_DICTIONARY_COUNTS } as CommandResult<K>;
+      return {
+        permanent_count: previewUserDictionaryEntries.permanent.length,
+        frequency_count: previewUserDictionaryEntries.frequency.length,
+        bigram_count: previewBigrams.length,
+      } as CommandResult<K>;
     case "settings_get_user_dictionary_page": {
-      const pageArgs = args as CommandArgs<"settings_get_user_dictionary_page">;
-      return getPreviewUserDictionaryPage(pageArgs.layer, pageArgs.offset, pageArgs.pageSize) as CommandResult<K>;
+      const query = args as CommandArgs<"settings_get_user_dictionary_page">;
+      const search = query.search.trim().toLowerCase();
+      const rows = previewUserDictionaryEntries[query.layer].filter(({ text, code }) =>
+        text.toLowerCase().includes(search) || code.toLowerCase().includes(search));
+      if (query.sort !== "insertion") rows.sort((a, b) => compareKeys(a.code, b.code) || compareKeys(a.text, b.text));
+      if (query.sort === "frequency") rows.sort((a, b) => (b.frequency ?? 0) - (a.frequency ?? 0));
+      return previewPage(rows, query) as CommandResult<K>;
     }
+    case "settings_get_user_context_bigram_page": {
+      const query = args as CommandArgs<"settings_get_user_context_bigram_page">;
+      const search = query.search.trim().toLowerCase();
+      const rows = previewBigrams.filter(({ previous_word, next_word }) =>
+        previous_word.toLowerCase().includes(search) || next_word.toLowerCase().includes(search));
+      if (query.sort !== "insertion") {
+        rows.sort((a, b) => compareKeys(a.previous_word, b.previous_word) || compareKeys(a.next_word, b.next_word));
+      }
+      if (query.sort === "frequency") rows.sort((a, b) => b.frequency - a.frequency);
+      return previewPage(rows, query) as CommandResult<K>;
+    }
+    case "settings_delete_user_context_bigram": {
+      const { previousWord, nextWord } = args as CommandArgs<"settings_delete_user_context_bigram">;
+      const index = previewBigrams.findIndex((row) => row.previous_word === previousWord && row.next_word === nextWord);
+      if (index >= 0) previewBigrams.splice(index, 1);
+      return (index >= 0) as CommandResult<K>;
+    }
+    case "settings_delete_user_entry": {
+      const { layer, code, text } = args as CommandArgs<"settings_delete_user_entry">;
+      previewUserDictionaryEntries[layer] = previewUserDictionaryEntries[layer].filter((row) => row.code !== code || row.text !== text);
+      return true as CommandResult<K>;
+    }
+    case "settings_clear_user_dictionary": {
+      const { scope } = args as CommandArgs<"settings_clear_user_dictionary">;
+      if (scope === "permanent" || scope === "all") previewUserDictionaryEntries.permanent.length = 0;
+      if (scope === "frequency" || scope === "all") previewUserDictionaryEntries.frequency.length = 0;
+      if (scope === "context_bigram" || scope === "all") previewBigrams.length = 0;
+      if (scope === "all") previewOverrides.length = 0;
+      return true as CommandResult<K>;
+    }
+    case "settings_get_candidate_override_page":
+      return previewPage(previewOverrides, args as CommandArgs<"settings_get_candidate_override_page">) as CommandResult<K>;
+    case "settings_clear_candidate_override": {
+      const { code, text } = args as CommandArgs<"settings_clear_candidate_override">;
+      const index = previewOverrides.findIndex((row) => row.code === code && row.text === text);
+      if (index >= 0) previewOverrides.splice(index, 1);
+      return (index >= 0) as CommandResult<K>;
+    }
+    case "settings_clear_all_candidate_overrides":
+      previewOverrides.length = 0;
+      return true as CommandResult<K>;
+    case "settings_import_user_data":
+      return {
+        permanent: restorePreviewRows(previewUserDictionaryEntries.permanent, previewBackup.permanent),
+        frequency: restorePreviewRows(previewUserDictionaryEntries.frequency, previewBackup.frequency),
+        context_bigrams: restorePreviewRows(previewBigrams, previewBackup.previewBigrams),
+        overrides: restorePreviewRows(previewOverrides, previewBackup.previewOverrides),
+        reading_conflicts: 0,
+      } as CommandResult<K>;
     case "settings_take_pending_section":
       return null as CommandResult<K>;
     case "settings_open_guide_link": {

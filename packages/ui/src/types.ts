@@ -100,7 +100,8 @@ export type UserDictionaryLayer = "frequency" | "permanent";
 
 export type UserDictionarySort = "frequency" | "insertion" | "alphabetical";
 
-type UserDictionaryEntry = {
+export type UserDictionaryEntry = {
+  probation?: boolean;
   code: string;
   text: string;
   frequency: number | null;
@@ -114,6 +115,28 @@ export type UserDictionaryPage = {
 export type UserDictionaryCounts = {
   frequency_count: number;
   permanent_count: number;
+  bigram_count: number;
+};
+
+export type UserContextBigramRow = {
+  previous_word: string;
+  next_word: string;
+  frequency: number;
+};
+
+export type UserContextBigramPage = {
+  total_count: number;
+  entries: UserContextBigramRow[];
+};
+
+export type MergeCounts = { added: number; updated: number; unchanged: number };
+
+export type UserDataMergeReport = {
+  permanent: MergeCounts;
+  frequency: MergeCounts;
+  context_bigrams: MergeCounts;
+  overrides: MergeCounts;
+  reading_conflicts: number;
 };
 
 export type CandidateActionKind =

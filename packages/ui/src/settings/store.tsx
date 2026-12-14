@@ -77,7 +77,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const runUserDictionaryTransfer: SettingsContextValue["runUserDictionaryTransfer"] = useCallback(
     (title, action) => enqueueSettings(async () => {
-      setBlocking({ title, description: "正在处理用户词条，请稍候。", restart: false });
+      setBlocking({ title, description: "正在恢复用户数据，请稍候。", restart: false });
       try {
         return await action();
       } finally {

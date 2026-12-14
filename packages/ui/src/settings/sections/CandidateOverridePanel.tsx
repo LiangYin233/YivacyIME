@@ -14,13 +14,15 @@ const KIND_LABELS: Record<CandidateOverrideKind, string> = {
 };
 
 type CandidateOverridePanelProps = {
+  offline?: boolean;
+  onReconnect?: () => void;
   refreshEpoch?: number;
   onTotalCountChange?: (count: number | null) => void;
 };
 
 /** Stored candidate overrides and the switch that enables the candidate menu. */
-export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }: CandidateOverridePanelProps) {
-  const { settings, update, engineGeneration, showToast } = useSettings();
+export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0, onTotalCountChange }: CandidateOverridePanelProps) {
+  const { settings, update, showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<CandidateOverridePage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -40,6 +42,12 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
   }, [pageIndex, maxPage]);
 
   useEffect(() => {
+    if (offline) {
+      setPage(null);
+      onTotalCountChange?.(null);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     void invokeSettings(
@@ -53,7 +61,7 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
       setLoading(false);
     });
     return () => { active = false; };
-  }, [effectivePage, reload, refreshEpoch, engineGeneration, onTotalCountChange, showToast]);
+  }, [effectivePage, reload, refreshEpoch, offline, onTotalCountChange, showToast]);
 
   const refresh = useCallback(() => setReload((count) => count + 1), []);
 
@@ -147,7 +155,7 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
               />
               <span>启用候选操作菜单</span>
             </label>
-            <button className="secondary-button" id="candidate-overrides-refresh" onClick={refresh} disabled={loading || clearingEntry || clearing}>刷新</button>
+            <button className="secondary-button" id="candidate-overrides-refresh" onClick={offline ? onReconnect : refresh} disabled={loading || clearingEntry || clearing}>刷新</button>
           </div>
         </div>
         <div className="user-table-wrap">
@@ -174,13 +182,13 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
       <section className="user-danger-zone" aria-labelledby="overrides-clear-heading">
         <div>
           <h2 id="overrides-clear-heading">清空候选干预</h2>
-          <p id="overrides-clear-description">删除全部屏蔽与置顶规则；永久词条和智能调频记录不受影响。此操作无法撤销。</p>
+          <p id="overrides-clear-description">删除全部屏蔽与置顶规则；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。</p>
         </div>
         <button
           className="danger-button"
           id="overrides-clear"
           aria-describedby="overrides-clear-description"
-          disabled={!page || totalCount === 0 || clearing || clearingEntry}
+          disabled={offline || loading || !page || totalCount === 0 || clearing || clearingEntry}
           onClick={() => setConfirmingClear(true)}
         >
           清空候选干预
@@ -191,7 +199,7 @@ export function CandidateOverridePanel({ refreshEpoch = 0, onTotalCountChange }:
         <ConfirmDialog
           titleId="clear-overrides-title"
           title="清空全部候选干预？"
-          description={`将删除全部 ${totalCount} 条候选干预（屏蔽与置顶规则）；永久词条和智能调频记录不会删除。此操作无法撤销。`}
+          description={`将删除全部 ${totalCount} 条候选干预（屏蔽与置顶规则）；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。`}
           busy={clearing}
           onCancel={() => setConfirmingClear(false)}
           onConfirm={() => void clearAll()}

@@ -273,7 +273,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
         });
       }
       if (cmd === "settings_get_user_dictionary_counts") {
-        return { permanent_count: permanentEntries.length, frequency_count: frequencyEntries.length };
+        return { permanent_count: permanentEntries.length, frequency_count: frequencyEntries.length, bigram_count: 0 };
       }
       if (cmd === "settings_get_user_dictionary_page") {
         pageQueries.push({ layer: args.layer, offset: args.offset });
@@ -360,9 +360,14 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   }
 });
 
-test("UserPage imports and exports permanent dictionary files and gates the clear confirmation", async () => {
-  const path = "C:\\词典\\用户.dict.yaml";
+test("UserPage merges JSON, refreshes every tab and clears each dataset independently", async () => {
+  const path = "C:/备份/用户.json";
   const entries = [];
+  const frequency = [];
+  const bigrams = [];
+  const overrides = [];
+  const scopes = [];
+  let offline = false;
   let selected = null;
   let failImport = false;
   let resolveClear = null;
@@ -371,28 +376,63 @@ test("UserPage imports and exports permanent dictionary files and gates the clea
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_user_dictionary_counts") {
-        return { permanent_count: entries.length, frequency_count: 0 };
+        return offline ? null : { permanent_count: entries.length, frequency_count: frequency.length, bigram_count: bigrams.length };
       }
       if (cmd === "settings_get_user_dictionary_page") {
-        const rows = args.layer === "permanent" ? entries.slice() : [];
-        return { total_count: rows.length, entries: rows };
+        const rows = args.layer === "permanent" ? entries : frequency;
+        return { total_count: rows.length, entries: rows.slice() };
+      }
+      if (cmd === "settings_get_candidate_override_page") {
+        return offline ? null : { total_count: overrides.length, entries: overrides.slice() };
+      }
+      if (cmd === "settings_get_user_context_bigram_page") {
+        const rows = bigrams.filter((row) => row.previous_word.includes(args.search) || row.next_word.includes(args.search));
+        return { total_count: rows.length, entries: rows.slice(args.offset, args.offset + args.pageSize) };
+      }
+      if (cmd === "settings_delete_user_context_bigram") {
+        assert.deepEqual(args, { previousWord: "今天", nextWord: "天气" });
+        bigrams.shift();
+        return true;
       }
       if (cmd === "plugin:dialog|open" || cmd === "plugin:dialog|save") {
-        assert.deepEqual(args.options.filters, [{ name: "词典文件", extensions: ["yaml"] }]);
+        assert.deepEqual(args.options.filters, [{ name: "JSON 文件", extensions: ["json"] }]);
         return selected;
       }
-      if (cmd === "settings_import_user_dictionary") {
+      if (cmd === "settings_import_user_data") {
         assert.equal(args.path, path);
-        if (failImport) throw { code: "user_dictionary_invalid_source" };
-        entries.push({ code: "zici", text: "自词", frequency: 1 });
-        return { added: 1, frequency_updates: 4, duplicates: 2, unsupported: 3 };
+        if (failImport) throw { code: "user_data_import_4005" };
+        entries.push({ code: "zici", text: "自词", frequency: 1, probation: true });
+        frequency.push({ code: "tianqi", text: "天气", frequency: 3 });
+        bigrams.push({ previous_word: "今天", next_word: "天气", frequency: 7 },
+          { previous_word: "明天", next_word: "见", frequency: 2 });
+        overrides.push({ code: "nihao", text: "你好", kind: "pinned", weight: 1 });
+        return {
+          permanent: { added: 1, updated: 0, unchanged: 0 },
+          frequency: { added: 0, updated: 1, unchanged: 0 },
+          context_bigrams: { added: 2, updated: 0, unchanged: 0 },
+          overrides: { added: 0, updated: 1, unchanged: 0 },
+          reading_conflicts: 0,
+        };
       }
-      if (cmd === "settings_export_user_dictionary") {
+      if (cmd === "settings_export_user_data") {
         assert.equal(args.path, path);
-        return 0;
+        return true;
+      }
+      if (cmd === "settings_clear_all_candidate_overrides") {
+        overrides.length = 0;
+        return true;
       }
       if (cmd === "settings_clear_user_dictionary") {
-        assert.equal(args.scope, "all");
+        scopes.push(args.scope);
+        if (args.scope === "frequency") {
+          frequency.length = 0;
+          return true;
+        }
+        if (args.scope === "context_bigram") {
+          bigrams.length = 0;
+          return true;
+        }
+        assert.equal(args.scope, "permanent");
         clearCalls += 1;
         return new Promise((resolve) => {
           resolveClear = () => {
@@ -416,28 +456,62 @@ test("UserPage imports and exports permanent dictionary files and gates the clea
       await flushUi(4);
       await clickElement([...mounted.container.querySelectorAll(".nav-item")].find((item) => item.textContent.includes("用户词典")));
       await flushUi(4);
-      const importButton = mounted.container.querySelector("#user-dictionary-import");
-      const exportButton = mounted.container.querySelector("#user-dictionary-export");
+      const find = (selector) => mounted.container.querySelector(selector);
+      assert.deepEqual(Array.from(find(".user-dictionary-actions").querySelectorAll("button"), (button) => button.textContent),
+        ["备份用户数据", "恢复用户数据", "刷新数据"]);
+      assert.doesNotMatch(find(".user-page").textContent, /导入词典|导出词典/);
+      const activeClear = () => {
+        const buttons = mounted.container.querySelectorAll('[role="tabpanel"]:not([hidden]) .user-danger-zone button');
+        assert.equal(buttons.length, 1);
+        return buttons[0];
+      };
+      assert.equal(activeClear().disabled, true);
+      const importButton = find("#user-restore");
+      const exportButton = mounted.container.querySelector("#user-export");
       await clickElement(importButton);
       await flushUi(3);
-      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_dictionary"), false);
+      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_data"), false);
 
       selected = path;
       await clickElement(importButton);
       await flushUi(4);
-      assert.match(mounted.container.textContent, /新增 1 条，计入调频 4 条，跳过重复 2 条、不支持 3 条/);
+      assert.match(mounted.container.textContent, /新增 3 条，更新 2 条/);
       assert.match(mounted.container.textContent, /自词/);
       await clickElement(exportButton);
       await flushUi(4);
-      assert.match(mounted.container.textContent, /词典已导出/);
+      assert.match(mounted.container.textContent, /用户数据已备份/);
 
       failImport = true;
       await clickElement(importButton);
       await flushUi(4);
-      assert.match(mounted.container.textContent, /无法解析词典文件/);
+      assert.match(mounted.container.textContent, /无法解析用户数据/);
       assert.match(mounted.container.textContent, /自词/);
 
-      const clearButton = mounted.container.querySelector("#user-clear");
+      assert.equal(find("#user-table-permanent .user-probation").textContent, "试用");
+      assert.match(find("#user-table-frequency").textContent, /天气/);
+      assert.match(find("#user-panel-overrides").textContent, /你好/);
+      assert.equal(find("#user-tab-bigram .user-tab-count").textContent, "2");
+      await clickElement(find("#user-tab-bigram"));
+      assert.equal(activeClear().textContent, "清空上下文搭配");
+      assert.match(find("#user-table-bigram").textContent, /前词后词频次操作今天天气7明天见2/);
+      await setSelectValue(find("#user-panel-bigram select"), "alphabetical");
+      const search = find("#user-panel-bigram input");
+      await act(async () => {
+        search.value = "天气";
+        search.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
+      await flushUi(3);
+      const query = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "settings_get_user_context_bigram_page").at(-1);
+      assert.deepEqual(query.args, { offset: 0, pageSize: 8, sort: "alphabetical", search: "天气" });
+      assert.doesNotMatch(find("#user-table-bigram").textContent, /明天/);
+      await clickElement(find("#user-table-bigram .row-menu"));
+      await flushUi(3);
+      assert.equal(find("#user-tab-bigram .user-tab-count").textContent, "1");
+      assert.match(find("#user-table-bigram").textContent, /没有匹配/);
+      await clickElement(find("#user-tab-permanent"));
+      const clearButton = activeClear();
+      assert.equal(clearButton.textContent, "清空永久词条");
       const dialog = () => mounted.container.querySelector("dialog.confirm-dialog");
       const focusIs = (element) => dom.document.activeElement === element;
       // happy-dom does not focus a button on click, so mirror the browser by
@@ -508,9 +582,41 @@ test("UserPage imports and exports permanent dictionary files and gates the clea
       await flushUi(4);
       assert.equal(clearCalls, 1);
       assert.ok(!dialog(), "the dialog closes");
-      assert.ok(focusIs(clearButton), "success returns focus to the trigger");
-      assert.match(mounted.container.textContent, /用户词典已清空/);
+      assert.equal(clearButton.disabled, true);
+      assert.match(mounted.container.textContent, /永久词条已清空/);
       assert.doesNotMatch(mounted.container.textContent, /自词/);
+      assert.deepEqual(scopes, ["permanent"]);
+      assert.deepEqual([entries.length, frequency.length, bigrams.length, overrides.length], [0, 1, 1, 1]);
+      for (const [id, label, expected] of [
+        ["frequency", "智能调频", [0, 0, 1, 1]],
+        ["bigram", "上下文搭配", [0, 0, 0, 1]],
+        ["overrides", "候选干预", [0, 0, 0, 0]],
+      ]) {
+        await clickElement(find(`#user-tab-${id}`));
+        assert.equal(activeClear().textContent, `清空${label}`);
+        await clickElement(activeClear());
+        assert.match(dialog().textContent, new RegExp(`清空(?:全部)?${label}`));
+        await clickElement(dialog().querySelector(".confirm-confirm"));
+        await flushUi(4);
+        assert.equal(activeClear().disabled, true);
+        assert.deepEqual([entries.length, frequency.length, bigrams.length, overrides.length], expected);
+      }
+      assert.deepEqual(scopes, ["permanent", "frequency", "context_bigram"]);
+      offline = true;
+      failImport = false;
+      await clickElement(importButton);
+      await flushUi(4);
+      assert.match(mounted.container.textContent, /新增 3 条，更新 2 条。刷新失败，请重新连接/);
+      await flushUi(4);
+      assert.match(find("#user-panel-bigram").textContent, /引擎服务不可用/);
+      for (const button of mounted.container.querySelectorAll(".user-danger-zone button")) assert.ok(button.disabled);
+      offline = false;
+      await clickElement(find("#user-tab-bigram"));
+      await clickElement(find("#user-panel-bigram .empty-state button"));
+      await flushUi(4);
+      assert.match(find("#user-table-bigram").textContent, /今天天气/);
+      assert.match(find("#user-panel-overrides").textContent, /你好/);
+      assert.equal(find("#overrides-clear").disabled, false);
     } finally {
       await mounted.unmount();
     }

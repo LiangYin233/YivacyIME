@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
@@ -12,7 +11,7 @@ import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
 import type {
   UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData,
-  UserDictionarySort,
+  UserDictionarySort, UserContextBigramPage, UserContextBigramRow, UserDictionaryEntry,
 } from "../../types";
 
 const SORT_OPTIONS: { value: UserDictionarySort; label: string }[] = [
@@ -23,35 +22,46 @@ const SORT_OPTIONS: { value: UserDictionarySort; label: string }[] = [
 
 const SEARCH_DEBOUNCE_MS = 200;
 
-type UserTabId = "permanent" | "frequency" | "overrides";
-
-const USER_TABS: { id: UserTabId; label: string }[] = [
+const DATA_TABS = [
   { id: "permanent", label: "永久词条" },
   { id: "frequency", label: "智能调频" },
-  { id: "overrides", label: "候选干预" },
-];
+  { id: "bigram", label: "上下文搭配" },
+] as const;
+const USER_TABS = [...DATA_TABS, { id: "overrides", label: "候选干预" }] as const;
+type UserTabId = typeof USER_TABS[number]["id"];
+type DataLayer = UserDictionaryLayer | "bigram";
 
 function isUserDictionarySort(value: string): value is UserDictionarySort {
   return SORT_OPTIONS.some((option) => option.value === value);
 }
 
-const LAYER_META: Record<UserDictionaryLayer, {
+const LAYER_META: Record<DataLayer, {
+  unaffected: string;
   countKey: keyof UserDictionaryCounts;
   title: string;
   frequencyHeader: string;
   emptyText: string;
 }> = {
   permanent: {
+    unaffected: "智能调频、上下文搭配与候选干预",
     countKey: "permanent_count",
     title: "用户词典记忆",
     frequencyHeader: "频次",
     emptyText: "暂无永久词条",
   },
   frequency: {
+    unaffected: "永久词条、上下文搭配与候选干预",
     countKey: "frequency_count",
     title: "智能调频记忆",
     frequencyHeader: "使用次数",
     emptyText: "暂无调频记录",
+  },
+  bigram: {
+    unaffected: "永久词条、智能调频与候选干预",
+    countKey: "bigram_count",
+    title: "上下文搭配",
+    frequencyHeader: "频次",
+    emptyText: "暂无上下文搭配",
   },
 };
 
@@ -60,15 +70,12 @@ export function UserPage() {
   const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
   const [candidateCount, setCandidateCount] = useState<number | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
-  const [candidateRefreshEpoch, setCandidateRefreshEpoch] = useState(0);
   const [activeTab, setActiveTab] = useState<UserTabId>("permanent");
-  const [confirmingClear, setConfirmingClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const countsRequestGeneration = useRef(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const refreshCounts = useCallback(async () => {
+  const refreshCounts = useCallback(async (reloadPages = true) => {
     const requestGeneration = countsRequestGeneration.current + 1;
     countsRequestGeneration.current = requestGeneration;
     const remote = await invokeSettings(
@@ -78,45 +85,27 @@ export function UserPage() {
         if (requestGeneration === countsRequestGeneration.current) showToast(message, "error");
       },
     );
-    if (requestGeneration === countsRequestGeneration.current && remote !== undefined) {
-      setCounts(remote);
-      setRefreshEpoch((epoch) => epoch + 1);
+    if (requestGeneration === countsRequestGeneration.current) {
+      setCounts(remote ?? null);
+      if (reloadPages) setRefreshEpoch((epoch) => epoch + 1);
     }
+    return remote != null;
   }, [showToast]);
 
   useEffect(() => { void refreshCounts(); }, [refreshCounts, engineGeneration]);
 
-  const setLayerCount = useCallback((layer: UserDictionaryLayer, totalCount: number) => {
+  const setLayerCount = useCallback((layer: DataLayer, totalCount: number) => {
     const key = LAYER_META[layer].countKey;
     setCounts((current) => current && current[key] !== totalCount ? { ...current, [key]: totalCount } : current);
   }, []);
 
   const refreshData = async () => {
-    if (refreshing) return;
+    if (refreshing) return false;
     setRefreshing(true);
-    setCandidateRefreshEpoch((epoch) => epoch + 1);
     try {
-      await refreshCounts();
+      return await refreshCounts();
     } finally {
       setRefreshing(false);
-    }
-  };
-
-  const clearUserDictionary = async () => {
-    if (clearing) return;
-    setClearing(true);
-    try {
-      const cleared = await invokeSettings(
-        "settings_clear_user_dictionary",
-        { scope: "all" },
-        (message) => showToast(message, "error"),
-      );
-      if (!cleared) return;
-      await refreshCounts();
-      setConfirmingClear(false);
-      showToast("用户词典已清空");
-    } finally {
-      setClearing(false);
     }
   };
 
@@ -126,41 +115,27 @@ export function UserPage() {
     return false;
   };
 
-  const importDictionary = async () => {
-    if (!requireDesktop("导入词典")) return;
+  const restoreUserData = async () => {
+    if (!requireDesktop("恢复用户数据")) return;
     try {
       const path = await openFileDialog({
-        title: "导入词典",
-        filters: [{ name: "词典文件", extensions: ["yaml"] }],
+        title: "恢复用户数据",
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
       });
       if (typeof path !== "string") return;
-      await runUserDictionaryTransfer("正在导入词典", async () => {
-        const report = await invokeSettings("settings_import_user_dictionary", { path }, (message) => showToast(message, "error"));
+      await runUserDictionaryTransfer("恢复用户数据", async () => {
+        const report = await invokeSettings("settings_import_user_data", { path }, (message) => showToast(message, "error"));
         if (!report) return;
-        await refreshCounts();
-        showToast(`新增 ${report.added} 条，计入调频 ${report.frequency_updates} 条，跳过重复 ${report.duplicates} 条、不支持 ${report.unsupported} 条`);
+        const refreshed = await refreshData();
+        const groups = [report.permanent, report.frequency, report.context_bigrams, report.overrides];
+        const added = groups.reduce((sum, group) => sum + group.added, 0);
+        const updated = groups.reduce((sum, group) => sum + group.updated, 0);
+        const summary = `用户数据已合并，新增 ${added} 条，更新 ${updated} 条`;
+        if (refreshed) showToast(summary);
+        else showToast(`${summary}。刷新失败，请重新连接`, "error");
       });
     } catch (error) {
-      showToast(`无法导入词典：${String(error)}`, "error");
-    }
-  };
-
-  const exportDictionary = async () => {
-    if (!requireDesktop("导出词典")) return;
-    try {
-      const path = await saveFileDialog({
-        title: "导出词典",
-        defaultPath: "yivacy-user.dict.yaml",
-        filters: [{ name: "词典文件", extensions: ["yaml"] }],
-      });
-      if (!path) return;
-      await runUserDictionaryTransfer("正在导出词典", async () => {
-        const skipped = await invokeSettings("settings_export_user_dictionary", { path }, (message) => showToast(message, "error"));
-        if (skipped === undefined) return;
-        showToast(skipped ? `词典已导出，跳过不支持的词条 ${skipped} 条` : "词典已导出");
-      });
-    } catch (error) {
-      showToast(`无法导出词典：${String(error)}`, "error");
+      showToast(`无法恢复用户数据：${String(error)}`, "error");
     }
   };
 
@@ -168,7 +143,7 @@ export function UserPage() {
     if (!requireDesktop("备份用户数据")) return;
     try {
       const path = await saveFileDialog({
-        title: "导出用户数据",
+        title: "备份用户数据",
         defaultPath: "yivacy-user-data.json",
         filters: [{ name: "JSON 文件", extensions: ["json"] }],
       });
@@ -178,9 +153,9 @@ export function UserPage() {
         { path },
         (message) => showToast(message, "error"),
       );
-      if (exported) showToast("用户数据已导出");
+      if (exported) showToast("用户数据已备份");
     } catch (error) {
-      showToast(`无法导出用户数据：${String(error)}`, "error");
+      showToast(`无法备份用户数据：${String(error)}`, "error");
     }
   };
 
@@ -200,6 +175,7 @@ export function UserPage() {
   const tabCount: Record<UserTabId, number | null> = {
     permanent: counts?.permanent_count ?? null,
     frequency: counts?.frequency_count ?? null,
+    bigram: counts?.bigram_count ?? null,
     overrides: candidateCount,
   };
 
@@ -207,12 +183,8 @@ export function UserPage() {
     <div className="page-stack user-page">
       <section className="section-band compact-band user-dictionary-band" aria-label="用户数据常用操作">
         <div className="button-row user-dictionary-actions">
-          <button className="primary-button" id="user-dictionary-import" disabled={!counts} onClick={() => void importDictionary()}>
-            <AddOutlinedIcon fontSize="inherit" />
-            <span>导入词典</span>
-          </button>
-          <button className="secondary-button" id="user-dictionary-export" disabled={!counts} onClick={() => void exportDictionary()}>导出词典</button>
-          <button className="secondary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
+          <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
+          <button className="secondary-button" id="user-restore" disabled={!counts || refreshing} onClick={() => void restoreUserData()}>恢复用户数据</button>
           <button className="secondary-button" id="user-refresh" disabled={refreshing} onClick={() => void refreshData()}>
             {refreshing ? "正在刷新…" : "刷新数据"}
           </button>
@@ -244,35 +216,26 @@ export function UserPage() {
         })}
       </div>
 
-      <section
-        className="user-tab-panel"
-        id="user-panel-permanent"
-        role="tabpanel"
-        aria-labelledby="user-tab-permanent"
-        tabIndex={0}
-        hidden={activeTab !== "permanent"}
-      >
-        {counts ? (
-          <DictionaryLayerTable layer="permanent" totalCount={counts.permanent_count} refreshEpoch={refreshEpoch} onTotalCountChange={setLayerCount} />
-        ) : (
-          <OfflineDictionaryPanel onReconnect={() => void refreshCounts()} />
-        )}
-      </section>
-
-      <section
-        className="user-tab-panel"
-        id="user-panel-frequency"
-        role="tabpanel"
-        aria-labelledby="user-tab-frequency"
-        tabIndex={0}
-        hidden={activeTab !== "frequency"}
-      >
-        {counts ? (
-          <DictionaryLayerTable layer="frequency" totalCount={counts.frequency_count} refreshEpoch={refreshEpoch} onTotalCountChange={setLayerCount} />
-        ) : (
-          <OfflineDictionaryPanel onReconnect={() => void refreshCounts()} />
-        )}
-      </section>
+      {DATA_TABS.map(({ id, label }) => (
+        <section
+          key={id}
+          className="user-tab-panel"
+          id={`user-panel-${id}`}
+          role="tabpanel"
+          aria-labelledby={`user-tab-${id}`}
+          tabIndex={0}
+          hidden={activeTab !== id}
+        >
+          <DictionaryLayerTable
+            layer={id}
+            label={label}
+            totalCount={counts?.[LAYER_META[id].countKey] ?? null}
+            refreshEpoch={refreshEpoch}
+            refreshCounts={refreshCounts}
+            onTotalCountChange={setLayerCount}
+          />
+        </section>
+      ))}
 
       <section
         className="user-tab-panel"
@@ -283,46 +246,12 @@ export function UserPage() {
         hidden={activeTab !== "overrides"}
       >
         <CandidateOverridePanel
-          refreshEpoch={candidateRefreshEpoch}
+          offline={!counts}
+          onReconnect={() => void refreshData()}
+          refreshEpoch={refreshEpoch}
           onTotalCountChange={setCandidateCount}
         />
       </section>
-
-      {activeTab !== "overrides" && (
-        <>
-          <section className="callout">
-            <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>
-            <div><strong>数据仅保存在本机</strong><p>词条存储在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。</p></div>
-          </section>
-
-          <section className="user-danger-zone" aria-labelledby="user-clear-heading">
-            <div>
-              <h2 id="user-clear-heading">清空用户词条</h2>
-              <p id="user-clear-description">删除全部永久词条与智能调频记录；候选干预不受影响。此操作无法撤销。</p>
-            </div>
-            <button
-              className="danger-button"
-              id="user-clear"
-              aria-describedby="user-clear-description"
-              disabled={!counts || clearing}
-              onClick={() => setConfirmingClear(true)}
-            >
-              清空永久词条与调频记录
-            </button>
-          </section>
-        </>
-      )}
-
-      {confirmingClear ? (
-        <ConfirmDialog
-          titleId="clear-user-dictionary-title"
-          title="清空永久词条与调频记录？"
-          description={`将删除 ${counts?.permanent_count ?? 0} 条永久词条与 ${counts?.frequency_count ?? 0} 条调频记录；候选干预不会删除。此操作无法撤销。`}
-          busy={clearing}
-          onCancel={() => setConfirmingClear(false)}
-          onConfirm={() => void clearUserDictionary()}
-        />
-      ) : null}
     </div>
   );
 }
@@ -336,11 +265,13 @@ function OfflineDictionaryPanel({ onReconnect }: { onReconnect: () => void }) {
   );
 }
 
-function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountChange }: {
-  layer: UserDictionaryLayer;
-  totalCount: number;
+function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshCounts, onTotalCountChange }: {
+  label: string;
+  refreshCounts: (reloadPages?: boolean) => Promise<boolean>;
+  layer: DataLayer;
+  totalCount: number | null;
   refreshEpoch: number;
-  onTotalCountChange: (layer: UserDictionaryLayer, totalCount: number) => void;
+  onTotalCountChange: (layer: DataLayer, totalCount: number) => void;
 }) {
   const meta = LAYER_META[layer];
   const { showToast } = useSettings();
@@ -349,12 +280,17 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
   const [sort, setSort] = useState<UserDictionarySort>("frequency");
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
-  const [page, setPage] = useState<UserDictionaryPageData | null>(null);
+  const [page, setPage] = useState<UserDictionaryPageData | UserContextBigramPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const offline = totalCount === null;
+  const tableLabel = layer === "bigram" ? label : `${meta.title}词条`;
+  const clearDescription = `仅删除全部${label}${layer === "permanent" ? "" : "记录"}。${meta.unaffected}不受影响。此操作无法撤销。`;
   // A search narrows the page window, so pagination follows the filtered total
   // while the layer summary keeps the unfiltered count.
-  const filteredTotal = page?.total_count ?? totalCount;
+  const filteredTotal = page?.total_count ?? totalCount ?? 0;
   const pageCount = Math.ceil(filteredTotal / MAX_USER_DICTIONARY_PAGE_SIZE);
   const maxPage = Math.max(0, pageCount - 1);
   const effectivePage = Math.min(pageIndex, maxPage);
@@ -374,119 +310,192 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
   }, [search, appliedSearch]);
 
   useEffect(() => {
+    if (offline) return;
     let active = true;
     setLoading(true);
-    void invokeSettings(
-      "settings_get_user_dictionary_page",
-      {
-        layer,
-        offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE,
-        pageSize: MAX_USER_DICTIONARY_PAGE_SIZE,
-        sort,
-        search: appliedSearch,
-      },
-      (message) => showToast(message, "error"),
-    ).then((result) => {
+    const query = {
+      offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE,
+      pageSize: MAX_USER_DICTIONARY_PAGE_SIZE,
+      sort,
+      search: appliedSearch,
+    };
+    const onError = (message: string) => showToast(message, "error");
+    const request = layer === "bigram"
+      ? invokeSettings("settings_get_user_context_bigram_page", query, onError)
+      : invokeSettings("settings_get_user_dictionary_page", { layer, ...query }, onError);
+    void request.then((result) => {
       if (!active) return;
       setPage(result ?? null);
       if (result && appliedSearch === "") onTotalCountChange(layer, result.total_count);
       setLoading(false);
     });
     return () => { active = false; };
-  }, [layer, effectivePage, sort, appliedSearch, refreshEpoch, layerReload, onTotalCountChange, showToast]);
+  }, [offline, layer, effectivePage, sort, appliedSearch, refreshEpoch, layerReload, onTotalCountChange, showToast]);
 
-  const deleteEntry = async (code: string, text: string) => {
+  const clearLayer = async () => {
+    setClearing(true);
+    try {
+      const cleared = await invokeSettings(
+        "settings_clear_user_dictionary",
+        { scope: layer === "bigram" ? "context_bigram" : layer },
+        (message) => showToast(message, "error"),
+      );
+      if (!cleared) return;
+      setPageIndex(0);
+      setLayerReload((count) => count + 1);
+      const refreshed = await refreshCounts(false);
+      setConfirmingClear(false);
+      if (refreshed) showToast(`${label}已清空`);
+      else showToast(`${label}已清空。刷新失败，请重新连接`, "error");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const deleteEntry = async (entry: UserDictionaryEntry | UserContextBigramRow) => {
     if (deleting) return;
     setDeleting(true);
     try {
-      const deleted = await invokeSettings(
-        "settings_delete_user_entry",
-        { layer, code, text },
-        (message) => showToast(message, "error"),
-      );
+      const onError = (message: string) => showToast(message, "error");
+      let deleted;
+      if (layer === "bigram" && "previous_word" in entry) {
+        deleted = await invokeSettings("settings_delete_user_context_bigram", {
+          previousWord: entry.previous_word, nextWord: entry.next_word,
+        }, onError);
+      } else if (layer !== "bigram" && "code" in entry) {
+        deleted = await invokeSettings("settings_delete_user_entry", { layer, code: entry.code, text: entry.text }, onError);
+      }
       if (!deleted) return;
       const nextTotal = Math.max(0, filteredTotal - 1);
       const nextMaxPage = Math.max(0, Math.ceil(nextTotal / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
-      if (appliedSearch === "") onTotalCountChange(layer, nextTotal);
       if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
       else setLayerReload((count) => count + 1);
-      showToast("词条已删除");
+      showToast(layer === "bigram" ? "上下文搭配已删除" : "词条已删除");
+      if (appliedSearch !== "") await refreshCounts(false);
     } finally {
       setDeleting(false);
     }
   };
 
   const body = loading
-    ? <tr><td colSpan={4} className="empty-state">正在读取词条…</td></tr>
+    ? <tr><td colSpan={4} className="empty-state">正在读取数据…</td></tr>
     : page === null
       ? <tr><td colSpan={4} className="empty-state">引擎服务不可用，无法读取这一层。</td></tr>
       : page.entries.length === 0
-        ? <tr><td colSpan={4} className="empty-state">{appliedSearch === "" ? meta.emptyText : "没有匹配的词条"}</td></tr>
-        : page.entries.map((entry) => (
-          <tr key={`${entry.code}\0${entry.text}`}>
-            <td><strong>{entry.text}</strong></td>
-            <td><code>{entry.code}</code></td>
-            <td>{entry.frequency ?? "—"}</td>
-            <td>
-              <button
-                className="row-menu"
-                title="删除词条"
-                aria-label={`删除${title}词条 ${entry.text}`}
-                disabled={deleting}
-                onClick={() => void deleteEntry(entry.code, entry.text)}
-              >
-                <CloseOutlinedIcon fontSize="inherit" />
-              </button>
-            </td>
-          </tr>
-        ));
+        ? <tr><td colSpan={4} className="empty-state">{appliedSearch === "" ? meta.emptyText : "没有匹配的记录"}</td></tr>
+        : page.entries.map((entry) => {
+          const pair = "previous_word" in entry;
+          const first = pair ? entry.previous_word : entry.text;
+          const second = pair ? entry.next_word : entry.code;
+          return (
+            <tr key={`${first}\0${second}`}>
+              <td>
+                <strong>{first}</strong>
+                {layer === "permanent" && !pair && entry.probation && <span className="user-probation">试用</span>}
+              </td>
+              <td>{pair ? second : <code>{second}</code>}</td>
+              <td>{entry.frequency ?? "—"}</td>
+              <td>
+                <button
+                  className="row-menu"
+                  title={pair ? "删除上下文搭配" : "删除词条"}
+                  aria-label={`删除${tableLabel} ${first}${pair ? ` → ${second}` : ""}`}
+                  disabled={deleting || clearing}
+                  onClick={() => void deleteEntry(entry)}
+                >
+                  <CloseOutlinedIcon fontSize="inherit" />
+                </button>
+              </td>
+            </tr>
+          );
+        });
 
   return (
-    <section className="panel table-panel user-data-table" aria-busy={loading || deleting}>
-      <div className="table-toolbar">
-        <div className="table-summary"><strong>{title}</strong></div>
-        <span className="nav-count">{totalCount.toLocaleString()} 条</span>
-        <div className="user-table-controls">
-          <SettingsSelect
-            width="compact"
-            aria-label={`${title}排序方式`}
-            value={sort}
-            onChange={(event) => {
-              if (isUserDictionarySort(event.target.value)) {
-                setSort(event.target.value);
-                setPageIndex(0);
-              }
-            }}
-          >
-            {SORT_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </SettingsSelect>
-          <input
-            className="user-table-search"
-            type="search"
-            aria-label={`搜索${title}词条`}
-            placeholder="搜索词条或编码"
-            value={search}
-            onInput={(event) => setSearch(event.currentTarget.value)}
+    <>
+      {offline ? <OfflineDictionaryPanel onReconnect={() => void refreshCounts()} /> : (
+        <section className="panel table-panel user-data-table" aria-busy={loading || deleting}>
+          <div className="table-toolbar">
+            <div className="table-summary"><strong>{title}</strong></div>
+            <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+            <div className="user-table-controls">
+              <SettingsSelect
+                width="compact"
+                aria-label={`${title}排序方式`}
+                value={sort}
+                onChange={(event) => {
+                  if (isUserDictionarySort(event.target.value)) {
+                    setSort(event.target.value);
+                    setPageIndex(0);
+                  }
+                }}
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </SettingsSelect>
+              <input
+                className="user-table-search"
+                type="search"
+                aria-label={`搜索${tableLabel}`}
+                placeholder={layer === "bigram" ? "搜索前词或后词" : "搜索词条或编码"}
+                value={search}
+                onInput={(event) => setSearch(event.currentTarget.value)}
+              />
+            </div>
+          </div>
+          <div className="user-table-wrap">
+            <table id={`user-table-${layer}`} aria-label={tableLabel}>
+              <thead>
+                <tr>
+                  <th scope="col">{layer === "bigram" ? "前词" : "词条"}</th>
+                  <th scope="col">{layer === "bigram" ? "后词" : "编码"}</th>
+                  <th scope="col">{meta.frequencyHeader}</th>
+                  <th scope="col">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {body}
+              </tbody>
+            </table>
+          </div>
+          <TableFooterPager
+            title={title}
+            pageIndex={effectivePage}
+            pageCount={pageCount}
+            disabled={loading || !page}
+            setPageIndex={setPageIndex}
           />
+        </section>
+      )}
+      <section className="callout">
+        <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>
+        <div><strong>数据仅保存在本机</strong><p>词条存储在本机引擎数据库中。未提交的预编辑文本不会进入用户词典或日志。</p></div>
+      </section>
+      <section className="user-danger-zone" aria-labelledby={`clear-${layer}-heading`}>
+        <div>
+          <h2 id={`clear-${layer}-heading`}>清空{label}</h2>
+          <p id={`clear-${layer}-description`}>{clearDescription}</p>
         </div>
-      </div>
-      <div className="user-table-wrap">
-        <table id={`user-table-${layer}`} aria-label={`${title}词条`}>
-          <thead><tr><th scope="col">词条</th><th scope="col">编码</th><th scope="col">{meta.frequencyHeader}</th><th scope="col">操作</th></tr></thead>
-          <tbody>
-            {body}
-          </tbody>
-        </table>
-      </div>
-      <TableFooterPager
-        title={title}
-        pageIndex={effectivePage}
-        pageCount={pageCount}
-        disabled={loading || !page}
-        setPageIndex={setPageIndex}
-      />
-    </section>
+        <button
+          className="danger-button"
+          id={`clear-${layer}`}
+          aria-describedby={`clear-${layer}-description`}
+          disabled={!totalCount || !page || loading || clearing || deleting}
+          onClick={() => setConfirmingClear(true)}
+        >
+          清空{label}
+        </button>
+      </section>
+      {confirmingClear && (
+        <ConfirmDialog
+          titleId={`clear-${layer}-title`}
+          title={`清空${label}（${totalCount} 条）？`}
+          description={clearDescription}
+          busy={clearing}
+          onCancel={() => setConfirmingClear(false)}
+          onConfirm={() => void clearLayer()}
+        />
+      )}
+    </>
   );
 }

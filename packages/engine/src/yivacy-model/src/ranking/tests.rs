@@ -506,6 +506,7 @@ macro_rules! yivacy_tests {
                 assert!(!linear.accepts_lexical_role(CandidateRole::PartialWord));
             }
             assert_eq!(lexical_scoring(5, 20), None);
+            assert_eq!(MAX_RERANK_VARIANT_WORDS, 16);
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -623,6 +624,47 @@ macro_rules! yivacy_tests {
                     "{sentences:?}"
                 );
             }
+        }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn variant_rerank_scores_unsupported_slot_zero_candidates() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("覅查结果", ["zhi", "liang", "jian", "du"], 120_000),
+                DictionaryEntry::from_syllables("质量监督", ["zhi", "liang", "jian", "du"], 90_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "zljd",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(out.candidates[0].0.text, "质量监督");
+            let unsupported = out
+                .candidates
+                .iter()
+                .find(|entry| entry.0.text == "覅查结果")
+                .expect("unsupported abbreviation candidate should remain visible");
+            assert!(
+                unsupported.0.has_attribute(CandidateAttribute::Onnx),
+                "slot-0 unsupported candidate must participate in reranking"
+            );
         }
 
         #[cfg(feature = "neural-reranker")]

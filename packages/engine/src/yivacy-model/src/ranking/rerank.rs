@@ -15,7 +15,8 @@ use yivacy_types::{CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
 const MAX_RERANK_CHARACTERS: usize = 32;
-const MAX_RERANK_WORDS: usize = 8;
+const MAX_RERANK_LEXICAL_WORDS: usize = 8;
+const MAX_RERANK_VARIANT_WORDS: usize = 16;
 
 /// The reranker handle plus the parameters and left context for this refresh.
 #[derive(Clone, Copy)]
@@ -59,9 +60,10 @@ fn variant_slots(
 fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, RerankScoring)> {
     match char_count {
         1 => Some((MAX_RERANK_CHARACTERS, RerankScoring::NextCharacter)),
-        2..=MAX_RERANK_WORD_CHARS => {
-            Some((MAX_RERANK_WORDS.min(max_candidates), RerankScoring::Linear))
-        }
+        2..=MAX_RERANK_WORD_CHARS => Some((
+            MAX_RERANK_LEXICAL_WORDS.min(max_candidates),
+            RerankScoring::Linear,
+        )),
         _ => None,
     }
 }
@@ -258,7 +260,7 @@ impl<'a> CandidateRanker<'a> {
         let (min_chars, limit) = match channel {
             RerankChannel::Variant => (
                 2,
-                MAX_RERANK_WORDS.min(usize::from(binding.params.max_candidates)),
+                MAX_RERANK_VARIANT_WORDS.min(usize::from(binding.params.max_candidates)),
             ),
             RerankChannel::Long => (
                 usize::from(binding.params.min_chars),
@@ -289,8 +291,6 @@ impl<'a> CandidateRanker<'a> {
             .filter(|(_, entry)| {
                 self.is_rerank_eligible(entry, max_candidate_chars)
                     && entry.candidate.text.chars().count() >= min_chars
-                    && (channel != RerankChannel::Variant
-                        || binding.model.supports_lexical_text(&entry.candidate.text))
             })
             .map(|(index, _)| index);
         let selected = if channel == RerankChannel::Variant {

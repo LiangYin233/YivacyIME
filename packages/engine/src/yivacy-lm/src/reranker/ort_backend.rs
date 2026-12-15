@@ -31,10 +31,20 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
 
 struct CacheEntry {
     key: (String, String),
-    score: (f32, f32),
+    score: LmTextScore,
     #[cfg(feature = "evaluation-diagnostics")]
     details: crate::diagnostics::TokenLoss,
     last_used: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct LmTextScore {
+    /// Mean token NLL over the candidate and its trailing EOS token.
+    pub(super) mean_nll: f32,
+    /// Sum of token NLLs over the candidate and its trailing EOS token.
+    pub(super) sum_nll: f32,
+    /// Mean token NLL over the candidate tokens only.
+    pub(super) mean_nll_no_eos: f32,
 }
 
 pub(super) struct LmScoreCache {
@@ -68,7 +78,7 @@ impl LmScoreCache {
         self.lru_queue.push_back((index, self.tick));
     }
 
-    pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<(f32, f32)> {
+    pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<LmTextScore> {
         // Insert reserves both buffers, so any longer input is necessarily a miss.
         if left_context.len() > self.lookup.0.capacity() || text.len() > self.lookup.1.capacity() {
             return None;
@@ -78,13 +88,17 @@ impl LmScoreCache {
         let index = *self.indices.get(&self.lookup)?;
         self.touch(index);
         #[cfg(feature = "evaluation-diagnostics")]
-        self.entries[index]
-            .details
-            .record(text, self.entries[index].score);
+        self.entries[index].details.record(
+            text,
+            (
+                self.entries[index].score.mean_nll,
+                self.entries[index].score.sum_nll,
+            ),
+        );
         Some(self.entries[index].score)
     }
 
-    pub(super) fn insert(&mut self, key: (String, String), score: (f32, f32)) {
+    pub(super) fn insert(&mut self, key: (String, String), score: LmTextScore) {
         if let Some(&index) = self.indices.get(&key) {
             self.entries[index].score = score;
             self.touch(index);
@@ -238,11 +252,11 @@ impl OrtLmScorer {
         left_context: &str,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<(f32, f32)>> {
+    ) -> Option<Vec<LmTextScore>> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let mut results = vec![(0.0f32, 0.0f32); texts.len()];
+        let mut results = vec![LmTextScore::default(); texts.len()];
         let mut uncached_indices = Vec::new();
         let mut uncached_map: HashMap<&str, usize> = HashMap::default();
         let mut uncached_texts: Vec<&str> = Vec::new();
@@ -295,7 +309,7 @@ impl OrtLmScorer {
                     let index = cache.indices[&key];
                     let loss = details[row];
                     cache.entries[index].details = loss;
-                    loss.record(text, score);
+                    loss.record(text, (score.mean_nll, score.sum_nll));
                 }
             }
         }
@@ -311,7 +325,7 @@ impl OrtLmScorer {
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
         #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
-    ) -> Option<Vec<(f32, f32)>> {
+    ) -> Option<Vec<LmTextScore>> {
         if is_cancelled(cancellation) {
             return None;
         }
@@ -350,6 +364,8 @@ impl OrtLmScorer {
                     }
                     let first_prediction = row * seq_len + start - 1;
                     let mut sum_nll = 0.0f64;
+                    let mut sum_nll_no_eos = 0.0f64;
+                    let mut count_no_eos = 0usize;
                     #[cfg(feature = "evaluation-diagnostics")]
                     let mut eos = None;
                     for (offset, &target) in targets.iter().enumerate() {
@@ -361,8 +377,13 @@ impl OrtLmScorer {
                         let slice = &logits[row_start..row_start + out_vocab];
                         let loss = token_nll(slice, target_id)?;
                         sum_nll += loss;
+                        let is_eos = offset + 1 == targets.len() && target == self.tokenizer.eos_id;
+                        if !is_eos {
+                            sum_nll_no_eos += loss;
+                            count_no_eos += 1;
+                        }
                         #[cfg(feature = "evaluation-diagnostics")]
-                        if offset + 1 == targets.len() && target == self.tokenizer.eos_id {
+                        if is_eos {
                             eos = Some(loss);
                         }
                         if !sum_nll.is_finite() {
@@ -378,10 +399,20 @@ impl OrtLmScorer {
                     let mean_nll = sum_nll / targets.len() as f64;
                     let mean_nll = mean_nll as f32;
                     let sum_nll = sum_nll as f32;
-                    if !mean_nll.is_finite() || !sum_nll.is_finite() {
+                    let mean_nll_no_eos = if count_no_eos > 0 {
+                        (sum_nll_no_eos / count_no_eos as f64) as f32
+                    } else {
+                        mean_nll
+                    };
+                    if !mean_nll.is_finite() || !sum_nll.is_finite() || !mean_nll_no_eos.is_finite()
+                    {
                         return None;
                     }
-                    scores.push((mean_nll, sum_nll));
+                    scores.push(LmTextScore {
+                        mean_nll,
+                        sum_nll,
+                        mean_nll_no_eos,
+                    });
                 }
                 Some(scores)
             },

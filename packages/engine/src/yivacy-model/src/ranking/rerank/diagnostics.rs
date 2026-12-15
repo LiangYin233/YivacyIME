@@ -137,9 +137,7 @@ impl CandidateRanker<'_> {
             }
         {
             "min_chars"
-        } else if (lexical || name == "Variant")
-            && !binding.model.supports_lexical_text(&candidate.text)
-        {
+        } else if lexical && !binding.model.supports_lexical_text(&candidate.text) {
             "unsupported_lexical_text"
         } else {
             "outside_top_k"

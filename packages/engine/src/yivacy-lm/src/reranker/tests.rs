@@ -150,6 +150,24 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn variant_score_caps_engine_prior_and_protects_exact_candidates() {
+            let neural = variant_score(4.0, -100.0, false, false);
+            let clamped = -4.0 - VARIANT_BASE_DELTA_WEIGHT * 9.0_f32.ln();
+            assert_close(neural, clamped, 1e-6, "clamped variant score");
+            assert!(
+                variant_score(3.0, -1.0, false, false) > variant_score(4.0, 0.0, false, false),
+                "one NLL unit must outweigh a one-unit engine-prior gap"
+            );
+            let correction = variant_score(4.0, 0.0, true, true);
+            assert_close(
+                correction,
+                -4.0 - VARIANT_CORRECTION_PENALTY,
+                1e-6,
+                "correction penalty",
+            );
+        }
+
+        #[test]
         fn neural_reranker_conditions_scores_on_left_context() {
             let reranker = open_test_reranker();
             let score = |context: &str| {
@@ -287,6 +305,112 @@ macro_rules! yivacy_tests {
             let exact_pos_good = exact_order.iter().position(|&idx| idx == 1).unwrap();
             let exact_pos_bad = exact_order.iter().position(|&idx| idx == 0).unwrap();
             assert!(exact_pos_good < exact_pos_bad);
+        }
+
+        #[test]
+        fn rerank_variants_uses_no_eos_mean_for_short_words() {
+            let reranker = open_test_reranker();
+            let make_cand = |id: u32, text: &str, q16: i32| Candidate {
+                id,
+                text: text.to_owned(),
+                consumed_code_len: 5,
+                code: "jixzz".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: q16,
+                attributes: vec![CandidateAttribute::Abbreviation],
+                annotation: None,
+            };
+            let candidates = [
+                make_cand(1, "继续作战", -91_985),
+                make_cand(2, "继续战争", -92_240),
+                make_cand(3, "继续征战", -92_382),
+                make_cand(4, "机械制造", -93_078),
+                make_cand(5, "继续增长", -94_151),
+            ];
+            let refs: Vec<_> = candidates.iter().map(input).collect();
+            let order = reranker
+                .rerank_variants(None, "", &refs, None)
+                .expect("variant rerank should succeed");
+            assert_eq!(order[0], 3, "短词应去除 EOS 误罚后由神经分转正");
+        }
+
+        #[test]
+        fn rerank_variants_accepts_unknown_slot_zero_candidates() {
+            let reranker = open_test_reranker();
+            let make_cand = |id: u32, text: &str, q16: i32, attrs: Vec<CandidateAttribute>| {
+                Candidate {
+                    id,
+                    text: text.to_owned(),
+                    consumed_code_len: 14,
+                    code: "fiaochajieguo".to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: q16,
+                    attributes: attrs,
+                    annotation: None,
+                }
+            };
+            let candidates = [
+                make_cand(1, "覅查结果", -183_580, Vec::new()),
+                make_cand(
+                    2,
+                    "调查结果",
+                    -114_035,
+                    vec![CandidateAttribute::Correction],
+                ),
+            ];
+            let refs: Vec<_> = candidates.iter().map(input).collect();
+            let order = reranker
+                .rerank_variants(None, "", &refs, None)
+                .expect("unknown text must still be scored");
+            assert_eq!(order[0], 1);
+        }
+
+        #[test]
+        fn rerank_variants_keeps_short_exact_incumbent_only_on_small_margins() {
+            let reranker = open_test_reranker();
+            let make_cand = |id: u32, text: &str, q16: i32| Candidate {
+                id,
+                text: text.to_owned(),
+                consumed_code_len: 10,
+                code: "bendibushu".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: q16,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let close = [
+                make_cand(1, "本地部署", -151_541),
+                make_cand(2, "本地不熟", -156_671),
+                make_cand(3, "本地步数", -157_970),
+                make_cand(4, "本地部属", -164_632),
+                make_cand(5, "本地不输", -165_319),
+                make_cand(6, "本地布书", -177_009),
+            ];
+            let refs: Vec<_> = close.iter().map(input).collect();
+            let order = reranker
+                .rerank_variants(None, "", &refs, None)
+                .expect("variant rerank should succeed");
+            assert_eq!(order[0], 0, "小神经分差不应推翻短全拼首选");
+
+            // Equal text isolates the prior from the LM. Keep the gap below 0.3.
+            let mut mixed = [
+                make_cand(1, "本地部署", -2048),
+                make_cand(2, "本地部署", 0),
+            ];
+            mixed[0].attributes.push(CandidateAttribute::Abbreviation);
+            let refs: Vec<_> = mixed.iter().map(input).collect();
+            let order = reranker.rerank_variants(None, "", &refs, None).expect("mixed batch");
+            assert_eq!(order[0], 1, "后续全拼候选不应触发对简拼首选的保护");
+
+            let clear = [
+                make_cand(1, "会已推迟", -150_445),
+                make_cand(2, "会议推迟", -156_012),
+            ];
+            let refs: Vec<_> = clear.iter().map(input).collect();
+            let order = reranker
+                .rerank_variants(None, "", &refs, None)
+                .expect("variant rerank should succeed");
+            assert_eq!(order[0], 1, "明显的神经分优势仍应完成置换");
         }
 
         #[test]
@@ -480,8 +604,16 @@ macro_rules! yivacy_tests {
         fn lm_score_cache_evicts_least_recently_used_entries_and_keys_on_context() {
             // Bounded LRU eviction in LmScoreCache drops only the least recently used entries.
             let mut cache = ort_backend::LmScoreCache::default();
+            let score = |mean, sum| ort_backend::LmTextScore {
+                mean_nll: mean,
+                sum_nll: sum,
+                mean_nll_no_eos: mean,
+            };
             for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
-                cache.insert((String::new(), format!("s{i}")), (i as f32, i as f32));
+                cache.insert(
+                    (String::new(), format!("s{i}")),
+                    score(i as f32, i as f32),
+                );
             }
             assert!(cache.get("", "s0").is_none());
             assert!(cache.get("", "s1").is_none());
@@ -492,35 +624,41 @@ macro_rules! yivacy_tests {
 
             // A read refreshes recency, so `s3` outlives the never-read `s4`.
             assert!(cache.get("", "s3").is_some());
-            cache.insert((String::new(), "x0".to_owned()), (0.0, 0.0));
-            cache.insert((String::new(), "x1".to_owned()), (0.0, 0.0));
+            cache.insert((String::new(), "x0".to_owned()), score(0.0, 0.0));
+            cache.insert((String::new(), "x1".to_owned()), score(0.0, 0.0));
             assert!(cache.get("", "s3").is_some());
             assert!(cache.get("", "s4").is_none());
 
             // The same candidate under different left contexts must not share a cache entry.
-            cache.insert(("上文".to_owned(), "候选".to_owned()), (1.0, 2.0));
-            cache.insert(("另一段".to_owned(), "候选".to_owned()), (3.0, 4.0));
-            assert_eq!(cache.get("上文", "候选"), Some((1.0, 2.0)));
-            assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
+            cache.insert(("上文".to_owned(), "候选".to_owned()), score(1.0, 2.0));
+            cache.insert(("另一段".to_owned(), "候选".to_owned()), score(3.0, 4.0));
+            assert_eq!(cache.get("上文", "候选"), Some(score(1.0, 2.0)));
+            assert_eq!(cache.get("另一段", "候选"), Some(score(3.0, 4.0)));
 
             // Updating an existing key via `insert` refreshes its recency, and repeated
             // refreshes beyond 2 * MAX_NLL_CACHE_ENTRIES trigger compaction without losing LRU order.
             let mut compact_cache = ort_backend::LmScoreCache::default();
             for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
-                compact_cache.insert((String::new(), format!("k{i}")), (i as f32, 0.0));
+                compact_cache.insert(
+                    (String::new(), format!("k{i}")),
+                    score(i as f32, 0.0),
+                );
             }
             for round in 0..3 {
                 for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
                     let val = (i + round * 10_000) as f32;
-                    compact_cache.insert((String::new(), format!("k{i}")), (val, 1.0));
+                    compact_cache.insert(
+                        (String::new(), format!("k{i}")),
+                        score(val, 1.0),
+                    );
                 }
             }
             // Refresh k0 via `insert` so k1 becomes the least-recently-used entry.
-            compact_cache.insert((String::new(), "k0".to_owned()), (99.0, 99.0));
-            compact_cache.insert((String::new(), "new".to_owned()), (1.0, 1.0));
-            assert_eq!(compact_cache.get("", "k0"), Some((99.0, 99.0)));
+            compact_cache.insert((String::new(), "k0".to_owned()), score(99.0, 99.0));
+            compact_cache.insert((String::new(), "new".to_owned()), score(1.0, 1.0));
+            assert_eq!(compact_cache.get("", "k0"), Some(score(99.0, 99.0)));
             assert_eq!(compact_cache.get("", "k1"), None);
-            assert_eq!(compact_cache.get("", "new"), Some((1.0, 1.0)));
+            assert_eq!(compact_cache.get("", "new"), Some(score(1.0, 1.0)));
         }
 
         fn tokenizer_bytes(vocab: &[(&str, i64)]) -> Vec<u8> {

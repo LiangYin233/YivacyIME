@@ -43,6 +43,34 @@ pub const RERANKER_CONTEXT_CHARS: usize = 24;
 #[cfg(feature = "neural-reranker")]
 const TOP1_HYSTERESIS_MARGIN: f32 = 0.015;
 
+// Compress the engine prior so large score gaps have a bounded cost.
+#[cfg(feature = "neural-reranker")]
+const VARIANT_BASE_DELTA_FLOOR: f32 = -8.0;
+#[cfg(feature = "neural-reranker")]
+const VARIANT_BASE_DELTA_WEIGHT: f32 = 0.65;
+#[cfg(feature = "neural-reranker")]
+const VARIANT_CORRECTION_PENALTY: f32 = 0.9;
+#[cfg(feature = "neural-reranker")]
+const VARIANT_EXACT_HYSTERESIS_MARGIN: f32 = 0.3;
+
+#[cfg(feature = "neural-reranker")]
+fn variant_score(
+    mean_nll_no_eos: f32,
+    base_delta: f32,
+    protect_exact: bool,
+    is_correction: bool,
+) -> f32 {
+    let base_penalty =
+        VARIANT_BASE_DELTA_WEIGHT * (-base_delta.max(VARIANT_BASE_DELTA_FLOOR)).ln_1p();
+    -mean_nll_no_eos
+        - base_penalty
+        - if protect_exact && is_correction {
+            VARIANT_CORRECTION_PENALTY
+        } else {
+            0.0
+        }
+}
+
 #[cfg(feature = "neural-reranker")]
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     if let Some(&winner) = order.first() {
@@ -143,7 +171,11 @@ impl NeuralReranker {
             .inner
             .scorer
             .score_texts(left_context, &texts, cancellation)?;
-        let (mut order, linear_scores) = self.linear_order(code, candidates, &lm_scores, fuzzy)?;
+        let lm_pairs: Vec<_> = lm_scores
+            .iter()
+            .map(|score| (score.mean_nll, score.sum_nll))
+            .collect();
+        let (mut order, linear_scores) = self.linear_order(code, candidates, &lm_pairs, fuzzy)?;
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("rerank_score", &linear_scores);
         apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
@@ -193,19 +225,25 @@ impl NeuralReranker {
             !candidate.is_abbreviation() && !candidate.is_correction()
         };
         let protect_exact = (0..candidates.len()).any(is_exact);
+        let max_base_score = candidates
+            .iter()
+            .map(|input| input.candidate.score_q16)
+            .max()
+            .unwrap_or(0);
         let combined: Vec<_> = candidates
             .iter()
             .zip(scores.iter().copied())
-            .enumerate()
-            .map(|(rank, (input, (mean_nll, _)))| {
+            .map(|(input, score)| {
                 let candidate = input.candidate;
-                -mean_nll + 1.2 * candidate.score_q16 as f32 / Q16_SCORE_UNIT as f32
-                    - 1.6 * (rank as f32 + 1.0).ln()
-                    - if protect_exact && candidate.is_correction() {
-                        0.45
-                    } else {
-                        0.0
-                    }
+                let base_delta = (i64::from(candidate.score_q16) - i64::from(max_base_score))
+                    as f32
+                    / Q16_SCORE_UNIT as f32;
+                variant_score(
+                    score.mean_nll_no_eos,
+                    base_delta,
+                    protect_exact,
+                    candidate.is_correction(),
+                )
             })
             .collect();
         #[cfg(feature = "evaluation-diagnostics")]
@@ -217,7 +255,10 @@ impl NeuralReranker {
                 .collect();
             if indices.len() >= 2 {
                 let exact: Vec<_> = indices.iter().map(|&index| candidates[index]).collect();
-                let lm: Vec<_> = indices.iter().map(|&index| scores[index]).collect();
+                let lm: Vec<_> = indices
+                    .iter()
+                    .map(|&index| (scores[index].mean_nll, scores[index].sum_nll))
+                    .collect();
                 let (ranked, linear) = self.linear_order(code, &exact, &lm, fuzzy)?;
                 #[cfg(not(feature = "evaluation-diagnostics"))]
                 let _ = linear;
@@ -231,6 +272,11 @@ impl NeuralReranker {
                     *slot = indices[index];
                 }
             }
+        }
+        if exact_spelling.is_none() && is_exact(0) {
+            // Exact candidates cannot use the linear spelling model at this length;
+            // keep the engine incumbent unless the neural margin is substantial.
+            apply_top1_hysteresis(&mut order, &combined, VARIANT_EXACT_HYSTERESIS_MARGIN);
         }
         Some(order)
     }

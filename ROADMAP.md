@@ -1,6 +1,6 @@
 # Yivacy IME 学习机制演进路线图（Roadmap）
 
-本文档记录 Yivacy IME 用户学习与个性化排序机制的后续规划，聚焦于交互反馈驱动的学习质量提升、排序平衡与本地词库容量治理。
+本文档记录 Yivacy IME 用户学习与个性化排序机制的后续规划，聚焦于交互反馈驱动的学习质量提升与排序平衡。
 
 ---
 
@@ -16,12 +16,3 @@
 - **Margin 感知更新与降权默认首位**：降低默认按首位上屏（`changed_default == false`）的权重增量，并引入被动攻击式（Passive-Aggressive）阈值判断——当首位候选分差已明显领先次位时不再继续累加频次，避免高频词无限滚雪球导致同音词难以切换。
 - **利用 `LearningSelectionSignal.rank` 梯度加权**：在 `event_observation_weight` 中细化 `rank` 信号的使用（如第 2 位温和修正、跨页后位更高修正，并设置单次权重上限），替代当前仅基于 `changed_default` 的二值加权。
 - **`preference_q16` 独立天花板**：为词条与词组的用户偏好分设置独立上限（`MAX_PREFERENCE_Q16`），防止长期累积的偏好分压过 Octagram 强语境分。
-- **减少 `word_preference_q16` 跨读音串扰**：`user_context_unigram` 当前仅按词面 `text` 索引、不区分 `code`，容易导致多音字或简拼将某读音的偏好串扰到其他读音。后续对单字或读音敏感场景收敛到按 `(code, text)` 隔离的 `phrase_bonus_q16`。
-
----
-
-## 3. 容量上限与高低水位淘汰策略
-
-- **为自动学习短语表引入容量上限**：对 `user_entry` 设置合理的条数上限，同时保护 `user_permanent_entry` 与用户显式导入词条不被自动淘汰，控制启动加载与 `UserOverlay` 写时复制克隆开销。
-- **高低水位 + 低频尾部淘汰（LFU / Space-Saving）**：将 `user_entry`、`user_context_unigram` 与 `user_context_bigram` 达到上限后的“直接丢弃新条目”策略，替换为高水位触发、批量淘汰最低 `effective_frequency`（优先清理 `frequency == 1` 的一次性噪声）至低水位（如 80%–85%），避免长期使用后学习能力僵化。
-- **按价值截断加载与导出**：当上下文表加载或导出触及容量上限时，按 `effective_frequency DESC` 优先保留高价值条目，替代当前的字典序截断。

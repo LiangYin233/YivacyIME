@@ -82,11 +82,15 @@ impl SentenceQuota {
                 return true;
             }
             if count >= MAX_SENTENCES_PER_STEM {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_sentence(text, "stem_dedup");
                 return false;
             }
         }
         if self.remaining == 0 {
             if !ascii || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_sentence(text, "role_quota");
                 return false;
             }
             self.reserved_ascii += 1;
@@ -423,6 +427,19 @@ impl<'a> CandidateRanker<'a> {
             .into_iter()
             .chain(best_non_penalized_sentence_score)
             .max();
+        #[cfg(feature = "evaluation-diagnostics")]
+        yivacy_lm::diagnostics::update(|trace| {
+            let gates = self.display_tier_gates(&tagged);
+            trace["best_exact_full_word_score"] = best_exact_full_word_score.into();
+            for (entry, role) in &tagged {
+                if super::diagnostics::matches(trace, entry) {
+                    trace["role"] = format!("{role:?}").into();
+                    trace["display_tier"] =
+                        self.display_tier(entry, *role, gates.0, gates.1).into();
+                    break;
+                }
+            }
+        });
         let sentence_limit = sentence_bucket_limit(&tagged);
         let effective_sentence_limit =
             min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
@@ -445,6 +462,8 @@ impl<'a> CandidateRanker<'a> {
                         && !entry.has_reservable_embedded_ascii
                         && best_complete_score.is_some()
                     {
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        super::diagnostics::drop_entry(&entry, "embedded_literal");
                         continue;
                     }
                     let (effective_score, margin) = if entry.uses_penalized_embedded_literal {
@@ -464,10 +483,21 @@ impl<'a> CandidateRanker<'a> {
                     if best_complete_score
                         .is_some_and(|best| effective_score < best.saturating_sub(margin))
                     {
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        super::diagnostics::drop_entry(
+                            &entry,
+                            if entry.uses_penalized_embedded_literal {
+                                "embedded_margin"
+                            } else {
+                                "junk_sentence_margin"
+                            },
+                        );
                         continue;
                     }
                     let key = MixedSentenceKey::from_text(&entry.candidate.text);
                     if !mixed_dedup.allows(&key, entry.candidate.score_q16) {
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        super::diagnostics::drop_entry(&entry, "mixed_dedup");
                         continue;
                     }
                     mixed_key = Some(key);
@@ -476,6 +506,8 @@ impl<'a> CandidateRanker<'a> {
                         entry.candidate.score_q16
                             < best_word.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
                     }) {
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        super::diagnostics::drop_entry(&entry, "junk_sentence_margin");
                         continue;
                     }
                 }
@@ -491,6 +523,11 @@ impl<'a> CandidateRanker<'a> {
                     mixed_dedup.record(key, entry.candidate.score_q16);
                 }
                 retained.push((entry, role));
+            } else {
+                #[cfg(feature = "evaluation-diagnostics")]
+                if role != CandidateRole::ComposedSentence {
+                    super::diagnostics::drop_entry(&entry, "role_quota");
+                }
             }
         }
         (retained, sentence_limit)

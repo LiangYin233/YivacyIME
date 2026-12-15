@@ -17,3 +17,6 @@ pub use reranker::{
     CharPrediction, NeuralReranker, RerankCandidate, RERANKER_CONTEXT_CHARS,
     RERANKER_MAX_SEQUENCE_LENGTH,
 };
+
+#[cfg(feature = "evaluation-diagnostics")]
+pub mod diagnostics;

@@ -6,6 +6,8 @@
 //! `rerank` runs the optional neural pass, and `finalize` projects the text and
 //! resolves learning paths.
 
+#[cfg(feature = "evaluation-diagnostics")]
+mod diagnostics;
 mod finalize;
 mod merge;
 mod policy;
@@ -128,6 +130,8 @@ impl<'a> CandidateRanker<'a> {
         canonical_code: &'a str,
         single_final_query: bool,
     ) -> Self {
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::coverage(dictionary, analysis);
         let code = analysis.code();
         let input_code_len = code.chars().count();
         let flattened_code_len = code_len_without_separators(code);
@@ -192,6 +196,8 @@ impl<'a> CandidateRanker<'a> {
         mut exact_candidates: Vec<RankedEntry>,
         direct_texts: HashSet<String>,
     ) {
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::recall("exact_candidates", &exact_candidates);
         let code = self.analysis.code();
         for entry in &mut exact_candidates {
             entry.lookup_code =
@@ -211,6 +217,8 @@ impl<'a> CandidateRanker<'a> {
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) {
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::recall("beam_decoded", &decoded_sentences);
         yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
             for mut entry in decoded_sentences {
                 if !entry.candidate.is_correction() {
@@ -228,6 +236,8 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn record_abbreviations(&mut self, mut abbreviations: Vec<RankedEntry>) {
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::recall("abbreviation_candidates", &abbreviations);
         let code = self.analysis.code();
         for entry in &mut abbreviations {
             entry.lookup_code =
@@ -286,6 +296,8 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn record_prefixes(&mut self, mut prefixes: Vec<RankedEntry>) {
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::recall("prefix_candidates", &prefixes);
         for entry in &mut prefixes {
             if entry.candidate.code.chars().count() > self.flattened_code_len {
                 entry.is_prefix_completion = true;
@@ -308,12 +320,17 @@ impl<'a> CandidateRanker<'a> {
                 && !entry.is_prefix_completion
                 && !entry.candidate.is_abbreviation()
                 && !entry.candidate.is_correction();
-            is_direct_full
+            let keep = is_direct_full
                 || candidate_has_learning_preference(
                     &entry.candidate,
                     entry.token_path_opt(),
                     user_context,
-                )
+                );
+            #[cfg(feature = "evaluation-diagnostics")]
+            if !keep {
+                diagnostics::drop_entry(entry, "single_final_prune");
+            }
+            keep
         });
     }
 
@@ -412,6 +429,8 @@ impl<'a> CandidateRanker<'a> {
                 full_spelling_best,
                 matches!(rerank_channel, Some((_, RerankChannel::Variant))),
             );
+            #[cfg(feature = "evaluation-diagnostics")]
+            diagnostics::recall("post_merge", &merged);
             let Some(merged) = self.retain_unblocked(merged, cancellation) else {
                 return Ok(None);
             };

@@ -148,6 +148,10 @@ pub struct EvaluationArtifact {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct EvaluationReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_dirty: Option<bool>,
     pub dictionary_rows: usize,
     pub pack_read_ms: f64,
     pub grammar_load_ms: f64,
@@ -731,7 +735,16 @@ fn build_evaluation_report(
         .collect();
     let total = summarize_cases(&cases.iter().collect::<Vec<_>>());
     let pairs = summarize_pairs(&cases);
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
     EvaluationReport {
+        git_revision: git(&["rev-parse", "HEAD"]),
+        git_dirty: git(&["status", "--porcelain"]).map(|status| !status.is_empty()),
         dictionary_rows: engine.dictionary_size(),
         pack_read_ms: 0.0,
         grammar_load_ms: 0.0,
@@ -781,6 +794,8 @@ fn evaluate_engine_inner(
         let ready = replay.iter().all(|check| check.missing_candidate.is_none())
             && session.snapshot().status == SnapshotStatus::Idle;
         let replay_passed = ready && replay.iter().all(ReplayCheck::passed);
+        #[cfg(feature = "evaluation-diagnostics")]
+        let mut snapshot_trace = None;
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
         let mut step_count = 0;
@@ -788,6 +803,10 @@ fn evaluate_engine_inner(
         let mut run_step =
             |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error>> {
                 let _ = session.edit(Action::InsertText(text.to_owned()))?;
+                #[cfg(feature = "evaluation-diagnostics")]
+                if !incremental || step_index == case.code.chars().count() {
+                    yivacy_engine::diagnostics::begin(&case.id, &case.code, &case.expected);
+                }
                 let start = Instant::now();
                 session.refresh_candidates()?;
                 let elapsed = start.elapsed();
@@ -822,6 +841,11 @@ fn evaluate_engine_inner(
             let rank = matched.map(|(index, _)| index + 1);
             let onnx = matched
                 .is_some_and(|(_, candidate)| candidate.has_attribute(CandidateAttribute::Onnx));
+            #[cfg(feature = "evaluation-diagnostics")]
+            {
+                snapshot_trace =
+                    yivacy_engine::diagnostics::snapshot(&session.snapshot().candidates);
+            }
             let committed = session
                 .handle(Action::Commit)?
                 .committed
@@ -837,6 +861,23 @@ fn evaluate_engine_inner(
             (None, false, None, false)
         };
         let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
+        #[cfg(feature = "evaluation-diagnostics")]
+        yivacy_engine::diagnostics::finish(
+            snapshot_trace,
+            serde_json::json!({
+                "id": case.id,
+                "tag": case.tag,
+                "pair": case.pair,
+                "context": case.context,
+                "code": case.code,
+                "expected": case.expected,
+                "expected_rank": expected_rank,
+                "expected_marked_onnx": expected_marked_onnx,
+                "committed": committed,
+                "replay_passed": replay_passed,
+                "top5_texts": [],
+            }),
+        );
         results.push(CaseResult {
             id: case.id.clone(),
             tag: case.tag.clone(),

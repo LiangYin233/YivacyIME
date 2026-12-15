@@ -10,6 +10,7 @@ name = "yivacy-harness"
 path = "src/main.rs"
 
 [features]
+evaluation-diagnostics = ["yivacy-engine/evaluation-diagnostics"]
 benchmark-timings = ["yivacy-engine/benchmark-timings"]
 
 [dependencies]

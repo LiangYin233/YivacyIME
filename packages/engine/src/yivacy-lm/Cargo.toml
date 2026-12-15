@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+evaluation-diagnostics = ["dep:serde_json"]
 default = ["neural-reranker"]
 neural-reranker = ["dep:ort", "dep:pinyin", "dep:serde", "dep:serde_json"]
 

@@ -47,6 +47,10 @@ const TOP1_HYSTERESIS_MARGIN: f32 = 0.015;
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     if let Some(&winner) = order.first() {
         if winner != 0 && (scores[winner] - scores[0]) < margin {
+            #[cfg(feature = "evaluation-diagnostics")]
+            crate::diagnostics::update(|trace| {
+                trace["hysteresis_kept_original_top1"] = (trace["batch"][0] == 1).into()
+            });
             if let Some(pos) = order.iter().position(|&idx| idx == 0) {
                 order[..=pos].rotate_right(1);
             }
@@ -140,6 +144,8 @@ impl NeuralReranker {
             .scorer
             .score_texts(left_context, &texts, cancellation)?;
         let (mut order, linear_scores) = self.linear_order(code, candidates, &lm_scores, fuzzy)?;
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::scores("rerank_score", &linear_scores);
         apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
         Some(order)
     }
@@ -202,6 +208,8 @@ impl NeuralReranker {
                     }
             })
             .collect();
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::scores("rerank_score", &combined);
         let mut order = features::stable_rank_indices(&combined)?;
         if let Some((code, fuzzy)) = exact_spelling {
             let indices: Vec<_> = (0..candidates.len())
@@ -210,7 +218,15 @@ impl NeuralReranker {
             if indices.len() >= 2 {
                 let exact: Vec<_> = indices.iter().map(|&index| candidates[index]).collect();
                 let lm: Vec<_> = indices.iter().map(|&index| scores[index]).collect();
-                let (ranked, _) = self.linear_order(code, &exact, &lm, fuzzy)?;
+                let (ranked, linear) = self.linear_order(code, &exact, &lm, fuzzy)?;
+                #[cfg(not(feature = "evaluation-diagnostics"))]
+                let _ = linear;
+                #[cfg(feature = "evaluation-diagnostics")]
+                crate::diagnostics::update(|trace| {
+                    for (&index, &score) in indices.iter().zip(&linear) {
+                        trace["scores"][index]["variant_exact_linear_score"] = score.into();
+                    }
+                });
                 for (slot, index) in order.iter_mut().filter(|slot| is_exact(**slot)).zip(ranked) {
                     *slot = indices[index];
                 }
@@ -241,11 +257,15 @@ impl NeuralReranker {
             .inner
             .scorer
             .score_next_characters(left_context, texts, cancellation)?;
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::scores("char_logit", &logits);
         let scores: Vec<f32> = candidates
             .iter()
             .zip(logits)
             .map(|(candidate, logit)| character_score(candidate.score_q16, logit))
             .collect();
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::scores("rerank_score", &scores);
         features::stable_rank_indices(&scores)
     }
 

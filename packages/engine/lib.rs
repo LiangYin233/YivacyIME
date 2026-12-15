@@ -34,3 +34,6 @@ pub use yivacy_types::{
     LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, PhraseLearningMode,
     Snapshot, SnapshotStatus, YivacyError,
 };
+
+#[cfg(feature = "evaluation-diagnostics")]
+pub use yivacy_lm::diagnostics;

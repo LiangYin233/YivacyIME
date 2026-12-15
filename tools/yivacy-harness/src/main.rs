@@ -26,6 +26,9 @@ struct Args {
     ort_dylib: Option<PathBuf>,
     #[arg(long, value_name = "report.json", requires = "evaluate")]
     report: Option<PathBuf>,
+    #[cfg(feature = "evaluation-diagnostics")]
+    #[arg(long, value_name = "path.json", requires = "evaluate")]
+    diagnose: Option<PathBuf>,
     #[arg(long, value_name = "refreshes.jsonl", requires = "evaluate")]
     trace: Option<PathBuf>,
     #[arg(long, requires = "evaluate")]
@@ -78,6 +81,8 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
         yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
     });
+    #[cfg(feature = "evaluation-diagnostics")]
+    yivacy_engine::diagnostics::enable(args.diagnose.is_some());
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &yivacy_harness::evaluation::EvaluationInputs {
             dictionary: &dictionary,
@@ -95,6 +100,13 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         },
     )
     .map_err(|error| (3, format!("evaluation failed: {error}")))?;
+    #[cfg(feature = "evaluation-diagnostics")]
+    if let Some(path) = args.diagnose {
+        let data = serde_json::to_vec(&yivacy_engine::diagnostics::take_cases())
+            .map_err(|error| (10, error.to_string()))?;
+        std::fs::write(path, data)
+            .map_err(|error| (10, format!("could not write diagnostics: {error}")))?;
+    }
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| (10, format!("could not serialize evaluation: {error}")))?;
     if let Some(path) = args.report {

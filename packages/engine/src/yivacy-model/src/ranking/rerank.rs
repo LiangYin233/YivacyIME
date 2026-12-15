@@ -270,6 +270,10 @@ impl<'a> CandidateRanker<'a> {
                     return lexical;
                 }
                 if self.flattened_code_len < decoder_defaults::SHORT_RERANK_MIN_CODE_LEN {
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    yivacy_lm::diagnostics::update(|trace| {
+                        trace["skip_reason"] = "lexical_batch_unavailable_below_short_min".into()
+                    });
                     return None;
                 }
                 (
@@ -308,6 +312,10 @@ impl<'a> CandidateRanker<'a> {
                 .score_q16
                 .saturating_sub(ranked[second].candidate.score_q16);
             if gap > ranking_defaults::SHORT_RERANK_MARGIN_Q16 {
+                #[cfg(feature = "evaluation-diagnostics")]
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["skip_reason"] = "short_score_gap".into()
+                });
                 return None;
             }
         }
@@ -329,7 +337,12 @@ impl<'a> CandidateRanker<'a> {
                 CandidateRole::ComposedSentence,
                 self.input_code_len,
             );
-            quota.accept(&entry.candidate.text, ascii_reserved, false)
+            let keep = quota.accept(&entry.candidate.text, ascii_reserved, false);
+            #[cfg(feature = "evaluation-diagnostics")]
+            if !keep {
+                super::diagnostics::record_post_rerank_trim(entry);
+            }
+            keep
         });
     }
 
@@ -343,13 +356,21 @@ impl<'a> CandidateRanker<'a> {
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) -> bool {
+        #[cfg(feature = "evaluation-diagnostics")]
+        self.record_pre_rerank(ranked, rerank_channel);
         let Some((binding, channel)) = rerank_channel else {
             return true;
         };
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
+            #[cfg(feature = "evaluation-diagnostics")]
+            self.record_batch(binding, channel, ranked, &selected, scoring);
             let order = yivacy_rules::measure_stage!(timings, rerank_ns, {
                 self.rerank_order(binding, scoring, ranked, &selected, cancellation)
             });
+            #[cfg(feature = "evaluation-diagnostics")]
+            for &index in &selected {
+                self.record_structure(&ranked[index]);
+            }
             match order {
                 Some(order) => {
                     if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
@@ -373,6 +394,8 @@ impl<'a> CandidateRanker<'a> {
     }
 }
 
+#[cfg(feature = "evaluation-diagnostics")]
+mod diagnostics;
 #[cfg(test)]
 mod tests {
     include!("tests.rs");

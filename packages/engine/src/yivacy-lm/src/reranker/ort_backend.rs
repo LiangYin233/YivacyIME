@@ -32,6 +32,8 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
 struct CacheEntry {
     key: (String, String),
     score: (f32, f32),
+    #[cfg(feature = "evaluation-diagnostics")]
+    details: crate::diagnostics::TokenLoss,
     last_used: u64,
 }
 
@@ -75,6 +77,10 @@ impl LmScoreCache {
         text.clone_into(&mut self.lookup.1);
         let index = *self.indices.get(&self.lookup)?;
         self.touch(index);
+        #[cfg(feature = "evaluation-diagnostics")]
+        self.entries[index]
+            .details
+            .record(text, self.entries[index].score);
         Some(self.entries[index].score)
     }
 
@@ -91,6 +97,8 @@ impl LmScoreCache {
         let entry = CacheEntry {
             key,
             score,
+            #[cfg(feature = "evaluation-diagnostics")]
+            details: Default::default(),
             last_used: 0,
         };
         let index = if self.entries.len() == MAX_NLL_CACHE_ENTRIES {
@@ -262,14 +270,33 @@ impl OrtLmScorer {
             return Some(results);
         }
 
-        let computed = self.score_uncached_batch(left_context, &uncached_texts, cancellation)?;
+        #[cfg(feature = "evaluation-diagnostics")]
+        let mut details = Vec::new();
+        let computed = self.score_uncached_batch(
+            left_context,
+            &uncached_texts,
+            cancellation,
+            #[cfg(feature = "evaluation-diagnostics")]
+            &mut details,
+        )?;
         {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (&text, &score) in uncached_texts.iter().zip(&computed) {
+            for (row, (&text, &score)) in uncached_texts.iter().zip(&computed).enumerate() {
+                #[cfg(not(feature = "evaluation-diagnostics"))]
+                let _ = row;
+                #[cfg(feature = "evaluation-diagnostics")]
+                let key = (left_context.to_owned(), text.to_owned());
                 cache.insert((left_context.to_owned(), text.to_owned()), score);
+                #[cfg(feature = "evaluation-diagnostics")]
+                {
+                    let index = cache.indices[&key];
+                    let loss = details[row];
+                    cache.entries[index].details = loss;
+                    loss.record(text, score);
+                }
             }
         }
         for (index, unique_idx) in uncached_indices {
@@ -283,6 +310,7 @@ impl OrtLmScorer {
         left_context: &str,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
+        #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
     ) -> Option<Vec<(f32, f32)>> {
         if is_cancelled(cancellation) {
             return None;
@@ -322,6 +350,8 @@ impl OrtLmScorer {
                     }
                     let first_prediction = row * seq_len + start - 1;
                     let mut sum_nll = 0.0f64;
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    let mut eos = None;
                     for (offset, &target) in targets.iter().enumerate() {
                         let target_id = usize::try_from(target).ok()?;
                         if target_id >= out_vocab {
@@ -329,11 +359,22 @@ impl OrtLmScorer {
                         }
                         let row_start = (first_prediction + offset) * out_vocab;
                         let slice = &logits[row_start..row_start + out_vocab];
-                        sum_nll += token_nll(slice, target_id)?;
+                        let loss = token_nll(slice, target_id)?;
+                        sum_nll += loss;
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        if offset + 1 == targets.len() && target == self.tokenizer.eos_id {
+                            eos = Some(loss);
+                        }
                         if !sum_nll.is_finite() {
                             return None;
                         }
                     }
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    details.push(crate::diagnostics::TokenLoss::new(
+                        sum_nll,
+                        targets.len(),
+                        eos,
+                    ));
                     let mean_nll = sum_nll / targets.len() as f64;
                     let mean_nll = mean_nll as f32;
                     let sum_nll = sum_nll as f32;

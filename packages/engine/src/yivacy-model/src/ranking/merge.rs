@@ -177,6 +177,19 @@ fn merge_candidates(
 
     result.sort_by(|left, right| candidate_order(&left.candidate, &right.candidate));
     if let Some(limit) = limit {
+        #[cfg(feature = "evaluation-diagnostics")]
+        {
+            let mut retained_words = 0usize;
+            for entry in &result {
+                if !yivacy_types::is_single_candidate_char(&entry.candidate.text) {
+                    if retained_words < limit {
+                        retained_words += 1;
+                    } else {
+                        super::diagnostics::drop_entry(entry, "merge_correction_budget");
+                    }
+                }
+            }
+        }
         retain_candidate_budget_by(&mut result, limit, |entry| &entry.candidate);
     }
     result
@@ -230,6 +243,8 @@ fn append_correction_candidates(
             if !correction_can_compete
                 || ordinary_floor.is_some_and(|floor| entry.candidate.score_q16 <= floor)
             {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_entry(&entry, "merge_correction_filter");
                 continue;
             }
             entry.candidate.score_q16 = entry.candidate.score_q16.min(best_full.saturating_sub(1));

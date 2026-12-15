@@ -30,6 +30,8 @@ impl<'a> CandidateRanker<'a> {
             )
             .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
             {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_entry(&entry, "blocked_override");
                 continue;
             }
             retained.push(entry);
@@ -88,6 +90,8 @@ impl<'a> CandidateRanker<'a> {
             {
                 continue;
             }
+            #[cfg(feature = "evaluation-diagnostics")]
+            self.record_structure(&entry);
             self.ensure_token_path(&mut entry, Some(&canonical_text), cancellation)?;
             let token_path = std::mem::take(&mut entry.token_path);
             final_candidates.push((

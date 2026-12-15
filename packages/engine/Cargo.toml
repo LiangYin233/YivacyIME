@@ -9,6 +9,7 @@ license.workspace = true
 path = "lib.rs"
 
 [features]
+evaluation-diagnostics = ["yivacy-model/evaluation-diagnostics"]
 default = ["neural-reranker"]
 neural-reranker = ["yivacy-lm/neural-reranker", "yivacy-model/neural-reranker"]
 benchmark-timings = ["yivacy-model/benchmark-timings"]

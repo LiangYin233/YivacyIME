@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+evaluation-diagnostics = ["yivacy-lm/evaluation-diagnostics"]
 default = ["neural-reranker"]
 neural-reranker = ["yivacy-lm/neural-reranker"]
 benchmark-timings = []

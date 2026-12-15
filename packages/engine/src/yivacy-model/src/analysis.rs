@@ -251,6 +251,8 @@ pub struct SegmentationAnalysis {
     pub(super) correction_edges: Vec<SegmentEdge>,
     pub(super) full_spelling_coverage: bool,
     pub(super) weak_full_spelling: bool,
+    /// Input positions covered by low-confidence full-spelling tokens.
+    pub(super) fragile_positions: Vec<bool>,
     pub(super) max_sentence_correction_edits: u8,
     pub(super) pinyin_graph: PinyinGraph,
     pub(super) correction_graph: Option<PinyinGraph>,
@@ -363,11 +365,22 @@ impl SegmentationAnalysis {
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
         let input_char_len = graph.input_len();
-        let weak_full_spelling =
-            full_spelling_coverage && !has_confident_path(dictionary, input_char_len, &edges);
+        let weight_scale = DictionaryWeightScale::new(dictionary);
+        let confidence = if full_spelling_coverage {
+            confident_path_info(dictionary, weight_scale, input_char_len, &edges)
+        } else {
+            PathConfidence::default()
+        };
+        let weak_full_spelling = full_spelling_coverage && !confidence.confident;
         let confident = full_spelling_coverage && !weak_full_spelling;
+        let confident_local_correction = confident
+            && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
+            && input_char_len <= decoder_defaults::CONFIDENT_LOCAL_CORRECTION_MAX_LEN
+            && confidence.fragile_positions.iter().any(|&fragile| fragile);
         let effective_sentence_edits = if max_correction_edits == 0
-            || (confident && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
+            || (confident
+                && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
+                && !confident_local_correction)
         {
             0
         } else if full_spelling_coverage {
@@ -382,7 +395,7 @@ impl SegmentationAnalysis {
                 .map(|analysis| analysis.correction_match_caches.clone())
                 .unwrap_or_default()
         };
-        let (correction_graph, correction_edges) = if effective_sentence_edits == 0 {
+        let (correction_graph, mut correction_edges) = if effective_sentence_edits == 0 {
             (None, Vec::new())
         } else {
             let cache_slot = usize::from(confident);
@@ -413,6 +426,18 @@ impl SegmentationAnalysis {
             )?;
             (Some(correction_graph), correction_edges)
         };
+        if (weak_full_spelling
+            && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
+            || confident_local_correction
+        {
+            correction_edges.retain(|edge| {
+                let end = edge.end.min(confidence.fragile_positions.len());
+                edge.start < end
+                    && confidence.fragile_positions[edge.start..end]
+                        .iter()
+                        .any(|&fragile| fragile)
+            });
+        }
         Some(Self {
             dictionary_owner_id,
             parameters,
@@ -420,6 +445,7 @@ impl SegmentationAnalysis {
             correction_edges,
             full_spelling_coverage,
             weak_full_spelling,
+            fragile_positions: confidence.fragile_positions,
             max_sentence_correction_edits: effective_sentence_edits,
             pinyin_graph: graph,
             correction_graph,
@@ -468,19 +494,30 @@ pub(super) fn is_exact_fuzzy_edge(edge: &SegmentEdge) -> bool {
         && edge.is_fuzzy
 }
 
-fn edge_reading_is_pure_pinyin(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
+pub(super) fn edge_reading_is_pure_pinyin(
+    dictionary: &MemoryDictionary,
+    edge: &SegmentEdge,
+) -> bool {
     edge.reading_iter(dictionary)
         .is_some_and(|mut syllables| syllables.all(yivacy_pinyin::is_pinyin_syllable))
 }
 
-fn has_confident_path(
+#[derive(Default)]
+struct PathConfidence {
+    confident: bool,
+    fragile_positions: Vec<bool>,
+}
+
+fn confident_path_info(
     dictionary: &MemoryDictionary,
+    weight_scale: DictionaryWeightScale,
     input_len: usize,
     edges: &[SegmentEdge],
-) -> bool {
+) -> PathConfidence {
     let mut paths = vec![Vec::new(); input_len];
     let mut weak_prefix = vec![false; input_len + 1];
     let mut weak_suffix = vec![false; input_len + 1];
+    let mut fragile_spans = Vec::new();
     for edge in edges
         .iter()
         .filter(|edge| is_zero_penalty_full_spelling_edge(edge))
@@ -498,16 +535,23 @@ fn has_confident_path(
         }) {
             continue;
         }
-        if edge.start == 0 && edge.end == input_len {
-            return true;
-        }
         let weight = lookup_edge_entries(dictionary, edge, 1)
             .next()
             .map_or(0, |entry| entry.weight());
-        if syllables == 2
-            && weight < 60_000
-            && input_len >= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
+        let score_q16 = weight_scale.score_q16(weight);
+        if edge.start == 0
+            && edge.end == input_len
+            && score_q16 >= ranking_defaults::WHOLE_SPAN_CONFIDENT_LOG2_MASS_Q16
         {
+            return PathConfidence {
+                confident: true,
+                fragile_positions: Vec::new(),
+            };
+        }
+        let fragile = single && score_q16 < ranking_defaults::FRAGILE_SINGLE_SYLLABLE_LOG2_MASS_Q16;
+        let weak_compound =
+            syllables == 2 && score_q16 < ranking_defaults::FRAGILE_COMPOUND_LOG2_MASS_Q16;
+        if weak_compound && input_len >= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN {
             if edge.start == 0 {
                 weak_prefix[edge.end] = true;
             }
@@ -515,24 +559,32 @@ fn has_confident_path(
                 weak_suffix[edge.start] = true;
             }
         }
-        let fragile = single && weight < 40_000;
         paths[edge.start].push((edge.end, usize::from(fragile)));
-    }
-    if weak_prefix
-        .iter()
-        .zip(weak_suffix)
-        .any(|(&prefix, suffix)| prefix && suffix)
-    {
-        return false;
-    }
-    let mut best = vec![2; input_len + 1];
-    best[0] = 0;
-    for (start, outgoing) in paths.iter().enumerate() {
-        for &(end, cost) in outgoing {
-            best[end] = best[end].min(best[start] + cost);
+        if fragile || weak_compound {
+            fragile_spans.push((edge.start, edge.end));
         }
     }
-    best[input_len] < 2
+    let mut fragile_positions = vec![false; input_len];
+    for (start, end) in fragile_spans {
+        fragile_positions[start..end.min(input_len)].fill(true);
+    }
+    let strong_prefix_and_suffix = weak_prefix
+        .iter()
+        .zip(weak_suffix)
+        .any(|(&prefix, suffix)| prefix && suffix);
+    let mut best = vec![2; input_len + 1];
+    if !strong_prefix_and_suffix {
+        best[0] = 0;
+        for (start, outgoing) in paths.iter().enumerate() {
+            for &(end, cost) in outgoing {
+                best[end] = best[end].min(best[start] + cost);
+            }
+        }
+    }
+    PathConfidence {
+        confident: !strong_prefix_and_suffix && best[input_len] < 2,
+        fragile_positions,
+    }
 }
 
 fn has_zero_penalty_full_spelling_path(

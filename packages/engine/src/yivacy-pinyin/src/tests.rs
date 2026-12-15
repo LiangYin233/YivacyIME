@@ -1,7 +1,8 @@
 use super::{
-    canonicalize_code, canonicalize_syllable, flatten_code, is_erased_spelling, is_pinyin_syllable,
-    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph, PinyinGraphMatch,
-    SpellingRules, SyllableTrie, TrieSearchScratch, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
+    canonicalize_code, canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling,
+    is_pinyin_syllable, is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph,
+    PinyinGraphMatch, SpellingRules, SyllableTrie, TrieSearchScratch, MAX_CODE_LENGTH,
+    MAX_PINYIN_SYLLABLE_LENGTH,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -90,6 +91,23 @@ fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
     for erased in ["hm", "m", "n", "ng"] {
         assert!(is_erased_spelling(erased), "{erased}");
     }
+}
+
+#[test]
+fn infer_reading_uses_equal_length_polyphone_splits() {
+    assert_eq!(
+        infer_reading("西安", "xian"),
+        Some(vec!["xi".to_owned(), "an".to_owned()])
+    );
+    assert_eq!(
+        infer_reading("方案", "fangan"),
+        Some(vec!["fang".to_owned(), "an".to_owned()])
+    );
+    assert_eq!(infer_reading("先", "xian"), Some(vec!["xian".to_owned()]));
+    assert_eq!(
+        infer_reading("银行", "yinhang"),
+        Some(vec!["yin".to_owned(), "hang".to_owned()])
+    );
 }
 
 #[test]

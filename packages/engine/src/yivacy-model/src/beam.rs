@@ -10,13 +10,14 @@ mod path;
 mod ranking;
 
 use crate::analysis::{
-    edge_order, is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge, CandidateMatchKind,
-    SegmentEdge, SegmentationAnalysis,
+    can_reach_end, edge_order, edge_reading_is_pure_pinyin, is_exact_fuzzy_edge,
+    is_zero_penalty_full_spelling_edge, lookup_edge_entries, reachable_from_start,
+    CandidateMatchKind, SegmentEdge, SegmentationAnalysis,
 };
 use crate::ranking::RankedEntry;
 use crate::scoring::{
     candidate_attributes, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    PathScoringContext, PreparedEntryCache, PreparedEntryMetadata,
+    DictionaryWeightScale, PathScoringContext, PreparedEntryCache, PreparedEntryMetadata,
 };
 pub use cache::BeamPrefixCache;
 use cache::{
@@ -105,12 +106,18 @@ fn beam_path_reserve(
     full_spelling_coverage: bool,
     max_correction_edits: u8,
     beam_width: usize,
+    allow_omission_slots: bool,
 ) -> BeamPathReserve {
     if max_correction_edits == 0 {
         BeamPathReserve::None
     } else if full_spelling_coverage {
         if beam_width >= 3 {
-            BeamPathReserve::Exact(beam_width - beam_width / 3)
+            let exact = beam_width - beam_width / 3;
+            if allow_omission_slots {
+                BeamPathReserve::ExactWithOmission(exact)
+            } else {
+                BeamPathReserve::Exact(exact)
+            }
         } else {
             BeamPathReserve::Exact(1)
         }
@@ -181,6 +188,7 @@ impl StartDiversification {
             analysis.full_spelling_coverage,
             analysis.max_sentence_correction_edits,
             beam_width,
+            code_len <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
         );
         Self {
             positions,
@@ -380,6 +388,42 @@ impl BeamLattice {
                                 item.flags.correction_edits == 0
                             })
                         }
+                        BeamPathReserve::ExactWithOmission(reserve_slots) => {
+                            let omission_cap = if beam_width >= 4 {
+                                (beam_width / 8).max(1)
+                            } else {
+                                0
+                            };
+                            let protected_reserve = reserve_slots.min(effective_beam);
+                            let omission_count = target
+                                .iter()
+                                .filter(|item| item.flags.length_changing_correction)
+                                .count()
+                                .min(omission_cap)
+                                .min(effective_beam.saturating_sub(protected_reserve));
+                            if omission_count == 0 {
+                                class_floors(target, beam_width, reserve_slots, |item| {
+                                    item.flags.correction_edits == 0
+                                })
+                            } else {
+                                let exact_count = target
+                                    .iter()
+                                    .filter(|item| !item.is_reservable_embedded_ascii())
+                                    .filter(|item| item.flags.correction_edits == 0)
+                                    .count();
+                                let correction_count = target
+                                    .iter()
+                                    .filter(|item| !item.is_reservable_embedded_ascii())
+                                    .filter(|item| item.flags.correction_edits > 0)
+                                    .count();
+                                (
+                                    (exact_count >= reserve_slots)
+                                        .then_some(regular_floor)
+                                        .flatten(),
+                                    (correction_count > 0).then_some(regular_floor).flatten(),
+                                )
+                            }
+                        }
                     };
                     let exact_floor =
                         raw_exact_floor.map(|floor| regular_floor.map_or(floor, |r| floor.max(r)));
@@ -417,6 +461,7 @@ impl BeamLattice {
             analysis.full_spelling_coverage,
             max_correction_edits,
             search.beam_width,
+            code_len <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
         );
         let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
@@ -872,6 +917,7 @@ impl BeamLattice {
                 self.push_ranked_edge_paths(
                     path,
                     &search_edge.edge,
+                    search_edge.length_changing_correction,
                     token_ref,
                     rank_scratch,
                     timings,
@@ -885,6 +931,7 @@ impl BeamLattice {
         &mut self,
         path: &PartialPath,
         edge: &SegmentEdge,
+        length_changing_correction: bool,
         token_ref: EdgeTokenRef,
         rank_scratch: &mut RankEdgeScratch<'_>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
@@ -911,7 +958,13 @@ impl BeamLattice {
                 {
                     timings.expanded_paths += 1;
                 }
-                let next_path = path.extend_edge(&mut self.arena, edge, token_ref, scored);
+                let next_path = path.extend_edge(
+                    &mut self.arena,
+                    edge,
+                    token_ref,
+                    scored,
+                    length_changing_correction,
+                );
                 self.push_and_maybe_prune(end, next_path);
             }
         });
@@ -939,7 +992,9 @@ impl BeamLattice {
             .limit
             .min(decoder_defaults::MAX_BEAM_CANDIDATES + correction_limit);
         let max_correction_words = match self.reserve {
-            BeamPathReserve::Exact(_) => correction_limit.min(candidate_limit.saturating_sub(1)),
+            BeamPathReserve::Exact(_) | BeamPathReserve::ExactWithOmission(_) => {
+                correction_limit.min(candidate_limit.saturating_sub(1))
+            }
             BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
         };
         let embedded_reserve_cap = embedded_ascii_reserve_slots(candidate_limit);
@@ -964,6 +1019,9 @@ impl BeamLattice {
         let regular_limit = candidate_limit.saturating_sub(reserved_embedded.len());
         let mut seen_texts = HashSet::with_capacity_and_hasher(candidate_limit, Default::default());
         let mut correction_words = 0usize;
+        let mut correction_first_words: HashMap<String, usize> = HashMap::default();
+        let mut correction_slots: HashMap<(String, Option<(usize, usize)>), usize> =
+            HashMap::default();
         let mut embedded_emitted = 0usize;
         let max_pops = candidate_limit.saturating_mul(16).max(64);
         let mut pops = 0usize;
@@ -999,12 +1057,36 @@ impl BeamLattice {
             let text = self.arena.chain_full_text(&item.nodes);
             let is_correction_word =
                 item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
-            if (is_correction_word && correction_words >= max_correction_words)
-                || !seen_texts.insert(text.clone())
-            {
+            if !seen_texts.insert(text.clone()) {
                 continue;
             }
-            correction_words += usize::from(is_correction_word);
+            if is_correction_word {
+                if correction_words >= max_correction_words {
+                    continue;
+                }
+                let first_word = self
+                    .arena
+                    .chain_first_word(&item.nodes)
+                    .unwrap_or("")
+                    .to_owned();
+                let edit_span = self
+                    .arena
+                    .chain_first_correction_span(&item.nodes, edges_by_start);
+                let first_word_slots = correction_first_words
+                    .get(&first_word)
+                    .copied()
+                    .unwrap_or(0);
+                let slot_key = (first_word.clone(), edit_span);
+                let slot_count = correction_slots.get(&slot_key).copied().unwrap_or(0);
+                if first_word_slots >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD
+                    || slot_count >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_EDIT_POSITION
+                {
+                    continue;
+                }
+                *correction_first_words.entry(first_word).or_default() += 1;
+                *correction_slots.entry(slot_key).or_default() += 1;
+                correction_words += 1;
+            }
             let counts_toward_embedded = item.flags.has_reservable_embedded_ascii
                 && item.flags.correction_edits == 0
                 && embedded_emitted < reserved_embedded.len();
@@ -1199,30 +1281,76 @@ fn build_beam_edges<'user>(
         }
         if edge.is_search_edge(code_len) {
             let start = edge.start;
-            edges_by_start[start].push(plain_beam_edge(edge));
+            edges_by_start[start].push(plain_beam_edge(edge, false));
         }
     }
     if max_correction_edits > 0 {
-        let mut by_start = vec![[Vec::new(), Vec::new()]; code_len];
+        let weight_scale = DictionaryWeightScale::new(dictionary);
+        let mut full_spelling_ends = vec![Vec::new(); code_len];
+        for (start, ordinary) in edges_by_start.iter().enumerate() {
+            for item in ordinary {
+                let edge = &item.edge;
+                if is_zero_penalty_full_spelling_edge(edge)
+                    && edge_reading_is_pure_pinyin(dictionary, edge)
+                {
+                    full_spelling_ends[start].push(edge.end);
+                }
+            }
+        }
+        let ordinary_reachable =
+            reachable_from_start(code_len, &full_spelling_ends, |end| end, |_| true);
+        let full_spelling_can_complete =
+            can_reach_end(code_len, &full_spelling_ends, |&end| end, |_| true);
+        let uncovered_starts: Vec<bool> = (0..code_len)
+            .map(|start| {
+                ordinary_reachable[start]
+                    && (full_spelling_ends[start].is_empty() || !full_spelling_can_complete[start])
+            })
+            .collect();
+        let fragile_positions = &analysis.fragile_positions;
+        let touches_fragile = |edge: &SegmentEdge| {
+            edge.start < edge.end
+                && edge.end <= fragile_positions.len()
+                && fragile_positions[edge.start..edge.end]
+                    .iter()
+                    .any(|&fragile| fragile)
+        };
+        let mut priority_by_start = vec![[Vec::new(), Vec::new()]; code_len];
+        let mut secondary_by_start = vec![[Vec::new(), Vec::new()]; code_len];
         for edge in analysis
             .correction_edges
             .iter()
             .filter(|edge| edge.is_search_edge(code_len))
         {
             let changed = edge.code_str(dictionary).len() != edge.end - edge.start;
-            by_start[edge.start][usize::from(changed)].push(edge);
+            let target = if uncovered_starts[edge.start] || touches_fragile(edge) {
+                &mut priority_by_start[edge.start]
+            } else {
+                &mut secondary_by_start[edge.start]
+            };
+            target[usize::from(changed)].push(edge);
         }
-        for edges in by_start.iter_mut().flatten() {
-            edges.sort_by(|left, right| edge_order(dictionary, left, right));
+        for edges in priority_by_start
+            .iter_mut()
+            .chain(secondary_by_start.iter_mut())
+            .flatten()
+        {
+            edges.sort_by(|left, right| {
+                correction_edge_order(dictionary, weight_scale, left, right)
+            });
         }
         if !full_spelling_coverage {
-            for (ordinary, [same_length, _]) in edges_by_start.iter_mut().zip(&by_start) {
-                if same_length.iter().any(|edge| {
-                    !edge.is_abbreviation
-                        && edge.end - edge.start >= 4
-                        && edge.penalty_q16 == analysis.correction_edit_penalty_q16()
-                }) {
-                    for item in ordinary {
+            for start in 0..code_len {
+                let has_same_length_correction = priority_by_start[start][0]
+                    .iter()
+                    .chain(secondary_by_start[start][0].iter())
+                    .any(|edge| {
+                        !edge.is_abbreviation
+                            && edge.end - edge.start >= 4
+                            && edge.penalty_q16 == analysis.correction_edit_penalty_q16()
+                    });
+                if has_same_length_correction {
+                    for item in &mut edges_by_start[start] {
                         let edge = &mut item.edge;
                         if edge.is_abbreviation && edge.end == edge.start + 1 {
                             edge.penalty_q16 =
@@ -1232,22 +1360,31 @@ fn build_beam_edges<'user>(
                 }
             }
         }
-        let budget = decoder_defaults::MAX_SEGMENT_EDGES;
-        let mut active: Vec<_> = by_start
-            .iter()
-            .flatten()
-            .filter(|bucket| !bucket.is_empty())
-            .map(Vec::as_slice)
-            .collect();
-        let mut remaining = budget;
-        while remaining > 0 && !active.is_empty() {
-            for bucket in active.iter_mut().take(remaining) {
-                let edge = bucket[0];
-                edges_by_start[edge.start].push(plain_beam_edge(edge.clone()));
-                *bucket = &bucket[1..];
-                remaining -= 1;
+        let mut remaining = decoder_defaults::MAX_SEGMENT_EDGES;
+        for by_start in [&priority_by_start, &secondary_by_start] {
+            let mut active: Vec<_> = by_start
+                .iter()
+                .flatten()
+                .filter(|bucket| !bucket.is_empty())
+                .map(Vec::as_slice)
+                .collect();
+            while remaining > 0 && !active.is_empty() {
+                for bucket in active.iter_mut().take(remaining) {
+                    let edge = bucket[0];
+                    let length_changing_correction = edge.correction_edits > 0
+                        && edge.syllable_len().is_some_and(|syllables| syllables >= 2)
+                        && edge.code_str(dictionary).chars().count()
+                            != edge.end.saturating_sub(edge.start);
+                    edges_by_start[edge.start]
+                        .push(plain_beam_edge(edge.clone(), length_changing_correction));
+                    *bucket = &bucket[1..];
+                    remaining -= 1;
+                }
+                active.retain(|bucket| !bucket.is_empty());
             }
-            active.retain(|bucket| !bucket.is_empty());
+            if remaining == 0 {
+                break;
+            }
         }
     }
     if let Some(user_context) = scoring.user_context {
@@ -1266,11 +1403,33 @@ fn build_beam_edges<'user>(
     Some(edges_by_start)
 }
 
+fn correction_edge_order(
+    dictionary: &MemoryDictionary,
+    weight_scale: DictionaryWeightScale,
+    left: &SegmentEdge,
+    right: &SegmentEdge,
+) -> Ordering {
+    let utility = |edge: &SegmentEdge| {
+        let best_weight = lookup_edge_entries(dictionary, edge, 1)
+            .next()
+            .map_or(0, |entry| entry.weight());
+        i64::from(weight_scale.score_q16(best_weight)).saturating_sub(i64::from(edge.penalty_q16))
+    };
+    right
+        .syllable_len()
+        .unwrap_or(0)
+        .cmp(&left.syllable_len().unwrap_or(0))
+        .then_with(|| utility(right).cmp(&utility(left)))
+        .then_with(|| left.penalty_q16.cmp(&right.penalty_q16))
+        .then_with(|| edge_order(dictionary, left, right))
+}
+
 /// Wraps one analysis edge with no learned words.
-fn plain_beam_edge<'a>(edge: SegmentEdge) -> BeamEdge<'a> {
+fn plain_beam_edge<'a>(edge: SegmentEdge, length_changing_correction: bool) -> BeamEdge<'a> {
     BeamEdge {
         edge,
         learned_bucket: None,
+        length_changing_correction,
     }
 }
 

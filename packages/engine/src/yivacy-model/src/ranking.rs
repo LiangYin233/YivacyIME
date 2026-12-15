@@ -31,7 +31,7 @@ use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
-use yivacy_rules::ranking_defaults;
+use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{
     is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, LearningToken,
     YivacyError,
@@ -43,6 +43,8 @@ const MAX_MIXED_TAIL_STEM_VARIANTS: usize = 2;
 const MIXED_TAIL_HOMOPHONE_MARGIN_Q16: i32 = 24_576;
 const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
 const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
+/// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
+const RERANK_PROTECTED_TOP_RANKS: usize = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RankedEntry {
@@ -398,11 +400,13 @@ impl<'a> CandidateRanker<'a> {
     ) -> Result<Option<Vec<(Candidate, CandidateMetadata)>>, YivacyError> {
         let code = self.analysis.code();
         let rerank_channel = self.rerank_channel();
-        let pre_rerank_sentence_limit = match rerank_channel {
-            Some((binding, RerankChannel::Long)) => {
-                Some(usize::from(binding.params.max_candidates))
-            }
-            _ => None,
+        let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
+            Some((_, RerankChannel::Long)) => (Some(decoder_defaults::MAX_BEAM_CANDIDATES), true),
+            Some((_, RerankChannel::Variant | RerankChannel::Contextual)) => (
+                Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES),
+                false,
+            ),
+            _ => (None, false),
         };
         let all_candidates = std::mem::take(&mut self.candidates);
         let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
@@ -428,6 +432,7 @@ impl<'a> CandidateRanker<'a> {
                 self.analysis.correction_edit_penalty_q16(),
                 full_spelling_best,
                 matches!(rerank_channel, Some((_, RerankChannel::Variant))),
+                Some(self.dictionary),
             );
             #[cfg(feature = "evaluation-diagnostics")]
             diagnostics::recall("post_merge", &merged);
@@ -435,7 +440,7 @@ impl<'a> CandidateRanker<'a> {
                 return Ok(None);
             };
             let (tagged, sentence_limit) =
-                self.apply_bucket_quotas(merged, pre_rerank_sentence_limit);
+                self.apply_bucket_quotas(merged, pre_rerank_sentence_limit, defer_stem_dedup);
             (self.arrange_candidate_sections(tagged), sentence_limit)
         });
         if !self.apply_rerank(

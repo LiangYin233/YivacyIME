@@ -10,7 +10,7 @@ mod tokenizer;
 #[cfg(feature = "neural-reranker")]
 use features::{build_feature_rows, LinearRerankerWeights};
 #[cfg(feature = "neural-reranker")]
-use ort_backend::OrtLmScorer;
+use ort_backend::{LmTextScore, OrtLmScorer};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -39,6 +39,15 @@ pub struct RerankCandidate<'a> {
 
 /// Trailing committed characters conditioned on by the neural reranker.
 pub const RERANKER_CONTEXT_CHARS: usize = 24;
+
+/// Which token likelihoods the linear reranker consumes for a scoring channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinearEosPolicy {
+    /// Score candidate tokens together with the trailing EOS prediction.
+    Include,
+    /// Score candidate tokens only, ignoring the trailing EOS prediction.
+    Exclude,
+}
 
 #[cfg(feature = "neural-reranker")]
 const TOP1_HYSTERESIS_MARGIN: f32 = 0.015;
@@ -158,6 +167,7 @@ impl NeuralReranker {
         left_context: &str,
         candidates: &[RerankCandidate<'_>],
         fuzzy: FuzzyPinyinConfig,
+        eos_policy: LinearEosPolicy,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         if candidates.len() < 2 {
@@ -171,11 +181,8 @@ impl NeuralReranker {
             .inner
             .scorer
             .score_texts(left_context, &texts, cancellation)?;
-        let lm_pairs: Vec<_> = lm_scores
-            .iter()
-            .map(|score| (score.mean_nll, score.sum_nll))
-            .collect();
-        let (mut order, linear_scores) = self.linear_order(code, candidates, &lm_pairs, fuzzy)?;
+        let (mut order, linear_scores) =
+            self.linear_order(code, candidates, &lm_scores, fuzzy, eos_policy)?;
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("rerank_score", &linear_scores);
         apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
@@ -186,14 +193,44 @@ impl NeuralReranker {
         &self,
         code: &str,
         candidates: &[RerankCandidate<'_>],
-        lm_scores: &[(f32, f32)],
+        lm_scores: &[LmTextScore],
         fuzzy: FuzzyPinyinConfig,
+        eos_policy: LinearEosPolicy,
     ) -> Option<(Vec<usize>, Vec<f32>)> {
-        let feature_rows = build_feature_rows(code, candidates, lm_scores, fuzzy);
+        let feature_rows = build_feature_rows(code, candidates, lm_scores, fuzzy, eos_policy);
         let linear_scores: Vec<f32> = feature_rows
             .iter()
             .map(|row| self.inner.weights.score(row))
             .collect::<Option<Vec<_>>>()?;
+        #[cfg(feature = "evaluation-diagnostics")]
+        {
+            let texts: Vec<&str> = candidates
+                .iter()
+                .map(|input| input.candidate.text.as_str())
+                .collect();
+            let lm_tuples: Vec<_> = lm_scores
+                .iter()
+                .map(|score| {
+                    (
+                        score.mean_nll,
+                        score.sum_nll,
+                        score.mean_nll_no_eos,
+                        score.sum_nll_no_eos,
+                        score.eos_nll,
+                    )
+                })
+                .collect();
+            crate::diagnostics::linear_features(
+                &texts,
+                &feature_rows,
+                &linear_scores,
+                &lm_tuples,
+                match eos_policy {
+                    LinearEosPolicy::Include => "include",
+                    LinearEosPolicy::Exclude => "exclude",
+                },
+            );
+        }
         let order = features::stable_rank_indices(&linear_scores)?;
         Some((order, linear_scores))
     }
@@ -255,11 +292,9 @@ impl NeuralReranker {
                 .collect();
             if indices.len() >= 2 {
                 let exact: Vec<_> = indices.iter().map(|&index| candidates[index]).collect();
-                let lm: Vec<_> = indices
-                    .iter()
-                    .map(|&index| (scores[index].mean_nll, scores[index].sum_nll))
-                    .collect();
-                let (ranked, linear) = self.linear_order(code, &exact, &lm, fuzzy)?;
+                let lm: Vec<_> = indices.iter().map(|&index| scores[index]).collect();
+                let (ranked, linear) =
+                    self.linear_order(code, &exact, &lm, fuzzy, LinearEosPolicy::Include)?;
                 #[cfg(not(feature = "evaluation-diagnostics"))]
                 let _ = linear;
                 #[cfg(feature = "evaluation-diagnostics")]
@@ -354,6 +389,7 @@ impl NeuralReranker {
         _left_context: &str,
         candidates: &[RerankCandidate<'_>],
         _fuzzy: FuzzyPinyinConfig,
+        _eos_policy: LinearEosPolicy,
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())

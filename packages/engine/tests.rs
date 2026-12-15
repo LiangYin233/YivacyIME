@@ -3248,6 +3248,8 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("好", ["hao"], 1_000),
                 DictionaryEntry::from_syllables("号", ["hao"], 1_000),
                 DictionaryEntry::from_syllables("浩", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("豪", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("昊", ["hao"], 1_000),
             ]);
             let engine = Engine::from_parameters(dict, EngineParameters::default())
                 .unwrap()
@@ -3281,7 +3283,7 @@ macro_rules! yivacy_tests {
                 "the sentence bucket must be full before the block: {before:?}"
             );
 
-            // Nine two-character sentences exist, so a blocked member of the
+            // Fifteen two-character sentences exist, so a blocked member of the
             // full bucket has unseen candidates behind it.
             let blocked = before[0].clone();
             store

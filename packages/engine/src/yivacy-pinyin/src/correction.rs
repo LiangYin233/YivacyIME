@@ -4,7 +4,7 @@ use crate::rules::SpellingRules;
 use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 32_768;
+const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 16_384;
 const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
 const KEYBOARD_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 

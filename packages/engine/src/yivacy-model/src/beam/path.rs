@@ -32,6 +32,7 @@ pub(super) struct RecombinedArc {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(super) struct PathFlags {
     pub(super) correction_edits: u8,
+    pub(super) length_changing_correction: bool,
     pub(super) abbreviation_used: bool,
     pub(super) ends_with_partial: bool,
     pub(super) uses_penalized_embedded_literal: bool,
@@ -88,6 +89,7 @@ impl PartialPath {
         edge: &SegmentEdge,
         token_ref: EdgeTokenRef,
         scored: ScoredBeamEntry<'_>,
+        length_changing_correction: bool,
     ) -> Self {
         let word = scored.entry.text();
         let word_id = arena.intern_word(word);
@@ -114,6 +116,8 @@ impl PartialPath {
                     .flags
                     .correction_edits
                     .saturating_add(edge.correction_edits),
+                length_changing_correction: self.flags.length_changing_correction
+                    || length_changing_correction,
                 abbreviation_used: self.flags.abbreviation_used || edge.is_abbreviation,
                 ends_with_partial: edge.kind == SegmentKind::Partial,
                 uses_penalized_embedded_literal: self.flags.uses_penalized_embedded_literal
@@ -212,13 +216,14 @@ pub(super) enum BeamPathReserve {
     None,
     Correction(usize),
     Exact(usize),
+    ExactWithOmission(usize),
 }
 
 impl BeamPathReserve {
     pub(super) fn slots(self) -> usize {
         match self {
             Self::None => 0,
-            Self::Correction(slots) | Self::Exact(slots) => slots,
+            Self::Correction(slots) | Self::Exact(slots) | Self::ExactWithOmission(slots) => slots,
         }
     }
 
@@ -226,7 +231,7 @@ impl BeamPathReserve {
         match self {
             Self::None => false,
             Self::Correction(_) => path.flags.correction_edits > 0,
-            Self::Exact(_) => path.flags.correction_edits == 0,
+            Self::Exact(_) | Self::ExactWithOmission(_) => path.flags.correction_edits == 0,
         }
     }
 }
@@ -349,6 +354,26 @@ impl PathArena {
             }
         }
         text
+    }
+
+    pub(super) fn chain_first_word(&self, chain: &[u32]) -> Option<&str> {
+        let item = self.get(*chain.first()?)?;
+        Some(self.word(item.word_id))
+    }
+
+    pub(super) fn chain_first_correction_span(
+        &self,
+        chain: &[u32],
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+    ) -> Option<(usize, usize)> {
+        chain.iter().find_map(|&node| {
+            let item = self.get(node)?;
+            let edge = &edges_by_start
+                .get(usize::from(item.token.position))?
+                .get(usize::from(item.token.edge_index))?
+                .edge;
+            (edge.correction_edits > 0).then_some((edge.start, edge.end))
+        })
     }
 
     pub(super) fn chain_learning_tokens(
@@ -739,7 +764,6 @@ pub(super) fn prune_paths(
     scratch.deferred.clear();
     scratch.recombined_pending.clear();
     let reserve_slots = reserve.slots();
-    let has_protected = reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
     let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
     let embedded_slots =
         if embedded_reserve > 0 && paths.iter().any(PartialPath::is_reservable_embedded_ascii) {
@@ -748,12 +772,36 @@ pub(super) fn prune_paths(
             0
         };
     let effective_beam = beam_width.saturating_sub(embedded_slots);
-    let unprotected_cap = if has_protected {
-        effective_beam.saturating_sub(reserve_slots.min(effective_beam))
+    let omission_cap =
+        if matches!(reserve, BeamPathReserve::ExactWithOmission(_)) && beam_width >= 4 {
+            (beam_width / 8).max(1)
+        } else {
+            0
+        };
+    let has_reserve_protected =
+        reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
+    let protected_reserve = if has_reserve_protected {
+        reserve_slots.min(effective_beam)
     } else {
-        effective_beam
+        0
     };
+    let omission_count = if omission_cap > 0 {
+        paths
+            .iter()
+            .filter(|path| path.flags.length_changing_correction)
+            .count()
+            .min(omission_cap)
+            .min(effective_beam.saturating_sub(protected_reserve))
+    } else {
+        0
+    };
+    let unprotected_cap = effective_beam
+        .saturating_sub(protected_reserve)
+        .saturating_sub(omission_count);
+    let non_omission_cap = effective_beam.saturating_sub(omission_count);
     let mut selected_unprotected = 0usize;
+    let mut selected_omission = 0usize;
+    let mut selected_non_omission = 0usize;
     let mut selected_embedded = 0usize;
     let mut min_selected_score = i64::MAX;
     for (index, path) in paths.iter().enumerate() {
@@ -769,10 +817,16 @@ pub(super) fn prune_paths(
         let takes_embedded_slot = embedded_slots > 0
             && path.is_reservable_embedded_ascii()
             && selected_embedded < embedded_slots;
-        let is_protected = reserve_slots > 0 && reserve.protects(path);
+        let takes_omission_slot = omission_count > 0
+            && path.flags.length_changing_correction
+            && selected_omission < omission_count;
+        let is_protected = takes_omission_slot || (reserve_slots > 0 && reserve.protects(path));
         let regular_selected = scratch.selected.len().saturating_sub(selected_embedded);
         let exceeds_regular_cap = !takes_embedded_slot
             && (regular_selected >= effective_beam
+                || (omission_count > 0
+                    && !takes_omission_slot
+                    && selected_non_omission >= non_omission_cap)
                 || (!is_protected && selected_unprotected >= unprotected_cap));
         let repeated = scratch.last_word_limit > 0
             && !takes_embedded_slot
@@ -805,10 +859,18 @@ pub(super) fn prune_paths(
                     .entry(path.last_word_id)
                     .or_default() += 1;
             }
+            if takes_omission_slot {
+                selected_omission += 1;
+            }
             if takes_embedded_slot {
                 selected_embedded += 1;
-            } else if !is_protected {
-                selected_unprotected += 1;
+            } else {
+                if !takes_omission_slot {
+                    selected_non_omission += 1;
+                }
+                if !is_protected {
+                    selected_unprotected += 1;
+                }
             }
             if !recombine && scratch.selected.len() == beam_width {
                 break;

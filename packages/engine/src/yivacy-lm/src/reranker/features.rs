@@ -5,7 +5,12 @@ use serde::Deserialize;
 use yivacy_rules::{fuzzy_syllable_equivalents, FuzzyPinyinConfig};
 use yivacy_types::{CandidateAttribute, ErrorCode, YivacyError};
 
-pub(crate) const FEATURE_COUNT: usize = 25;
+use super::ort_backend::LmTextScore;
+use super::LinearEosPolicy;
+
+pub(crate) const FEATURE_COUNT: usize = 27;
+
+const MAX_NORMALIZED_FEATURE: f32 = 6.0;
 
 pub(crate) const EXPECTED_FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "neg_engine_rank",
@@ -33,6 +38,8 @@ pub(crate) const EXPECTED_FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "single_char_token_ratio",
     "is_exact_word",
     "is_multi_word_compound",
+    "lm_mean_no_eos",
+    "eos_nll",
 ];
 
 #[derive(Deserialize)]
@@ -74,7 +81,7 @@ impl LinearRerankerWeights {
         let weights = to_fixed_array(&raw.weights)?;
         let mean = to_fixed_array(&raw.mean)?;
         let std = to_fixed_array(&raw.std)?;
-        if !raw.bias.is_finite() || std.contains(&0.0) {
+        if !raw.bias.is_finite() || std.iter().any(|value| *value <= 0.0) {
             return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
         Ok(Self {
@@ -100,6 +107,7 @@ impl LinearRerankerWeights {
             if !normalized.is_finite() {
                 return None;
             }
+            let normalized = normalized.clamp(-MAX_NORMALIZED_FEATURE, MAX_NORMALIZED_FEATURE);
             total += normalized * weight;
             if !total.is_finite() {
                 return None;
@@ -298,8 +306,9 @@ fn zscore(values: &[f64]) -> Vec<f64> {
 pub(crate) fn build_feature_rows(
     code: &str,
     candidates: &[super::RerankCandidate<'_>],
-    lm_scores: &[(f32, f32)],
+    lm_scores: &[LmTextScore],
     fuzzy: FuzzyPinyinConfig,
+    eos_policy: LinearEosPolicy,
 ) -> Vec<[f32; FEATURE_COUNT]> {
     let n = candidates.len();
     if n == 0 {
@@ -319,13 +328,26 @@ pub(crate) fn build_feature_rows(
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let lm_means: Vec<f64> = lm_scores.iter().map(|&(mean, _)| f64::from(mean)).collect();
-    let lm_sums: Vec<f64> = lm_scores.iter().map(|&(_, sum)| f64::from(sum)).collect();
+    let (lm_means, lm_sums): (Vec<f64>, Vec<f64>) = match eos_policy {
+        LinearEosPolicy::Include => lm_scores
+            .iter()
+            .map(|score| (f64::from(score.mean_nll), f64::from(score.sum_nll)))
+            .unzip(),
+        LinearEosPolicy::Exclude => lm_scores
+            .iter()
+            .map(|score| {
+                (
+                    f64::from(score.mean_nll_no_eos),
+                    f64::from(score.sum_nll_no_eos),
+                )
+            })
+            .unzip(),
+    };
     let lm_mean_z = zscore(&lm_means);
     let lm_sum_z = zscore(&lm_sums);
 
     let mut lm_order: Vec<usize> = (0..n).collect();
-    lm_order.sort_by(|&a, &b| (-lm_means[a]).total_cmp(&(-lm_means[b])));
+    lm_order.sort_by(|&a, &b| lm_means[a].total_cmp(&lm_means[b]).then_with(|| a.cmp(&b)));
     let mut lm_rank = vec![1usize; n];
     for (rank, &idx) in lm_order.iter().enumerate() {
         lm_rank[idx] = rank + 1;
@@ -398,6 +420,16 @@ pub(crate) fn build_feature_rows(
             input.single_char_tokens as f64 / divisor,
             f64::from(input.is_exact_word),
             f64::from(input.segment_count >= 2 && input.single_char_tokens == 0),
+            if eos_policy == LinearEosPolicy::Include {
+                f64::from(lm_scores[index].mean_nll_no_eos)
+            } else {
+                0.0
+            },
+            if eos_policy == LinearEosPolicy::Include {
+                f64::from(lm_scores[index].eos_nll)
+            } else {
+                0.0
+            },
         ];
         rows.push(row.map(|v| v as f32));
     }

@@ -32,7 +32,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn rank_final_candidates_deduplicates_sorts_and_limits_corrections() {
-            let candidates = vec![
+            let mut candidates = vec![
                 Candidate {
                     id: 0,
                     text: "你好".into(),
@@ -114,6 +114,16 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 },
             ];
+            candidates.extend((0..20).map(|index| Candidate {
+                id: 0,
+                text: format!("补{index}好"),
+                consumed_code_len: 5,
+                code: "njhao".into(),
+                source: CandidateSource::Dictionary,
+                score_q16: 800 - index,
+                attributes: vec![CandidateAttribute::Correction],
+                annotation: None,
+            }));
             let ranked = rank_final_candidates(candidates, "nihao");
             let nihao = ranked.iter().find(|c| c.text == "你好").unwrap();
             assert_eq!(ranked.iter().filter(|c| c.text == "你好").count(), 1);
@@ -463,6 +473,164 @@ macro_rules! yivacy_tests {
                 vec!["今天", "天气", "真"]
             );
         }
+
+        fn merge_candidate(text: &str, code: &str, score_q16: i32) -> Candidate {
+            Candidate {
+                id: 0,
+                text: text.to_owned(),
+                consumed_code_len: text.chars().count() as u16,
+                code: code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16,
+                attributes: Vec::new(),
+                annotation: None,
+            }
+        }
+
+        #[test]
+        fn merge_keeps_one_sources_fields_after_the_winner_is_chosen() {
+            let mut incumbent = RankedEntry::recalled(
+                merge_candidate("甲乙", "jia", 500),
+                Some(7),
+                CandidateMatchKind::FullSpelling,
+            );
+            incumbent.lookup_code = Some("jia-alt".to_owned());
+            incumbent.token_path = vec![crate::tests::tok("jia", "甲乙", &["jia"])];
+            incumbent.is_prefix_completion = true;
+            let incoming = RankedEntry::decoded(
+                merge_candidate("甲乙", "yi", 100),
+                CandidateMatchKind::Abbreviation,
+                vec![crate::tests::tok("yi", "甲乙", &["yi"])],
+                true,
+                true,
+            );
+            let merged = merge_regular_and_corrections(
+                vec![incoming.clone(), incumbent.clone()],
+                "jia",
+                "jia",
+                0,
+                None,
+                false,
+                None,
+            );
+            assert_eq!(merged.len(), 1);
+            let entry = &merged[0];
+            assert_eq!(entry.candidate.score_q16, 500);
+            assert_eq!(entry.key_id, Some(7));
+            assert_eq!(entry.lookup_code.as_deref(), Some("jia-alt"));
+            assert_eq!(entry.match_kind, CandidateMatchKind::FullSpelling);
+            assert_eq!(entry.token_path[0].code, "jia");
+            assert!(!entry.uses_penalized_embedded_literal);
+            assert!(!entry.has_reservable_embedded_ascii);
+            assert!(entry.is_prefix_completion);
+
+            let better_incoming = RankedEntry::decoded(
+                merge_candidate("甲乙", "yi", 900),
+                CandidateMatchKind::Abbreviation,
+                vec![crate::tests::tok("yi", "甲乙", &["yi"])],
+                true,
+                true,
+            );
+            let merged = merge_regular_and_corrections(
+                vec![incumbent, better_incoming],
+                "jia",
+                "jia",
+                0,
+                None,
+                false,
+                None,
+            );
+            assert_eq!(merged.len(), 1);
+            let entry = &merged[0];
+            assert_eq!(entry.candidate.score_q16, 900);
+            assert_eq!(entry.key_id, None);
+            assert_eq!(entry.lookup_code, None);
+            assert_eq!(entry.match_kind, CandidateMatchKind::Abbreviation);
+            assert_eq!(entry.token_path[0].code, "yi");
+            assert!(entry.uses_penalized_embedded_literal);
+            assert!(entry.has_reservable_embedded_ascii);
+            assert!(entry.is_prefix_completion);
+        }
+
+        #[test]
+        fn merge_only_backfills_a_matching_reading_into_a_pathless_winner() {
+            let dict = make_dict(&[(
+                "fupinxiangying",
+                "幅频响应",
+                1000,
+                &["fu", "pin", "xiang", "ying"] as &[&str],
+            )]);
+            let key_id = dict
+                .resolve_edge_key_id(
+                    "fupinxiangying",
+                    Some(&[
+                        "fu".to_owned(),
+                        "pin".to_owned(),
+                        "xiang".to_owned(),
+                        "ying".to_owned(),
+                    ]),
+                )
+                .expect("dictionary key should exist");
+            let winner = RankedEntry::recalled(
+                merge_candidate("幅频响应", "fupinxiangying", 500),
+                Some(key_id),
+                CandidateMatchKind::FullSpelling,
+            );
+            let matching = RankedEntry::decoded(
+                merge_candidate("幅频响应", "fupinxiangying", 100),
+                CandidateMatchKind::Abbreviation,
+                vec![
+                    crate::tests::tok("fupin", "幅频", &["fu", "pin"]),
+                    crate::tests::tok("xiangying", "响应", &["xiang", "ying"]),
+                ],
+                true,
+                true,
+            );
+            let merged = merge_regular_and_corrections(
+                vec![matching, winner.clone()],
+                "fupinxiangying",
+                "fupinxiangying",
+                0,
+                None,
+                false,
+                Some(&dict),
+            );
+            assert_eq!(merged.len(), 1);
+            let entry = &merged[0];
+            assert_eq!(entry.candidate.score_q16, 500);
+            assert_eq!(entry.match_kind, CandidateMatchKind::FullSpelling);
+            assert_eq!(entry.key_id, Some(key_id));
+            assert_eq!(entry.lookup_code, None);
+            assert_eq!(entry.token_path.len(), 2);
+            assert_eq!(
+                entry.token_path[1].reading,
+                vec!["xiang".to_owned(), "ying".to_owned()]
+            );
+            assert!(!entry.uses_penalized_embedded_literal);
+            assert!(!entry.has_reservable_embedded_ascii);
+
+            let mismatched = RankedEntry::decoded(
+                merge_candidate("幅频响应", "fupinxiangying", 100),
+                CandidateMatchKind::Abbreviation,
+                vec![
+                    crate::tests::tok("fupin", "幅频", &["fu", "pin"]),
+                    crate::tests::tok("xiangying", "响应", &["xiang", "yin"]),
+                ],
+                true,
+                true,
+            );
+            let merged = merge_regular_and_corrections(
+                vec![mismatched, winner],
+                "fupinxiangying",
+                "fupinxiangying",
+                0,
+                None,
+                false,
+                Some(&dict),
+            );
+            assert_eq!(merged.len(), 1);
+            assert!(merged[0].token_path.is_empty());
+        }
     };
     (rerank) => {
         use super::*;
@@ -507,6 +675,170 @@ macro_rules! yivacy_tests {
             }
             assert_eq!(lexical_scoring(5, 20), None);
             assert_eq!(MAX_RERANK_VARIANT_WORDS, 16);
+        }
+
+        #[test]
+        fn relaxed_junk_sentence_margin_admits_the_composed_candidate() {
+            use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
+            use crate::ranking::{CandidateRanker, RankedEntry};
+            use crate::scoring::{BeamModelSettings, BeamScoringContext};
+            use crate::tests::{make_dict, TestUserContext};
+            use yivacy_types::{Candidate, CandidateSource};
+
+            let dict = make_dict(&[
+                ("ti", "题", 5_000, &["ti"]),
+                ("ce", "册", 5_000, &["ce"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "tice", 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let user_context = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: Some(&user_context),
+            };
+            let ranker = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring,
+                None,
+                "tice",
+                false,
+            );
+            let candidate = |text: &str, score_q16: i32| Candidate {
+                id: 0,
+                text: text.into(),
+                consumed_code_len: 4,
+                code: "tice".into(),
+                source: CandidateSource::Dictionary,
+                score_q16,
+                attributes: vec![],
+                annotation: None,
+            };
+            let exact = RankedEntry::recalled(
+                candidate("体测", -78_479),
+                None,
+                CandidateMatchKind::FullSpelling,
+            );
+            let composed = RankedEntry::decoded(
+                candidate("题册", -156_022),
+                CandidateMatchKind::FullSpelling,
+                vec![
+                    crate::tests::tok("ti", "题", &["ti"]),
+                    crate::tests::tok("ce", "册", &["ce"]),
+                ],
+                false,
+                false,
+            );
+
+            let (retained, _) = ranker.apply_bucket_quotas(vec![exact, composed], None, false);
+            assert!(
+                retained
+                    .iter()
+                    .any(|(entry, role)| entry.candidate.text == "题册"
+                        && *role == CandidateRole::ComposedSentence),
+                "a sentence 97,543 Q16 below the best exact word must survive the relaxed margin"
+            );
+        }
+
+        #[test]
+        fn post_rerank_trim_limits_only_reranked_sentences_and_protects_top_ranks() {
+            use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
+            use crate::ranking::{CandidateRanker, RankedEntry};
+            use crate::scoring::{BeamModelSettings, BeamScoringContext};
+            use crate::tests::make_dict;
+            use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+
+            let dict = make_dict(&[
+                ("ni", "你", 5_000, &["ni"]),
+                ("hao", "好", 5_000, &["hao"]),
+                ("ma", "吗", 5_000, &["ma"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "nihaoma", 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let ranker = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring,
+                None,
+                "nihaoma",
+                false,
+            );
+            let make_entry = |text: String, onnx: bool| {
+                let attributes = if onnx {
+                    vec![CandidateAttribute::Onnx]
+                } else {
+                    Vec::new()
+                };
+                RankedEntry::decoded(
+                    Candidate {
+                        id: 0,
+                        text,
+                        consumed_code_len: 7,
+                        code: "nihaoma".into(),
+                        source: CandidateSource::Dictionary,
+                        score_q16: 0,
+                        attributes,
+                        annotation: None,
+                    },
+                    CandidateMatchKind::FullSpelling,
+                    vec![
+                        crate::tests::tok("ni", "你", &["ni"]),
+                        crate::tests::tok("hao", "好", &["hao"]),
+                    ],
+                    false,
+                    false,
+                )
+            };
+            let character = |index: u32| char::from_u32(0x4e00 + index).expect("valid CJK scalar");
+            let mut ranked: Vec<_> = (0..15)
+                .map(|index| {
+                    make_entry(
+                        format!("你{}吗{}", character(index), character(index + 32)),
+                        true,
+                    )
+                })
+                .collect();
+            ranked.extend((15..18).map(|index| {
+                make_entry(
+                    format!("你{}吗{}", character(index), character(index + 32)),
+                    false,
+                )
+            }));
+            let protected = vec![ranked[14].candidate.text.clone()];
+
+            ranker.trim_reranked_sentences(&mut ranked, 12, &protected);
+
+            let reranked_count = ranked
+                .iter()
+                .filter(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx))
+                .count();
+            let unreranked_count = ranked
+                .iter()
+                .filter(|entry| !entry.candidate.has_attribute(CandidateAttribute::Onnx))
+                .count();
+            assert_eq!(reranked_count, 12, "reranked sentence quota");
+            assert_eq!(unreranked_count, 3, "unreranked pagination tail");
+            assert!(
+                ranked
+                    .iter()
+                    .any(|entry| entry.candidate.text == protected[0]),
+                "a protected top-ranked sentence must survive beyond the quota"
+            );
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -801,6 +1133,7 @@ macro_rules! yivacy_tests {
                     "",
                     &[input(&cand_bad), input(&cand_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
+                    yivacy_lm::LinearEosPolicy::Include,
                     None,
                 )
                 .unwrap();
@@ -832,6 +1165,7 @@ macro_rules! yivacy_tests {
                     "",
                     &[input(&ai_bad), input(&ai_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
+                    yivacy_lm::LinearEosPolicy::Include,
                     None,
                 )
                 .unwrap();
@@ -845,6 +1179,7 @@ macro_rules! yivacy_tests {
                     "",
                     &[input(&cand_bad), input(&cand_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
+                    yivacy_lm::LinearEosPolicy::Include,
                     Some(&cancelled),
                 )
                 .is_none());
@@ -1128,12 +1463,12 @@ macro_rules! yivacy_tests {
             let weights_text = std::fs::read_to_string(root.join("tests/fixtures/reranker-linear.json"))
                 .unwrap()
                 .replace(
-                    "\"weights\": [0,0,0,0,0, 0,-1,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0]",
-                    "\"weights\": [0,0,0,0,0, 0,1e38,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0]",
+                    "\"weights\": [0,0,0,0,0, 0,-1,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0]",
+                    "\"weights\": [0,0,0,0,0, 0,1e38,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0]",
                 )
                 .replace(
-                    "\"std\": [1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1]",
-                    "\"std\": [1,1,1,1,1, 1,1e-5,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1]",
+                    "\"std\": [1,1,1,1,1, 1,10,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1]",
+                    "\"std\": [1,1,1,1,1, 1,1e-5,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1]",
                 );
             let failing_reranker = NeuralReranker::open_from_bytes(
                 &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),

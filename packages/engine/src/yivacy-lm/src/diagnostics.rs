@@ -99,6 +99,36 @@ pub(crate) fn scores(field: &str, scores: &[f32]) {
     });
 }
 
+/// Records the raw linear feature rows and LM components for offline refitting.
+#[cfg(feature = "neural-reranker")]
+pub(crate) fn linear_features(
+    texts: &[&str],
+    features: &[impl AsRef<[f32]>],
+    scores: &[f32],
+    lm_scores: &[(f32, f32, f32, f32, f32)],
+    eos_policy: &str,
+) {
+    update(|trace| {
+        trace["linear_eos_policy"] = eos_policy.into();
+        trace["linear"] = json!(texts
+            .iter()
+            .zip(features)
+            .zip(scores)
+            .zip(lm_scores)
+            .map(|(((text, row), score), lm)| json!({
+                "text": text,
+                "features": row.as_ref(),
+                "score": score,
+                "lm_mean": lm.0,
+                "lm_sum": lm.1,
+                "lm_mean_no_eos": lm.2,
+                "lm_sum_no_eos": lm.3,
+                "eos_nll": lm.4,
+            }))
+            .collect::<Vec<_>>());
+    });
+}
+
 /// Builds the base JSON row for one candidate before merging structural and LM scores.
 pub fn candidate_row(candidate: &Candidate) -> Value {
     json!({
@@ -203,12 +233,20 @@ pub fn finish(mut trace: Option<Value>, summary: Value) {
             let mut result = summary;
             if let Some(detail) = trace.as_mut() {
                 result["top5_texts"] = detail["top5_texts"].take();
-                if result["expected_rank"] != 1 || result["committed"] != result["expected"] {
-                    if let (Some(detail_map), Some(result_map)) =
-                        (detail.as_object_mut(), result.as_object_mut())
-                    {
+                let failed =
+                    result["expected_rank"] != 1 || result["committed"] != result["expected"];
+                if let (Some(detail_map), Some(result_map)) =
+                    (detail.as_object_mut(), result.as_object_mut())
+                {
+                    if failed {
                         detail_map.remove("top5_texts");
                         result_map.extend(std::mem::take(detail_map));
+                    } else {
+                        for field in ["linear", "linear_eos_policy", "rerank_channel"] {
+                            if let Some(value) = detail_map.remove(field) {
+                                result_map.insert(field.to_owned(), value);
+                            }
+                        }
                     }
                 }
             }

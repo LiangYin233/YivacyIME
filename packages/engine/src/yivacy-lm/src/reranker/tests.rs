@@ -209,6 +209,7 @@ macro_rules! yivacy_tests {
                         context,
                         &refs,
                         yivacy_rules::FuzzyPinyinConfig::default(),
+                        LinearEosPolicy::Include,
                         None,
                     )
                     .expect("rerank should succeed");
@@ -256,11 +257,115 @@ macro_rules! yivacy_tests {
             raw["weights"][0] = serde_json::json!(16777216);
             raw["weights"][1] = serde_json::json!(1);
             raw["weights"][2] = serde_json::json!(-16777216);
-            assert_eq!(load(&raw).unwrap().score(&[1.0; features::FEATURE_COUNT]), Some(-1.0));
+            let score = load(&raw).unwrap().score(&[1.0; features::FEATURE_COUNT]);
+            assert!((score.unwrap() - 0.9).abs() < 1e-6, "score={score:?}");
             raw["feature_names"].as_array_mut().unwrap().swap(0, 1);
             assert!(load(&raw).is_err());
             raw["feature_names"].as_array_mut().unwrap().pop();
             assert!(load(&raw).is_err());
+        }
+
+        #[test]
+        fn shipped_reranker_activates_structural_features_and_top_k() {
+            let bytes = std::fs::read(repo_root().join("assets/reranker/reranker.json")).unwrap();
+            let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(raw["top_k"], 20);
+            let names = raw["feature_names"].as_array().unwrap();
+            let weights = raw["weights"].as_array().unwrap();
+            for name in [
+                "attr_gram",
+                "segment_count",
+                "mean_token_len",
+                "single_char_token_ratio",
+                "is_exact_word",
+                "is_multi_word_compound",
+            ] {
+                let index = names
+                    .iter()
+                    .position(|candidate| candidate == name)
+                    .unwrap_or_else(|| panic!("missing feature {name}"));
+                let weight = weights[index].as_f64().unwrap();
+                assert_ne!(weight, 0.0, "structural feature {name} must be active");
+            }
+        }
+
+        #[test]
+        fn linear_weights_clamp_normalized_features() {
+            let bytes =
+                std::fs::read(repo_root().join("tests/fixtures/reranker-linear.json")).unwrap();
+            let mut raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for weight in raw["weights"].as_array_mut().unwrap() {
+                *weight = serde_json::json!(0.0);
+            }
+            raw["weights"][0] = serde_json::json!(1.0);
+            raw["mean"][0] = serde_json::json!(0.0);
+            raw["std"][0] = serde_json::json!(0.05);
+            let weights =
+                LinearRerankerWeights::from_bytes(&serde_json::to_vec(&raw).unwrap()).unwrap();
+            let mut features = [0.0f32; features::FEATURE_COUNT];
+            features[0] = 100.0;
+            assert_eq!(weights.score(&features), Some(6.0));
+            features[0] = -100.0;
+            assert_eq!(weights.score(&features), Some(-6.0));
+        }
+
+        #[test]
+        fn lm_rank_recip_prefers_lower_nll_and_exclude_drops_eos_features() {
+            let candidates: Vec<Candidate> = ["事实", "实施"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Candidate {
+                    id: index as u32 + 1,
+                    text: (*text).to_owned(),
+                    consumed_code_len: 6,
+                    code: "shishi".to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -100_000,
+                    attributes: Vec::new(),
+                    annotation: None,
+                })
+                .collect();
+            let refs: Vec<_> = candidates.iter().map(input).collect();
+            let lm = [
+                LmTextScore {
+                    mean_nll: 2.0,
+                    sum_nll: 10.0,
+                    mean_nll_no_eos: 2.5,
+                    sum_nll_no_eos: 7.5,
+                    eos_nll: 2.5,
+                },
+                LmTextScore {
+                    mean_nll: 4.0,
+                    sum_nll: 20.0,
+                    mean_nll_no_eos: 4.5,
+                    sum_nll_no_eos: 13.5,
+                    eos_nll: 6.5,
+                },
+            ];
+            let included = features::build_feature_rows(
+                "shishi",
+                &refs,
+                &lm,
+                FuzzyPinyinConfig::default(),
+                LinearEosPolicy::Include,
+            );
+            assert_eq!(included[0][9], 1.0);
+            assert_eq!(included[1][9], 0.5);
+            assert_eq!(included[0][25], 2.5);
+            assert_eq!(included[0][26], 2.5);
+
+            let excluded = features::build_feature_rows(
+                "shishi",
+                &refs,
+                &lm,
+                FuzzyPinyinConfig::default(),
+                LinearEosPolicy::Exclude,
+            );
+            assert_eq!(excluded[0][5], 2.5);
+            assert_eq!(excluded[0][6], 7.5);
+            assert_eq!(excluded[0][9], 1.0);
+            assert_eq!(excluded[0][25], 0.0);
+            assert_eq!(excluded[0][26], 0.0);
         }
 
         #[test]
@@ -431,12 +536,16 @@ macro_rules! yivacy_tests {
                     RerankCandidate { reading: Some(&["yin", "xing"]), ..input(&candidate) },
                     RerankCandidate { reading: Some(&["yin", "hang"]), ..input(&candidate) },
                 ],
-                &[(0.0, 0.0); 2],
+                &[LmTextScore::default(); 2],
                 FuzzyPinyinConfig::default(),
+                LinearEosPolicy::Include,
             );
             assert_eq!(&rows[0][15..18], &[0.0; 3]);
             assert_eq!(&rows[1][15..18], &[1.0; 3]);
-            assert_eq!(&rows[1][20..], &[1.0, 2.0, 0.0, 1.0, 0.0]);
+            assert_eq!(
+                &rows[1][20..],
+                &[1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            );
         }
 
         #[test]
@@ -515,18 +624,34 @@ macro_rules! yivacy_tests {
                     RerankCandidate { segment_count: 4, single_char_tokens: 2, is_exact_word: false, ..input(&cand_bad) },
                     RerankCandidate { segment_count: 3, is_exact_word: false, ..input(&cand_good) },
                 ],
-                &[(5.000956, 25.004782), (3.463903, 13.855612)],
+                &[
+                    LmTextScore {
+                        mean_nll: 5.000956,
+                        sum_nll: 25.004782,
+                        mean_nll_no_eos: 4.8,
+                        sum_nll_no_eos: 19.2,
+                        eos_nll: 5.804782,
+                    },
+                    LmTextScore {
+                        mean_nll: 3.463903,
+                        sum_nll: 13.855612,
+                        mean_nll_no_eos: 3.2,
+                        sum_nll_no_eos: 9.6,
+                        eos_nll: 4.255612,
+                    },
+                ],
                 default_fuzzy,
+                LinearEosPolicy::Include,
             );
             let golden0: [f32; features::FEATURE_COUNT] = [
-                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0,
+                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 0.5,
                 6.0, 1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-                4.0, 1.5, 0.5, 0.0, 0.0,
+                4.0, 1.5, 0.5, 0.0, 0.0, 4.8, 5.804782,
             ];
             let golden1: [f32; features::FEATURE_COUNT] = [
-                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 0.5,
+                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 1.0,
                 6.0, 1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0,
-                3.0, 2.0, 0.0, 0.0, 1.0,
+                3.0, 2.0, 0.0, 0.0, 1.0, 3.2, 4.255612,
             ];
             for i in 0..features::FEATURE_COUNT {
                 assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
@@ -534,13 +659,13 @@ macro_rules! yivacy_tests {
             }
             assert_close(
                 weights.score(&rows[0]).expect("finite features should score"),
-                -25.004782,
+                -1.5004782,
                 1e-3,
                 "score0",
             );
             assert_close(
                 weights.score(&rows[1]).expect("finite features should score"),
-                -13.855612,
+                -0.3855612,
                 1e-3,
                 "score1",
             );
@@ -564,7 +689,19 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 };
                 let poly_rows =
-                    features::build_feature_rows(code, &[input(&cand)], &[(4.0, 20.0)], default_fuzzy);
+                    features::build_feature_rows(
+                        code,
+                        &[input(&cand)],
+                        &[LmTextScore {
+                            mean_nll: 4.0,
+                            sum_nll: 20.0,
+                            mean_nll_no_eos: 4.0,
+                            sum_nll_no_eos: 16.0,
+                            eos_nll: 4.0,
+                        }],
+                        default_fuzzy,
+                        LinearEosPolicy::Include,
+                    );
                 assert_eq!(&poly_rows[0][15..18], &[1.0; 3]);
             }
 
@@ -608,6 +745,8 @@ macro_rules! yivacy_tests {
                 mean_nll: mean,
                 sum_nll: sum,
                 mean_nll_no_eos: mean,
+                sum_nll_no_eos: mean,
+                eos_nll: 0.0,
             };
             for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
                 cache.insert(

@@ -5,6 +5,7 @@ mod graph;
 mod rules;
 mod trie;
 
+use pinyin::ToPinyinMulti;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 use yivacy_rules::{PinyinParameters, PINYIN_RULES};
@@ -220,17 +221,47 @@ pub fn flatten_code(code: &str) -> String {
 
 /// Infers one deterministic reading for an unseparated source code.
 ///
-/// The path whose syllable count matches the text length is preferred.
+/// A path whose syllable count matches the text length and whose syllables
+/// match the per-character polyphone table is preferred. This distinguishes
+/// `西安` (`xi` + `an`) from the single syllable `xian`.
 pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
+    let char_count = text.chars().count();
+    let paths = split_pinyin_paths(code);
+    if char_count > 1 {
+        let mut equal_length = paths.iter().filter(|path| path.len() == char_count);
+        if let Some(path) = equal_length.find(|path| matches_char_readings(text, path)) {
+            return Some(path.clone());
+        }
+        if let Some(path) = paths.iter().find(|path| path.len() == char_count) {
+            return Some(path.clone());
+        }
+        return if is_pinyin_syllable(code) {
+            Some(vec![code.to_owned()])
+        } else {
+            paths.into_iter().next()
+        };
+    }
     if is_pinyin_syllable(code) {
         return Some(vec![code.to_owned()]);
     }
-    let paths = split_pinyin_paths(code);
     paths
         .iter()
-        .find(|path| path.len() == text.chars().count())
+        .find(|path| path.len() == char_count)
         .cloned()
         .or_else(|| paths.into_iter().next())
+}
+
+fn matches_char_readings(text: &str, path: &[String]) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.len() == path.len()
+        && chars.iter().zip(path).all(|(&ch, syllable)| {
+            ch.to_pinyin_multi().is_some_and(|multi| {
+                multi.into_iter().any(|reading| {
+                    let plain = reading.plain().replace('ü', "v");
+                    plain == *syllable
+                })
+            })
+        })
 }
 
 fn rewrite_pinyin_aliases(code: &str) -> String {

@@ -5,11 +5,11 @@
 //! and the model never learns about [`super::RankedEntry`].
 
 use super::policy::{is_full_ascii_sentence, CandidateRole, SentenceQuota};
-use super::{append_attribute, CandidateRanker, RankedEntry};
+use super::{append_attribute, CandidateRanker, RankedEntry, RERANK_PROTECTED_TOP_RANKS};
 use crate::analysis::CandidateMatchKind;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
-use yivacy_lm::{NeuralReranker, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
+use yivacy_lm::{LinearEosPolicy, NeuralReranker, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
 use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
@@ -105,6 +105,7 @@ impl<'a> CandidateRanker<'a> {
     fn rerank_order(
         &self,
         binding: RerankerBinding<'_>,
+        channel: RerankChannel,
         scoring: RerankScoring,
         entries: &mut [RankedEntry],
         indices: &[usize],
@@ -173,9 +174,19 @@ impl<'a> CandidateRanker<'a> {
                 cancellation,
             ),
             RerankScoring::Linear => {
-                binding
-                    .model
-                    .rerank_order(code, context, &selected, fuzzy, cancellation)
+                let eos_policy = if channel == RerankChannel::Contextual {
+                    LinearEosPolicy::Exclude
+                } else {
+                    LinearEosPolicy::Include
+                };
+                binding.model.rerank_order(
+                    code,
+                    context,
+                    &selected,
+                    fuzzy,
+                    eos_policy,
+                    cancellation,
+                )
             }
             RerankScoring::NextCharacter => unreachable!(),
         }
@@ -231,23 +242,38 @@ impl<'a> CandidateRanker<'a> {
         let (limit, scoring) =
             lexical_scoring(char_count, usize::from(binding.params.max_candidates))?;
         let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
-        let matches = |entry: &RankedEntry| {
-            self.is_rerank_eligible(entry, max_candidate_chars)
-                && entry.match_kind == CandidateMatchKind::FullSpelling
-                && entry.candidate.text.chars().count() == char_count
-                && scoring.accepts_lexical_role(self.classify_candidate(entry))
-                && binding.model.supports_lexical_text(&entry.candidate.text)
-        };
-        if !matches(first) {
+        let first_role = self.classify_candidate(first);
+        let first_matches = self.is_rerank_eligible(first, max_candidate_chars)
+            && first.match_kind == CandidateMatchKind::FullSpelling
+            && first.candidate.text.chars().count() == char_count
+            && scoring.accepts_lexical_role(first_role)
+            && binding.model.supports_lexical_text(&first.candidate.text);
+        if !first_matches {
             return None;
         }
-        let indices: Vec<_> = ranked
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches(entry))
-            .map(|(index, _)| index)
-            .take(limit)
-            .collect();
+        let mut indices = Vec::with_capacity(limit);
+        let mut composed_sentences = 0usize;
+        for (index, entry) in ranked.iter().enumerate() {
+            let role = self.classify_candidate(entry);
+            if !self.is_rerank_eligible(entry, max_candidate_chars)
+                || entry.match_kind != CandidateMatchKind::FullSpelling
+                || entry.candidate.text.chars().count() != char_count
+                || !scoring.accepts_lexical_role(role)
+                || !binding.model.supports_lexical_text(&entry.candidate.text)
+            {
+                continue;
+            }
+            if role == CandidateRole::ComposedSentence {
+                if composed_sentences >= decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES {
+                    continue;
+                }
+                composed_sentences += 1;
+            }
+            indices.push(index);
+            if indices.len() == limit {
+                break;
+            }
+        }
         (indices.len() >= 2).then_some((indices, scoring))
     }
 
@@ -285,12 +311,30 @@ impl<'a> CandidateRanker<'a> {
             }
         };
         let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
+        let max_composed_sentences = match channel {
+            RerankChannel::Long => usize::from(binding.params.max_candidates)
+                .min(decoder_defaults::MAX_BEAM_CANDIDATES),
+            RerankChannel::Variant | RerankChannel::Contextual => {
+                decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES
+            }
+        };
+        let mut composed_sentences = 0usize;
         let eligible = ranked
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
-                self.is_rerank_eligible(entry, max_candidate_chars)
-                    && entry.candidate.text.chars().count() >= min_chars
+                if !self.is_rerank_eligible(entry, max_candidate_chars)
+                    || entry.candidate.text.chars().count() < min_chars
+                {
+                    return false;
+                }
+                if self.classify_candidate(entry) == CandidateRole::ComposedSentence {
+                    if composed_sentences >= max_composed_sentences {
+                        return false;
+                    }
+                    composed_sentences += 1;
+                }
+                true
             })
             .map(|(index, _)| index);
         let selected = if channel == RerankChannel::Variant {
@@ -326,24 +370,45 @@ impl<'a> CandidateRanker<'a> {
         &self,
         ranked: &mut Vec<RankedEntry>,
         sentence_limit: usize,
+        protected: &[String],
     ) {
-        let mut quota = SentenceQuota::new(sentence_limit);
-        ranked.retain(|entry| {
+        let protected_count = ranked
+            .iter()
+            .filter(|entry| {
+                self.classify_candidate(entry) == CandidateRole::ComposedSentence
+                    && entry.candidate.has_attribute(CandidateAttribute::Onnx)
+                    && protected.iter().any(|text| text == &entry.candidate.text)
+            })
+            .count();
+        let mut quota = SentenceQuota::new(sentence_limit.saturating_sub(protected_count));
+        let mut keep = vec![true; ranked.len()];
+        for (index, entry) in ranked.iter().enumerate() {
             if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
-                return true;
+                continue;
             }
             let ascii_reserved = is_full_ascii_sentence(
                 &entry.candidate,
                 CandidateRole::ComposedSentence,
                 self.input_code_len,
             );
-            let keep = quota.accept(&entry.candidate.text, ascii_reserved, false);
+            let is_protected = protected.iter().any(|text| text == &entry.candidate.text);
+            let accepted = if entry.candidate.has_attribute(CandidateAttribute::Onnx) {
+                if is_protected {
+                    quota.accept_stem_dedup(&entry.candidate.text, ascii_reserved)
+                } else {
+                    quota.accept(&entry.candidate.text, ascii_reserved, false)
+                }
+            } else {
+                quota.accept_stem_dedup(&entry.candidate.text, ascii_reserved)
+            };
+            keep[index] = accepted;
             #[cfg(feature = "evaluation-diagnostics")]
-            if !keep {
+            if !accepted {
                 super::diagnostics::record_post_rerank_trim(entry);
             }
-            keep
-        });
+        }
+        let mut keep = keep.into_iter();
+        ranked.retain(|_| keep.next().unwrap_or(true));
     }
 
     /// Runs the rerank pass selected for this refresh; `false` when cancelled.
@@ -361,11 +426,21 @@ impl<'a> CandidateRanker<'a> {
         let Some((binding, channel)) = rerank_channel else {
             return true;
         };
+        let protected_sentences: Vec<String> = if channel == RerankChannel::Long {
+            ranked
+                .iter()
+                .take(RERANK_PROTECTED_TOP_RANKS)
+                .filter(|entry| self.classify_candidate(entry) == CandidateRole::ComposedSentence)
+                .map(|entry| entry.candidate.text.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
             #[cfg(feature = "evaluation-diagnostics")]
             self.record_batch(binding, channel, ranked, &selected, scoring);
             let order = yivacy_rules::measure_stage!(timings, rerank_ns, {
-                self.rerank_order(binding, scoring, ranked, &selected, cancellation)
+                self.rerank_order(binding, channel, scoring, ranked, &selected, cancellation)
             });
             #[cfg(feature = "evaluation-diagnostics")]
             for &index in &selected {
@@ -388,7 +463,7 @@ impl<'a> CandidateRanker<'a> {
             }
         }
         if channel == RerankChannel::Long {
-            self.trim_reranked_sentences(ranked, sentence_limit);
+            self.trim_reranked_sentences(ranked, sentence_limit, &protected_sentences);
         }
         true
     }

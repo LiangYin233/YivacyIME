@@ -35,6 +35,7 @@ macro_rules! yivacy_tests {
             let dictionary = make_dict(&[
                 ("huanjie", "缓解", 50746, &["huan", "jie"]),
                 ("xianlu", "线路", 15697, &["xian", "lu"]),
+                ("zhuang", "壮", 1_500_000_000, &["zhuang"]),
             ]);
             let analysis = SegmentationAnalysis::new(&dictionary, "huanjiexianlu", 1);
             assert!(analysis.full_spelling_coverage && analysis.weak_full_spelling);
@@ -218,6 +219,41 @@ macro_rules! yivacy_tests {
             assert_eq!(sparse.len(), 4);
             let sparse_texts: Vec<_> = sparse.iter().map(|path| arena.full_text(path.node)).collect();
             assert_eq!(sparse_texts, vec!["纠1", "纠2", "纠3", "精1"]);
+        }
+
+        #[test]
+        fn omission_reserve_keeps_exact_protection() {
+            let mut arena = PathArena::default();
+            let exact = test_path(&mut arena, &["精"], "前", "精", 50);
+            let mut omission = test_path(&mut arena, &["省"], "前", "省", 10);
+            omission.flags.correction_edits = 1;
+            omission.flags.length_changing_correction = true;
+            let mut paths = vec![exact.clone(), omission.clone()];
+            for index in 0..9 {
+                let token = format!("纠{index}");
+                let mut correction = test_path(
+                    &mut arena,
+                    &[token.as_str()],
+                    "前",
+                    token.as_str(),
+                    900 - index * 100,
+                );
+                correction.flags.correction_edits = 1;
+                paths.push(correction);
+            }
+            let mut scratch = PruneScratch::default();
+            prune_paths(
+                &mut arena,
+                &mut paths,
+                8,
+                1,
+                BeamPathReserve::ExactWithOmission(5),
+                false,
+                &mut scratch,
+            );
+            assert_eq!(paths.len(), 8);
+            assert!(paths.iter().any(|path| path.node == exact.node));
+            assert!(paths.iter().any(|path| path.node == omission.node));
         }
 
         #[test]
@@ -592,6 +628,7 @@ macro_rules! yivacy_tests {
             let beam_edge = super::learned::BeamEdge {
                 edge: seg_edge.clone(),
                 learned_bucket: None,
+                length_changing_correction: false,
             };
             let mut prepared_cache = PreparedEntryCache::default();
             let dict_bucket =
@@ -745,6 +782,7 @@ macro_rules! yivacy_tests {
             let beam_edge = super::learned::BeamEdge {
                 edge: seg_edge.clone(),
                 learned_bucket: None,
+                length_changing_correction: false,
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
@@ -838,6 +876,7 @@ macro_rules! yivacy_tests {
             let beam_edge = super::learned::BeamEdge {
                 edge: seg_edge.clone(),
                 learned_bucket: None,
+                length_changing_correction: false,
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();

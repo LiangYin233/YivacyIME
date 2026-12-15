@@ -240,12 +240,25 @@ pub mod decoder_defaults {
     pub const MAX_PREFIX_ENTRIES: usize = 16;
     pub const MAX_PREFIX_CODES: usize = 64;
     pub const MAX_BEAM_CANDIDATES: usize = 32;
+    /// Extra complete paths reserved for correction candidates in the beam.
+    pub const MAX_BEAM_CORRECTION_CANDIDATES: usize = 4;
     pub const LONG_SENTENCE_MIN_SYLLABLES: usize = 6;
-    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 6;
-    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 6;
+    /// Reranked composed sentences kept for long queries before the pagination tail.
+    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 12;
+    /// Default composed-sentence cap when a short query has no rerank channel.
+    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 12;
+    /// Composed sentences exposed to the Variant and Contextual rerank channels.
+    pub const RERANK_SHORT_SENTENCE_CANDIDATES: usize = MAX_BEAM_CANDIDATES;
+    /// Leading composed sentences Variant and Contextual reranking may reorder;
+    /// keeping this at the old short quota preserves the first page as the pagination pool grows.
+    pub const RERANK_SHORT_SENTENCE_INPUT_CANDIDATES: usize = 6;
     pub const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
     pub const MAX_PREFIX_CANDIDATES: usize = 8;
-    pub const MAX_CORRECTION_CANDIDATES: usize = 4;
+    pub const MAX_CORRECTION_CANDIDATES: usize = 16;
+    /// At most this many correction candidates share the same decoded first word.
+    pub const MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD: usize = 2;
+    /// At most this many correction candidates share a first word and corrected span.
+    pub const MAX_CORRECTION_CANDIDATES_PER_EDIT_POSITION: usize = 2;
     pub const WORDS_BEFORE_SINGLE_CHARS: usize = 5;
     pub const MAX_ABBREVIATION_CODES: usize = 64;
     pub const MAX_SPELLING_STATES: usize = 4_096;
@@ -260,6 +273,9 @@ pub mod decoder_defaults {
     pub const PRUNE_BATCH_MINIMUM: usize = 32;
     pub const LEARNED_MATCHES_PER_START: usize = 1;
     pub const FULL_SPELLING_CORRECTION_MAX_LEN: usize = 10;
+    /// Confident full-spelling inputs up to this length still keep one local
+    /// correction edit around fragile tokens.
+    pub const CONFIDENT_LOCAL_CORRECTION_MAX_LEN: usize = 16;
     pub const MAX_FULL_SPELLING_ABBREVIATION_LEN: usize = 12;
     /// Lower bound of the margin-gated mid/short rerank channel.
     pub const SHORT_RERANK_MIN_CODE_LEN: usize = 10;
@@ -278,6 +294,14 @@ pub mod ranking_defaults {
     pub const OCTAGRAM_BOUNDARY_PENALTY_UNITS: u8 = 56;
     pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
     pub const FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16: i32 = 81_920;
+    /// A single-syllable full-spelling token is fragile below this share of
+    /// dictionary mass (about 2^-14.9, normalized from the former weight 40k).
+    pub const FRAGILE_SINGLE_SYLLABLE_LOG2_MASS_Q16: i32 = -61_179;
+    /// A two-syllable compound is fragile below this share of dictionary mass
+    /// (about 2^-14.4, normalized from the former weight 60k).
+    pub const FRAGILE_COMPOUND_LOG2_MASS_Q16: i32 = -58_783;
+    /// A whole-input dictionary word only proves confidence above this mass share.
+    pub const WHOLE_SPAN_CONFIDENT_LOG2_MASS_Q16: i32 = -106_000;
     pub const EMBEDDED_LITERAL_PENALTY_Q16: i32 = 131_072;
     pub const SPELLING_ABBREVIATION_PENALTY_Q16: i32 = 2_048;
     pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
@@ -291,6 +315,8 @@ pub mod ranking_defaults {
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;
     pub const JUNK_SENTENCE_MARGIN_Q16: i32 = 65_536;
+    /// Wider margin when reranking or scoring can use surrounding context.
+    pub const CONTEXTUAL_JUNK_SENTENCE_MARGIN_Q16: i32 = 98_304;
     pub const PENALIZED_EMBEDDED_ASCII_MARGIN_Q16: i32 = 53_248;
     /// Top-2 engine score gap at or below which the mid/short channel reranks.
     pub const SHORT_RERANK_MARGIN_Q16: i32 = 8_192;

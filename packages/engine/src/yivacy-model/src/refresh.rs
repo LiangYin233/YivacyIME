@@ -179,7 +179,7 @@ fn rank_candidates(
         if analysis.correction_graph.is_none() {
             decoder_defaults::MAX_BEAM_CANDIDATES
         } else {
-            decoder_defaults::MAX_BEAM_CANDIDATES + decoder_defaults::MAX_CORRECTION_CANDIDATES
+            decoder_defaults::MAX_BEAM_CANDIDATES + decoder_defaults::MAX_BEAM_CORRECTION_CANDIDATES
         },
     );
     let beam_model_settings = BeamModelSettings::for_dictionary(

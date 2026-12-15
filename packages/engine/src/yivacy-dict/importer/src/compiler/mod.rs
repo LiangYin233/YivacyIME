@@ -22,7 +22,7 @@ use yivacy_pinyin::{
 };
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
-const MAX_AUTO_PINYIN_VARIANTS: usize = 16;
+const MAX_AUTO_PINYIN_VARIANTS: usize = 8;
 
 /// Result of compiling one source file or a whole source directory.
 pub struct BuildReport<T = MemoryDictionary> {
@@ -719,24 +719,32 @@ fn lookup_multi_pinyin(ch: char) -> Option<CharPinyin> {
 }
 
 fn expand_syllable_choices(choices: &[Vec<String>]) -> Vec<Vec<String>> {
-    let total_variants = choices
-        .iter()
-        .try_fold(1usize, |acc, options| acc.checked_mul(options.len()))
-        .filter(|&count| count <= MAX_AUTO_PINYIN_VARIANTS);
-
-    if total_variants.is_none_or(|total| total <= 1) {
-        return vec![choices.iter().map(|options| options[0].clone()).collect()];
+    if choices.is_empty() {
+        return vec![Vec::new()];
     }
 
+    // Each character's options are ordered by descending reading frequency.
+    // Keeping the earliest prefixes retains the most likely combinations.
     let mut variants = vec![Vec::with_capacity(choices.len())];
     for options in choices {
-        let mut next = Vec::with_capacity(variants.len() * options.len());
+        let mut next = Vec::with_capacity(
+            variants
+                .len()
+                .saturating_mul(options.len())
+                .min(MAX_AUTO_PINYIN_VARIANTS),
+        );
         for prefix in &variants {
             for option in options {
+                if next.len() == MAX_AUTO_PINYIN_VARIANTS {
+                    break;
+                }
                 let mut row = Vec::with_capacity(choices.len());
                 row.extend(prefix.iter().cloned());
                 row.push(option.clone());
                 next.push(row);
+            }
+            if next.len() == MAX_AUTO_PINYIN_VARIANTS {
+                break;
             }
         }
         variants = next;

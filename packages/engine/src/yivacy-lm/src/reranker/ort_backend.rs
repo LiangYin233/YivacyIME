@@ -45,6 +45,10 @@ pub(super) struct LmTextScore {
     pub(super) sum_nll: f32,
     /// Mean token NLL over the candidate tokens only.
     pub(super) mean_nll_no_eos: f32,
+    /// Sum of token NLLs over the candidate tokens only.
+    pub(super) sum_nll_no_eos: f32,
+    /// NLL of the trailing EOS token.
+    pub(super) eos_nll: f32,
 }
 
 pub(super) struct LmScoreCache {
@@ -366,7 +370,6 @@ impl OrtLmScorer {
                     let mut sum_nll = 0.0f64;
                     let mut sum_nll_no_eos = 0.0f64;
                     let mut count_no_eos = 0usize;
-                    #[cfg(feature = "evaluation-diagnostics")]
                     let mut eos = None;
                     for (offset, &target) in targets.iter().enumerate() {
                         let target_id = usize::try_from(target).ok()?;
@@ -382,7 +385,6 @@ impl OrtLmScorer {
                             sum_nll_no_eos += loss;
                             count_no_eos += 1;
                         }
-                        #[cfg(feature = "evaluation-diagnostics")]
                         if is_eos {
                             eos = Some(loss);
                         }
@@ -404,7 +406,13 @@ impl OrtLmScorer {
                     } else {
                         mean_nll
                     };
-                    if !mean_nll.is_finite() || !sum_nll.is_finite() || !mean_nll_no_eos.is_finite()
+                    let sum_nll_no_eos = sum_nll_no_eos as f32;
+                    let eos_nll = eos.unwrap_or_default() as f32;
+                    if !mean_nll.is_finite()
+                        || !sum_nll.is_finite()
+                        || !mean_nll_no_eos.is_finite()
+                        || !sum_nll_no_eos.is_finite()
+                        || !eos_nll.is_finite()
                     {
                         return None;
                     }
@@ -412,6 +420,8 @@ impl OrtLmScorer {
                         mean_nll,
                         sum_nll,
                         mean_nll_no_eos,
+                        sum_nll_no_eos,
+                        eos_nll,
                     });
                 }
                 Some(scores)

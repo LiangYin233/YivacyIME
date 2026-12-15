@@ -550,7 +550,7 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
 
 #[test]
 fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simplified() {
-    // 5 polyphonic characters (> 16 combinations) collapse to the single primary reading.
+    // 5 polyphonic characters (32 combinations) keep the 8 most likely readings.
     // Traditional entries convert to Simplified, and duplicates merge by max weight.
     let report = build_source(
         "t2s.dict.yaml",
@@ -580,8 +580,8 @@ fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simp
     let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
     assert_eq!(ad[0].text(), "AD钙奶");
 
-    // Primary-only fallback for the 5-char polyphone keeps total candidates far below combinatorial expansion.
-    assert!(report.dictionary.candidate_count() < 10);
+    // The bounded expansion keeps total candidates far below the 32-combination product.
+    assert_eq!(report.dictionary.candidate_count(), 11);
 
     // Explicit-code Traditional and Simplified rows merge after T2s conversion.
     let merged_report = build_source(
@@ -606,6 +606,68 @@ fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simp
     assert_eq!(rows[0].text(), "测试");
     assert_eq!(rows[0].weight(), 90);
     assert_eq!(rows[0].annotation(), Some("繁体注释"));
+}
+
+#[test]
+fn reads_explicit_unseparated_polyphone_codes_by_equal_length_syllables() {
+    let report = build_source(
+        "readings.dict.yaml",
+        "---\nname: readings\n...\n\
+         西安\txian\t50\n\
+         方案\tfangan\t60\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        report.diagnostics
+    );
+    let xian: Vec<_> = report.dictionary.lookup("xian", 8).collect();
+    let xi_an = xian
+        .iter()
+        .find(|entry| entry.text() == "西安")
+        .expect("西安 should be indexed under xian");
+    assert_eq!(xi_an.syllables().collect::<Vec<_>>(), vec!["xi", "an"]);
+    let fangan: Vec<_> = report.dictionary.lookup("fangan", 8).collect();
+    let fang_an = fangan
+        .iter()
+        .find(|entry| entry.text() == "方案")
+        .expect("方案 should be indexed under fangan");
+    assert_eq!(fang_an.syllables().collect::<Vec<_>>(), vec!["fang", "an"]);
+}
+
+#[test]
+fn bounds_auto_pinyin_for_an_eighteen_combination_polyphone() {
+    let report = build_source(
+        "polyphone.dict.yaml",
+        "---\nname: polyphone\ncolumns:\n  - text\n...\n\
+         参参长\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(report.dictionary.candidate_count(), 8);
+    let all: Vec<_> = [
+        ("cancanzhang", true),
+        ("cencanchang", true),
+        ("cencenzhang", false),
+    ]
+    .into_iter()
+    .map(|(code, expected)| {
+        let found = report
+            .dictionary
+            .lookup(code, 8)
+            .any(|entry| entry.text() == "参参长");
+        assert_eq!(found, expected, "code={code}");
+        found
+    })
+    .collect();
+    assert_eq!(all, vec![true, true, false]);
 }
 
 #[test]

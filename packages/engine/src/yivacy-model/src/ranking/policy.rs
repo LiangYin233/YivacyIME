@@ -102,6 +102,27 @@ impl SentenceQuota {
         }
         true
     }
+
+    /// Applies the post-rerank stem cap without consuming a sentence quota slot.
+    pub(super) fn accept_stem_dedup(&mut self, text: &str, ascii: bool) -> bool {
+        let stem = if ascii {
+            None
+        } else {
+            sentence_stem_prefix(text)
+        };
+        let Some((char_count, prefix)) = stem else {
+            return true;
+        };
+        let stem = (char_count, prefix);
+        let count = stem_count(&self.stems, stem);
+        if count >= MAX_SENTENCES_PER_STEM {
+            #[cfg(feature = "evaluation-diagnostics")]
+            super::diagnostics::drop_sentence(text, "stem_dedup");
+            return false;
+        }
+        self.stems.push((char_count, prefix.to_owned()));
+        true
+    }
 }
 
 impl BucketCounts {
@@ -382,6 +403,7 @@ impl<'a> CandidateRanker<'a> {
         &self,
         candidates: Vec<RankedEntry>,
         min_sentence_limit: Option<usize>,
+        defer_stem_dedup: bool,
     ) -> (Vec<(RankedEntry, CandidateRole)>, usize) {
         let tagged: Vec<_> = candidates
             .into_iter()
@@ -443,13 +465,20 @@ impl<'a> CandidateRanker<'a> {
         let sentence_limit = sentence_bucket_limit(&tagged);
         let effective_sentence_limit =
             min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
+        let junk_sentence_margin = if self.has_ranking_context()
+            || self.reranker.is_some_and(|binding| {
+                binding.params.enabled
+                    && binding.params.context_enabled
+                    && !binding.context.is_empty()
+            }) {
+            ranking_defaults::CONTEXTUAL_JUNK_SENTENCE_MARGIN_Q16
+        } else {
+            ranking_defaults::JUNK_SENTENCE_MARGIN_Q16
+        };
         let mut counts = BucketCounts {
             sentences: SentenceQuota::new(effective_sentence_limit),
             ..BucketCounts::default()
         };
-        // With the reranker active the stem-prefix dedup moves after reranking so
-        // ONNX sees every tail-character variant before one is discarded.
-        let defer_stem_dedup = min_sentence_limit.is_some();
         let mut mixed_dedup = MixedSentenceDedup::default();
         let mut retained = Vec::with_capacity(tagged.len());
         for (entry, role) in tagged {
@@ -475,10 +504,7 @@ impl<'a> CandidateRanker<'a> {
                             ranking_defaults::PENALIZED_EMBEDDED_ASCII_MARGIN_Q16,
                         )
                     } else {
-                        (
-                            entry.candidate.score_q16,
-                            ranking_defaults::JUNK_SENTENCE_MARGIN_Q16,
-                        )
+                        (entry.candidate.score_q16, junk_sentence_margin)
                     };
                     if best_complete_score
                         .is_some_and(|best| effective_score < best.saturating_sub(margin))
@@ -503,8 +529,7 @@ impl<'a> CandidateRanker<'a> {
                     mixed_key = Some(key);
                 } else {
                     if best_exact_full_word_score.is_some_and(|best_word| {
-                        entry.candidate.score_q16
-                            < best_word.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
+                        entry.candidate.score_q16 < best_word.saturating_sub(junk_sentence_margin)
                     }) {
                         #[cfg(feature = "evaluation-diagnostics")]
                         super::diagnostics::drop_entry(&entry, "junk_sentence_margin");

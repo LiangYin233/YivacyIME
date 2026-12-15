@@ -33,6 +33,7 @@ pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<Be
 pub(super) struct BeamEdge<'a> {
     pub(super) edge: SegmentEdge,
     pub(super) learned_bucket: Option<Arc<[&'a LearnedWord]>>,
+    pub(super) length_changing_correction: bool,
 }
 
 pub(super) struct PreparedBeamEdgeData {
@@ -374,6 +375,10 @@ fn emit_learned_edges<'a>(
                 existing.learned_bucket = Some(learned_bucket);
             } else {
                 target_edges.push(BeamEdge {
+                    length_changing_correction: edge.correction_edits > 0
+                        && edge.syllable_len().is_some_and(|syllables| syllables >= 2)
+                        && edge.code_str(dictionary).chars().count()
+                            != edge.end.saturating_sub(edge.start),
                     edge,
                     learned_bucket: Some(learned_bucket),
                 });

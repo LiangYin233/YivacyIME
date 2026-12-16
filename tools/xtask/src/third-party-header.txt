@@ -2,13 +2,9 @@ YivacyIME third-party notices
 
 Bundled components
 -----------------
-- opencc-fmmseg 0.13.0 (https://github.com/laisuk/opencc-fmmseg), MIT,
-  Copyright (c) 2025 laisuk@yahoo.com. The converter and its embedded
-  dictionary are shipped unmodified; its license text is in the Rust list below.
 - OpenCC dictionaries (https://github.com/BYVoid/OpenCC), Apache License 2.0,
-  Copyright OpenCC contributors. The dictionaries embedded in opencc-fmmseg,
-  including the Seal-script data, may be repackaged as precompiled packs; the
-  Apache-2.0 license is unchanged and its text is below.
+  Copyright OpenCC contributors. Ferrous OpenCC embeds OpenCC-derived
+  dictionaries. The Apache-2.0 license text is below.
 - pypinyin 0.55.0 (https://github.com/mozillazg/python-pinyin), MIT,
   Copyright (c) 2016 mozillazg, 闲耘 <hotoo.cn@gmail.com>. Used at build time
   only to generate untoned pinyin codes; not part of the runtime.

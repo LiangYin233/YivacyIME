@@ -84,7 +84,7 @@ const CORE_ALLOWED: &[&str] = &[
 /// Extension subsystem manifest and its allowed dependencies.
 const EXTENSIONS_MANIFEST: &str = "packages/engine/src/yivacy-extensions/Cargo.toml";
 const EXTENSIONS_ALLOWED: &[&str] = &[
-    "opencc-fmmseg",
+    "ferrous-opencc",
     "serde",
     "serde_json",
     "yivacy-pinyin",

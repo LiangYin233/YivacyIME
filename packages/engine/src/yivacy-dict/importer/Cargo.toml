@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = ["compiler"]
 compiler = [
-    "dep:opencc-fmmseg",
+    "dep:ferrous-opencc",
     "dep:pinyin",
     "dep:serde_yaml",
     "dep:sha2",
@@ -19,7 +19,7 @@ compiler = [
 
 [dependencies]
 serde.workspace = true
-opencc-fmmseg = { workspace = true, optional = true }
+ferrous-opencc = { workspace = true, optional = true, features = ["t2s-conversion"] }
 pinyin = { workspace = true, optional = true }
 serde_yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

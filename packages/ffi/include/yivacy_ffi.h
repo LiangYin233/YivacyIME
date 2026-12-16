@@ -64,8 +64,7 @@ enum {
     YIVACY_OPENCC_S2T = 1u,
     YIVACY_OPENCC_S2TW = 2u,
     YIVACY_OPENCC_S2TWP = 3u,
-    YIVACY_OPENCC_S2HK = 4u,
-    YIVACY_OPENCC_S2HKP = 5u
+    YIVACY_OPENCC_S2HK = 4u
 };
 
 /* Teardown policy reported by YivacySnapshotView::teardown_policy. */

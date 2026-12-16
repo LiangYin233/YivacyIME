@@ -119,14 +119,13 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn opencc_converter_projects_and_preserves_unchanged() {
-            let converter = CandidateTextConverter::new();
-            assert_eq!(converter.convert("汉语", OpenCcProfile::Unchanged), "汉语");
-            assert_eq!(converter.convert("汉语", OpenCcProfile::S2t), "漢語");
-            assert_eq!(converter.convert("哆啦A梦", OpenCcProfile::S2t), "哆啦A夢");
-            assert_eq!(converter.convert("5G手机", OpenCcProfile::S2t), "5G手機");
-            assert_eq!(converter.convert("AD钙奶", OpenCcProfile::S2t), "AD鈣奶");
+            assert_eq!(convert("汉语", OpenCcProfile::Unchanged), "汉语");
+            assert_eq!(convert("汉语", OpenCcProfile::S2t), "漢語");
+            assert_eq!(convert("哆啦A梦", OpenCcProfile::S2t), "哆啦A夢");
+            assert_eq!(convert("5G手机", OpenCcProfile::S2t), "5G手機");
+            assert_eq!(convert("AD钙奶", OpenCcProfile::S2t), "AD鈣奶");
             assert_eq!(
-                converter.convert("Bluetooth耳机", OpenCcProfile::S2t),
+                convert("Bluetooth耳机", OpenCcProfile::S2t),
                 "Bluetooth耳機"
             );
         }

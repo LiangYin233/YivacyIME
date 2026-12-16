@@ -8,13 +8,12 @@ use crate::source::{
     BuildManifest, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic, SourceFile,
     DICTIONARY_SOURCE_SUFFIX,
 };
-use opencc_fmmseg::{OpenCC, OpenccConfig};
+use ferrous_opencc::{config::BuiltinConfig, OpenCC};
 use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, Cursor};
-use std::sync::OnceLock;
 use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use yivacy_pinyin::{
     canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
@@ -103,7 +102,14 @@ fn parse_sources<'a>(
     sorted.sort_by(|left, right| left.file.cmp(right.file));
     let mut state = BuildState {
         options,
-        ..BuildState::default()
+        opencc: OpenCC::from_config(BuiltinConfig::T2s)
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?,
+        builder: DictionaryBuilder::default(),
+        diagnostics: Vec::new(),
+        warning_count: 0,
+        error_count: 0,
+        digest: Sha256::new(),
+        files: Vec::new(),
     };
     for source in sorted {
         state.add_bytes(source.file, source.bytes, source.modified_unix_nanos)?;
@@ -133,7 +139,6 @@ struct RimeHeader {
     literal_codes: bool,
 }
 
-#[derive(Default)]
 struct BuildState {
     builder: DictionaryBuilder,
     diagnostics: Vec<ImportDiagnostic>,
@@ -142,26 +147,15 @@ struct BuildState {
     error_count: usize,
     digest: Sha256,
     files: Vec<SourceFile>,
-    opencc: OnceLock<OpenCC>,
+    opencc: OpenCC,
 }
 
 impl BuildState {
-    fn converter(&self) -> &OpenCC {
-        self.opencc.get_or_init(|| {
-            let mut converter = OpenCC::new();
-            converter.set_parallel(false);
-            converter
-        })
-    }
-
     fn to_simplified<'a>(&self, text: &'a str) -> Cow<'a, str> {
         if text.is_ascii() {
             return Cow::Borrowed(text);
         }
-        Cow::Owned(
-            self.converter()
-                .convert_with_config(text, OpenccConfig::T2s, false),
-        )
+        Cow::Owned(self.opencc.convert(text))
     }
 
     fn push_diagnostic(
@@ -597,9 +591,7 @@ impl BuildState {
         // fallback recovers rare Traditional variants missing from pinyin-data.
         let mut utf8 = [0u8; 4];
         let single = ch.encode_utf8(&mut utf8);
-        let simplified = self
-            .converter()
-            .convert_with_config(single, OpenccConfig::T2s, false);
+        let simplified = self.opencc.convert(single);
         let mut chars = simplified.chars();
         match (chars.next(), chars.next()) {
             (Some(simp_ch), None) if simp_ch != ch => {

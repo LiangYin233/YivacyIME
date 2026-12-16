@@ -2,10 +2,9 @@
 
 use crate::{
     destroy_boxed, ffi_guard, optional_path, optional_utf8_str, required_utf8_str,
-    YIVACY_OPENCC_S2HK, YIVACY_OPENCC_S2HKP, YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW,
-    YIVACY_OPENCC_S2TWP, YIVACY_OPENCC_UNCHANGED, YIVACY_OPEN_STAGE_DICTIONARY,
-    YIVACY_OPEN_STAGE_NONE, YIVACY_OPEN_STAGE_OCTAGRAM, YIVACY_OPEN_STAGE_PARAMETERS,
-    YIVACY_OPEN_STAGE_RERANKER,
+    YIVACY_OPENCC_S2HK, YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW, YIVACY_OPENCC_S2TWP,
+    YIVACY_OPENCC_UNCHANGED, YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE,
+    YIVACY_OPEN_STAGE_OCTAGRAM, YIVACY_OPEN_STAGE_PARAMETERS, YIVACY_OPEN_STAGE_RERANKER,
 };
 #[cfg(feature = "user-learning")]
 use crate::{
@@ -153,7 +152,6 @@ fn opencc_profile_from_u32(value: u32) -> Result<OpenCcProfile, YivacyError> {
         YIVACY_OPENCC_S2TW => Ok(OpenCcProfile::S2tw),
         YIVACY_OPENCC_S2TWP => Ok(OpenCcProfile::S2twp),
         YIVACY_OPENCC_S2HK => Ok(OpenCcProfile::S2hk),
-        YIVACY_OPENCC_S2HKP => Ok(OpenCcProfile::S2hkp),
         _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
     }
 }

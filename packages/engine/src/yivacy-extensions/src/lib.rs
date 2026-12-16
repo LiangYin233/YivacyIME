@@ -9,7 +9,6 @@ mod time_mode;
 pub use mode::{
     ExtensionModeKind, ExtensionTrigger, ModeCandidate, ModeOption, ModeRegistry, EXTENSION_ENTRY,
 };
-use opencc::CandidateTextConverter;
 pub use presentation::{PresentationEntry, PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -24,7 +23,6 @@ use yivacy_types::{
 pub struct ExtensionResources {
     pub emoji_table: PresentationTable,
     pub symbol_table: PresentationTable,
-    text_converter: CandidateTextConverter,
     pub mode_registry: ModeRegistry,
 }
 
@@ -39,7 +37,6 @@ impl ExtensionResources {
         Self {
             emoji_table,
             symbol_table,
-            text_converter: CandidateTextConverter::new(),
             mode_registry,
         }
     }
@@ -111,7 +108,7 @@ impl ExtensionResources {
     /// Projects candidate text through the `OpenCC` conversion profile.
     #[must_use]
     pub fn convert_text(&self, text: &str, profile: OpenCcProfile) -> String {
-        self.text_converter.convert(text, profile)
+        opencc::convert(text, profile)
     }
 
     /// Queries an active `uu<selector>` extension mode and applies output projection and deduplication.

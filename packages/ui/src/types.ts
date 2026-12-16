@@ -212,8 +212,7 @@ export type OpenCcProfile =
   | "s2t"
   | "s2tw"
   | "s2twp"
-  | "s2hk"
-  | "s2hkp";
+  | "s2hk";
 
 export type ExtensionConfig = {
   emoji_enabled: boolean;

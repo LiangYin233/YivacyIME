@@ -549,6 +549,32 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
 }
 
 #[test]
+fn preserves_zhu_in_simplified_terms_and_annotations() {
+    let report = build_source(
+        "zhu.dict.yaml",
+        "---\nname: zhu\n...\n\
+         显著\txian zhu\t100\t效果顯著\n\
+         顯著\txian zhu\t50\n\
+         著稱\tzhu cheng\t100\t編著\n\
+         论著\tlun zhu\t100\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.manifest.total_rows, 3);
+    for (code, expected, annotation) in [
+        ("xianzhu", "显著", Some("效果显著")),
+        ("zhucheng", "著称", Some("编著")),
+        ("lunzhu", "论著", None),
+    ] {
+        let entry = report.dictionary.lookup(code, 8).next().unwrap();
+        assert_eq!(entry.text(), expected);
+        assert_eq!(entry.weight(), 100);
+        assert_eq!(entry.annotation(), annotation);
+    }
+}
+
+#[test]
 fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simplified() {
     // 5 polyphonic characters (32 combinations) keep the 8 most likely readings.
     // Traditional entries convert to Simplified, and duplicates merge by max weight.

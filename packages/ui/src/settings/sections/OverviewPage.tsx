@@ -11,7 +11,6 @@ const OPENCC_OPTIONS: { value: OpenCcProfile; label: string }[] = [
   { value: "s2tw", label: "简体 → 台湾正体" },
   { value: "s2twp", label: "简体 → 台湾正体（含惯用词）" },
   { value: "s2hk", label: "简体 → 香港繁体" },
-  { value: "s2hkp", label: "简体 → 香港繁体（含惯用词）" },
 ];
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [

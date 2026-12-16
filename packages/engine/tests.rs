@@ -1095,6 +1095,35 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn opencc_profiles_project_candidate_text_annotation_and_commit() {
+            for (profile, text, annotation) in [
+                (OpenCcProfile::Unchanged, "软件", "内存条"),
+                (OpenCcProfile::S2t, "軟件", "內存條"),
+                (OpenCcProfile::S2tw, "軟件", "內存條"),
+                (OpenCcProfile::S2twp, "軟體", "記憶體條"),
+                (OpenCcProfile::S2hk, "軟件", "內存條"),
+            ] {
+                let dictionary = MemoryDictionary::new([
+                    DictionaryEntry::from_syllables("软件", ["ruan", "jian"], 1_000)
+                        .with_annotation("内存条"),
+                ]);
+                let engine = Engine::from_parameters(dictionary, EngineParameters::default())
+                    .unwrap()
+                    .with_extension_resources(
+                        Arc::new(ExtensionResources::builtin()),
+                        ExtensionConfig { opencc_profile: profile, ..ExtensionConfig::default() },
+                    );
+                let mut session = engine.new_session();
+                let snapshot = session.handle(Action::InsertText("ruanjian".into())).unwrap();
+                let candidate = &snapshot.candidates[0];
+                assert_eq!(candidate.text, text, "{profile:?}");
+                assert_eq!(candidate.annotation.as_deref(), Some(annotation), "{profile:?}");
+                let snapshot = session.handle(Action::Commit).unwrap();
+                assert_eq!(snapshot.committed.as_ref().unwrap().text, text, "{profile:?}");
+            }
+        }
+
+        #[test]
         fn extension_modes_teardown_policy_and_emoji_toggle_work_end_to_end() {
             let sink = Arc::new(RecordingSink::default());
             let enabled_engine = make_engine(Arc::clone(&sink), ExtensionConfig::default());

@@ -10,19 +10,17 @@ pub enum OpenCcProfile {
     S2tw,
     S2twp,
     S2hk,
-    S2hkp,
 }
 
 impl OpenCcProfile {
     /// Every supported output profile in canonical order.
     #[cfg(test)]
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Unchanged,
         Self::S2t,
         Self::S2tw,
         Self::S2twp,
         Self::S2hk,
-        Self::S2hkp,
     ];
 }
 

@@ -693,6 +693,45 @@ macro_rules! yivacy_tests {
         }
     };
 
+    (diagnostics) => {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        #[test]
+        fn debug_enabled_tracks_log_level_and_append_creates_parent() {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let root = std::env::temp_dir().join(format!(
+                "yivacy-ui-diagnostics-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let on_cfg = root.join("debug.json");
+            let off_cfg = root.join("warn.json");
+            let bad_cfg = root.join("bad.json");
+            std::fs::write(&on_cfg, br#"{"log_level":"debug"}"#).unwrap();
+            std::fs::write(&off_cfg, br#"{"log_level":"warn"}"#).unwrap();
+            std::fs::write(&bad_cfg, b"{broken").unwrap();
+
+            assert!(debug_enabled(&on_cfg));
+            assert!(!debug_enabled(&off_cfg));
+            assert!(!debug_enabled(&bad_cfg));
+            assert!(!debug_enabled(&root.join("missing.json")));
+
+            let log_path = root.join("logs").join("ui.log");
+            append_line(&log_path, "line-one");
+            append_line(&log_path, "line-two");
+            assert_eq!(
+                std::fs::read_to_string(&log_path)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                vec!["line-one", "line-two"]
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    };
+
     (application) => {
         #[cfg(windows)]
         #[test]

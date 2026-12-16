@@ -1,6 +1,6 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
-use yivacy_pinyin::MAX_CODE_LENGTH;
+use yivacy_rules::PinyinParameters;
 use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
@@ -35,7 +35,7 @@ impl InputBuffer {
     /// Returns `InputTooLong` without mutation when the restored code exceeds the limit.
     pub(super) fn prepend(&mut self, prefix: &str) -> Result<(), YivacyError> {
         let count = prefix.chars().count();
-        if self.symbols.len().saturating_add(count) > MAX_CODE_LENGTH {
+        if self.symbols.len().saturating_add(count) > PinyinParameters::DEFAULT_MAX_CODE_LENGTH {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
         self.symbols.splice(0..0, prefix.chars());
@@ -139,7 +139,7 @@ impl InputBuffer {
         if count == 0 {
             return Ok(false);
         }
-        if self.symbols.len().saturating_add(count) > MAX_CODE_LENGTH {
+        if self.symbols.len().saturating_add(count) > PinyinParameters::DEFAULT_MAX_CODE_LENGTH {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
         self.symbols.splice(self.cursor..self.cursor, chars);

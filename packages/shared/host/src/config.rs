@@ -13,7 +13,7 @@ use yivacy_rules::{
 };
 
 /// The saved log level that enables verbose host diagnostics.
-pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
+const DEBUG_LOG_LEVEL: &str = "debug";
 /// Accepted values for [`RuntimeConfig::log_level`].
 const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
 

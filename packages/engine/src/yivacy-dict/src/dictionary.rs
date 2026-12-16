@@ -348,23 +348,6 @@ impl MemoryDictionary {
         }
     }
 
-    /// Iterates rows matching a segmentation edge (`code` + optional exact `reading`).
-    pub fn lookup_edge<'a>(
-        &'a self,
-        code: &str,
-        reading: Option<&[String]>,
-        limit: usize,
-    ) -> impl Iterator<Item = DictionaryEntryView<'a>> + use<'a> {
-        let key_id = if limit == 0 {
-            None
-        } else {
-            self.resolve_edge_key_id(code, reading)
-        };
-        key_id
-            .into_iter()
-            .flat_map(move |key_id| self.lookup_key(key_id, limit))
-    }
-
     /// Returns the key range covered by a lexical code prefix.
     pub fn prefix_code_range(&self, prefix: &str) -> Range<usize> {
         let prefix_bytes = prefix.as_bytes();

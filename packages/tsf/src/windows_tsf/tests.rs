@@ -60,18 +60,16 @@ macro_rules! yivacy_tests {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
 
         #[test]
-        fn normalize_key_extracts_vk_scan_extended_phase_and_repeat() {
+        fn normalize_key_extracts_vk_scan_extended_and_repeat() {
             let key_a_down = LPARAM(((0x1Eu32 << 16) | (1u32 << 30)) as isize);
-            let (stroke, phase) = normalize_key(WPARAM(0x41), key_a_down);
-            assert_eq!(phase, KeyEventPhase::Down);
+            let stroke = normalize_key(WPARAM(0x41), key_a_down);
             assert_eq!(stroke.virtual_key, 0x41);
             assert_eq!(stroke.scan_code, 0x1e);
             assert!(!stroke.extended);
             assert!(stroke.repeat);
 
             let ext_up = LPARAM(((0x4du32 << 16) | (1u32 << 24) | (1u32 << 31)) as isize);
-            let (up_stroke, up_phase) = normalize_key(WPARAM(0x27), ext_up);
-            assert_eq!(up_phase, KeyEventPhase::Up);
+            let up_stroke = normalize_key(WPARAM(0x27), ext_up);
             assert!(up_stroke.extended);
             assert!(!up_stroke.repeat);
         }
@@ -94,7 +92,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn modifier_keys_carry_no_character() {
             let shift_down = LPARAM((0x2au32 << 16) as isize);
-            let (stroke, _) = normalize_key(WPARAM(0xA0), shift_down);
+            let stroke = normalize_key(WPARAM(0xA0), shift_down);
             assert_eq!(stroke.unicode, None);
         }
 
@@ -258,29 +256,18 @@ macro_rules! yivacy_tests {
             let shift_id = key_identity(WPARAM(0x10), shift_lparam);
             let a_id = key_identity(WPARAM(0x41), LPARAM((0x1eu32 << 16) as isize));
 
-            state.tap_release.set(Some(TapRelease::Engine {
-                identity: shift_id,
-                chorded: false,
-            }));
-            state.mark_tap_chorded(a_id, false);
-            assert!(state.awaits_release(WPARAM(0x10), shift_lparam));
-            assert_eq!(
-                state.take_awaited_release(WPARAM(0x10), shift_lparam),
-                Some(TapRelease::Engine {
-                    identity: shift_id,
-                    chorded: true,
-                })
-            );
-            assert!(!state.awaits_release(WPARAM(0x10), shift_lparam));
-
-            // Local TapToggle cancels outright on repeat or chorded non-self keys.
-            state.tap_release.set(Some(TapRelease::LocalToggle { identity: shift_id }));
+            // Armed local toggles cancel on repeat or chorded non-self keys.
+            state.tap_release.set(Some(shift_id));
             state.mark_tap_chorded(shift_id, true);
             assert!(state.tap_release.get().is_none());
 
-            state.tap_release.set(Some(TapRelease::LocalToggle { identity: shift_id }));
+            state.tap_release.set(Some(shift_id));
             state.mark_tap_chorded(a_id, false);
             assert!(state.tap_release.get().is_none());
+
+            state.tap_release.set(Some(shift_id));
+            state.mark_tap_chorded(shift_id, false);
+            assert_eq!(state.tap_release.get(), Some(shift_id));
 
             assert!(
                 guard_com("test_panic_boundary", || -> windows::core::Result<()> {
@@ -289,10 +276,7 @@ macro_rules! yivacy_tests {
                 .is_err()
             );
 
-            state.tap_release.set(Some(TapRelease::Engine {
-                identity: shift_id,
-                chorded: false,
-            }));
+            state.tap_release.set(Some(shift_id));
             state.prepared_key.set(Some(PreparedKey {
                 identity: a_id,
                 context_key: 0x1234,
@@ -377,10 +361,7 @@ macro_rules! yivacy_tests {
             state.end_session(None, EndSessionDisposition::TeardownCached, false, "reset");
             assert!(!state.last_key_was_digit.get());
 
-            state.tap_release.set(Some(TapRelease::Engine {
-                identity: a_id,
-                chorded: false,
-            }));
+            state.tap_release.set(Some(a_id));
             {
                 let _callback = state.enter_callback();
                 state.request_disabled_input_cancellation();

@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "rustc-hash",
  "yivacy-pinyin",
@@ -4692,7 +4692,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "chrono",
  "garde",
@@ -4710,7 +4710,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -4728,7 +4728,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "ferrous-opencc",
  "pinyin",
@@ -4742,14 +4742,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -4757,7 +4757,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ui"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "garde",
  "serde",
@@ -4775,7 +4775,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "windows",
  "yivacy-ipc",

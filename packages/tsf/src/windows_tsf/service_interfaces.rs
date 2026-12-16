@@ -1,6 +1,6 @@
 use super::*;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use yivacy_ipc::engine::{KeyEventPhase, KeyStroke, TeardownPolicy};
+use yivacy_ipc::engine::{KeyStroke, TeardownPolicy};
 
 impl SharedState {
     fn ensure_connections(&self) {
@@ -30,45 +30,23 @@ impl SharedState {
         self.allow_input_context(context.ok().ok()).then_some(busy)
     }
 
-    /// True when the engine awaits the release of this key.
-    pub(super) fn awaits_release(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
-        matches!(
-            self.tap_release.get(),
-            Some(TapRelease::Engine { identity, .. }) if identity == key_identity(wparam, lparam)
-        )
-    }
-
-    /// Consumes the awaited tap state if this release matches it.
-    pub(super) fn take_awaited_release(
-        &self,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Option<TapRelease> {
-        let tap = self.tap_release.get()?;
-        if tap.identity() == key_identity(wparam, lparam) {
-            self.tap_release.set(None);
-            Some(tap)
-        } else {
-            None
+    /// Consumes an armed local toggle when this release matches it.
+    fn take_local_toggle_release(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if self.tap_release.get() != Some(key_identity(wparam, lparam)) {
+            return false;
         }
+        self.tap_release.set(None);
+        true
     }
 
-    /// Marks a non-local tap gesture as chorded, or cancels an armed local toggle.
+    /// Cancels an armed local toggle on repeat or another key.
     pub(super) fn mark_tap_chorded(&self, identity: KeyIdentity, repeat: bool) {
-        match self.tap_release.get() {
-            Some(TapRelease::LocalToggle { identity: armed }) if armed != identity || repeat => {
-                self.tap_release.set(None);
-            }
-            Some(TapRelease::Engine {
-                identity: armed,
-                chorded: false,
-            }) if armed != identity || repeat => {
-                self.tap_release.set(Some(TapRelease::Engine {
-                    identity: armed,
-                    chorded: true,
-                }));
-            }
-            _ => {}
+        if self
+            .tap_release
+            .get()
+            .is_some_and(|armed| armed != identity || repeat)
+        {
+            self.tap_release.set(None);
         }
     }
 
@@ -81,7 +59,7 @@ impl SharedState {
     /// Classifies a key-down with the local preflight without IPC.
     fn test_key_down(&self, context: &ITfContext, wparam: WPARAM, lparam: LPARAM) -> PreparedKey {
         let context_key = edit_session::com_identity(context);
-        let (stroke, phase) = normalize_key(wparam, lparam);
+        let stroke = normalize_key(wparam, lparam);
         let identity = KeyIdentity::from(&stroke);
         let action = self.classify_key_for_engine(context_key, &stroke);
         let offer = action == KeyPreflightAction::Consume;
@@ -90,8 +68,7 @@ impl SharedState {
                 let other_modifiers =
                     (stroke.modifiers.0 & !own_modifier_mask(stroke.virtual_key)) != 0;
                 if !stroke.repeat && !other_modifiers && self.tap_release.get().is_none() {
-                    self.tap_release
-                        .set(Some(TapRelease::LocalToggle { identity }));
+                    self.tap_release.set(Some(identity));
                 } else {
                     self.mark_tap_chorded(identity, stroke.repeat);
                 }
@@ -113,7 +90,7 @@ impl SharedState {
         PreparedKey {
             identity,
             context_key,
-            stroke: offer.then_some((stroke, phase)),
+            stroke: offer.then_some(stroke),
         }
     }
 
@@ -140,24 +117,6 @@ impl SharedState {
             composing,
             num_extension_mode,
         )
-    }
-
-    fn route_key_release(
-        &self,
-        context: Ref<ITfContext>,
-        stroke: KeyStroke,
-        phase: KeyEventPhase,
-        tap_chorded: bool,
-    ) -> windows::core::Result<windows::core::BOOL> {
-        let Some(_busy) = self.enter_key_callback(&context) else {
-            return Ok(false.into());
-        };
-        self.apply_pending_candidate_actions();
-        let context = context.ok()?.clone();
-        let key = edit_session::com_identity(&context);
-        Ok(self
-            .apply_engine_key(&context, key, stroke, phase, tap_chorded)
-            .into())
     }
 
     /// Re-reads the context stack after the host pushes or pops a context.
@@ -359,7 +318,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         })
     }
 
-    /// Only the release of a non-toggle tap key the engine awaits is offered to `OnKeyUp`.
+    /// Only the release of an armed local toggle is handled on key up.
     fn OnTestKeyUp(
         &self,
         context: Ref<ITfContext>,
@@ -367,21 +326,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         guard_com("TextService::OnTestKeyUp", || {
-            let Some(tap) = self.tap_release.get() else {
-                return Ok(false.into());
-            };
-            if tap.identity() != key_identity(wparam, lparam) {
-                return Ok(false.into());
-            }
-            if matches!(tap, TapRelease::LocalToggle { .. }) {
-                self.tap_release.set(None);
+            if self.take_local_toggle_release(wparam, lparam) {
                 self.complete_local_toggle(&context);
-                return Ok(false.into());
             }
-            let Some(_busy) = self.enter_key_callback(&context) else {
-                return Ok(false.into());
-            };
-            Ok(self.awaits_release(wparam, lparam).into())
+            Ok(false.into())
         })
     }
 
@@ -410,13 +358,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                     // Some hosts deliver a key without testing it first.
                     None => self.test_key_down(raw_context, wparam, lparam).stroke,
                 };
-            let Some((stroke, phase)) = stroke else {
+            let Some(stroke) = stroke else {
                 return Ok(false.into());
             };
             self.apply_pending_candidate_actions();
             let owned_context = raw_context.clone();
             Ok(self
-                .apply_engine_key(&owned_context, ctx_key, stroke, phase, false)
+                .apply_engine_key(&owned_context, ctx_key, stroke, false)
                 .into())
         })
     }
@@ -428,18 +376,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         guard_com("TextService::OnKeyUp", || {
-            let Some(tap) = self.take_awaited_release(wparam, lparam) else {
-                return Ok(false.into());
-            };
-            let chorded = match tap {
-                TapRelease::LocalToggle { .. } => {
-                    self.complete_local_toggle(&context);
-                    return Ok(false.into());
-                }
-                TapRelease::Engine { chorded, .. } => chorded,
-            };
-            let (stroke, phase) = normalize_key(wparam, lparam);
-            self.route_key_release(context, stroke, phase, chorded)
+            if self.take_local_toggle_release(wparam, lparam) {
+                self.complete_local_toggle(&context);
+            }
+            Ok(false.into())
         })
     }
 

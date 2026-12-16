@@ -7,7 +7,6 @@ mod config;
 mod config_file;
 mod data_root;
 mod data_transaction;
-pub mod debug_log;
 pub mod files;
 mod installed_resources;
 pub mod key_mappings;

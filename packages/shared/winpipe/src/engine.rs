@@ -147,18 +147,6 @@ pub fn handshake(stream: &mut PipeStream, deadline: Instant) -> Result<EngineHel
     handshake_with_role(stream, ClientRole::Control, deadline)
 }
 
-/// Opens the local engine Named Pipe and completes the `Hello` handshake.
-pub fn connect(
-    connect_timeout: Duration,
-    handshake_timeout: Duration,
-) -> Result<PipeStream, ExchangeError> {
-    connect_on(
-        ENGINE_PIPE_NAME,
-        connect_timeout,
-        Instant::now() + handshake_timeout,
-    )
-}
-
 /// Connects, handshakes, and performs one request/response exchange on the engine pipe.
 pub fn exchange_once(
     request: &EngineRequest,

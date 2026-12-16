@@ -1,7 +1,7 @@
 //! Physical-key normalization and engine key decisions.
 
 use super::composition::EndSessionDisposition;
-use super::{tsf_debug, tsf_error, SharedState, TapRelease, ViewApplyResult};
+use super::{tsf_debug, tsf_error, SharedState};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState;
@@ -112,18 +112,14 @@ pub(super) fn digit_from_virtual_key(virtual_key: u16) -> Option<char> {
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
-) -> (KeyStroke, KeyEventPhase) {
+) -> KeyStroke {
     let message_bits = lparam.0 as u32;
     let KeyIdentity {
         virtual_key,
         scan_code,
         extended,
     } = key_identity(wparam, lparam);
-    let phase = if message_bits & (1 << 31) == 0 {
-        KeyEventPhase::Down
-    } else {
-        KeyEventPhase::Up
-    };
+    let key_is_down = message_bits & (1 << 31) == 0;
     let shift = key_down(VK_SHIFT.0);
     // The low-order bit of VK_CAPITAL is the toggle state, not the key state.
     let capital = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
@@ -150,18 +146,15 @@ pub(super) fn normalize_key(
     if key_down(VK_LWIN.0) || key_down(VK_RWIN.0) {
         modifiers |= KeyModifiers::SUPER;
     }
-    (
-        KeyStroke {
-            virtual_key,
-            scan_code,
-            extended,
-            repeat: phase == KeyEventPhase::Down && message_bits & (1 << 30) != 0,
-            caps_lock: capital,
-            unicode,
-            modifiers: KeyModifiers(modifiers),
-        },
-        phase,
-    )
+    KeyStroke {
+        virtual_key,
+        scan_code,
+        extended,
+        repeat: key_is_down && message_bits & (1 << 30) != 0,
+        caps_lock: capital,
+        unicode,
+        modifiers: KeyModifiers(modifiers),
+    }
 }
 
 pub(super) fn layout_character(virtual_key: u16, scan_code: u16, extended: bool) -> Option<char> {
@@ -193,11 +186,10 @@ impl SharedState {
         context: &ITfContext,
         key: usize,
         stroke: KeyStroke,
-        phase: KeyEventPhase,
         tap_chorded: bool,
     ) -> bool {
         if !self.attach_context_for_key(context, key) {
-            self.fail_key_event_to_host(key, phase, "attach_failed");
+            self.fail_key_event_to_host(key, "attach_failed");
             return false;
         }
         self.drain_engine_pushes();
@@ -209,16 +201,14 @@ impl SharedState {
             .is_some_and(super::ContextState::composing);
         let viewport = self.presenter.host_key_context(composing);
         let input_mode = self.mode.mode();
-        if phase == KeyEventPhase::Down
-            && !composing
+        if !composing
             && input_mode == yivacy_ipc::engine::InputMode::Chinese
             && self.needs_dictionary_guide.get()
         {
             super::runtime::allow_foreground_window();
         }
-        let preceded_by_digit = phase == KeyEventPhase::Down && self.last_key_was_digit.get();
-        let left_context = (phase == KeyEventPhase::Down
-            && !composing
+        let preceded_by_digit = self.last_key_was_digit.get();
+        let left_context = (!composing
             && input_mode == yivacy_ipc::engine::InputMode::Chinese
             && stroke.modifiers.0 == 0
             && stroke.unicode.is_some_and(|ch| ch.is_ascii_alphabetic())
@@ -228,7 +218,7 @@ impl SharedState {
             key,
             KeyRouteRequest {
                 stroke,
-                phase,
+                phase: KeyEventPhase::Down,
                 left_context,
                 context: KeyRoutingContext {
                     input_mode,
@@ -238,19 +228,15 @@ impl SharedState {
                 },
             },
         );
-        if phase == KeyEventPhase::Down {
-            if consumed {
-                self.last_key_was_digit.set(false);
-            } else {
-                self.note_unclaimed_key_down(&stroke, composing);
-            }
+        if consumed {
+            self.last_key_was_digit.set(false);
+        } else {
+            self.note_unclaimed_key_down(&stroke, composing);
         }
         consumed
     }
 
     pub(super) fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
-        let phase = route.phase;
-        let identity = KeyIdentity::from(&route.stroke);
         let virtual_key = route.stroke.virtual_key;
         let request = EngineRequest::RouteKeyEvent(route);
         let response = self
@@ -261,18 +247,12 @@ impl SharedState {
         self.drain_engine_pushes();
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
-                if phase == KeyEventPhase::Down && decision.awaits_release {
-                    self.tap_release.set(Some(TapRelease::Engine {
-                        identity,
-                        chorded: false,
-                    }));
-                }
                 return self.apply_key_decision(key, decision);
             }
             Some(Ok(EngineResponse::Error { code }))
                 if code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
             {
-                return phase == KeyEventPhase::Down;
+                return true;
             }
             Some(Ok(EngineResponse::Error { code })) => {
                 ("key_routing_rejected", Some(format!("code={code}")))
@@ -286,10 +266,10 @@ impl SharedState {
                 .as_deref()
                 .map_or(String::new(), |text| format!(" {text}"));
             tsf_debug!(
-                "key routing failed reason={reason} context={key:#x} phase={phase:?} virtual_key={virtual_key}{suffix}"
+                "key routing failed reason={reason} context={key:#x} virtual_key={virtual_key}{suffix}"
             );
         }
-        self.fail_key_event_to_host(key, phase, reason);
+        self.fail_key_event_to_host(key, reason);
         false
     }
 
@@ -306,18 +286,8 @@ impl SharedState {
             self.needs_dictionary_guide.set(false);
         }
         if let Some(edit) = decision.edit {
-            match self.apply_edit(key, edit, false) {
-                ViewApplyResult::Applied => {}
-                ViewApplyResult::StaleContext => {
-                    self.end_session(
-                        Some(key),
-                        EndSessionDisposition::TeardownCached,
-                        false,
-                        "key_edit_apply_failed",
-                    );
-                    return false;
-                }
-                ViewApplyResult::RequestEditSessionFailed => return false,
+            if !self.apply_edit(key, edit, false) {
+                return false;
             }
         }
         match decision.effect {
@@ -332,17 +302,8 @@ impl SharedState {
         decision.disposition == KeyDisposition::Consume
     }
 
-    /// Falls back to the host after a failed key route. A release changed
-    /// nothing in the session, so only a key-down tears the composition down.
-    pub(super) fn fail_key_event_to_host(
-        &self,
-        key: usize,
-        phase: KeyEventPhase,
-        reason: &'static str,
-    ) {
-        if phase == KeyEventPhase::Up {
-            return;
-        }
+    /// Falls back to the host after a failed key route.
+    pub(super) fn fail_key_event_to_host(&self, key: usize, reason: &'static str) {
         self.end_session(
             Some(key),
             EndSessionDisposition::TeardownCached,

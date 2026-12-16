@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "rustc-hash",
  "yivacy-pinyin",
@@ -1216,13 +1216,12 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
  "yivacy-lm",
  "yivacy-model",
- "yivacy-pinyin",
  "yivacy-rules",
  "yivacy-types",
  "yivacy-user",
@@ -1230,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "ferrous-opencc",
  "serde",
@@ -1242,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ffi"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1253,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "chrono",
  "garde",
@@ -1271,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1280,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-lm"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "ort",
  "pinyin",
@@ -1293,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "rustc-hash",
  "yivacy-dict",
@@ -1305,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -1314,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "ferrous-opencc",
  "pinyin",
@@ -1328,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1336,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde_json",
  "yivacy-dict",
@@ -1350,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1359,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1371,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.40.4"
+version = "0.40.5"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1379,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.40.4"
+version = "0.40.5"
 
 [[package]]
 name = "zmij"

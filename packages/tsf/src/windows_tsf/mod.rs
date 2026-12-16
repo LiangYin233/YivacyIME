@@ -152,29 +152,7 @@ impl Drop for ObjectLifetime {
 struct PreparedKey {
     identity: KeyIdentity,
     context_key: usize,
-    stroke: Option<(
-        yivacy_ipc::engine::KeyStroke,
-        yivacy_ipc::engine::KeyEventPhase,
-    )>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TapRelease {
-    Engine {
-        identity: KeyIdentity,
-        chorded: bool,
-    },
-    LocalToggle {
-        identity: KeyIdentity,
-    },
-}
-
-impl TapRelease {
-    const fn identity(self) -> KeyIdentity {
-        match self {
-            Self::Engine { identity, .. } | Self::LocalToggle { identity } => identity,
-        }
-    }
+    stroke: Option<yivacy_ipc::engine::KeyStroke>,
 }
 
 #[derive(Default)]
@@ -240,8 +218,8 @@ struct SharedState {
     /// Key-down already classified by `OnTestKeyDown`, so `OnKeyDown` reuses
     /// the decision and normalized stroke instead of routing a key the host kept.
     prepared_key: Cell<Option<PreparedKey>>,
-    /// The key whose release the engine awaits to finish a tap gesture.
-    tap_release: Cell<Option<TapRelease>>,
+    /// The key whose release completes an armed local toggle.
+    tap_release: Cell<Option<KeyIdentity>>,
     /// True when the immediately preceding non-modifier host key-down was an
     /// unmodified ASCII digit while not composing.
     last_key_was_digit: Cell<bool>,
@@ -285,12 +263,6 @@ struct ContextState {
     layout_source: ITfSource,
     layout_sink_cookie: u32,
     edit_sink_cookie: Option<u32>,
-}
-
-enum ViewApplyResult {
-    Applied,
-    StaleContext,
-    RequestEditSessionFailed,
 }
 
 impl ContextState {

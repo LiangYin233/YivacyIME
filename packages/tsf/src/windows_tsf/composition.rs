@@ -3,7 +3,7 @@
 use super::super::engine_client::{EngineClientError, TsfPush};
 use super::candidate_presenter::LocalCandidateAction;
 use super::edit_session;
-use super::{tsf_debug, tsf_error, SharedState, TextEdit, ViewApplyResult};
+use super::{tsf_debug, tsf_error, SharedState, TextEdit};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
@@ -212,16 +212,11 @@ impl SharedState {
     }
 
     /// Applies one minimal `TextEdit` to the host document and reports presentation changes.
-    pub(super) fn apply_edit(
-        &self,
-        key: usize,
-        edit: TextEdit,
-        force_async: bool,
-    ) -> ViewApplyResult {
+    pub(super) fn apply_edit(&self, key: usize, edit: TextEdit, force_async: bool) -> bool {
         let prepared = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
-                return ViewApplyResult::StaleContext;
+                return false;
             };
             (
                 state._context.clone(),
@@ -272,7 +267,7 @@ impl SharedState {
                     false,
                     "request_edit_session_failed",
                 );
-                return ViewApplyResult::RequestEditSessionFailed;
+                return false;
             }
         };
 
@@ -283,7 +278,7 @@ impl SharedState {
             0
         };
         if !self.store_edit(key, edit) {
-            return ViewApplyResult::StaleContext;
+            return false;
         }
         if composing {
             self.presenter.ensure_negotiated();
@@ -305,7 +300,7 @@ impl SharedState {
         tsf_debug!(
             "text edit applied context={key:#x} composing={composing} preedit_utf16_len={preedit_utf16_len}"
         );
-        ViewApplyResult::Applied
+        true
     }
 
     pub(super) fn send_candidate_anchor_if_current(&self, key: usize, anchor: RECT) {
@@ -364,7 +359,7 @@ impl SharedState {
                         .filter(|state| state.attached && state.session.is_some())
                         .map(|state| state.key);
                     if let Some(key) = key {
-                        let _ = self.apply_edit(key, edit, true);
+                        self.apply_edit(key, edit, true);
                     }
                 }
                 TsfPush::HostCandidates(batch) => {
@@ -445,7 +440,7 @@ impl SharedState {
         };
         match response {
             Ok(EngineResponse::Update(edit)) => {
-                let _ = self.apply_edit(key, edit, true);
+                self.apply_edit(key, edit, true);
             }
             Ok(EngineResponse::Error { code }) => {
                 tsf_debug!("host candidate action rejected ({code})");

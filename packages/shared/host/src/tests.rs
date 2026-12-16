@@ -246,32 +246,6 @@ macro_rules! yivacy_tests {
             assert!(has_dictionary_sources(&dict_dir));
         }
     };
-    (debug_log) => {
-        yivacy_tests!(support);
-        use super::*;
-
-        #[test]
-        fn enabled_tracks_debug_log_level_across_paths_and_append_writes_lines() {
-            let dir = TempDir::new("dbg");
-            let on_cfg = dir.path().join("debug.json");
-            let off_cfg = dir.path().join("warn.json");
-            let bad_cfg = dir.path().join("bad.json");
-            std::fs::write(&on_cfg, br#"{"log_level":"debug"}"#).unwrap();
-            std::fs::write(&off_cfg, br#"{"log_level":"warn"}"#).unwrap();
-            std::fs::write(&bad_cfg, b"{broken").unwrap();
-
-            assert!(enabled(&on_cfg));
-            assert!(!enabled(&off_cfg));
-            assert!(!enabled(&bad_cfg));
-            assert!(!enabled(&dir.path().join("missing.json")));
-
-            let log_path = dir.path().join("logs").join("host.log");
-            append_line(&log_path, "line-one");
-            append_line(&log_path, "line-two");
-            let content = std::fs::read_to_string(&log_path).unwrap();
-            assert_eq!(content.lines().collect::<Vec<_>>(), vec!["line-one", "line-two"]);
-        }
-    };
     (log_timestamp) => {
         use super::*;
 

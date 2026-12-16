@@ -143,8 +143,11 @@ macro_rules! yivacy_tests {
             }
 
             // Literal "xian" is kept distinct from authoritative reading "xian".
+            let edge_key = dict
+                .resolve_edge_key_id("xian", Some(&["xi".into(), "an".into()]))
+                .unwrap();
             assert_eq!(
-                dict.lookup_edge("xian", Some(&["xi".into(), "an".into()]), 8)
+                dict.lookup_key(edge_key, 8)
                     .map(|e| e.text())
                     .collect::<Vec<_>>(),
                 vec!["西安"]

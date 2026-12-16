@@ -9,8 +9,7 @@ use crate::ui_preferences::{
 };
 use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{
-    ConfigError, DataRoot, DataTransaction, EngineConfig, ExtensionConfig,
-    RuntimeConfig as StoredRuntimeConfig,
+    ConfigError, DataRoot, DataTransaction, EngineConfig, RuntimeConfig as StoredRuntimeConfig,
 };
 
 pub(crate) fn default_data_root() -> DataRoot {
@@ -39,13 +38,20 @@ impl SettingsStateStore {
     pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
         use SettingsChange::*;
         match change {
-            CandidateUi { config } => self.update_candidate_ui(*config),
+            CandidateUi { config } => self.update_ui_preferences(|preferences| {
+                preferences.candidate_ui = *config;
+            }),
             Learning { enabled } => self.update_engine_parameters(|engine| {
                 engine.learning.enabled = enabled;
                 Ok(())
             }),
-            Extensions { extensions } => self.set_extensions(extensions),
-            CandidateTags { candidate_tags } => self.update_candidate_tags(candidate_tags),
+            Extensions { extensions } => self.update_runtime_config(|config| {
+                config.extensions = extensions;
+                Ok(())
+            }),
+            CandidateTags { candidate_tags } => self.update_ui_preferences(|preferences| {
+                preferences.candidate_tags = candidate_tags;
+            }),
             LogLevel { level } => self.update_runtime_config(|config| {
                 if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
                     return Err(UiError::new("invalid_log_level"));
@@ -185,31 +191,6 @@ impl SettingsStateStore {
                     .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
                     .map_err(|error| map_update_error(error, "runtime_config"))
             })
-        })
-    }
-
-    fn set_extensions(&self, extensions: ExtensionConfig) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            config.extensions = extensions;
-            Ok(())
-        })
-    }
-
-    fn update_candidate_ui(
-        &self,
-        candidate_ui: CandidateUiConfig,
-    ) -> Result<SettingsState, UiError> {
-        self.update_ui_preferences(|preferences| {
-            preferences.candidate_ui = candidate_ui;
-        })
-    }
-
-    fn update_candidate_tags(
-        &self,
-        candidate_tags: CandidateTagConfig,
-    ) -> Result<SettingsState, UiError> {
-        self.update_ui_preferences(|preferences| {
-            preferences.candidate_tags = candidate_tags;
         })
     }
 

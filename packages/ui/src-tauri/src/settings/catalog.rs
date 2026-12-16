@@ -5,7 +5,7 @@ use crate::error::UiError;
 use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, OctagramModelItem};
 use std::path::Path;
-use yivacy_host::files::{discover_dictionary_sources, DictionarySourceFile};
+use yivacy_host::files::discover_dictionary_sources;
 use yivacy_host::{BuildManifest, DataRoot, OctagramMetadata, RuntimeConfig};
 
 pub(crate) fn import_file_name<'a>(
@@ -27,64 +27,46 @@ pub(crate) fn discover_dictionaries(root: &DataRoot) -> Vec<DictionaryItem> {
     let Ok(sources) = discover_dictionary_sources(&root.dictionary_dir()) else {
         return Vec::new();
     };
-    let manifest = manifest_for(root);
-    let fresh = root.dictionary_cache().is_file()
-        && manifest
-            .as_ref()
-            .is_some_and(|manifest| manifest_matches_sources(&sources, manifest));
+    let records = manifest_for(root).and_then(|mut manifest| {
+        if sources.len() != manifest.files.len() {
+            return None;
+        }
+        // Source discovery already sorts by filename.
+        manifest
+            .files
+            .sort_unstable_by(|left, right| left.file.cmp(&right.file));
+        sources
+            .iter()
+            .zip(&manifest.files)
+            .all(|(source, record)| {
+                source.file == record.file
+                    && source.bytes == record.bytes
+                    && source.modified_unix_nanos == record.modified_unix_nanos
+            })
+            .then_some(manifest.files)
+    });
     sources
         .into_iter()
-        .map(|source_file| {
-            let source = manifest.as_ref().filter(|_| fresh).and_then(|manifest| {
-                manifest
-                    .files
-                    .iter()
-                    .find(|source| source.file == source_file.file)
-            });
+        .enumerate()
+        .map(|(index, source_file)| {
+            let source = records.as_ref().map(|records| &records[index]);
             DictionaryItem {
                 name: source.map_or(source_file.stem, |source| source.name.clone()),
                 rows: source.map(|source| source.rows),
-                stale: !fresh,
+                stale: source.is_none(),
                 file: source_file.file,
             }
         })
         .collect()
 }
 
-/// The cached build summary, or `None` when it is missing or unreadable.
+/// The cached build summary, available only alongside a built image.
 fn manifest_for(root: &DataRoot) -> Option<BuildManifest> {
+    if !root.dictionary_cache().is_file() {
+        return None;
+    }
     let bytes = std::fs::read(root.dictionary_manifest()).ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-/// Whether the manifest still describes every current source file.
-///
-/// Size plus modification time is enough to catch edits; the build itself
-/// records these values for the installed copy.
-fn manifest_matches_sources(sources: &[DictionarySourceFile], manifest: &BuildManifest) -> bool {
-    let mut recorded: Vec<(&str, u64, u64)> = manifest
-        .files
-        .iter()
-        .map(|source| {
-            (
-                source.file.as_str(),
-                source.bytes,
-                source.modified_unix_nanos,
-            )
-        })
-        .collect();
-    recorded.sort();
-    let current: Vec<(&str, u64, u64)> = sources
-        .iter()
-        .map(|source| {
-            (
-                source.file.as_str(),
-                source.bytes,
-                source.modified_unix_nanos,
-            )
-        })
-        .collect();
-    current == recorded
 }
 
 pub(crate) fn discover_octagram_model(

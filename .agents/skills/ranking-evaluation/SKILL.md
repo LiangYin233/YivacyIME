@@ -14,9 +14,10 @@ description: Measure candidate ranking, recall, segmentation, correction, abbrev
 | How much does index construction or a single lookup cost? | `cargo xtask benchmark --sizes 100k,500k,1m` |
 | Which engine stage is slow? | Bench build with `benchmark-timings` |
 
-Run from the repository root using a release build. Build the image with
-`cargo xtask build-dictionary --source assets/dictionary --out build/dictionary.bin`
-if needed.
+Run from the repository root using a release build. If you need a dictionary image,
+run `cargo xtask build-dictionary --source "<dictionary-source>" --out build/dictionary.bin`
+with a Rime dictionary file or directory suitable for the benchmark. The bundled
+fixture is only for smoke tests.
 
 ```powershell
 cargo build --release --offline --locked -p yivacy-harness

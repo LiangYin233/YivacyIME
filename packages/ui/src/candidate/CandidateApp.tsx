@@ -1,6 +1,4 @@
 import { useSuppressContextMenu } from "./useSuppressContextMenu";
-import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
-import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   candidateAppearanceStyle,
@@ -536,7 +534,10 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onPageChange?.(-1)}
           >
-            <ChevronLeftRoundedIcon aria-hidden="true" fontSize="small" />
+            <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="14,7.5 9.5,12 14,16.5" />
+            </svg>
           </button>
           <span className="page-indicator">{`${navigation.pageIndex + 1} / ${starts.length - 1}`}</span>
           <button
@@ -548,7 +549,10 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onPageChange?.(1)}
           >
-            <ChevronRightRoundedIcon aria-hidden="true" fontSize="small" />
+            <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="10,7.5 14.5,12 10,16.5" />
+            </svg>
           </button>
         </div>
       </div>

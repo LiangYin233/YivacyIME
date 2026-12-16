@@ -696,7 +696,18 @@ impl BeamModelSettings {
         user_context_weight_percent: u8,
         boundary_penalty_units: u8,
     ) -> Self {
-        let weight_scale = DictionaryWeightScale::new(dictionary);
+        Self::new(
+            user_context_weight_percent,
+            boundary_penalty_units,
+            DictionaryWeightScale::new(dictionary),
+        )
+    }
+
+    pub(super) fn new(
+        user_context_weight_percent: u8,
+        boundary_penalty_units: u8,
+        weight_scale: DictionaryWeightScale,
+    ) -> Self {
         Self {
             user_context_weight_percent,
             boundary_penalty_units,
@@ -712,26 +723,11 @@ impl BeamModelSettings {
     }
 
     #[cfg(test)]
-    pub(super) fn new(user_context_weight_percent: u8, boundary_penalty_units: u8) -> Self {
-        Self {
-            user_context_weight_percent,
-            boundary_penalty_units,
-            weight_scale: DictionaryWeightScale::default(),
-            octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
-            max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
-            max_octagram_single_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
-            max_octagram_multi_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
-            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
-        }
-    }
-
-    #[cfg(test)]
     pub(super) fn default_test() -> Self {
         Self::new(
             ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
             ranking_defaults::BOUNDARY_PENALTY_UNITS,
+            DictionaryWeightScale::default(),
         )
     }
 

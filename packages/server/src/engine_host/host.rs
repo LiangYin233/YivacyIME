@@ -996,12 +996,7 @@ impl EngineHost {
                 self.reconcile_active_session(&mut step);
                 return step;
             }
-            let key_step = self.start_route_key(key_request_id, owner, route);
-            step.replies.extend(key_step.replies);
-            step.pushes.extend(key_step.pushes);
-            step.spawn_ui = step.spawn_ui.or(key_step.spawn_ui);
-            step.work = key_step.work;
-            return step;
+            return self.start_route_key(key_request_id, owner, route);
         }
 
         self.reconcile_after_snapshot(composition_ended, &mut step);

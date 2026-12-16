@@ -170,40 +170,35 @@ impl SharedState {
         anchor: RECT,
         succeeded: bool,
     ) {
-        let current = {
+        let disposition = {
             let active = self.active_context.borrow();
-            active
+            let Some(current) = active
                 .as_ref()
                 .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))
                 .filter(|_| composition.borrow().generation == generation)
                 .and_then(|state| state.session.as_ref())
-                .map(|session| (session.same_text(edit), session.composing, session.clone()))
+                .filter(|session| session.same_text(edit))
+            else {
+                return;
+            };
+            (!succeeded).then(|| {
+                failed_update_teardown(Some(current), edit).map_or(
+                    EndSessionDisposition::None,
+                    EndSessionDisposition::ExplicitTeardown,
+                )
+            })
         };
-        let Some((same_update, current_composing, current_text)) = current else {
-            return;
-        };
 
-        if succeeded {
-            if same_update && current_composing {
-                self.send_candidate_anchor_if_current(key, anchor);
-            }
-            return;
+        if let Some(disposition) = disposition {
+            self.end_session(
+                Some(key),
+                disposition,
+                false,
+                "asynchronous_edit_session_failed",
+            );
+        } else if edit.composing {
+            self.send_candidate_anchor_if_current(key, anchor);
         }
-
-        if !same_update {
-            return;
-        }
-
-        let disposition = failed_update_teardown(Some(&current_text), edit).map_or(
-            EndSessionDisposition::None,
-            EndSessionDisposition::ExplicitTeardown,
-        );
-        self.end_session(
-            Some(key),
-            disposition,
-            false,
-            "asynchronous_edit_session_failed",
-        );
     }
 
     pub(super) fn store_edit(&self, key: usize, edit: TextEdit) -> bool {

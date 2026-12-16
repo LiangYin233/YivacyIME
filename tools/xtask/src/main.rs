@@ -187,7 +187,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
 /// `cargo xtask build-dictionary` builds `tests/fixtures/dictionary.dict.yaml`
 /// into `build/base.bin`. The explicit form compiles a merged directory of
 /// `*.dict.yaml` sources, for example
-/// `--source assets/dictionary --out build/dictionary.bin`.
+/// `--source "<dictionary-source-dir>" --out build/dictionary.bin`.
 fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
     let (source, out) = match args {
         [] => (

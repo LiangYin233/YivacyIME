@@ -73,7 +73,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn detects_missing_cache_and_source_drift_as_stale() {
+        fn requires_an_image_and_a_complete_matching_source_manifest() {
             let dir = crate::settings::tests::TempDir::new("catalog");
             let root = DataRoot::from_path(&dir.0).unwrap();
             root.ensure_layout().unwrap();
@@ -82,38 +82,62 @@ macro_rules! yivacy_tests {
             assert!(import_file_name(Path::new("wrong.yaml"), "gram", "bad").is_err());
 
             let dict_path = root.dictionary_source_path("base.dict.yaml").unwrap();
-            std::fs::write(&dict_path, "---\nname: base\n...\n中\tzhong\t10\n").unwrap();
+            std::fs::write(&dict_path, "---\nname: core\n...\n中\tzhong\t10\n").unwrap();
+            let extra_path = root.dictionary_source_path("extra.dict.yaml").unwrap();
+            std::fs::write(&extra_path, "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n")
+                .unwrap();
 
-            // Without a built cache + matching manifest, discovered dictionary is stale.
-            let items = discover_dictionaries(&root);
-            assert_eq!(items.len(), 1);
-            assert!(items[0].stale);
+            let assert_stale = || {
+                let items = discover_dictionaries(&root);
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].name, "base");
+                assert_eq!(items[1].name, "extra");
+                assert!(items.iter().all(|item| item.stale && item.rows.is_none()));
+            };
+            assert_stale();
 
             let loaded =
                 yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
-            let report = yivacy_rime_import::build_sources(
+            let mut report = yivacy_rime_import::build_sources(
                 yivacy_host::files::dictionary_source_inputs(&loaded),
                 yivacy_rime_import::BuildOptions::default(),
             )
             .unwrap();
-            root.transaction()
-                .write_dictionary_build(
-                    report.dictionary.to_image_bytes(),
-                    &serde_json::to_vec(&report.manifest).unwrap(),
-                )
-                .unwrap();
+            let write_build = |manifest: &BuildManifest| {
+                root.transaction()
+                    .write_dictionary_build(
+                        report.dictionary.to_image_bytes(),
+                        &serde_json::to_vec(manifest).unwrap(),
+                    )
+                    .unwrap();
+            };
+            report.manifest.files.sort_unstable_by(|left, right| right.file.cmp(&left.file));
+            write_build(&report.manifest);
             let fresh = discover_dictionaries(&root);
-            assert!(!fresh[0].stale);
+            assert_eq!(fresh.len(), 2);
+            assert!(fresh.iter().all(|item| !item.stale));
+            assert_eq!(fresh[0].name, "core");
             assert_eq!(fresh[0].rows, Some(1));
+            assert_eq!(fresh[1].name, "extras");
+            assert_eq!(fresh[1].rows, Some(2));
+
+            let mut invalid = report.manifest.clone();
+            invalid.files[1] = invalid.files[0].clone();
+            write_build(&invalid);
+            assert_stale();
+
+            invalid.files.pop().unwrap();
+            write_build(&invalid);
+            assert_stale();
 
             // Appending to source invalidates manifest size match immediately.
+            write_build(&report.manifest);
             std::fs::write(
                 &dict_path,
-                "---\nname: base\n...\n中\tzhong\t10\n国\tguo\t5\n",
+                "---\nname: core\n...\n中\tzhong\t10\n国\tguo\t5\n",
             )
             .unwrap();
-            let drifted = discover_dictionaries(&root);
-            assert!(drifted[0].stale);
+            assert_stale();
         }
     };
 
@@ -295,6 +319,16 @@ macro_rules! yivacy_tests {
                 })
                 .unwrap();
             assert_eq!(state.log_level, "debug");
+
+            let extensions = yivacy_host::ExtensionConfig {
+                emoji_enabled: !initial.extensions.emoji_enabled,
+                ..initial.extensions
+            };
+            let state = store
+                .apply(SettingsChange::Extensions { extensions })
+                .unwrap();
+            assert_eq!(state.extensions, extensions);
+            assert_eq!(store.get().unwrap().extensions, extensions);
 
             let state = store
                 .apply(SettingsChange::Learning { enabled: false })

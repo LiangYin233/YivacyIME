@@ -395,6 +395,15 @@ impl MemoryDictionary {
         &self,
         initial: char,
     ) -> impl Iterator<Item = &str> + '_ {
+        self.single_syllable_terminals_for_initial(initial)
+            .map(|(syllable, _)| syllable)
+    }
+
+    /// Returns the spelling trie label and terminal key for each matching pinyin syllable.
+    pub fn single_syllable_terminals_for_initial(
+        &self,
+        initial: char,
+    ) -> impl Iterator<Item = (&str, u32)> + '_ {
         let root = self.node(0);
         self.trie_child_range(root).filter_map(move |child_idx| {
             let child = self.node(child_idx);
@@ -407,7 +416,7 @@ impl MemoryDictionary {
                         .u16_at(self.bytes(), section::SPELLING_LABELS, child.label_start);
                 let syllable = self.syllable_text(usize::from(syllable_id));
                 if syllable.starts_with(initial) && yivacy_pinyin::is_pinyin_syllable(syllable) {
-                    return Some(syllable);
+                    return Some((syllable, child.terminal_id));
                 }
             }
             None

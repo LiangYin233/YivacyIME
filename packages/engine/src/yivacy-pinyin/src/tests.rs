@@ -1,6 +1,6 @@
 use super::{
     canonicalize_code, canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling,
-    is_pinyin_syllable, is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph,
+    is_pinyin_syllable, is_single_vowel_syllable, split_pinyin_paths, PinyinGraph,
     PinyinGraphMatch, SpellingRules, SyllableTrie, TrieSearchScratch, MAX_CODE_LENGTH,
     MAX_PINYIN_SYLLABLE_LENGTH,
 };
@@ -75,15 +75,18 @@ fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
         ]
     );
     assert_eq!(
-        split_pinyin(&"a".repeat(MAX_CODE_LENGTH)).unwrap().len(),
-        MAX_CODE_LENGTH
+        split_pinyin_paths(&"a".repeat(MAX_CODE_LENGTH)),
+        vec![vec!["a".to_owned(); MAX_CODE_LENGTH]]
     );
 
     for syllable in [
         "biang", "cei", "den", "dia", "fiao", "hng", "kei", "nun", "rua", "shei", "wong",
     ] {
         assert!(is_pinyin_syllable(syllable), "{syllable}");
-        assert_eq!(split_pinyin(syllable), Some(vec![syllable.to_owned()]));
+        assert_eq!(
+            split_pinyin_paths(syllable).into_iter().next(),
+            Some(vec![syllable.to_owned()])
+        );
     }
     for bad in ["x", "xian'", "zhuangn"] {
         assert!(!is_pinyin_syllable(bad), "{bad}");

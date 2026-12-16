@@ -173,7 +173,7 @@
 .table-summary .nav-count { margin-left: 0; }
 .table-summary strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
 .user-table-controls { display: flex; align-items: center; gap: 8px; }
-.user-table-sort, .user-table-search {
+.user-table-search {
   height: 32px; padding: 0 10px;
   border: 1px solid #d5e5dc; border-radius: tokens.$control-radius; color: tokens.$text-secondary; background: #fff;
   font-family: inherit; font-size: tokens.$text-sm;

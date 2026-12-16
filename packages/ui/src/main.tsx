@@ -2,8 +2,6 @@ import { createRoot } from "react-dom/client";
 import "./style.scss";
 import { CandidateApp } from "./candidate/CandidateApp";
 import { CandidateMenu } from "./candidate/CandidateMenu";
-import { SettingsApp } from "./settings/SettingsApp";
-import { SettingsProvider } from "./settings/store";
 
 const params = new URLSearchParams(window.location.search);
 const isMenu = params.has("candidate-menu");
@@ -16,10 +14,9 @@ if (!isSettings) {
   document.body.className = "candidate-body";
 }
 
-createRoot(document.getElementById("app-root")!).render(
-  isMenu
-    ? <CandidateMenu />
-    : isSettings
-      ? <SettingsProvider><SettingsApp /></SettingsProvider>
-      : <CandidateApp />,
-);
+const root = createRoot(document.getElementById("app-root")!);
+if (isSettings) {
+  void import("./settings/entry").then(({ renderSettings }) => renderSettings(root));
+} else {
+  root.render(isMenu ? <CandidateMenu /> : <CandidateApp />);
+}

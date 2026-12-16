@@ -264,17 +264,8 @@ impl OctagramContextCache {
         previous_word: &str,
         last_word: &str,
     ) -> PreparedOctagramContext {
-        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        if let Some(context) = self.contexts.get(&context_suffix) {
-            return *context;
-        }
-
-        let context_capacity_reached = self.contexts.len() >= self.max_entries;
-        let context = model.prepare_context_suffix(context_suffix);
-        if !context_capacity_reached {
-            self.contexts.insert(context_suffix, context);
-        }
-        context
+        let suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
+        self.prepare_cached(model, suffix)
     }
 
     /// Prepares one trailing-character history through the bounded cache.
@@ -283,14 +274,20 @@ impl OctagramContextCache {
         model: &OctagramModel,
         history: &[char],
     ) -> PreparedOctagramContext {
-        let context_suffix = CompactUnicodeKey::from_history(history);
+        self.prepare_cached(model, CompactUnicodeKey::from_history(history))
+    }
+
+    fn prepare_cached(
+        &mut self,
+        model: &OctagramModel,
+        context_suffix: CompactUnicodeKey,
+    ) -> PreparedOctagramContext {
         if let Some(context) = self.contexts.get(&context_suffix) {
             return *context;
         }
 
-        let context_capacity_reached = self.contexts.len() >= self.max_entries;
         let context = model.prepare_context_suffix(context_suffix);
-        if !context_capacity_reached {
+        if self.contexts.len() < self.max_entries {
             self.contexts.insert(context_suffix, context);
         }
         context

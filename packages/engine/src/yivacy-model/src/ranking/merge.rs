@@ -12,27 +12,6 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, LearningToken};
 
-/// Keeps every single-character candidate and up to `limit` word or phrase candidates.
-/// The input must already be in the desired display order.
-fn retain_candidate_budget_by<T>(
-    items: &mut Vec<T>,
-    limit: usize,
-    mut as_candidate: impl FnMut(&T) -> &Candidate,
-) {
-    let mut retained_words = 0usize;
-    items.retain(|item| {
-        let candidate = as_candidate(item);
-        if yivacy_types::is_single_candidate_char(&candidate.text) {
-            true
-        } else if retained_words < limit {
-            retained_words += 1;
-            true
-        } else {
-            false
-        }
-    });
-}
-
 fn merge_candidate_winner(target: &mut Candidate, mut candidate: Candidate) -> bool {
     let replaces = candidate_order(&candidate, target) == Ordering::Less;
     if replaces {
@@ -67,12 +46,9 @@ fn token_path_matches_winner(
     if !dictionary.key_is_authoritative(key_id) {
         return false;
     }
-    let winner_reading: Vec<&str> = dictionary.key_syllables(key_id).collect();
-    let candidate_reading: Vec<&str> = token_path
+    dictionary.key_syllables(key_id).eq(token_path
         .iter()
-        .flat_map(|token| token.reading.iter().map(String::as_str))
-        .collect();
-    winner_reading == candidate_reading
+        .flat_map(|token| token.reading.iter().map(String::as_str)))
 }
 
 fn merge_entry_winner(
@@ -223,20 +199,19 @@ fn merge_candidates(
 
     result.sort_by(|left, right| candidate_order(&left.candidate, &right.candidate));
     if let Some(limit) = limit {
-        #[cfg(feature = "evaluation-diagnostics")]
-        {
-            let mut retained_words = 0usize;
-            for entry in &result {
-                if !yivacy_types::is_single_candidate_char(&entry.candidate.text) {
-                    if retained_words < limit {
-                        retained_words += 1;
-                    } else {
-                        super::diagnostics::drop_entry(entry, "merge_correction_budget");
-                    }
-                }
+        let mut remaining_words = limit;
+        result.retain(|entry| {
+            if yivacy_types::is_single_candidate_char(&entry.candidate.text) {
+                true
+            } else if remaining_words > 0 {
+                remaining_words -= 1;
+                true
+            } else {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_entry(entry, "merge_correction_budget");
+                false
             }
-        }
-        retain_candidate_budget_by(&mut result, limit, |entry| &entry.candidate);
+        });
     }
     result
 }

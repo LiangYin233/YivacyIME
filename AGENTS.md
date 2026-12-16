@@ -32,7 +32,7 @@ Do not bump format, protocol, or similar artifact version numbers unless explici
 
 - **Per-process single writer**: All published-state writes go through `DataRoot::transaction`, which holds a process-local write lock; `DataRoot::stage_resource` writes only to an unreferenced staging directory beside the data root, whose dead-PID leftovers are swept on a process's first transaction. Do not add a cross-process file lock on the data root.
 - **Session singletons**: Use named kernel mutexes only—`Local\YivacyIME-EngineServer`, `Local\YivacyIME-UI`, and `Local\YivacyIME-Runtime`—and `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE` (no configurable endpoint).
-- **Crash consistency**: Rely on atomic single-document replacement and fixed write ordering: publish a resource directory before referencing it, remove the reference before deleting it (unreferenced `import-*` directories are acceptable and never cleaned up).
+- **Crash consistency**: Rely on atomic single-document replacement and fixed write ordering: publish a resource directory before referencing it, remove the reference before deleting it (unreferenced `import-*` directories may remain if best-effort cleanup after Octagram replacement fails).
 - **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in the `yivacy-rime-import` crate under `packages/engine/src/yivacy-dict/importer`.
 - **Settings UI**: Single-instance and the sole command entry. Lifecycle actions (engine restart, dictionary removal, model removal) mark the shell `inert` until settled; recovery renders instead of the app and disables its own controls.
 
@@ -85,7 +85,7 @@ Run `cargo xtask package` once right before committing whenever pending changes 
 
 Run `cargo xtask installer` (requires Inno Setup 6 `ISCC.exe`) after `cargo xtask package` to compile `tools/packaging/yivacyime.iss` into `artifacts/YivacyIME-Setup-<app_version>.exe` whenever pending changes touch installer packaging scripts or when producing a distributable installer.
 
-The staged runtime lives in `artifacts/` (never claim a build is complete from `target/` alone). Keep packaged UI and canonical `assets/` icons inside `artifacts/` (`assets/` is where TSF looks them up). Package `assets/dictionary/yivacyime.dict.yaml` and `LICENSES` only; installation and recovery compile them into `dictionary/build/`.
+The staged runtime lives in `artifacts/` (never claim a build is complete from `target/` alone). Keep packaged UI and canonical `assets/` icons inside `artifacts/` (`assets/` is where TSF looks them up). Do not bundle dictionary sources; installation and recovery build the dictionary image from the data directory's sources.
 
 ## Commit messages
 

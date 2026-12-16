@@ -278,11 +278,12 @@ macro_rules! yivacy_tests {
 
             // At max_entries, further misses still compute exact results without overflowing
             // while existing cached entries keep serving identical keys.
-            let uncached_d = cache.prepare_parts_cached(&model, "", "乙中");
+            let uncached_d = cache.prepare_history_cached(&model, &['乙', '中']);
             assert_eq!(uncached_d.scoring_suffix_key(), dead_a.scoring_suffix_key());
             assert_eq!(cache.contexts.len(), 4);
             assert_eq!(
-                cache.prepare_parts_cached(&model, "", "中").scoring_suffix_key(),
+                cache.prepare_history_cached(&model, &['中'])
+                    .scoring_suffix_key(),
                 cached_z.scoring_suffix_key()
             );
 

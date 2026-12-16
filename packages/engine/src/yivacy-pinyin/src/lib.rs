@@ -71,47 +71,6 @@ pub fn normalize_code_char(ch: char) -> char {
     }
 }
 
-/// Splits one normalized full-Pinyin code into its longest valid syllable path.
-#[cfg(test)]
-pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
-    if code.is_empty() || !code.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return None;
-    }
-    let mut memo = vec![None; code.len() + 1];
-    split_from(code, 0, &mut memo)
-}
-
-#[cfg(test)]
-fn split_from(
-    code: &str,
-    offset: usize,
-    memo: &mut [Option<Option<Vec<String>>>],
-) -> Option<Vec<String>> {
-    if offset == code.len() {
-        return Some(Vec::new());
-    }
-    if let Some(result) = &memo[offset] {
-        return result.clone();
-    }
-    let mut best = None;
-    let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
-    for end in (offset + 1..=max_end).rev() {
-        let syllable = &code[offset..end];
-        if !PINYIN_SYLLABLES.contains(syllable) {
-            continue;
-        }
-        let Some(mut rest) = split_from(code, end, memo) else {
-            continue;
-        };
-        let mut result = vec![syllable.to_owned()];
-        result.append(&mut rest);
-        best = Some(result);
-        break;
-    }
-    memo[offset] = Some(best.clone());
-    best
-}
-
 /// Returns whether one normalized full-Pinyin code can split into valid syllables.
 pub fn can_split_pinyin(code: &str) -> bool {
     can_split(code, false)

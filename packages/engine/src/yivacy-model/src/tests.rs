@@ -423,7 +423,7 @@ macro_rules! yivacy_tests {
 
             let dict = make_dict(&[("hou", "后", 100, &["hou"])]);
             let entry = dict.lookup("hou", 1).into_iter().next().unwrap();
-            let settings = BeamModelSettings::new(100, 3);
+            let settings = BeamModelSettings::new(100, 3, DictionaryWeightScale::default());
             let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
 
             let mut cache = BeamScoreCache::default();
@@ -848,6 +848,199 @@ macro_rules! yivacy_tests {
                 texts.iter().any(|text| *text == "知识"),
                 "top 2-syllable abbreviation should remain retained: {texts:?}"
             );
+        }
+
+        use std::sync::atomic::Ordering::Relaxed;
+        use yivacy_rules::{AbbreviationConfig, EngineParameters, PINYIN_RULES};
+
+        fn compare_single_initial_search(
+            dictionary: &MemoryDictionary,
+            input: &str,
+            rules: &SpellingRules,
+            has_context: bool,
+            single_initial_limit: usize,
+        ) -> (Vec<RankedEntry>, usize, usize) {
+            let excluded = HashSet::from_iter(["险".to_owned()]);
+            let run = |force_general_search| {
+                let mut scored = 0;
+                let candidates = abbreviation_candidates_inner(
+                    dictionary,
+                    input,
+                    rules,
+                    RecallOptions {
+                        limit: 8,
+                        excluded_texts: Some(&excluded),
+                        has_context,
+                        cancellation: None,
+                    },
+                    |candidate| {
+                        scored += 1;
+                        if has_context && candidate.text == "仙" {
+                            candidate.score_q16 += 45;
+                            candidate.attributes.push(CandidateAttribute::User);
+                        }
+                    },
+                    Some((single_initial_limit, force_general_search)),
+                )
+                .unwrap();
+                (candidates, scored)
+            };
+            let (actual, scored) = run(false);
+            let (legacy, legacy_scored) = run(true);
+            assert_eq!(
+                actual, legacy,
+                "input {input}, context {has_context}, cap {single_initial_limit}"
+            );
+            (actual, scored, legacy_scored)
+        }
+
+        #[test]
+        fn single_initial_recall_matches_general_search_across_alphabet() {
+            let dictionary = MemoryDictionary::new(PINYIN_RULES.syllables.iter().enumerate().map(
+                |(index, &syllable)| {
+                    let text = char::from_u32(0x4e00 + index as u32).unwrap().to_string();
+                    DictionaryEntry::from_syllables(text, [syllable], 500)
+                },
+            ));
+            let mut params = EngineParameters::default();
+            let defaults = params.pinyin.abbreviations.clone();
+            for abbreviations in [
+                defaults,
+                vec![AbbreviationConfig::InitialPrefixes {
+                    prefixes: ["zh", "ch", "sh", "x", "z"].map(str::to_owned).to_vec(),
+                }],
+                Vec::new(),
+            ] {
+                params.pinyin.abbreviations = abbreviations;
+                let rules = SpellingRules::new(&params);
+                for input in b'a'..=b'z' {
+                    for has_context in [false, true] {
+                        let (candidates, scored, legacy_scored) = compare_single_initial_search(
+                            &dictionary,
+                            &char::from(input).to_string(),
+                            &rules,
+                            has_context,
+                            decoder_defaults::MAX_ABBREVIATION_CODES,
+                        );
+                        assert_eq!(scored, candidates.len());
+                        assert_eq!(legacy_scored, 2 * scored);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn single_initial_recall_falls_back_only_when_cap_is_exceeded() {
+            let dictionary = make_dict(&[
+                ("za", "杂", 10, &["za"]),
+                ("zai", "在", 900, &["zai"]),
+                ("zan", "赞", 500, &["zan"]),
+            ]);
+            let rules = SpellingRules::default();
+            let (at_limit, scored, legacy_scored) =
+                compare_single_initial_search(&dictionary, "z", &rules, false, 3);
+            assert_eq!(scored, 3);
+            assert_eq!(legacy_scored, 6);
+            let (over_limit, scored, legacy_scored) =
+                compare_single_initial_search(&dictionary, "z", &rules, false, 2);
+            assert_eq!(scored, 5);
+            assert_eq!(legacy_scored, scored);
+            assert_eq!(over_limit, at_limit);
+        }
+
+        #[test]
+        fn single_initial_recall_preserves_flattened_keys_and_learning_readings() {
+            use crate::ranking::CandidateRanker;
+            use crate::scoring::{BeamModelSettings, BeamScoringContext};
+            use crate::timings::CandidateStageTimings;
+
+            let dictionary = make_dict(&[
+                ("xian", "仙", 300, &["xian"]),
+                ("xian", "仙", 400, &["xi", "an"]),
+                ("xian", "险", 900, &["xian"]),
+                ("xian", "闲", 400, &[]),
+                ("xian", "𠀀", 400, &["xian"]),
+                ("xian", "鲜花", 400, &["xian"]),
+                ("xian", "X", 400, &["xian"]),
+                ("xian10", "线", 500, &[]),
+                ("xianwin", "限", 500, &["xian", "win"]),
+            ]);
+            let rules = SpellingRules::default();
+            let (rows, scored, legacy_scored) =
+                compare_single_initial_search(&dictionary, "x", &rules, true, 64);
+            assert!(legacy_scored > scored);
+            assert_eq!(rows.len(), 3);
+            let analysis = SegmentationAnalysis::new(&dictionary, "x", 0);
+            let settings = BeamModelSettings::for_dictionary(&dictionary, 100, 0);
+            let mut ranker = CandidateRanker::new(
+                &dictionary,
+                &analysis,
+                &settings,
+                BeamScoringContext {
+                    octagram: None,
+                    initial_context: &[],
+                    octagram_context: "",
+                    user_context: None,
+                    user_context_word: None,
+                },
+                None,
+                "x",
+                false,
+            );
+            ranker.record_abbreviations(rows);
+            let candidates = ranker
+                .finalize(None, 0, None, &mut CandidateStageTimings::default())
+                .unwrap()
+                .unwrap();
+            let recall = |text| {
+                candidates
+                    .iter()
+                    .find(|(candidate, _)| candidate.text == text)
+                    .unwrap()
+            };
+            let (candidate, metadata) = recall("仙");
+            assert!(candidate.has_attribute(CandidateAttribute::Abbreviation));
+            assert!(candidate.has_attribute(CandidateAttribute::User));
+            assert_eq!(metadata.token_path[0].reading, ["xi", "an"]);
+            assert_eq!(recall("闲").1.token_path[0].reading, ["xian"]);
+            assert_eq!(recall("𠀀").1.token_path[0].reading, ["xian"]);
+        }
+
+        #[test]
+        fn single_initial_recall_falls_back_for_unchecked_empty_prefixes() {
+            let dictionary = make_dict(&[("xianzan", "赞", 10, &["xian", "zan"])]);
+            let mut params = EngineParameters::default();
+            params.pinyin.abbreviations = vec![
+                AbbreviationConfig::FirstLetter,
+                AbbreviationConfig::InitialPrefixes {
+                    prefixes: vec![String::new()],
+                },
+            ];
+            let rules = SpellingRules::new(&params);
+            let (rows, scored, legacy_scored) =
+                compare_single_initial_search(&dictionary, "z", &rules, false, 64);
+            assert_eq!(rows[0].candidate.text, "赞");
+            assert_eq!(scored, legacy_scored);
+        }
+
+        #[test]
+        fn single_initial_recall_respects_cancellation_after_scoring() {
+            let dictionary = make_dict(&[("xian", "仙", 30, &["xian"])]);
+            let cancellation = AtomicBool::new(false);
+            let result = abbreviation_candidates(
+                &dictionary,
+                "x",
+                &SpellingRules::default(),
+                RecallOptions {
+                    limit: 8,
+                    excluded_texts: None,
+                    has_context: false,
+                    cancellation: Some(&cancellation),
+                },
+                |_| cancellation.store(true, Relaxed),
+            );
+            assert!(cancellation.load(Relaxed));
+            assert!(result.is_none());
         }
     };
     (refresh) => {

@@ -119,6 +119,31 @@ pub(crate) fn abbreviation_candidates(
     options: RecallOptions<'_>,
     rank: impl FnMut(&mut Candidate),
 ) -> Option<Vec<RankedEntry>> {
+    abbreviation_candidates_inner(
+        dictionary,
+        abbreviation,
+        rules,
+        options,
+        rank,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[inline]
+fn abbreviation_candidates_inner(
+    dictionary: &MemoryDictionary,
+    abbreviation: &str,
+    rules: &SpellingRules,
+    options: RecallOptions<'_>,
+    rank: impl FnMut(&mut Candidate),
+    #[cfg(test)] test_search: Option<(usize, bool)>,
+) -> Option<Vec<RankedEntry>> {
+    let (single_initial_limit, force_general_search) =
+        (decoder_defaults::MAX_ABBREVIATION_CODES, false);
+    #[cfg(test)]
+    let (single_initial_limit, force_general_search) =
+        test_search.unwrap_or((single_initial_limit, force_general_search));
     let RecallOptions {
         limit,
         excluded_texts,
@@ -136,56 +161,62 @@ pub(crate) fn abbreviation_candidates(
     let input_len = abbreviation.chars().count();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
     let single_initial = input_len == 1;
-    if single_initial {
-        if let Some(initial) = abbreviation.chars().next() {
-            for code in dictionary
-                .single_syllable_codes_for_initial(initial)
-                .take(decoder_defaults::MAX_ABBREVIATION_CODES)
-            {
+    let mut search_general = true;
+    if let Some(initial) = abbreviation.chars().next().filter(|_| single_initial) {
+        let mut terminals = dictionary.single_syllable_terminals_for_initial(initial);
+        search_general = rules.has_empty_abbreviation_prefix();
+        for (code, key_id) in terminals.by_ref().take(single_initial_limit) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let mut accepted = false;
+            rules.for_each_abbreviation_prefix(code, |length| {
+                accepted |= length == 1;
+            });
+            if !accepted {
+                continue;
+            }
+            search_general |= dictionary.key_code(key_id) != code;
+            let spelling_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
+            for entry in dictionary.lookup(code, usize::MAX) {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                let mut accepted = false;
-                rules.for_each_abbreviation_prefix(code, |length| {
-                    accepted |= length == 1;
-                });
-                if !accepted {
+                if !yivacy_types::is_single_candidate_char(entry.text())
+                    || excluded_texts.is_some_and(|texts| texts.contains(entry.text()))
+                {
                     continue;
                 }
-                let spelling_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
-                for entry in dictionary.lookup(code, usize::MAX) {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    if !yivacy_types::is_single_candidate_char(entry.text())
-                        || excluded_texts.is_some_and(|texts| texts.contains(entry.text()))
-                    {
-                        continue;
-                    }
-                    collector.push_entry(
-                        entry,
-                        consumed_code_len,
-                        code,
-                        spelling_penalty,
-                        vec![CandidateAttribute::Abbreviation],
-                        CandidateMatchKind::Abbreviation,
-                    );
-                }
+                collector.push_entry(
+                    entry,
+                    consumed_code_len,
+                    code,
+                    spelling_penalty,
+                    vec![CandidateAttribute::Abbreviation],
+                    CandidateMatchKind::Abbreviation,
+                );
             }
         }
+        // One input character normally reaches only one terminal. The flattened lookup
+        // above already covers those rows, unless capped or the trie key names another code.
+        search_general |= terminals.next().is_some();
     }
-    let spelling_limit = if has_context {
-        usize::MAX
+    let spelling_matches = if force_general_search || search_general {
+        let spelling_limit = if has_context {
+            usize::MAX
+        } else {
+            (limit * 4).max(64)
+        };
+        dictionary.codes_matching_spelling(
+            abbreviation,
+            rules,
+            decoder_defaults::MAX_SPELLING_STATES,
+            spelling_limit,
+            cancellation,
+        )?
     } else {
-        (limit * 4).max(64)
+        Vec::new()
     };
-    let spelling_matches = dictionary.codes_matching_spelling(
-        abbreviation,
-        rules,
-        decoder_defaults::MAX_SPELLING_STATES,
-        spelling_limit,
-        cancellation,
-    )?;
     if is_cancelled(cancellation) {
         return None;
     }

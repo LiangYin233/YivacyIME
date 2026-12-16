@@ -121,7 +121,7 @@ fn init_data(
         },
     )?;
     if report.error_count != 0 {
-        return Err((3, "bundled dictionary contains invalid entries".to_owned()));
+        return Err((3, "dictionary sources contain invalid entries".to_owned()));
     }
     let manifest = serde_json::to_vec_pretty(&report.manifest).map_err(|error| {
         (

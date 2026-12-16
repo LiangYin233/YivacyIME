@@ -125,6 +125,18 @@ macro_rules! yivacy_tests {
                 attributes: vec![CandidateAttribute::Correction],
                 annotation: None,
             }));
+            for (text, score_q16) in [("泥", 870), ("倪", 730)] {
+                candidates.push(Candidate {
+                    id: 0,
+                    text: text.into(),
+                    consumed_code_len: 5,
+                    code: "njhao".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16,
+                    attributes: vec![CandidateAttribute::Correction],
+                    annotation: None,
+                });
+            }
             let ranked = rank_final_candidates(candidates, "nihao");
             let nihao = ranked.iter().find(|c| c.text == "你好").unwrap();
             assert_eq!(ranked.iter().filter(|c| c.text == "你好").count(), 1);
@@ -132,12 +144,14 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 ranked
                     .iter()
-                    .filter(|c| c.attributes.contains(&CandidateAttribute::Correction))
+                    .filter(|c| c.is_correction() && !yivacy_types::is_single_candidate_char(&c.text))
                     .count(),
                 yivacy_rules::decoder_defaults::MAX_CORRECTION_CANDIDATES
             );
             assert!(ranked.iter().any(|c| c.text == "泥好"));
             assert!(!ranked.iter().any(|c| c.text == "腻好"));
+            assert!(ranked.iter().any(|c| c.text == "泥"));
+            assert!(ranked.iter().any(|c| c.text == "倪"));
             assert!(candidate_order(&ranked[0], &ranked[1]).is_le());
         }
 

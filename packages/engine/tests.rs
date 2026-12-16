@@ -35,7 +35,7 @@ macro_rules! yivacy_tests {
                 });
             let dir = root.join("assets/reranker");
             yivacy_lm::NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v4.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
                 dylib.as_deref(),

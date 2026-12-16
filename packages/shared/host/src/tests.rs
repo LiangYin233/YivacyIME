@@ -317,10 +317,38 @@ macro_rules! yivacy_tests {
             let original_path = root.dictionary_source_path(original).unwrap();
             fs::write(&original_path, b"original").unwrap();
             let failed = root.stage_resource().unwrap();
-            assert!(tx.publish_dictionary(&failed, DictionaryEdit::Remove(original)).is_err());
-            assert_eq!(fs::read(original_path).unwrap(), b"original");
-            assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"old image");
+            let second = "second.dict.yaml";
+            let second_path = root.dictionary_source_path(second).unwrap();
+            let files = [original.to_owned(), second.to_owned()];
+            // The second move fails, then both moves succeed but image replacement fails.
+            for populated in [false, true] {
+                if populated {
+                    fs::write(&second_path, b"second").unwrap();
+                }
+                assert!(matches!(
+                    tx.publish_dictionary(&failed, DictionaryEdit::Remove(&files)),
+                    Err(DictionaryPublishError::Write(_))
+                ));
+                assert_eq!(fs::read(&original_path).unwrap(), b"original");
+                if populated {
+                    assert_eq!(fs::read(&second_path).unwrap(), b"second");
+                }
+                assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"old image");
+                assert_eq!(fs::read(root.dictionary_manifest()).unwrap(), b"old manifest");
+            }
+
+            // A missing manifest is past the commit point: do not restore old sources.
+            fs::write(failed.directory().join(DataRoot::DICTIONARY_CACHE), b"new image").unwrap();
+            assert!(matches!(
+                tx.publish_dictionary(&failed, DictionaryEdit::Remove(&files)),
+                Err(DictionaryPublishError::Manifest(_))
+            ));
+            assert!(!original_path.exists() && !second_path.exists());
+            assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"new image");
             assert_eq!(fs::read(root.dictionary_manifest()).unwrap(), b"old manifest");
+            assert!(!fs::read_dir(root.dictionary_dir()).unwrap().any(|entry| {
+                entry.unwrap().file_name().to_string_lossy().starts_with("removed-")
+            }));
         }
 
         #[test]

@@ -191,10 +191,11 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       break;
     }
     case "remove_dictionary":
-      draft.dictionaries = draft.dictionaries.filter((item) => item.file !== change.file);
-      break;
     case "rebuild_dictionary":
-      draft.dictionaries = draft.dictionaries.map((item) => ({ ...item, stale: false }));
+      if (change.type === "remove_dictionary") {
+        draft.dictionaries = draft.dictionaries.filter((item) => !change.files.includes(item.file));
+      }
+      for (const item of draft.dictionaries) item.stale = false;
       break;
     case "import_octagram_model": {
       const fileName = change.path.split(/[\\/]/).pop() || change.path;

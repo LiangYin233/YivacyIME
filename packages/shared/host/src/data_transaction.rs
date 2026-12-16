@@ -49,8 +49,23 @@ impl Drop for StagedResource {
 #[derive(Clone, Copy, Debug)]
 pub enum DictionaryEdit<'a> {
     Import(&'a [String]),
-    Remove(&'a str),
+    Remove(&'a [String]),
     Rebuild,
+}
+
+/// Image replacement is the commit point. Later failures do not undo the edit.
+#[derive(Debug)]
+pub enum DictionaryPublishError {
+    Write(ConfigError),
+    Rollback(ConfigError),
+    Manifest(ConfigError),
+    Cleanup(ConfigError),
+}
+
+impl From<ConfigError> for DictionaryPublishError {
+    fn from(error: ConfigError) -> Self {
+        Self::Write(error)
+    }
 }
 
 /// Serializes every writer in this process for the transaction's lifetime.
@@ -109,26 +124,39 @@ impl DataTransaction<'_> {
         &mut self,
         stage: &StagedResource,
         edit: DictionaryEdit<'_>,
-    ) -> Result<(), ConfigError> {
+    ) -> Result<(), DictionaryPublishError> {
         let dir = stage.directory();
+        let mut quarantine = None;
         let moves = match edit {
             DictionaryEdit::Import(files) => files
                 .iter()
                 .map(|file| Ok((dir.join(file), self.dictionary_source(file)?)))
                 .collect::<Result<Vec<_>, ConfigError>>()?,
-            DictionaryEdit::Remove(file) => {
-                vec![(self.dictionary_source(file)?, dir.join(file))]
+            DictionaryEdit::Remove(files) => {
+                // Never put originals in the auto-swept build stage: an interrupted
+                // rollback must leave them recoverable outside the flat source list.
+                let backup = next_staging_directory(&self.dictionary_dir(), "removed");
+                let moves = files
+                    .iter()
+                    .map(|file| Ok((self.dictionary_source(file)?, backup.join(file))))
+                    .collect::<Result<Vec<_>, ConfigError>>()?;
+                fs::create_dir(&backup)
+                    .map_err(|error| ConfigError::new(&backup, DataError::Io, error))?;
+                quarantine = Some(backup);
+                moves
             }
             DictionaryEdit::Rebuild => Vec::new(),
         };
-        // A source move must never overwrite an existing entry.
-        for (_, target) in &moves {
-            let error = match fs::symlink_metadata(target) {
-                Ok(_) => io::ErrorKind::AlreadyExists.into(),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => error,
-            };
-            return Err(ConfigError::new(target, DataError::Io, error));
+        // Removal destinations are in a newly created, empty directory.
+        if quarantine.is_none() {
+            for (_, target) in &moves {
+                let error = match fs::symlink_metadata(target) {
+                    Ok(_) => io::ErrorKind::AlreadyExists.into(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => error,
+                };
+                return Err(ConfigError::new(target, DataError::Io, error).into());
+            }
         }
 
         let cache = self.dictionary_cache();
@@ -147,12 +175,31 @@ impl DataTransaction<'_> {
                     rollback_error.get_or_insert(error);
                 }
             }
-            return Err(rollback_error.unwrap_or(error));
+            if let Some(failure) = rollback_error {
+                return Err(DictionaryPublishError::Rollback(failure));
+            }
+            if let Some(backup) = quarantine {
+                let _ = fs::remove_dir(backup);
+            }
+            return Err(error.into());
         }
-        rename_dictionary_file(
+        let manifest = rename_dictionary_file(
             &dir.join(DataRoot::DICTIONARY_MANIFEST),
             &self.dictionary_manifest(),
-        )
+        );
+        let cleanup = quarantine.map_or(Ok(()), |backup| {
+            // Attempt every moved file, never recursively delete unrelated contents.
+            let mut result = Ok(());
+            for (_, target) in &moves {
+                result = result.and(fs::remove_file(target));
+            }
+            result.and(fs::remove_dir(&backup)).map_err(|error| {
+                DictionaryPublishError::Cleanup(ConfigError::new(&backup, DataError::Io, error))
+            })
+        });
+        manifest
+            .map_err(DictionaryPublishError::Manifest)
+            .and(cleanup)
     }
 
     /// Replaces the engine image before publishing the settings manifest.

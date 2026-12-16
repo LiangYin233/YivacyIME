@@ -84,8 +84,11 @@ macro_rules! yivacy_tests {
             let dict_path = root.dictionary_source_path("base.dict.yaml").unwrap();
             std::fs::write(&dict_path, "---\nname: core\n...\n中\tzhong\t10\n").unwrap();
             let extra_path = root.dictionary_source_path("extra.dict.yaml").unwrap();
-            std::fs::write(&extra_path, "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n")
-                .unwrap();
+            std::fs::write(
+                &extra_path,
+                "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n",
+            )
+            .unwrap();
 
             let assert_stale = || {
                 let items = discover_dictionaries(&root);
@@ -111,7 +114,10 @@ macro_rules! yivacy_tests {
                     )
                     .unwrap();
             };
-            report.manifest.files.sort_unstable_by(|left, right| right.file.cmp(&left.file));
+            report
+                .manifest
+                .files
+                .sort_unstable_by(|left, right| right.file.cmp(&left.file));
             write_build(&report.manifest);
             let fresh = discover_dictionaries(&root);
             assert_eq!(fresh.len(), 2);
@@ -225,7 +231,7 @@ macro_rules! yivacy_tests {
             });
             assert_eq!(imported.err().unwrap().code, "invalid_dictionary_source");
 
-            let removed = remove_dictionary(&root, original, |source, _| {
+            let removed = remove_dictionaries(&root, &[original.to_owned()], |source, _| {
                 assert!(!source.join(original).exists());
                 assert_eq!(fs::read(&original_path).unwrap(), b"original");
                 Err(UiError::new("dictionary_build_failed"))
@@ -246,6 +252,58 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn removal_validates_the_whole_batch_and_builds_only_the_survivors() {
+            let temp = TempDir::new("dictionary-batch");
+            let root = DataRoot::from_path(temp.0.join("data")).unwrap();
+            root.ensure_layout().unwrap();
+            let files = ["a.dict.yaml", "b.dict.yaml", "c.dict.yaml"].map(String::from);
+            for file in &files {
+                fs::write(root.dictionary_source_path(file).unwrap(), file).unwrap();
+            }
+            for (batch, error) in [
+                (vec![], "invalid_dictionary_file"),
+                (
+                    vec![files[0].clone(), files[0].clone()],
+                    "invalid_dictionary_file",
+                ),
+                (
+                    vec![files[0].clone(), "../b.dict.yaml".into()],
+                    "invalid_dictionary_file",
+                ),
+                (
+                    vec![files[0].clone(), "gone.dict.yaml".into()],
+                    "dictionary_not_found",
+                ),
+            ] {
+                assert_eq!(
+                    remove_dictionaries(&root, &batch, |_, _| panic!(
+                        "invalid batch reached builder"
+                    ))
+                    .unwrap_err()
+                    .code,
+                    error
+                );
+            }
+            for n in [2, 3] {
+                let result = remove_dictionaries(&root, &files[..n], |source, _| {
+                    let staged = discover_dictionary_sources(source).unwrap();
+                    assert_eq!(
+                        staged.iter().map(|s| &s.file).collect::<Vec<_>>(),
+                        files[n..].iter().collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        discover_dictionary_sources(&root.dictionary_dir())
+                            .unwrap()
+                            .len(),
+                        3
+                    );
+                    Err(UiError::new("dictionary_build_failed"))
+                });
+                assert_eq!(result.unwrap_err().code, "dictionary_build_failed");
+            }
+        }
+
+        #[test]
         fn published_manifest_matches_kept_and_imported_source_metadata() {
             let temp = TempDir::new("dictionary-build-freshness");
             let root = DataRoot::from_path(temp.0.join("data")).unwrap();
@@ -257,7 +315,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
 
-            let stage = stage_sources(&root, None).unwrap();
+            let stage = stage_sources(&root, &[]).unwrap();
             let imported = String::from("added.dict.yaml");
             fs::write(
                 stage.directory().join(&imported),

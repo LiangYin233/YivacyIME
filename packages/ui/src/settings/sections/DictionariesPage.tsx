@@ -1,7 +1,7 @@
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import WarningAmberOutlinedIcon from "@mui/icons-material/WarningAmberOutlined";
-import type { DictionaryItem } from "../../types";
+import { useState } from "react";
 import { useSettings } from "../store";
 import { useDictionaryImport } from "../useResourceImport";
 import { FileImportSection } from "../components/FileImportSection";
@@ -29,12 +29,16 @@ export function DictionariesPage() {
   const staleCount = dictionaries.filter((item) => item.stale).length;
   const hasZeroRowDictionary = dictionaries.some((item) => item.rows === 0);
 
-  const removeDictionary = async (item: DictionaryItem) => {
-    if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除，并重新生成词库缓存；运行中的引擎会自动重启。`)) return;
-    await update(
-      { type: "remove_dictionary", file: item.file },
-      "词库已移除，词库缓存已重新生成；运行中的引擎会自动重启",
-    );
+  const [checked, setChecked] = useState(() => new Set<string>());
+  const selected = dictionaries.filter(({ file }) => checked.has(file)).map(({ file }) => file);
+  const removeSelected = async () => {
+    const all = selected.length === dictionaries.length ? "移除后词库将为空。" : "";
+    if (!window.confirm(
+      `确定从本机删除以下 ${selected.length} 个词库文件吗？${all}\n`
+      + `不影响用户词条和动态调频。将重新生成缓存并重启运行中的引擎。\n\n${selected.join("\n")}`,
+    )) return;
+    await update({ type: "remove_dictionary", files: selected }, "所选词库已移除，缓存已重新生成");
+    setChecked(new Set());
   };
 
   const rebuildDictionary = async () => {
@@ -56,37 +60,41 @@ export function DictionariesPage() {
               {staleCount ? <><span>·</span> {staleCount} 个待重新生成</> : null}
             </div>
           </div>
-          <button
-            className="text-button"
-            type="button"
-            disabled={busy}
-            onClick={() => void rebuildDictionary()}
-          >
-            重新生成词库缓存
-          </button>
+          <div className="dictionary-actions">
+            <button className="text-button" type="button" disabled={busy} onClick={() => void rebuildDictionary()}>
+              重新生成词库缓存
+            </button>
+            {dictionaries.length > 0 && (
+              <button className="text-danger" type="button" disabled={busy || !selected.length} onClick={() => void removeSelected()}>
+                移除所选（{selected.length}）
+              </button>
+            )}
+          </div>
         </div>
         {dictionaries.length ? (
           <div className="dictionary-list">
             {dictionaries.map((item) => (
-              <div className="dictionary-row" key={item.file}>
-                <div className="dictionary-symbol">{item.name.slice(0, 1)}</div>
-                <div className="dictionary-main">
+              <label className="dictionary-row" key={item.file}>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={checked.has(item.file)}
+                  onChange={(event) => {
+                    const next = new Set(selected);
+                    if (event.target.checked) next.add(item.file);
+                    else next.delete(item.file);
+                    setChecked(next);
+                  }}
+                />
+                <span className="dictionary-symbol">{item.name.slice(0, 1)}</span>
+                <span className="dictionary-main">
                   <strong>{item.name}</strong>
                   <span>
-                    {item.file} · {item.rows === null ? "尚未生成" : `${item.rows.toLocaleString()} 条`}
+                    {item.file} · {item.rows === null ? (item.stale ? "尚未生成" : "条数未知") : `${item.rows.toLocaleString()} 条`}
                   </span>
-                </div>
+                </span>
                 {item.stale ? <span className="license">需重新生成</span> : null}
-                <button
-                  className="text-danger"
-                  type="button"
-                  disabled={busy}
-                  aria-label={`移除词库 ${item.name}`}
-                  onClick={() => void removeDictionary(item)}
-                >
-                  移除
-                </button>
-              </div>
+              </label>
             ))}
           </div>
         ) : (

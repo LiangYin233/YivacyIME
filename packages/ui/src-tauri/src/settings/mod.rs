@@ -100,7 +100,7 @@ pub(crate) enum SettingsChange {
         paths: Vec<String>,
     },
     RemoveDictionary {
-        file: String,
+        files: Vec<String>,
     },
     RebuildDictionary,
     ImportOctagramModel {

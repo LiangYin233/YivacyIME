@@ -71,8 +71,8 @@ impl SettingsStateStore {
                 &paths,
                 dictionaries::run_builder,
             ),
-            RemoveDictionary { file } => {
-                dictionaries::remove_dictionary(self.root(), &file, dictionaries::run_builder)
+            RemoveDictionary { files } => {
+                dictionaries::remove_dictionaries(self.root(), &files, dictionaries::run_builder)
             }
             RebuildDictionary => dictionaries::rebuild_dictionary(self.root()),
             ImportOctagramModel { path } => {

@@ -303,6 +303,64 @@ test("SettingsProvider keeps restart status when an older poll resolves later", 
   }
 });
 
+test("dictionary removal confirms once, batches filenames and reloads after a late failure", async () => {
+  const files = ["a.dict.yaml", "b.dict.yaml", "c.dict.yaml"];
+  const state = createSampleSettings({
+    dictionaries: files.map((file) => ({ file, name: "同名词库", rows: 1, stale: false })),
+  });
+  const requests = [];
+  const dom = installUiDom({
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "settings_get_state") return structuredClone(state);
+      if (cmd === "settings_take_pending_section") return "dictionaries";
+      if (cmd === "settings_update") {
+        requests.push(args.change);
+        state.dictionaries = state.dictionaries.filter(({ file }) => !args.change.files.includes(file));
+        if (requests.length === 1) throw { code: "dictionary_removed_restart_failed" };
+        return structuredClone(state);
+      }
+    },
+  });
+  try {
+    const React = await import("react");
+    const { store: { SettingsProvider }, app: { SettingsApp } } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      app: "src/settings/SettingsApp.tsx",
+    });
+    const mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(SettingsApp)));
+    try {
+      await flushUi(4);
+      const boxes = () => mounted.container.querySelectorAll(".dictionary-row input");
+      const remove = () => mounted.container.querySelector(".dictionary-actions .text-danger");
+      const prompts = [];
+      dom.window.confirm = (message) => prompts.push(message) !== 1;
+      assert.equal(remove().disabled, true);
+      await clickElement(boxes()[0]);
+      await clickElement(boxes()[2]);
+      assert.equal(remove().textContent, "移除所选（2）");
+      await clickElement(remove());
+      assert.equal(requests.length, 0);
+      assert.ok(prompts[0].includes(files[0]) && prompts[0].includes(files[2]) && !prompts[0].includes(files[1]));
+      await clickElement(remove());
+      await flushUi();
+      assert.deepEqual(requests, [{ type: "remove_dictionary", files: [files[0], files[2]] }]);
+      assert.equal(boxes().length, 1);
+      assert.equal(remove().disabled, true);
+      assert.match(mounted.container.querySelector(".toast").textContent, /^词库已移除，但引擎重启失败/);
+      await clickElement(boxes()[0]);
+      await clickElement(remove());
+      await flushUi();
+      assert.match(prompts[2], /移除后词库将为空/);
+      assert.deepEqual(requests[1], { type: "remove_dictionary", files: [files[1]] });
+      assert.ok(mounted.container.querySelector(".dictionary-empty"));
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test("SettingsApp shows a single inert overlay for pause-engine updates and UserPage scopes deletes per layer", async () => {
   let resolveRemove;
   let permanentEntries = Array.from({ length: 9 }, (_, index) => ({

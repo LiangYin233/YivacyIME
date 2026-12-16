@@ -40,6 +40,11 @@ function friendlyErrorCode(code: string): string {
     invalid_dictionary_source: "词库源文件无法解析",
     dictionary_build_failed: "词库构建失败",
     dictionary_write_failed: "词库写入失败",
+    dictionary_restore_failed: "部分词库未能还原，请检查数据目录下的 dictionary/removed-* 文件夹",
+    dictionary_removed_manifest_failed: "词库已移除，但清单写入失败，请重新生成词库缓存",
+    dictionary_removed_cleanup_failed: "词库已移除，但原文件未完全清理，请检查数据目录下的 dictionary/removed-* 文件夹",
+    dictionary_removed_refresh_failed: "词库已移除，但设置读取失败，请刷新设置",
+    dictionary_removed_restart_failed: "词库已移除，但引擎重启失败，请手动重启引擎",
     dictionary_builder_unavailable: "找不到词库构建工具",
     dictionary_file_too_large: `词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`,
     dictionary_file_unavailable: "无法读取词库文件",
@@ -93,7 +98,9 @@ export async function invokeSettings<K extends SettingsCommand>(
   try {
     return await invoke<CommandResult<K>>(command, args);
   } catch (error) {
-    onError?.(`操作失败：${formatInvokeError(error)}`);
+    const committed = error && typeof error === "object" && "code" in error
+      && typeof error.code === "string" && error.code.startsWith("dictionary_removed_");
+    onError?.(committed ? formatInvokeError(error) : `操作失败：${formatInvokeError(error)}`);
     return undefined;
   }
 }

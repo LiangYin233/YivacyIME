@@ -20,7 +20,7 @@ export type SettingsChange =
   | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
   | { type: "fuzzy_pinyin"; fuzzy_pinyin: FuzzyPinyinConfig }
   | { type: "import_dictionary"; paths: string[] }
-  | { type: "remove_dictionary"; file: string }
+  | { type: "remove_dictionary"; files: string[] }
   | { type: "rebuild_dictionary" }
   | { type: "import_octagram_model"; path: string }
   | { type: "remove_octagram_model" }

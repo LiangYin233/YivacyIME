@@ -11,7 +11,7 @@ type BlockingOperation = { title: string; description: string; restart: boolean 
 
 const BLOCKING_CHANGES: Partial<Record<SettingsChange["type"], BlockingOperation>> = {
   import_dictionary: { title: "正在导入词库", description: "正在解析词库并重新生成缓存，请稍候。", restart: false },
-  remove_dictionary: { title: "正在移除词库", description: "正在暂停引擎并重新生成缓存，请稍候。", restart: false },
+  remove_dictionary: { title: "正在移除词库", description: "正在使用剩余词库重新生成缓存，请稍候。", restart: false },
   rebuild_dictionary: { title: "正在重新生成词库", description: "正在解析词库并重新生成缓存，请稍候。", restart: false },
   import_octagram_model: { title: "正在导入 Octagram 模型", description: "正在校验并导入模型，请稍候。", restart: false },
   octagram_model_enabled: { title: "正在更新 Octagram 模型", description: "正在更新模型状态，请稍候。", restart: false },
@@ -87,7 +87,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [enqueueSettings],
   );
 
-  const readSettings = useCallback(async () => {
+  const readSettings = useCallback(async (previousError?: string) => {
     let failure = "设置读取失败";
     const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
     if (remote) {
@@ -95,7 +95,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setLoadState({ kind: "ready" });
     } else {
       const issues = await invokeSettings("settings_get_recovery_state", undefined);
-      setLoadState({ kind: "error", message: failure, issues: issues ?? [] });
+      const message = previousError ? `${previousError}；${failure}` : failure;
+      setLoadState({ kind: "error", message, issues: issues ?? [] });
     }
   }, []);
 
@@ -172,8 +173,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       return enqueueSettings(async () => {
         if (operationBlocking) setBlocking(operationBlocking);
         try {
-          const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
-          if (!remote) return false;
+          let failure: string | undefined;
+          const remote = await invokeSettings("settings_update", { change }, (error) => { failure = error; });
+          if (!remote) {
+            // The cache may already be live even if the manifest or restart failed.
+            if (change.type === "remove_dictionary") await readSettings(failure);
+            if (failure) showToast(failure, "error");
+            return false;
+          }
           setSettings((current) => current === null ? current : ({ ...current, ...remote }));
           switch (change.type) {
             case "candidate_ui":
@@ -195,7 +202,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [enqueueSettings, showToast],
+    [enqueueSettings, readSettings, showToast],
   );
 
   useEffect(() => { void refresh(); }, [refresh]);

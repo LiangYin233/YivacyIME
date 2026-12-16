@@ -7,12 +7,13 @@ use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store;
 use crate::settings::SettingsState;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use yivacy_host::files::discover_dictionary_sources;
 use yivacy_host::ui_contracts::MAX_DICTIONARY_SOURCE_BYTES;
-use yivacy_host::{DataRoot, DictionaryEdit, StagedResource};
+use yivacy_host::{DataRoot, DictionaryEdit, DictionaryPublishError, StagedResource};
 
 pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     root: &DataRoot,
@@ -22,7 +23,7 @@ pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     if source_paths.is_empty() {
         return Err(UiError::new("invalid_dictionary_file"));
     }
-    let stage = stage_sources(root, None)?;
+    let stage = stage_sources(root, &[])?;
     let mut files = Vec::with_capacity(source_paths.len());
     for source_path in source_paths {
         let source_path = source_path.as_ref();
@@ -48,15 +49,16 @@ pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     build_and_publish(root, &stage, DictionaryEdit::Import(&files), build)
 }
 
-pub(crate) fn remove_dictionary(
+pub(crate) fn remove_dictionaries(
     root: &DataRoot,
-    file: &str,
+    files: &[String],
     build: impl FnOnce(&Path, &Path) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
-    root.dictionary_source_path(file)
-        .map_err(|_| UiError::new("invalid_dictionary_file"))?;
-    let stage = stage_sources(root, Some(file))?;
-    build_and_publish(root, &stage, DictionaryEdit::Remove(file), build)
+    if files.is_empty() {
+        return Err(UiError::new("invalid_dictionary_file"));
+    }
+    let stage = stage_sources(root, files)?;
+    build_and_publish(root, &stage, DictionaryEdit::Remove(files), build)
 }
 
 pub(crate) fn rebuild_dictionary(root: &DataRoot) -> Result<SettingsState, UiError> {
@@ -69,19 +71,24 @@ pub(crate) fn compile_dictionary(root: &DataRoot) -> Result<StagedResource, UiEr
     Ok(stage)
 }
 
-fn stage_sources(root: &DataRoot, removed: Option<&str>) -> Result<StagedResource, UiError> {
-    let stage = root.stage_resource().map_err(dictionary_write_failed)?;
-    let sources =
-        discover_dictionary_sources(&root.dictionary_dir()).map_err(dictionary_write_failed)?;
-    if let Some(file) = removed {
-        if !sources.iter().any(|source| source.file == file) {
-            return Err(UiError::new("dictionary_not_found"));
-        }
-    }
-    for source in sources
-        .into_iter()
-        .filter(|source| Some(source.file.as_str()) != removed)
+fn stage_sources(root: &DataRoot, files: &[String]) -> Result<StagedResource, UiError> {
+    let removed: HashSet<_> = files.iter().collect();
+    if removed.len() != files.len()
+        || files
+            .iter()
+            .any(|file| root.dictionary_source_path(file).is_err())
     {
+        return Err(UiError::new("invalid_dictionary_file"));
+    }
+    let mut sources =
+        discover_dictionary_sources(&root.dictionary_dir()).map_err(dictionary_write_failed)?;
+    let count = sources.len();
+    sources.retain(|source| !removed.contains(&source.file));
+    if count - sources.len() != files.len() {
+        return Err(UiError::new("dictionary_not_found"));
+    }
+    let stage = root.stage_resource().map_err(dictionary_write_failed)?;
+    for source in sources {
         let mut input = File::open(source.path).map_err(dictionary_write_failed)?;
         let mut copy = File::create_new(stage.directory().join(source.file))
             .map_err(dictionary_write_failed)?;
@@ -112,12 +119,35 @@ fn publish(
     stage: &StagedResource,
     edit: DictionaryEdit<'_>,
 ) -> Result<SettingsState, UiError> {
-    with_engine_paused(root, true, |transaction| {
+    let removing = matches!(edit, DictionaryEdit::Remove(_));
+    let mut ready = false;
+    let result = with_engine_paused(root, true, |transaction| {
         transaction
             .publish_dictionary(stage, edit)
-            .map_err(|_| UiError::new("dictionary_write_failed"))?;
-        store::settings_for_transaction(transaction, true)
-    })
+            .map_err(|error| {
+                UiError::new(match error {
+                    DictionaryPublishError::Rollback(_) if removing => "dictionary_restore_failed",
+                    DictionaryPublishError::Manifest(_) if removing => {
+                        "dictionary_removed_manifest_failed"
+                    }
+                    DictionaryPublishError::Cleanup(_) => "dictionary_removed_cleanup_failed",
+                    _ => "dictionary_write_failed",
+                })
+            })?;
+        let settings = store::settings_for_transaction(transaction, true).map_err(|error| {
+            if removing {
+                UiError::new("dictionary_removed_refresh_failed")
+            } else {
+                error
+            }
+        })?;
+        ready = true;
+        Ok(settings)
+    });
+    if removing && ready && result.is_err() {
+        return Err(UiError::new("dictionary_removed_restart_failed"));
+    }
+    result
 }
 
 /// Compiles through the packaged CLI, which owns Rime YAML parsing.

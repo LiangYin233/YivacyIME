@@ -502,13 +502,6 @@ macro_rules! yivacy_tests {
     (commands) => {
         use super::*;
         use yivacy_host::DataRoot;
-        #[test]
-        fn dictionary_counts_include_context_bigrams() {
-            let counts = UserDictionaryCounts { frequency_count: 2, permanent_count: 3, bigram_count: 5 };
-            assert_eq!(serde_json::to_value(counts).unwrap(), serde_json::json!({
-                "frequency_count": 2, "permanent_count": 3, "bigram_count": 5,
-            }));
-        }
 
         #[test]
         fn restore_config_actions_notify_ui_only_for_ui_and_restart_only_for_engine() {

@@ -1,7 +1,7 @@
 import type {
   AbbreviationPresetId, CandidateOverridePage, CandidateTagConfig, CandidateUiConfig, ConfigIssue,
   EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId,
-  SettingsSection, SettingsState, ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer,
+  SettingsSection, SettingsState, ToggleShortcutKeyId, UserDictionaryLayer,
   UserContextBigramPage, UserDataMergeReport, UserDictionaryPage, UserDictionarySort,
 } from "./types";
 
@@ -33,18 +33,18 @@ type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsState>;
   settings_get_recovery_state: Command<undefined, ConfigIssue[]>;
   settings_restore_config: Command<{ file: ConfigIssue["file"] }, { backup_path: string | null; engine_applied: boolean }>;
+  settings_window_visible: Command<undefined, boolean>;
   settings_get_engine_status: Command<undefined, EngineRuntimeStatus | null>;
   settings_restart_engine: Command<undefined, EngineRuntimeStatus>;
-  settings_get_user_dictionary_counts: Command<undefined, UserDictionaryCounts | null>;
-  settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage>;
+  settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage | null>;
   settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "context_bigram" | "all" }, boolean>;
-  settings_get_candidate_override_page: Command<{ offset: number; pageSize: number }, CandidateOverridePage>;
+  settings_get_candidate_override_page: Command<{ offset: number; pageSize: number }, CandidateOverridePage | null>;
   settings_clear_candidate_override: Command<{ code: string; text: string }, boolean>;
   settings_clear_all_candidate_overrides: Command<undefined, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;
   settings_import_user_data: Command<{ path: string }, UserDataMergeReport>;
-  settings_get_user_context_bigram_page: Command<{ offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserContextBigramPage>;
+  settings_get_user_context_bigram_page: Command<{ offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserContextBigramPage | null>;
   settings_delete_user_context_bigram: Command<{ previousWord: string; nextWord: string }, boolean>;
   settings_open_data_directory: Command<undefined, string>;
   settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import { invokeSettings } from "../../ipc";
 import { TableFooterPager } from "../components/TableFooterPager";
@@ -6,64 +7,30 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useSettings } from "../store";
 import type { CandidateOverrideKind, CandidateOverridePage } from "../../types";
 
-const OVERRIDE_PAGE_SIZE = 8;
-
 const KIND_LABELS: Record<CandidateOverrideKind, string> = {
   blocked: "屏蔽",
   pinned: "置顶",
 };
 
 type CandidateOverridePanelProps = {
-  offline?: boolean;
-  onReconnect?: () => void;
-  refreshEpoch?: number;
-  onTotalCountChange?: (count: number | null) => void;
+  active: boolean;
+  page: CandidateOverridePage | null;
+  pageIndex: number;
+  loading: boolean;
+  onPageChange: (pageIndex: number, mutated?: boolean) => void;
 };
 
 /** Stored candidate overrides and the switch that enables the candidate menu. */
-export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0, onTotalCountChange }: CandidateOverridePanelProps) {
+export function CandidateOverridePanel({ active, page, pageIndex, loading, onPageChange }: CandidateOverridePanelProps) {
   const { settings, update, showToast } = useSettings();
-  const [pageIndex, setPageIndex] = useState(0);
-  const [page, setPage] = useState<CandidateOverridePage | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [reload, setReload] = useState(0);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [clearingEntry, setClearingEntry] = useState(false);
+  if (!active) return null;
   const menuEnabled = settings.candidate_ui.candidate_menu_enabled;
 
   const totalCount = page?.total_count ?? 0;
-  const pageCount = Math.ceil(totalCount / OVERRIDE_PAGE_SIZE);
-  const maxPage = Math.max(0, pageCount - 1);
-  const effectivePage = Math.min(pageIndex, maxPage);
-
-  useEffect(() => {
-    if (pageIndex > maxPage) setPageIndex(maxPage);
-  }, [pageIndex, maxPage]);
-
-  useEffect(() => {
-    if (offline) {
-      setPage(null);
-      onTotalCountChange?.(null);
-      setLoading(false);
-      return;
-    }
-    let active = true;
-    setLoading(true);
-    void invokeSettings(
-      "settings_get_candidate_override_page",
-      { offset: effectivePage * OVERRIDE_PAGE_SIZE, pageSize: OVERRIDE_PAGE_SIZE },
-      (message) => showToast(message, "error"),
-    ).then((result) => {
-      if (!active) return;
-      setPage(result ?? null);
-      onTotalCountChange?.(result?.total_count ?? null);
-      setLoading(false);
-    });
-    return () => { active = false; };
-  }, [effectivePage, reload, refreshEpoch, offline, onTotalCountChange, showToast]);
-
-  const refresh = useCallback(() => setReload((count) => count + 1), []);
+  const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
 
   const clearOverride = async (code: string, text: string) => {
     if (clearingEntry || clearing) return;
@@ -75,9 +42,8 @@ export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0,
         (message) => showToast(message, "error"),
       );
       if (!cleared) return;
-      const nextMaxPage = Math.max(0, Math.ceil(Math.max(0, totalCount - 1) / OVERRIDE_PAGE_SIZE) - 1);
-      if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
-      else refresh();
+      const nextMaxPage = Math.max(0, Math.ceil(Math.max(0, totalCount - 1) / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
+      onPageChange(Math.min(pageIndex, nextMaxPage), true);
       showToast("已解除");
     } finally {
       setClearingEntry(false);
@@ -94,8 +60,7 @@ export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0,
         (message) => showToast(message, "error"),
       );
       if (!cleared) return;
-      setPageIndex(0);
-      refresh();
+      onPageChange(0, true);
       setConfirmingClear(false);
       showToast("候选干预已清空");
     } finally {
@@ -155,7 +120,7 @@ export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0,
               />
               <span>启用候选操作菜单</span>
             </label>
-            <button className="secondary-button" id="candidate-overrides-refresh" onClick={offline ? onReconnect : refresh} disabled={loading || clearingEntry || clearing}>刷新</button>
+            <button className="secondary-button" id="candidate-overrides-refresh" onClick={() => onPageChange(pageIndex)} disabled={loading || clearingEntry || clearing}>刷新</button>
           </div>
         </div>
         <div className="user-table-wrap">
@@ -168,10 +133,10 @@ export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0,
         </div>
         <TableFooterPager
           title="候选干预"
-          pageIndex={effectivePage}
+          pageIndex={pageIndex}
           pageCount={pageCount}
           disabled={loading || !page}
-          setPageIndex={setPageIndex}
+          setPageIndex={onPageChange}
         />
       </section>
 
@@ -188,7 +153,7 @@ export function CandidateOverridePanel({ offline, onReconnect, refreshEpoch = 0,
           className="danger-button"
           id="overrides-clear"
           aria-describedby="overrides-clear-description"
-          disabled={offline || loading || !page || totalCount === 0 || clearing || clearingEntry}
+          disabled={loading || !page || totalCount === 0 || clearing || clearingEntry}
           onClick={() => setConfirmingClear(true)}
         >
           清空候选干预

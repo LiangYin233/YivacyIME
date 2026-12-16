@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import type { CommandArgs } from "../../commands";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { TableFooterPager } from "../components/TableFooterPager";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -10,7 +11,7 @@ import { CandidateOverridePanel } from "./CandidateOverridePanel";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
 import type {
-  UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData,
+  CandidateOverridePage, UserDictionaryLayer, UserDictionaryPage,
   UserDictionarySort, UserContextBigramPage, UserContextBigramRow, UserDictionaryEntry,
 } from "../../types";
 
@@ -22,12 +23,12 @@ const SORT_OPTIONS: { value: UserDictionarySort; label: string }[] = [
 
 const SEARCH_DEBOUNCE_MS = 200;
 
-const DATA_TABS = [
+const USER_TABS = [
   { id: "permanent", label: "永久词条" },
   { id: "frequency", label: "智能调频" },
   { id: "bigram", label: "上下文搭配" },
+  { id: "overrides", label: "候选干预" },
 ] as const;
-const USER_TABS = [...DATA_TABS, { id: "overrides", label: "候选干预" }] as const;
 type UserTabId = typeof USER_TABS[number]["id"];
 type DataLayer = UserDictionaryLayer | "bigram";
 
@@ -37,77 +38,110 @@ function isUserDictionarySort(value: string): value is UserDictionarySort {
 
 const LAYER_META: Record<DataLayer, {
   unaffected: string;
-  countKey: keyof UserDictionaryCounts;
   title: string;
   frequencyHeader: string;
   emptyText: string;
 }> = {
   permanent: {
     unaffected: "智能调频、上下文搭配与候选干预",
-    countKey: "permanent_count",
     title: "用户词典记忆",
     frequencyHeader: "频次",
     emptyText: "暂无永久词条",
   },
   frequency: {
     unaffected: "永久词条、上下文搭配与候选干预",
-    countKey: "frequency_count",
     title: "智能调频记忆",
     frequencyHeader: "使用次数",
     emptyText: "暂无调频记录",
   },
   bigram: {
     unaffected: "永久词条、智能调频与候选干预",
-    countKey: "bigram_count",
     title: "上下文搭配",
     frequencyHeader: "频次",
     emptyText: "暂无上下文搭配",
   },
 };
 
+type TableQuery = { pageIndex: number; sort: UserDictionarySort; search: string };
+const INITIAL_QUERY: TableQuery = { pageIndex: 0, sort: "frequency", search: "" };
+type LayerPage = UserDictionaryPage | UserContextBigramPage;
+type ActivePage =
+  | { tab: DataLayer; data: LayerPage | null }
+  | { tab: "overrides"; data: CandidateOverridePage | null };
+
+function loadLayer(layer: DataLayer, query: CommandArgs<"settings_get_user_context_bigram_page">, onError: (message: string) => void) {
+  return layer === "bigram"
+    ? invokeSettings("settings_get_user_context_bigram_page", query, onError)
+    : invokeSettings("settings_get_user_dictionary_page", { layer, ...query }, onError);
+}
+
 export function UserPage() {
   const { engineGeneration, runUserDataRestore, showToast } = useSettings();
-  const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
-  const [candidateCount, setCandidateCount] = useState<number | null>(null);
-  const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [activeTab, setActiveTab] = useState<UserTabId>("permanent");
+  const [queries, setQueries] = useState<Partial<Record<UserTabId, TableQuery>>>({});
+  const [counts, setCounts] = useState<Partial<Record<UserTabId, number>>>({});
+  const [page, setPage] = useState<ActivePage>();
   const [refreshing, setRefreshing] = useState(false);
-  const countsRequestGeneration = useRef(0);
+  const requestGeneration = useRef(0);
+  const currentRefresh = useRef<((reuseCount?: boolean) => Promise<boolean | undefined>) | null>(null);
+  const countsGeneration = useRef(engineGeneration);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const query = queries[activeTab] ?? INITIAL_QUERY;
+  const loading = refreshing || page?.tab !== activeTab;
+  const unavailable = loading || !page?.data;
 
-  const refreshCounts = useCallback(async (reloadPages = true) => {
-    const requestGeneration = countsRequestGeneration.current + 1;
-    countsRequestGeneration.current = requestGeneration;
-    const remote = await invokeSettings(
-      "settings_get_user_dictionary_counts",
-      undefined,
-      (message) => {
-        if (requestGeneration === countsRequestGeneration.current) showToast(message, "error");
-      },
-    );
-    if (requestGeneration === countsRequestGeneration.current) {
-      setCounts(remote ?? null);
-      if (reloadPages) setRefreshEpoch((epoch) => epoch + 1);
-    }
-    return remote != null;
-  }, [showToast]);
-
-  useEffect(() => { void refreshCounts(); }, [refreshCounts, engineGeneration]);
-
-  const setLayerCount = useCallback((layer: DataLayer, totalCount: number) => {
-    const key = LAYER_META[layer].countKey;
-    setCounts((current) => current && current[key] !== totalCount ? { ...current, [key]: totalCount } : current);
+  const changeQuery = useCallback((tab: UserTabId, change: Partial<TableQuery>, mutatedQuery?: TableQuery) => {
+    if (mutatedQuery) setCounts((current) => ({ ...current, [tab]: undefined }));
+    setQueries((current) => {
+      const previous = current[tab] ?? INITIAL_QUERY;
+      // A delayed deletion should reload the current query, not restore an old page.
+      const next = mutatedQuery && previous !== mutatedQuery ? { ...previous } : { ...previous, ...change };
+      return { ...current, [tab]: next };
+    });
   }, []);
 
-  const refreshData = async () => {
-    if (refreshing) return false;
+  const refreshData = async (reuseCount = false) => {
+    const request = ++requestGeneration.current;
+    const onError = (message: string) => {
+      if (request === requestGeneration.current) showToast(message, "error");
+    };
     setRefreshing(true);
-    try {
-      return await refreshCounts();
-    } finally {
+    const pageSize = MAX_USER_DICTIONARY_PAGE_SIZE;
+    const offset = query.pageIndex * pageSize;
+    const { sort, search } = query;
+    const next: ActivePage = activeTab === "overrides"
+      ? { tab: activeTab, data: await invokeSettings("settings_get_candidate_override_page", { offset, pageSize }, onError) ?? null }
+      : { tab: activeTab, data: await loadLayer(activeTab, { offset, pageSize, sort, search }, onError) ?? null };
+    if (request !== requestGeneration.current) return;
+    // Filtered totals drive pagination, never the badge or the clear-all confirmation.
+    let total = next.data?.total_count;
+    if (next.data && next.tab !== "overrides" && search !== "") {
+      total = (reuseCount && page?.tab === activeTab ? counts[activeTab] : undefined)
+        ?? (await loadLayer(next.tab, { offset: 0, pageSize: 0, sort, search: "" }, onError))?.total_count;
+    }
+    if (request !== requestGeneration.current) return;
+    setCounts((current) => ({ ...current, [activeTab]: total }));
+    if (next.data && offset > 0 && offset >= next.data.total_count) {
+      changeQuery(activeTab, { pageIndex: Math.max(0, Math.ceil(next.data.total_count / pageSize) - 1) });
+    } else {
+      setPage(next);
       setRefreshing(false);
     }
+    return total !== undefined;
   };
+
+  // A dialog or import can outlive the search debounce. Always refresh the latest view.
+  useLayoutEffect(() => {
+    currentRefresh.current = refreshData;
+    return () => { currentRefresh.current = null; };
+  });
+  useEffect(() => {
+    const restarted = countsGeneration.current !== engineGeneration;
+    countsGeneration.current = engineGeneration;
+    if (restarted) setCounts({});
+    void currentRefresh.current?.(!restarted);
+    return () => { requestGeneration.current++; };
+  }, [activeTab, query, engineGeneration]);
 
   const requireDesktop = (action: string) => {
     if (hasTauri) return true;
@@ -126,12 +160,13 @@ export function UserPage() {
       await runUserDataRestore(async () => {
         const report = await invokeSettings("settings_import_user_data", { path }, (message) => showToast(message, "error"));
         if (!report) return;
-        const refreshed = await refreshData();
+        setCounts({});
+        const refreshed = await currentRefresh.current?.();
         const groups = [report.permanent, report.frequency, report.context_bigrams, report.overrides];
         const added = groups.reduce((sum, group) => sum + group.added, 0);
         const updated = groups.reduce((sum, group) => sum + group.updated, 0);
         const summary = `用户数据已合并，新增 ${added} 条，更新 ${updated} 条`;
-        if (refreshed) showToast(summary);
+        if (refreshed !== false) showToast(summary);
         else showToast(`${summary}。刷新失败，请重新连接`, "error");
       });
     } catch (error) {
@@ -172,19 +207,12 @@ export function UserPage() {
     tabRefs.current[nextIndex]?.focus();
   };
 
-  const tabCount: Record<UserTabId, number | null> = {
-    permanent: counts?.permanent_count ?? null,
-    frequency: counts?.frequency_count ?? null,
-    bigram: counts?.bigram_count ?? null,
-    overrides: candidateCount,
-  };
-
   return (
     <div className="page-stack user-page">
       <section className="section-band compact-band user-dictionary-band" aria-label="用户数据常用操作">
         <div className="button-row user-dictionary-actions">
-          <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
-          <button className="secondary-button" id="user-restore" disabled={!counts || refreshing} onClick={() => void restoreUserData()}>恢复用户数据</button>
+          <button className="primary-button" id="user-export" disabled={unavailable} onClick={() => void exportUserData()}>备份用户数据</button>
+          <button className="secondary-button" id="user-restore" disabled={unavailable} onClick={() => void restoreUserData()}>恢复用户数据</button>
           <button className="secondary-button" id="user-refresh" disabled={refreshing} onClick={() => void refreshData()}>
             {refreshing ? "正在刷新…" : "刷新数据"}
           </button>
@@ -193,7 +221,7 @@ export function UserPage() {
 
       <div className="user-tabs" role="tablist" aria-label="用户词典数据分类">
         {USER_TABS.map((tab, index) => {
-          const count = tabCount[tab.id];
+          const count = counts[tab.id] ?? 0;
           return (
             <button
               key={tab.id}
@@ -204,19 +232,19 @@ export function UserPage() {
               role="tab"
               aria-selected={activeTab === tab.id}
               aria-controls={`user-panel-${tab.id}`}
-              aria-label={count !== null && count > 0 ? `${tab.label}，${count.toLocaleString()} 条` : undefined}
+              aria-label={count > 0 ? `${tab.label}，${count.toLocaleString()} 条` : undefined}
               tabIndex={activeTab === tab.id ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
             >
               <span>{tab.label}</span>
-              {count !== null && count > 0 ? <span className="user-tab-count" aria-hidden="true">{count.toLocaleString()}</span> : null}
+              {count > 0 ? <span className="user-tab-count" aria-hidden="true">{count.toLocaleString()}</span> : null}
             </button>
           );
         })}
       </div>
 
-      {DATA_TABS.map(({ id, label }) => (
+      {USER_TABS.map(({ id, label }) => (
         <section
           key={id}
           className="user-tab-panel"
@@ -226,32 +254,28 @@ export function UserPage() {
           tabIndex={0}
           hidden={activeTab !== id}
         >
-          <DictionaryLayerTable
-            layer={id}
-            label={label}
-            totalCount={counts?.[LAYER_META[id].countKey] ?? null}
-            refreshEpoch={refreshEpoch}
-            refreshCounts={refreshCounts}
-            onTotalCountChange={setLayerCount}
-          />
+          {id === "overrides" ? (
+            <CandidateOverridePanel
+              active={id === activeTab}
+              page={page?.tab === id ? page.data : null}
+              pageIndex={queries[id]?.pageIndex ?? 0}
+              loading={loading}
+              onPageChange={(pageIndex, mutated) => changeQuery(id, { pageIndex }, mutated ? query : undefined)}
+            />
+          ) : (
+            <DictionaryLayerTable
+              active={id === activeTab}
+              layer={id}
+              label={label}
+              totalCount={counts[id]}
+              page={page?.tab === id ? page.data : null}
+              query={queries[id] ?? INITIAL_QUERY}
+              loading={loading}
+              changeQuery={changeQuery}
+            />
+          )}
         </section>
       ))}
-
-      <section
-        className="user-tab-panel"
-        id="user-panel-overrides"
-        role="tabpanel"
-        aria-labelledby="user-tab-overrides"
-        tabIndex={0}
-        hidden={activeTab !== "overrides"}
-      >
-        <CandidateOverridePanel
-          offline={!counts}
-          onReconnect={() => void refreshData()}
-          refreshEpoch={refreshEpoch}
-          onTotalCountChange={setCandidateCount}
-        />
-      </section>
     </div>
   );
 }
@@ -265,76 +289,39 @@ function OfflineDictionaryPanel({ onReconnect }: { onReconnect: () => void }) {
   );
 }
 
-function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshCounts, onTotalCountChange }: {
+function DictionaryLayerTable({ active, layer, label, totalCount, page, query, loading, changeQuery }: {
+  active: boolean;
   label: string;
-  refreshCounts: (reloadPages?: boolean) => Promise<boolean>;
   layer: DataLayer;
-  totalCount: number | null;
-  refreshEpoch: number;
-  onTotalCountChange: (layer: DataLayer, totalCount: number) => void;
+  totalCount?: number;
+  page: LayerPage | null;
+  query: TableQuery;
+  loading: boolean;
+  changeQuery: (tab: UserTabId, change: Partial<TableQuery>, mutatedQuery?: TableQuery) => void;
 }) {
   const meta = LAYER_META[layer];
   const { showToast } = useSettings();
-  const [pageIndex, setPageIndex] = useState(0);
-  const [layerReload, setLayerReload] = useState(0);
-  const [sort, setSort] = useState<UserDictionarySort>("frequency");
+  const { pageIndex, sort, search: appliedSearch } = query;
   const [search, setSearch] = useState("");
-  const [appliedSearch, setAppliedSearch] = useState("");
-  const [page, setPage] = useState<UserDictionaryPageData | UserContextBigramPage | null>(null);
-  const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const offline = totalCount === null;
+  const offline = !loading && !page;
   const tableLabel = layer === "bigram" ? label : `${meta.title}词条`;
   const clearDescription = `仅删除全部${label}${layer === "permanent" ? "" : "记录"}。${meta.unaffected}不受影响。此操作无法撤销。`;
-  // A search narrows the page window, so pagination follows the filtered total
-  // while the layer summary keeps the unfiltered count.
-  const filteredTotal = page?.total_count ?? totalCount ?? 0;
+  const filteredTotal = page?.total_count ?? 0;
   const pageCount = Math.ceil(filteredTotal / MAX_USER_DICTIONARY_PAGE_SIZE);
-  const maxPage = Math.max(0, pageCount - 1);
-  const effectivePage = Math.min(pageIndex, maxPage);
   const { title } = meta;
-
-  useEffect(() => {
-    if (pageIndex > maxPage) setPageIndex(maxPage);
-  }, [pageIndex, maxPage]);
 
   useEffect(() => {
     if (search === appliedSearch) return;
     const timer = window.setTimeout(() => {
-      setAppliedSearch(search);
-      setPageIndex(0);
+      changeQuery(layer, { search, pageIndex: 0 });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [search, appliedSearch]);
+  }, [search, appliedSearch, layer, changeQuery]);
 
-  useEffect(() => {
-    if (offline) {
-      setPage(null);
-      setLoading(false);
-      return;
-    }
-    let active = true;
-    setLoading(true);
-    const query = {
-      offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE,
-      pageSize: MAX_USER_DICTIONARY_PAGE_SIZE,
-      sort,
-      search: appliedSearch,
-    };
-    const onError = (message: string) => showToast(message, "error");
-    const request = layer === "bigram"
-      ? invokeSettings("settings_get_user_context_bigram_page", query, onError)
-      : invokeSettings("settings_get_user_dictionary_page", { layer, ...query }, onError);
-    void request.then((result) => {
-      if (!active) return;
-      setPage(result ?? null);
-      if (result && appliedSearch === "") onTotalCountChange(layer, result.total_count);
-      setLoading(false);
-    });
-    return () => { active = false; };
-  }, [offline, layer, effectivePage, sort, appliedSearch, refreshEpoch, layerReload, onTotalCountChange, showToast]);
+  if (!active) return null;
 
   const clearLayer = async () => {
     setClearing(true);
@@ -345,12 +332,9 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
         (message) => showToast(message, "error"),
       );
       if (!cleared) return;
-      setPageIndex(0);
-      setLayerReload((count) => count + 1);
-      const refreshed = await refreshCounts(false);
+      changeQuery(layer, { pageIndex: 0 }, query);
       setConfirmingClear(false);
-      if (refreshed) showToast(`${label}已清空`);
-      else showToast(`${label}已清空。刷新失败，请重新连接`, "error");
+      showToast(`${label}已清空`);
     } finally {
       setClearing(false);
     }
@@ -372,55 +356,51 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
       if (!deleted) return;
       const nextTotal = Math.max(0, filteredTotal - 1);
       const nextMaxPage = Math.max(0, Math.ceil(nextTotal / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
-      if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
-      else setLayerReload((count) => count + 1);
+      changeQuery(layer, { pageIndex: Math.min(pageIndex, nextMaxPage) }, query);
       showToast(layer === "bigram" ? "上下文搭配已删除" : "词条已删除");
-      if (appliedSearch !== "") await refreshCounts(false);
     } finally {
       setDeleting(false);
     }
   };
 
-  const body = loading
+  const body = loading || !page
     ? <tr><td colSpan={4} className="empty-state">正在读取数据…</td></tr>
-    : page === null
-      ? <tr><td colSpan={4} className="empty-state">引擎服务不可用，无法读取这一层。</td></tr>
-      : page.entries.length === 0
-        ? <tr><td colSpan={4} className="empty-state">{appliedSearch === "" ? meta.emptyText : "没有匹配的记录"}</td></tr>
-        : page.entries.map((entry) => {
-          const pair = "previous_word" in entry;
-          const first = pair ? entry.previous_word : entry.text;
-          const second = pair ? entry.next_word : entry.code;
-          return (
-            <tr key={`${first}\0${second}`}>
-              <td>
-                <strong>{first}</strong>
-                {layer === "permanent" && !pair && entry.probation && <span className="user-probation">试用</span>}
-              </td>
-              <td>{pair ? second : <code>{second}</code>}</td>
-              <td>{entry.frequency ?? "—"}</td>
-              <td>
-                <button
-                  className="row-menu"
-                  title={pair ? "删除上下文搭配" : "删除词条"}
-                  aria-label={`删除${tableLabel} ${first}${pair ? ` → ${second}` : ""}`}
-                  disabled={deleting || clearing}
-                  onClick={() => void deleteEntry(entry)}
-                >
-                  <CloseOutlinedIcon fontSize="inherit" />
-                </button>
-              </td>
-            </tr>
-          );
-        });
+    : page.entries.length === 0
+      ? <tr><td colSpan={4} className="empty-state">{appliedSearch === "" ? meta.emptyText : "没有匹配的记录"}</td></tr>
+      : page.entries.map((entry) => {
+        const pair = "previous_word" in entry;
+        const first = pair ? entry.previous_word : entry.text;
+        const second = pair ? entry.next_word : entry.code;
+        return (
+          <tr key={`${first}\0${second}`}>
+            <td>
+              <strong>{first}</strong>
+              {layer === "permanent" && !pair && entry.probation && <span className="user-probation">试用</span>}
+            </td>
+            <td>{pair ? second : <code>{second}</code>}</td>
+            <td>{entry.frequency ?? "—"}</td>
+            <td>
+              <button
+                className="row-menu"
+                title={pair ? "删除上下文搭配" : "删除词条"}
+                aria-label={`删除${tableLabel} ${first}${pair ? ` → ${second}` : ""}`}
+                disabled={deleting || clearing}
+                onClick={() => void deleteEntry(entry)}
+              >
+                <CloseOutlinedIcon fontSize="inherit" />
+              </button>
+            </td>
+          </tr>
+        );
+      });
 
   return (
     <>
-      {offline ? <OfflineDictionaryPanel onReconnect={() => void refreshCounts()} /> : (
+      {offline ? <OfflineDictionaryPanel onReconnect={() => changeQuery(layer, {})} /> : (
         <section className="panel table-panel user-data-table" aria-busy={loading || deleting}>
           <div className="table-toolbar">
             <div className="table-summary"><strong>{title}</strong></div>
-            <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+            <span className="nav-count">{totalCount?.toLocaleString() ?? "—"} 条</span>
             <div className="user-table-controls">
               <SettingsSelect
                 width="compact"
@@ -428,8 +408,7 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
                 value={sort}
                 onChange={(event) => {
                   if (isUserDictionarySort(event.target.value)) {
-                    setSort(event.target.value);
-                    setPageIndex(0);
+                    changeQuery(layer, { sort: event.target.value, pageIndex: 0 });
                   }
                 }}
               >
@@ -464,10 +443,10 @@ function DictionaryLayerTable({ layer, label, totalCount, refreshEpoch, refreshC
           </div>
           <TableFooterPager
             title={title}
-            pageIndex={effectivePage}
+            pageIndex={pageIndex}
             pageCount={pageCount}
             disabled={loading || !page}
-            setPageIndex={setPageIndex}
+            setPageIndex={(pageIndex) => changeQuery(layer, { pageIndex })}
           />
         </section>
       )}

@@ -92,7 +92,8 @@ export function installUiDom({ invokeHandler } = {}) {
     invokeCalls,
     async invoke(cmd, args) {
       invokeCalls.push({ cmd, args });
-      return invokeHandler ? invokeHandler(cmd, args) : undefined;
+      const result = await invokeHandler?.(cmd, args);
+      return cmd === "settings_window_visible" ? result ?? true : result;
     },
     listen(eventName, handler) {
       let set = listeners.get(eventName);

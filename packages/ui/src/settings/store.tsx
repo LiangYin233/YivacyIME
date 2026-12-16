@@ -29,6 +29,7 @@ export type SettingsContextValue = {
   engineGeneration: number;
   refresh: () => Promise<void>;
   refreshEngineStatus: () => Promise<void>;
+  discardEngineStatus: () => void;
   restartEngine: () => Promise<void>;
   blocking: BlockingOperation | null;
   update: (change: SettingsChange, message?: string) => Promise<boolean>;
@@ -56,8 +57,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const settingsQueue = useRef(Promise.resolve());
-  const statusInFlight = useRef(false);
-  const statusEpoch = useRef(0);
+  const statusInFlight = useRef<{ stale: boolean; refresh: boolean } | null>(null);
   const restartInFlight = useRef(false);
   const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
 
@@ -101,21 +101,36 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(() => enqueueSettings(readSettings), [enqueueSettings, readSettings]);
 
-  const refreshEngineStatus = useCallback(async () => {
-    if (statusInFlight.current || restartInFlight.current) return;
-    const requestEpoch = statusEpoch.current;
-    statusInFlight.current = true;
+  const discardEngineStatus = useCallback(() => {
+    const pending = statusInFlight.current;
+    if (pending) {
+      pending.stale = true;
+      pending.refresh = false;
+    }
+  }, []);
+
+  const refreshEngineStatus = useCallback(async function poll() {
+    if (restartInFlight.current) return;
+    const pending = statusInFlight.current;
+    if (pending) {
+      // Reopening during a stale poll queues one fresh read, never two concurrent reads.
+      if (pending.stale) pending.refresh = true;
+      return;
+    }
+    const request = { stale: false, refresh: false };
+    statusInFlight.current = request;
     try {
       const remote = await invokeSettings(
         "settings_get_engine_status",
         undefined,
         (message) => {
-          if (requestEpoch === statusEpoch.current) showToast(message, "error");
+          if (!request.stale) showToast(message, "error");
         },
       );
-      if (requestEpoch === statusEpoch.current && remote !== undefined) setEngineStatus(remote);
+      if (!request.stale && remote !== undefined) setEngineStatus(remote);
     } finally {
-      statusInFlight.current = false;
+      statusInFlight.current = null;
+      if (request.refresh) void poll();
     }
   }, [showToast]);
 
@@ -125,7 +140,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (restartInFlight.current) return;
-    statusEpoch.current += 1;
+    discardEngineStatus();
     restartInFlight.current = true;
     try {
       await enqueueSettings(async () => {
@@ -149,7 +164,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     } finally {
       restartInFlight.current = false;
     }
-  }, [enqueueSettings, readSettings, showToast]);
+  }, [discardEngineStatus, enqueueSettings, readSettings, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     (change, message) => {
@@ -214,6 +229,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           engineGeneration,
           refresh,
           refreshEngineStatus,
+          discardEngineStatus,
           restartEngine,
           blocking,
           update,
@@ -231,6 +247,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       engineGeneration,
       refresh,
       refreshEngineStatus,
+      discardEngineStatus,
       restartEngine,
       blocking,
       update,

@@ -1,4 +1,6 @@
 import { useEffect, useRef, type ComponentType } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { hasTauri, invokeSettings } from "../ipc";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 import PaletteOutlinedIcon from "@mui/icons-material/PaletteOutlined";
 import { AppearancePage } from "./sections/AppearancePage";
@@ -44,7 +46,10 @@ const ENGINE_STATE: Record<EngineState, { label: string; pill: string; dot: stri
 };
 
 export function SettingsApp() {
-  const { activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartPending, blocking, toast } = useSettings();
+  const {
+    activeSection, setActiveSection, refresh, refreshEngineStatus, discardEngineStatus,
+    engineStatus, restartEngine, restartPending, blocking, toast, showToast,
+  } = useSettings();
   const isGuide = activeSection === "guide";
   const { title, Page } = isGuide ? SECTIONS.overview : SECTIONS[activeSection];
   const restartButtonRef = useRef<HTMLButtonElement>(null);
@@ -73,10 +78,36 @@ export function SettingsApp() {
   }, []);
 
   useEffect(() => {
-    void refreshEngineStatus();
-    const timer = window.setInterval(() => void refreshEngineStatus(), 5000);
-    return () => window.clearInterval(timer);
-  }, [refreshEngineStatus]);
+    let disposed = false;
+    let visible: boolean | undefined;
+    let timer: number | undefined;
+    let unlisten: (() => void) | undefined;
+    const setVisible = (next: boolean) => {
+      if (disposed || next === visible) return;
+      visible = next;
+      window.clearInterval(timer);
+      if (!visible) return discardEngineStatus();
+      void refreshEngineStatus();
+      timer = window.setInterval(() => void refreshEngineStatus(), 5000);
+    };
+    const watch = async () => {
+      if (hasTauri) {
+        const stop = await listen<boolean>("settings-visibility", ({ payload }) => setVisible(payload));
+        if (disposed) return stop();
+        unlisten = stop;
+      }
+      // Subscribe first: a show/hide event wins over an older startup snapshot.
+      const initial = await invokeSettings("settings_window_visible", undefined, (message) => showToast(message, "error"));
+      if (visible === undefined && initial !== undefined) setVisible(initial);
+    };
+    void watch().catch((error) => showToast(String(error), "error"));
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(timer);
+      discardEngineStatus();
+    };
+  }, [discardEngineStatus, refreshEngineStatus, showToast]);
 
   const state: EngineState = engineStatus === undefined ? "checking" : engineStatus ? "online" : "offline";
   const engineState = ENGINE_STATE[state];

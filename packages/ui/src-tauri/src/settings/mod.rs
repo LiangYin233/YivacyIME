@@ -64,13 +64,6 @@ pub(crate) struct OctagramModelItem {
     enabled: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct UserDictionaryCounts {
-    pub(crate) frequency_count: u64,
-    pub(crate) permanent_count: u64,
-    pub(crate) bigram_count: u64,
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum SettingsChange {

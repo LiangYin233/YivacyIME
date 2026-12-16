@@ -1,7 +1,6 @@
 //! Settings requests over the engine Named Pipe.
 
 use crate::error::UiError;
-use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
     CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
@@ -65,38 +64,21 @@ pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
     )
 }
 
-fn page_request(
-    layer: UserDictionaryLayer,
-    offset: u64,
-    page_size: u8,
-    sort: UserDictionarySort,
-    search: &str,
-) -> EngineRequest {
-    EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
-        layer,
-        offset,
-        page_size,
-        sort,
-        search: search.to_owned(),
-    })
-}
-
-fn expect_page(response: EngineResponse) -> Result<UserDictionaryPageResponse, UiError> {
-    expect_response(response, "user_dictionary", |response| match response {
-        EngineResponse::UserDictionaryPage(page) => Some(page),
-        _ => None,
-    })
-}
-
 pub(crate) fn exchange_user_dictionary_page(
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
     sort: UserDictionarySort,
-    search: &str,
+    search: String,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     exchange_expect(
-        &page_request(layer, offset, page_size, sort, search),
+        &EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer,
+            offset,
+            page_size,
+            sort,
+            search,
+        }),
         DEFAULT_EXCHANGE_TIMEOUT,
         "user_dictionary",
         |response| match response {
@@ -121,41 +103,6 @@ pub(crate) fn exchange_candidate_override_page(
     )
 }
 
-pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
-    let mut stream =
-        engine::connect(CONNECT_TIMEOUT, DEFAULT_EXCHANGE_TIMEOUT).map_err(exchange_error)?;
-    let deadline = std::time::Instant::now() + DEFAULT_EXCHANGE_TIMEOUT;
-    let mut fetch_total = |layer| -> Result<u64, UiError> {
-        let response = engine::exchange(
-            &mut stream,
-            &page_request(layer, 0, 0, UserDictionarySort::default(), ""),
-            deadline,
-        )
-        .map_err(exchange_error)?;
-        Ok(expect_page(response)?.total_count)
-    };
-    Ok(UserDictionaryCounts {
-        frequency_count: fetch_total(UserDictionaryLayer::Frequency)?,
-        permanent_count: fetch_total(UserDictionaryLayer::Permanent)?,
-        bigram_count: expect_response(
-            engine::exchange(
-                &mut stream,
-                &EngineRequest::UserContextBigramPage {
-                    offset: 0,
-                    page_size: 0,
-                    sort: UserDictionarySort::default(),
-                    search: String::new(),
-                },
-                deadline,
-            )
-            .map_err(exchange_error)?,
-            "user_context_bigram",
-            bigram_page_response,
-        )?
-        .total_count,
-    })
-}
-
 pub(crate) fn exchange_user_dictionary_ack(request: &EngineRequest) -> Result<(), UiError> {
     exchange_expect(
         request,
@@ -163,13 +110,6 @@ pub(crate) fn exchange_user_dictionary_ack(request: &EngineRequest) -> Result<()
         "user_dictionary",
         |response| (response == EngineResponse::Ack).then_some(()),
     )
-}
-
-fn bigram_page_response(response: EngineResponse) -> Option<UserContextBigramPageResponse> {
-    match response {
-        EngineResponse::UserContextBigramPage(page) => Some(page),
-        _ => None,
-    }
 }
 
 pub(crate) fn exchange_user_context_bigram_page(
@@ -187,7 +127,10 @@ pub(crate) fn exchange_user_context_bigram_page(
         },
         DEFAULT_EXCHANGE_TIMEOUT,
         "user_context_bigram",
-        bigram_page_response,
+        |response| match response {
+            EngineResponse::UserContextBigramPage(page) => Some(page),
+            _ => None,
+        },
     )
 }
 

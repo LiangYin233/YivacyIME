@@ -120,10 +120,10 @@ fn main() {
             settings::commands::settings_get_state,
             settings::commands::settings_get_recovery_state,
             settings::commands::settings_restore_config,
-            settings::commands::settings_get_user_dictionary_counts,
             settings::commands::settings_open_data_directory,
             settings::commands::settings_open_guide_link,
             settings::commands::settings_take_pending_section,
+            settings::commands::settings_window_visible,
             settings::commands::settings_get_engine_status,
             settings::commands::settings_restart_engine,
             settings::commands::settings_update,
@@ -185,10 +185,15 @@ fn main() {
 
                 let settings_window = window.clone();
                 window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = settings_window.hide();
+                    match event {
+                        WindowEvent::CloseRequested { api, .. } => {
+                            api.prevent_close();
+                            let _ = settings_window.hide();
+                        }
+                        WindowEvent::Resized(_) => {}
+                        _ => return,
                     }
+                    application::notify_settings_visibility(&settings_window);
                 });
             }
             if let Some(window) = app.get_webview_window("candidate-menu") {

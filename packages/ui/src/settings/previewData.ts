@@ -242,12 +242,8 @@ export function invokePreviewSettings<K extends SettingsCommand>(
       return structuredClone(ensurePreviewSettings().candidate_tags) as CommandResult<K>;
     case "settings_get_engine_status":
       return null as CommandResult<K>;
-    case "settings_get_user_dictionary_counts":
-      return {
-        permanent_count: previewUserDictionaryEntries.permanent.length,
-        frequency_count: previewUserDictionaryEntries.frequency.length,
-        bigram_count: previewBigrams.length,
-      } as CommandResult<K>;
+    case "settings_window_visible":
+      return true as CommandResult<K>;
     case "settings_get_user_dictionary_page": {
       const query = args as CommandArgs<"settings_get_user_dictionary_page">;
       const search = query.search.trim().toLowerCase();

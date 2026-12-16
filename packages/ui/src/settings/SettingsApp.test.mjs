@@ -188,6 +188,67 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
   }
 });
 
+test("SettingsApp polls only while visible and coalesces a reopen during an old poll", async () => {
+  const initial = Promise.withResolvers();
+  let pending;
+  let calls = 0;
+  const dom = installUiDom({
+    invokeHandler: async (cmd) => {
+      if (cmd === "settings_get_state") return createSampleSettings();
+      if (cmd === "settings_window_visible") return initial.promise;
+      if (cmd === "settings_get_engine_status") {
+        calls++;
+        return pending ? pending.promise : { engine_version: "running" };
+      }
+    },
+  });
+  const timers = new Map();
+  dom.window.setInterval = (tick, ms) => { timers.set(tick, ms); return tick; };
+  dom.window.clearInterval = (timer) => timers.delete(timer);
+  const show = (visible) => act(async () => { dom.bridge.emit("settings-visibility", visible); });
+  try {
+    const React = await import("react");
+    const { store: { SettingsProvider }, app: { SettingsApp } } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      app: "src/settings/SettingsApp.tsx",
+    });
+    const mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(SettingsApp)));
+    try {
+      await show(false);
+      await act(async () => { initial.resolve(true); });
+      assert.equal(calls, 0, "an older startup snapshot cannot restart a hidden poll");
+      assert.equal(timers.size, 0);
+      await show(true);
+      await show(true);
+      assert.equal(calls, 1);
+      assert.deepEqual([...timers.values()], [5000]);
+
+      for (const hideAgain of [false, true]) {
+        pending = Promise.withResolvers();
+        await act(async () => { [...timers.keys()][0](); });
+        const before = calls;
+        await show(false);
+        assert.equal(timers.size, 0);
+        await show(true);
+        assert.equal(calls, before, "no concurrent engine requests");
+        if (hideAgain) await show(false);
+        await act(async () => { pending.resolve(null); pending = undefined; });
+        assert.equal(calls, before + (hideAgain ? 0 : 1));
+        assert.match(mounted.container.querySelector(".sidebar-engine-status").textContent, /运行中/);
+      }
+      await show(true);
+      assert.equal(timers.size, 1);
+    } finally {
+      await mounted.unmount();
+    }
+    assert.equal(timers.size, 0);
+    await show(true);
+    assert.equal(timers.size, 0);
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test("SettingsProvider keeps restart status when an older poll resolves later", async () => {
   const staleStatus = { engine_version: "stale", engine_commit: "old", dictionary_size: 1, session_count: 1, learning_available: true, learning_accepted: 0, learning_persisted: 0, learning_pending: 0 };
   const restartedStatus = { engine_version: "restarted", engine_commit: "new", dictionary_size: 2, session_count: 1, learning_available: true, learning_accepted: 0, learning_persisted: 0, learning_pending: 0 };
@@ -267,9 +328,6 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
             resolvePromise(structuredClone(state));
           };
         });
-      }
-      if (cmd === "settings_get_user_dictionary_counts") {
-        return { permanent_count: permanentEntries.length, frequency_count: frequencyEntries.length, bigram_count: 0 };
       }
       if (cmd === "settings_get_user_dictionary_page") {
         pageQueries.push({ layer: args.layer, offset: args.offset });
@@ -356,7 +414,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   }
 });
 
-test("UserPage merges JSON, refreshes every tab and clears each dataset independently", async () => {
+test("UserPage merges JSON, reads restored data on demand and clears each dataset independently", async () => {
   const path = "C:/备份/用户.json";
   const entries = [];
   const frequency = [];
@@ -366,14 +424,14 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
   let offline = false;
   let selected = null;
   let failImport = false;
+  let pendingUpdate;
   let resolveClear = null;
   let clearCalls = 0;
   const dom = installUiDom({
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
-      if (cmd === "settings_get_user_dictionary_counts") {
-        return offline ? null : { permanent_count: entries.length, frequency_count: frequency.length, bigram_count: bigrams.length };
-      }
+      if (cmd === "settings_update") return pendingUpdate.promise;
+      if (offline && (cmd === "settings_get_user_dictionary_page" || cmd === "settings_get_user_context_bigram_page")) return null;
       if (cmd === "settings_get_user_dictionary_page") {
         const rows = args.layer === "permanent" ? entries : frequency;
         return { total_count: rows.length, entries: rows.slice() };
@@ -469,7 +527,13 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
       assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_data"), false);
 
       selected = path;
+      // A restore queued behind a settings change must refresh the tab visible at completion.
+      await clickElement(find("#user-tab-overrides"));
+      pendingUpdate = Promise.withResolvers();
+      await clickElement(find("#candidate-menu-enabled"));
       await clickElement(importButton);
+      await clickElement(find("#user-tab-permanent"));
+      await act(async () => { pendingUpdate.resolve(createSampleSettings()); });
       await flushUi(4);
       assert.match(mounted.container.textContent, /新增 3 条，更新 2 条/);
       assert.match(mounted.container.textContent, /自词/);
@@ -484,10 +548,16 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
       assert.match(mounted.container.textContent, /自词/);
 
       assert.equal(find("#user-table-permanent .user-probation").textContent, "试用");
+      assert.equal(find("#user-tab-bigram .user-tab-count"), null);
+      const afterImport = dom.bridge.invokeCalls.slice(dom.bridge.invokeCalls.findIndex(({ cmd }) => cmd === "settings_import_user_data"));
+      assert.deepEqual(afterImport.filter(({ cmd }) => cmd.endsWith("_page")).map(({ args }) => args.layer), ["permanent"]);
+      assert.equal(find("#user-tab-overrides .user-tab-count"), null);
+      await clickElement(find("#user-tab-frequency"));
       assert.match(find("#user-table-frequency").textContent, /天气/);
+      await clickElement(find("#user-tab-overrides"));
       assert.match(find("#user-panel-overrides").textContent, /你好/);
-      assert.equal(find("#user-tab-bigram .user-tab-count").textContent, "2");
       await clickElement(find("#user-tab-bigram"));
+      assert.equal(find("#user-tab-bigram .user-tab-count").textContent, "2");
       assert.equal(activeClear().textContent, "清空上下文搭配");
       assert.match(find("#user-table-bigram").textContent, /前词后词频次操作今天天气7明天见2/);
       await setSelectValue(find("#user-panel-bigram select"), "alphabetical");
@@ -498,7 +568,7 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
       });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
       await flushUi();
-      const query = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "settings_get_user_context_bigram_page").at(-1);
+      const query = dom.bridge.invokeCalls.findLast(({ cmd, args }) => cmd === "settings_get_user_context_bigram_page" && args.pageSize > 0);
       assert.deepEqual(query.args, { offset: 0, pageSize: 8, sort: "alphabetical", search: "天气" });
       assert.doesNotMatch(find("#user-table-bigram").textContent, /明天/);
       await clickElement(find("#user-table-bigram .row-menu"));
@@ -604,13 +674,15 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
       await flushUi(4);
       assert.match(mounted.container.textContent, /新增 3 条，更新 2 条。刷新失败，请重新连接/);
       await flushUi(4);
-      assert.match(find("#user-panel-bigram").textContent, /引擎服务不可用/);
-      for (const button of mounted.container.querySelectorAll(".user-danger-zone button")) assert.ok(button.disabled);
-      offline = false;
+      assert.match(find("#user-panel-overrides").textContent, /引擎服务不可用/);
+      assert.ok(importButton.disabled && exportButton.disabled && activeClear().disabled);
       await clickElement(find("#user-tab-bigram"));
+      assert.match(find("#user-panel-bigram").textContent, /引擎服务不可用/);
+      offline = false;
       await clickElement(find("#user-panel-bigram .empty-state button"));
       await flushUi(4);
       assert.match(find("#user-table-bigram").textContent, /今天天气/);
+      await clickElement(find("#user-tab-overrides"));
       assert.match(find("#user-panel-overrides").textContent, /你好/);
       assert.equal(find("#overrides-clear").disabled, false);
     } finally {

@@ -3,13 +3,11 @@
 use crate::engine_client::{
     exchange_candidate_override_page, exchange_user_context_bigram_page, exchange_user_data_import,
     exchange_user_dictionary_ack, exchange_user_dictionary_page, optional_engine_result,
-    query_engine_status, query_user_dictionary_counts,
+    query_engine_status,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
-use crate::settings::{
-    PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore, UserDictionaryCounts,
-};
+use crate::settings::{PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore};
 use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig, UiPreferences};
 use serde::Deserialize;
 use std::process::Command;
@@ -33,16 +31,6 @@ async fn optional_engine<T: Send + 'static>(
     query: impl FnOnce() -> Result<T, UiError> + Send + 'static,
 ) -> Result<Option<T>, UiError> {
     super::run_blocking(task_error, move || optional_engine_result(query())).await?
-}
-
-#[tauri::command]
-pub(crate) async fn settings_get_user_dictionary_counts(
-) -> Result<Option<UserDictionaryCounts>, UiError> {
-    optional_engine(
-        "user_dictionary_counts_task_failed",
-        query_user_dictionary_counts,
-    )
-    .await
 }
 
 #[tauri::command]
@@ -109,11 +97,11 @@ pub(crate) async fn settings_get_user_dictionary_page(
     page_size: u8,
     sort: UserDictionarySort,
     search: String,
-) -> Result<UserDictionaryPageResponse, UiError> {
-    super::run_blocking("user_dictionary_page_task_failed", move || {
-        exchange_user_dictionary_page(layer, offset, page_size, sort, &search)
+) -> Result<Option<UserDictionaryPageResponse>, UiError> {
+    optional_engine("user_dictionary_page_task_failed", move || {
+        exchange_user_dictionary_page(layer, offset, page_size, sort, search)
     })
-    .await?
+    .await
 }
 
 #[tauri::command]
@@ -136,6 +124,11 @@ pub(crate) fn settings_open_data_directory(
     {
         Err(UiError::new("open_data_directory_unsupported"))
     }
+}
+
+#[tauri::command]
+pub(crate) fn settings_window_visible(window: tauri::WebviewWindow) -> bool {
+    crate::application::settings_window_visible(&window)
 }
 
 #[tauri::command]
@@ -226,11 +219,11 @@ pub(crate) async fn settings_clear_user_dictionary(
 pub(crate) async fn settings_get_candidate_override_page(
     offset: u64,
     page_size: u8,
-) -> Result<CandidateOverridePageResponse, UiError> {
-    super::run_blocking("candidate_override_page_task_failed", move || {
+) -> Result<Option<CandidateOverridePageResponse>, UiError> {
+    optional_engine("candidate_override_page_task_failed", move || {
         exchange_candidate_override_page(offset, page_size)
     })
-    .await?
+    .await
 }
 
 #[tauri::command]
@@ -345,11 +338,11 @@ pub(crate) async fn settings_get_user_context_bigram_page(
     page_size: u8,
     sort: UserDictionarySort,
     search: String,
-) -> Result<UserContextBigramPageResponse, UiError> {
-    super::run_blocking("user_context_bigram_page_task_failed", move || {
+) -> Result<Option<UserContextBigramPageResponse>, UiError> {
+    optional_engine("user_context_bigram_page_task_failed", move || {
         exchange_user_context_bigram_page(offset, page_size, sort, search)
     })
-    .await?
+    .await
 }
 
 #[tauri::command]

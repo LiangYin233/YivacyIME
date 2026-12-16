@@ -112,12 +112,6 @@ export type UserDictionaryPage = {
   entries: UserDictionaryEntry[];
 };
 
-export type UserDictionaryCounts = {
-  frequency_count: number;
-  permanent_count: number;
-  bigram_count: number;
-};
-
 export type UserContextBigramRow = {
   previous_word: string;
   next_word: string;

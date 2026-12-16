@@ -16,7 +16,6 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
     { code: "beijing", text: "北京", kind: "pinned", weight: 0 },
   ];
   const pageQueries = [];
-  const reportedCounts = [];
   let pendingClearAll = null;
   let clearAllCalls = 0;
   const dom = installUiDom({
@@ -48,23 +47,21 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
     const React = await import("react");
     const {
       store: { SettingsProvider },
-      panel: { CandidateOverridePanel },
+      page: { UserPage },
     } = await loadUiModules({
       store: "src/settings/store.tsx",
-      panel: "src/settings/sections/CandidateOverridePanel.tsx",
+      page: "src/settings/sections/UserPage.tsx",
     });
 
     const mounted = await mountReact(
-      React.createElement(SettingsProvider, null, React.createElement(CandidateOverridePanel, {
-        onTotalCountChange: (count) => reportedCounts.push(count),
-      })),
+      React.createElement(SettingsProvider, null, React.createElement(UserPage)),
     );
     try {
-      await flushUi(4);
-
-      assert.deepEqual(pageQueries.at(-1), { offset: 0, pageSize: 8 });
-      assert.equal(reportedCounts.at(-1), 2);
-      const rows = () => Array.from(mounted.container.querySelectorAll(".user-table-wrap tbody tr"));
+      const tab = mounted.container.querySelector("#user-tab-overrides");
+      await clickElement(tab);
+      assert.deepEqual(pageQueries, [{ offset: 0, pageSize: 8 }]);
+      assert.equal(tab.querySelector(".user-tab-count").textContent, "2");
+      const rows = () => Array.from(mounted.container.querySelectorAll("#user-panel-overrides tbody tr"));
       assert.deepEqual(
         rows().map((row) => row.querySelector("td")?.textContent),
         ["屏蔽", "置顶"],
@@ -179,7 +176,7 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
       assert.equal(clearAllCalls, 2);
       assert.ok(!dialog(), "the dialog closes");
       assert.equal(entries.length, 0);
-      assert.equal(reportedCounts.at(-1), 0);
+      assert.equal(tab.querySelector(".user-tab-count"), null);
       assert.match(mounted.container.textContent, /暂无候选干预/);
       assert.ok(mounted.container.querySelector("#overrides-clear").disabled);
 
@@ -199,7 +196,7 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
   }
 });
 
-test("UserPage exposes accessible tabs, preserves table state, reports counts, and refreshes every dataset", async () => {
+test("UserPage loads only the active tab and preserves per-tab sort, search, page and badge", async () => {
   const permanentEntries = Array.from({ length: 10 }, (_, index) => ({
     code: `code${index + 1}`,
     text: `词条${index + 1}`,
@@ -207,15 +204,12 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
   }));
   const pageQueries = [];
   let candidateQueries = 0;
-  let countsQueries = 0;
+  const stalePage = Promise.withResolvers();
   const dom = installUiDom({
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") return null;
-      if (cmd === "settings_get_user_dictionary_counts") {
-        countsQueries += 1;
-        return { permanent_count: permanentEntries.length, frequency_count: 0, bigram_count: 0 };
-      }
+      if (cmd === "settings_get_user_context_bigram_page") return stalePage.promise;
       if (cmd === "settings_get_user_dictionary_page") {
         pageQueries.push(args);
         if (args.layer === "frequency") return { total_count: 0, entries: [] };
@@ -243,16 +237,16 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
     const React = await import("react");
     const {
       store: { SettingsProvider },
-      page: { UserPage },
+      app: { SettingsApp },
     } = await loadUiModules({
       store: "src/settings/store.tsx",
-      page: "src/settings/sections/UserPage.tsx",
+      app: "src/settings/SettingsApp.tsx",
     });
     const mounted = await mountReact(
-      React.createElement(SettingsProvider, null, React.createElement(UserPage)),
+      React.createElement(SettingsProvider, null, React.createElement(SettingsApp)),
     );
     try {
-      await flushUi(5);
+      await clickElement([...mounted.container.querySelectorAll(".nav-item")].find((item) => item.textContent.includes("用户词典")));
       const tabs = () => Array.from(mounted.container.querySelectorAll('[role="tab"]'));
       const permanentTab = tabs().find((tab) => tab.id === "user-tab-permanent");
       const frequencyTab = tabs().find((tab) => tab.id === "user-tab-frequency");
@@ -260,7 +254,12 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       assert.equal(tabs().length, 4);
       assert.equal(permanentTab.getAttribute("aria-label"), "永久词条，10 条");
       assert.equal(frequencyTab.querySelector(".user-tab-count"), null);
-      assert.equal(overridesTab.getAttribute("aria-label"), "候选干预，2 条");
+      assert.equal(overridesTab.getAttribute("aria-label"), null);
+      const dataQueries = () => dom.bridge.invokeCalls.filter(({ cmd }) =>
+        cmd.startsWith("settings_get_user_") || cmd === "settings_get_candidate_override_page");
+      assert.deepEqual(dataQueries().map(({ cmd, args }) => [cmd, args.layer]), [
+        ["settings_get_user_dictionary_page", "permanent"],
+      ]);
       assert.equal(mounted.container.querySelector("#user-panel-permanent").hidden, false);
       assert.equal(mounted.container.querySelector("#user-panel-frequency").hidden, true);
 
@@ -271,6 +270,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       await flushUi(2);
       assert.equal(frequencyTab.getAttribute("aria-selected"), "true");
       assert.equal(dom.document.activeElement, frequencyTab);
+      assert.deepEqual(dataQueries().map(({ args }) => args.layer), ["permanent", "frequency"]);
 
       await clickElement(permanentTab);
       const sortSelect = mounted.container.querySelector('select[aria-label="用户词典记忆排序方式"]');
@@ -281,6 +281,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
         sortSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
       });
       await flushUi();
+      const beforeSearch = pageQueries.length;
       const setInputValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
       await act(async () => {
         setInputValue.call(searchInput, "词条");
@@ -294,16 +295,15 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       await flushUi();
       assert.equal(sortSelect.value, "alphabetical");
       assert.equal(searchInput.value, "词条");
-      assert.equal(pageQueries.at(-1).offset, 8);
-      assert.equal(pageQueries.at(-1).sort, "alphabetical");
-      assert.equal(pageQueries.at(-1).search, "词条");
-
+      assert.deepEqual(pageQueries.slice(beforeSearch).map(({ offset, pageSize }) => [offset, pageSize]), [[0, 8], [8, 8]]);
       await clickElement(frequencyTab);
+      permanentEntries.push({ code: "unrelated", text: "别的词", frequency: 1 });
       await clickElement(permanentTab);
-      assert.equal(sortSelect.value, "alphabetical");
-      assert.equal(searchInput.value, "词条");
+      assert.equal(permanentTab.getAttribute("aria-label"), "永久词条，11 条");
+      assert.equal(mounted.container.querySelector("#user-panel-permanent select").value, "alphabetical");
+      assert.equal(mounted.container.querySelector("#user-panel-permanent input").value, "词条");
       assert.match(mounted.container.querySelector("#user-panel-permanent").textContent, /第 2 \/ 2 页/);
-      assert.equal(pageQueries.at(-1).offset, 8);
+      assert.deepEqual(pageQueries.findLast(({ pageSize }) => pageSize > 0), { layer: "permanent", offset: 8, pageSize: 8, sort: "alphabetical", search: "词条" });
 
       const clearButton = mounted.container.querySelector("#clear-permanent");
       assert.match(clearButton.textContent, /清空永久词条/);
@@ -311,15 +311,24 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       await clickElement(clearButton);
       await flushUi(2);
       const clearDialog = mounted.container.querySelector("dialog.confirm-dialog");
+      assert.match(clearDialog.textContent, /清空永久词条（11 条）/);
       assert.match(clearDialog.textContent, /候选干预不受影响/);
       await clickElement(clearDialog.querySelector(".confirm-cancel"));
 
-      const beforeRefresh = { countsQueries, pageQueries: pageQueries.length, candidateQueries };
+      const beforeRefresh = dataQueries().length;
       await clickElement(mounted.container.querySelector("#user-refresh"));
       await flushUi(5);
-      assert.equal(countsQueries, beforeRefresh.countsQueries + 1);
-      assert.ok(pageQueries.length > beforeRefresh.pageQueries);
-      assert.ok(candidateQueries > beforeRefresh.candidateQueries);
+      const refreshed = dataQueries().slice(beforeRefresh);
+      assert.deepEqual(refreshed.map(({ args }) => [args.layer, args.pageSize]), [["permanent", 8], ["permanent", 0]]);
+      assert.equal(candidateQueries, 0);
+      await clickElement(mounted.container.querySelector("#user-tab-bigram"));
+      await clickElement(overridesTab);
+      await act(async () => { stalePage.reject(new Error("stale tab error")); });
+      assert.doesNotMatch(mounted.container.textContent, /stale tab error/);
+      assert.match(mounted.container.querySelector("#user-panel-overrides").textContent, /北京/);
+      assert.equal(candidateQueries, 1);
+      assert.equal(overridesTab.getAttribute("aria-label"), "候选干预，2 条");
+      assert.equal(permanentTab.getAttribute("aria-label"), "永久词条，11 条");
     } finally {
       await mounted.unmount();
     }

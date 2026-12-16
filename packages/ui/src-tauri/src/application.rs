@@ -91,10 +91,26 @@ pub(crate) fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
     window
         .show()
         .map_err(|_| UiError::new("settings_show_failed"))?;
+    notify_settings_visibility(&window);
     #[cfg(windows)]
     bring_window_to_foreground(&window);
     let _ = window.set_focus();
     Ok(())
+}
+
+pub(crate) fn settings_window_visible(window: &WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+}
+
+pub(crate) fn notify_settings_visibility(window: &WebviewWindow) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // A singleton, initially hidden window. Only minimize/restore changes visibility on resize.
+    static VISIBLE: AtomicBool = AtomicBool::new(false);
+    let visible = settings_window_visible(window);
+    if VISIBLE.swap(visible, Ordering::Relaxed) != visible {
+        let _ = window.emit_to("settings", "settings-visibility", visible);
+    }
 }
 
 #[cfg(windows)]

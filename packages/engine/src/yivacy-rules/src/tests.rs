@@ -147,7 +147,7 @@ macro_rules! yivacy_tests {
         fn defaults_round_trip_and_accept_partial_sections() {
             let defaults = EngineParameters::default();
             defaults.validate().unwrap();
-            assert!(!defaults.octagram.context_enabled);
+            assert!(defaults.octagram.context_enabled);
             assert!(defaults.reranker.context_enabled);
             assert_eq!(defaults.learning.max_auto_learn_chars, 6);
             assert_eq!(parse_engine_parameters_json(b"{}").unwrap(), defaults);
@@ -158,7 +158,7 @@ macro_rules! yivacy_tests {
             let partial = parse_engine_parameters_json(
                 br#"{
                     "learning": {"enabled": false},
-                    "octagram": {"context_enabled": true},
+                    "octagram": {"context_enabled": false},
                     "reranker": {"enabled": false, "context_enabled": false, "min_chars": 6, "min_code_len": 24, "max_candidates": 8},
                     "pinyin": {"max_correction_edits": 0}
                 }"#,
@@ -166,7 +166,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert!(!partial.learning.enabled);
             assert_eq!(partial.learning.max_auto_learn_chars, 6);
-            assert!(partial.octagram.context_enabled);
+            assert!(!partial.octagram.context_enabled);
             assert!(!partial.reranker.enabled);
             assert!(!partial.reranker.context_enabled);
             assert_eq!(partial.reranker.min_chars, 6);

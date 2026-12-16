@@ -183,6 +183,60 @@ pub(super) fn resolve_initial_octagram_words<'a>(
     }
 }
 
+/// Trailing Unicode scalars that form the live Octagram context of a beam path.
+///
+/// Keeping the last five characters independent of word segmentation lets
+/// consecutive single-character words contribute the full context window.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OctagramHistory {
+    characters: [char; OCTAGRAM_CONTEXT_CHARS],
+    length: u8,
+}
+
+impl OctagramHistory {
+    pub(super) fn from_initial(initial_context: &[LearningToken], octagram_context: &str) -> Self {
+        let mut history = Self::default();
+        history.push_str(octagram_context);
+        for token in initial_context {
+            history.push_str(&token.text);
+        }
+        history
+    }
+
+    pub(super) fn push_str(&mut self, text: &str) {
+        for character in text.chars() {
+            let length = usize::from(self.length);
+            if length < OCTAGRAM_CONTEXT_CHARS {
+                self.characters[length] = character;
+                self.length += 1;
+            } else {
+                self.characters.copy_within(1.., 0);
+                self.characters[OCTAGRAM_CONTEXT_CHARS - 1] = character;
+            }
+        }
+    }
+
+    pub(super) fn extended(mut self, text: &str) -> Self {
+        self.push_str(text);
+        self
+    }
+
+    pub(super) fn as_slice(&self) -> &[char] {
+        &self.characters[..usize::from(self.length)]
+    }
+
+    /// Stable FNV-1a fingerprint used to keep distinct rolling histories apart
+    /// only where the trailing two words do not already determine the window.
+    pub(super) fn stable_hash(&self) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for &character in self.as_slice() {
+            hash ^= u64::from(character as u32);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+}
+
 /// Read-only snapshot of the beam path whose next edge is being scored.
 #[derive(Clone, Copy)]
 pub(super) struct PathScoringContext<'a> {
@@ -192,6 +246,7 @@ pub(super) struct PathScoringContext<'a> {
     pub(super) edge_count: u16,
     pub(super) previous_word: &'a str,
     pub(super) last_word: &'a str,
+    pub(super) octagram_history: &'a [char],
     pub(super) history: Option<&'a HistorySnapshot>,
 }
 
@@ -229,6 +284,21 @@ pub(super) fn raw_boundary_penalty_q16(
     } else {
         segment_boundary_penalty_q16(edge_count, settings)
     }
+}
+
+/// Boundary baseline for an Octagram context with no positive collocation support.
+pub(super) fn octagram_miss_boundary_penalty_q16(edge_count: u16, ascii_boundary: bool) -> i32 {
+    if edge_count == 0 {
+        return 0;
+    }
+    let units = if ascii_boundary {
+        ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS
+            .max(ranking_defaults::OCTAGRAM_MISS_BOUNDARY_PENALTY_UNITS)
+    } else {
+        ranking_defaults::OCTAGRAM_MISS_BOUNDARY_PENALTY_UNITS
+    };
+    i32::from(units.min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS))
+        .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT)
 }
 
 pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModelSettings) -> i32 {
@@ -397,6 +467,15 @@ impl<'data> BeamScoreCache<'data> {
             .prepare_parts_cached(model, previous_word, last_word)
     }
 
+    pub(super) fn prepare_octagram_history(
+        &mut self,
+        model: &OctagramModel,
+        history: &[char],
+    ) -> PreparedOctagramContext {
+        self.octagram_contexts
+            .prepare_history_cached(model, history)
+    }
+
     pub(super) fn user_score_q16_prepared(
         &mut self,
         model: &dyn ContextScoreSnapshot,
@@ -557,10 +636,15 @@ fn prepare_bucket_entries(
     octagram: Option<&OctagramModel>,
     user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> (Vec<PreparedBeamEntry>, bool) {
+    let plain_bucket_limit = if settings.max_edge_entries == decoder_defaults::MAX_EDGE_ENTRIES {
+        decoder_defaults::EXTENDED_EDGE_ENTRIES
+    } else {
+        settings.max_edge_entries
+    };
     let limit = if octagram.is_some() {
         Some(octagram_bucket_limit(edge, settings))
     } else if user_context.is_none() {
-        Some(settings.max_edge_entries)
+        Some(plain_bucket_limit)
     } else {
         None
     };
@@ -702,14 +786,13 @@ impl<'model> BeamScoringContext<'model> {
     pub(super) fn prepared_octagram_context(
         &self,
         edge_count: u16,
-        previous_word: &str,
-        last_word: &str,
+        history: &[char],
         score_cache: Option<&mut BeamScoreCache<'_>>,
     ) -> Option<PreparedOctagramContext> {
         self.octagram_for(edge_count)
             .map(|model| match score_cache {
-                Some(cache) => cache.prepare_octagram_parts(model, previous_word, last_word),
-                None => model.prepare_context_parts(previous_word, last_word),
+                Some(cache) => cache.prepare_octagram_history(model, history),
+                None => model.prepare_context_history(history),
             })
     }
 
@@ -744,13 +827,24 @@ impl<'model> BeamScoringContext<'model> {
                 let context = match input.prepared_context {
                     Some(context) => context,
                     None => {
-                        prepared = match score_cache.as_deref_mut() {
-                            Some(cache) => cache.prepare_octagram_parts(
-                                model,
-                                path.previous_word,
-                                path.last_word,
-                            ),
-                            None => model.prepare_context_parts(path.previous_word, path.last_word),
+                        prepared = if path.octagram_history.is_empty() {
+                            match score_cache.as_deref_mut() {
+                                Some(cache) => cache.prepare_octagram_parts(
+                                    model,
+                                    path.previous_word,
+                                    path.last_word,
+                                ),
+                                None => {
+                                    model.prepare_context_parts(path.previous_word, path.last_word)
+                                }
+                            }
+                        } else {
+                            match score_cache.as_deref_mut() {
+                                Some(cache) => {
+                                    cache.prepare_octagram_history(model, path.octagram_history)
+                                }
+                                None => model.prepare_context_history(path.octagram_history),
+                            }
                         };
                         &prepared
                     }
@@ -792,19 +886,23 @@ impl<'model> BeamScoringContext<'model> {
                 0
             };
         let ascii_boundary = path.last_word.is_ascii() || input.entry.text().is_ascii();
-        let raw_boundary = raw_boundary_penalty_q16(
-            self.octagram.is_some(),
+        let has_octagram = self.octagram.is_some();
+        let hit_boundary = raw_boundary_penalty_q16(
+            has_octagram,
             path.edge_count,
             path.last_word.is_ascii(),
             settings,
         );
+        let raw_boundary = if has_octagram && octagram_score <= 0 {
+            octagram_miss_boundary_penalty_q16(path.edge_count, ascii_boundary)
+        } else {
+            hit_boundary
+        };
         let boundary_relief = if input.has_prior_edge {
-            let function_word_bonus = function_word_bonus_q16(
-                input.entry.text(),
-                input.entry.code(),
-                self.octagram.is_some(),
-            );
-            let ascii_boundary_relief = if octagram_score == 0
+            let function_word_bonus =
+                function_word_bonus_q16(input.entry.text(), input.entry.code(), has_octagram);
+            let ascii_boundary_relief = if has_octagram
+                && octagram_score == 0
                 && settings.boundary_penalty_units > ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS
                 && ascii_boundary
             {
@@ -855,15 +953,28 @@ impl EntryScoreParts {
     }
 
     pub(super) fn relative_delta(self) -> i64 {
-        i64::from(self.base)
-            + i64::from(self.user)
-            + i64::from(self.octagram)
-            + i64::from(self.boundary_relief)
+        i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
+            - i64::from(self.boundary_penalty)
     }
 
-    pub(super) fn with_penalties(self, boundary_penalty: i32, edge_penalty: i32) -> Self {
+    /// Applies path- and entry-dependent penalties to cached relative scores.
+    ///
+    /// Octagram hits keep the stronger boundary baseline while misses fall back
+    /// to the milder baseline, so the cached entry's own Octagram score selects
+    /// the applicable base before its boundary relief is applied.
+    pub(super) fn with_penalties(
+        self,
+        hit_boundary_penalty: i32,
+        miss_boundary_penalty: i32,
+        edge_penalty: i32,
+    ) -> Self {
+        let raw_boundary = if self.octagram > 0 {
+            hit_boundary_penalty
+        } else {
+            miss_boundary_penalty
+        };
         let effective_boundary =
-            boundary_penalty.saturating_sub(self.boundary_relief.min(boundary_penalty));
+            raw_boundary.saturating_sub(self.boundary_relief.min(raw_boundary));
         Self {
             boundary_penalty: effective_boundary,
             edge_penalty,

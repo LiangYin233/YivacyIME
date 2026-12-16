@@ -301,11 +301,11 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(!state.learning_enabled);
 
-            assert!(!initial.octagram_context_enabled);
+            assert!(initial.octagram_context_enabled);
             let state = store
-                .apply(SettingsChange::OctagramContext { enabled: true })
+                .apply(SettingsChange::OctagramContext { enabled: false })
                 .unwrap();
-            assert!(state.octagram_context_enabled);
+            assert!(!state.octagram_context_enabled);
 
             assert!(initial.reranker_enabled);
             let state = store

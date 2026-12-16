@@ -71,6 +71,17 @@ impl CompactUnicodeKey {
         Self::from_reversed_suffix(last_word.chars().rev().chain(previous_word.chars().rev()))
     }
 
+    fn from_history(history: &[char]) -> Self {
+        let start = history.len().saturating_sub(MAX_CONTEXT_CHARS);
+        let mut characters = ['\0'; MAX_CONTEXT_CHARS];
+        let suffix = &history[start..];
+        characters[..suffix.len()].copy_from_slice(suffix);
+        Self {
+            characters,
+            length: suffix.len() as u8,
+        }
+    }
+
     fn from_reversed_suffix(characters: impl Iterator<Item = char>) -> Self {
         let mut suffix = ['\0'; MAX_CONTEXT_CHARS];
         let mut length = 0;
@@ -265,6 +276,25 @@ impl OctagramContextCache {
         }
         context
     }
+
+    /// Prepares one trailing-character history through the bounded cache.
+    pub fn prepare_history_cached(
+        &mut self,
+        model: &OctagramModel,
+        history: &[char],
+    ) -> PreparedOctagramContext {
+        let context_suffix = CompactUnicodeKey::from_history(history);
+        if let Some(context) = self.contexts.get(&context_suffix) {
+            return *context;
+        }
+
+        let context_capacity_reached = self.contexts.len() >= self.max_entries;
+        let context = model.prepare_context_suffix(context_suffix);
+        if !context_capacity_reached {
+            self.contexts.insert(context_suffix, context);
+        }
+        context
+    }
 }
 
 /// A validated Rime `Rime::Grammar/1.0` image backed by an in-memory or shared byte buffer.
@@ -366,6 +396,11 @@ impl OctagramModel {
     ) -> PreparedOctagramContext {
         let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
         self.prepare_context_suffix(context_suffix)
+    }
+
+    /// Prepares Octagram context from the trailing Unicode scalars of a beam path.
+    pub fn prepare_context_history(&self, history: &[char]) -> PreparedOctagramContext {
+        self.prepare_context_suffix(CompactUnicodeKey::from_history(history))
     }
 
     fn prepare_context_suffix(&self, context_suffix: CompactUnicodeKey) -> PreparedOctagramContext {

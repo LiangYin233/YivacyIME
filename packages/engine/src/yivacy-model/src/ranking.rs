@@ -16,8 +16,8 @@ mod rerank;
 use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
 use crate::recall::PrefixScoreBounds;
 use crate::scoring::{
-    resolve_initial_octagram_words, score_dictionary_text_with_context, BeamModelSettings,
-    BeamScoringContext, HistorySnapshot,
+    score_dictionary_text_with_context, BeamModelSettings, BeamScoringContext, HistorySnapshot,
+    OctagramHistory,
 };
 use crate::timings::CandidateStageTimings;
 use merge::merge_regular_and_corrections;
@@ -142,15 +142,15 @@ impl<'a> CandidateRanker<'a> {
             !has_separator && yivacy_pinyin::is_pinyin_syllable(canonical_code);
         let single_syllable_query =
             single_canonical_syllable || (!has_separator && input_code_len == 1);
-        let (root_previous_word, root_last_word) =
-            resolve_initial_octagram_words(scoring.initial_context, scoring.octagram_context);
+        let root_octagram_history =
+            OctagramHistory::from_initial(scoring.initial_context, scoring.octagram_context);
         let root_history = HistorySnapshot::from_context(
             scoring.user_context_word,
             scoring.initial_context,
             std::iter::empty(),
         );
         let root_octagram_context =
-            scoring.prepared_octagram_context(0, &root_previous_word, &root_last_word, None);
+            scoring.prepared_octagram_context(0, root_octagram_history.as_slice(), None);
         Self {
             analysis,
             dictionary,
@@ -401,7 +401,13 @@ impl<'a> CandidateRanker<'a> {
         let code = self.analysis.code();
         let rerank_channel = self.rerank_channel();
         let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
-            Some((_, RerankChannel::Long)) => (Some(decoder_defaults::MAX_BEAM_CANDIDATES), true),
+            Some((binding, RerankChannel::Long)) => (
+                Some(
+                    usize::from(binding.params.max_candidates)
+                        .max(decoder_defaults::MAX_BEAM_CANDIDATES),
+                ),
+                true,
+            ),
             Some((_, RerankChannel::Variant | RerankChannel::Contextual)) => (
                 Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES),
                 false,

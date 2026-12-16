@@ -5,7 +5,7 @@ macro_rules! yivacy_tests {
         use crate::analysis::SegmentationAnalysis;
         use crate::scoring::{
             BeamModelSettings, BeamScoreCache, BeamScoringContext, HistorySnapshot,
-            PathScoringContext, PreparedEntryCache,
+            OctagramHistory, PathScoringContext, PreparedEntryCache,
         };
         use crate::tests::{
             build_gram_bytes, make_dict, tok, TestLearnedLayer, TestUserContext,
@@ -98,6 +98,8 @@ macro_rules! yivacy_tests {
             let mut node = u32::MAX;
             let mut text_hash = 0xcbf29ce484222325_u64;
             let mut text_len = 0usize;
+            let mut prefix_words = [0u32; 3];
+            let mut prefix_len = 0u8;
             for word in tokens {
                 for byte in word.bytes() {
                     text_hash ^= u64::from(byte);
@@ -105,6 +107,10 @@ macro_rules! yivacy_tests {
                 }
                 text_len += word.len();
                 let word_id = arena.intern_word(word);
+                if usize::from(prefix_len) < prefix_words.len() {
+                    prefix_words[usize::from(prefix_len)] = word_id;
+                    prefix_len += 1;
+                }
                 node = arena.extend(
                     node,
                     word_id,
@@ -117,6 +123,10 @@ macro_rules! yivacy_tests {
             }
             let last_word_id = arena.intern_word(last_word);
             let previous_word_id = arena.intern_word(prev_word);
+            let mut octagram_history = OctagramHistory::default();
+            for token in tokens {
+                octagram_history.push_str(token);
+            }
             PartialPath {
                 node,
                 token_count: tokens.len(),
@@ -129,6 +139,10 @@ macro_rules! yivacy_tests {
                 flags: PathFlags::default(),
                 last_word_id,
                 previous_word_id,
+                octagram_history,
+                last_step_len: 0,
+                prefix_words,
+                prefix_len,
             }
         }
 
@@ -144,6 +158,7 @@ macro_rules! yivacy_tests {
                 edge_count: path.edge_count,
                 previous_word: arena.word(path.previous_word_id),
                 last_word: arena.word(path.last_word_id),
+                octagram_history: path.octagram_history.as_slice(),
                 history,
             }
         }
@@ -1334,11 +1349,11 @@ macro_rules! yivacy_tests {
                 "protected higher-scoring corrections keep up to their available slots"
             );
 
-            // Repeated batch pruning on the same winner must cap total recombined arcs at 4.
+            // Repeated batch pruning on the same winner must cap total recombined arcs at 16.
             let mut batch_arena = PathArena::default();
             let winner = test_path(&mut batch_arena, &["头", "中", "国"], "中", "国", 10_000);
             let mut batch1 = vec![winner.clone()];
-            for i in 0..5 {
+            for i in 0..10 {
                 let prefix = format!("异{i}");
                 batch1.push(test_path(
                     &mut batch_arena,
@@ -1357,10 +1372,10 @@ macro_rules! yivacy_tests {
                 true,
                 &mut scratch,
             );
-            assert_eq!(batch_arena.recombined(winner.node).len(), 4);
+            assert_eq!(batch_arena.recombined(winner.node).len(), 10);
 
             let mut batch2 = vec![batch1[0].clone()];
-            for i in 5..8 {
+            for i in 10..20 {
                 let prefix = format!("异{i}");
                 batch2.push(test_path(
                     &mut batch_arena,
@@ -1381,8 +1396,8 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 batch_arena.recombined(winner.node).len(),
-                4,
-                "total recombined arcs across batches must remain capped at 4"
+                16,
+                "total recombined arcs across batches must remain capped at 16"
             );
         }
 
@@ -1784,6 +1799,65 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
             assert_eq!(second.candidates[0].0.text, "开心");
+        }
+
+        #[test]
+        fn octagram_history_keeps_the_trailing_five_scalars_across_single_char_words() {
+            let mut history = OctagramHistory::from_initial(&[], "一二");
+            for word in ["三", "四", "五", "六"] {
+                history = history.extended(word);
+            }
+            assert_eq!(history.as_slice(), &['二', '三', '四', '五', '六']);
+            let empty = OctagramHistory::default();
+            assert!(empty.as_slice().is_empty());
+        }
+
+        #[test]
+        fn octagram_miss_boundary_penalty_is_milder_than_the_collocation_baseline() {
+            let settings = BeamModelSettings::for_dictionary(
+                &make_dict(&[("ta", "他", 1_000, &["ta"])]),
+                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+            );
+            let hit = crate::scoring::raw_boundary_penalty_q16(true, 1, false, &settings);
+            let miss = crate::scoring::octagram_miss_boundary_penalty_q16(1, false);
+            let ascii_miss = crate::scoring::octagram_miss_boundary_penalty_q16(1, true);
+            assert_eq!(hit, 56 * 1_024);
+            assert_eq!(miss, 28 * 1_024);
+            assert_eq!(ascii_miss, 32 * 1_024);
+            assert!(miss < hit);
+        }
+
+        #[test]
+        fn prune_paths_reserves_a_low_scoring_prefix_and_segmentation_variant() {
+            let mut arena = PathArena::default();
+            let mut split = test_path(&mut arena, &["这个", "菜", "能用"], "菜", "能用", 100);
+            split.edge_count = 2;
+            split.last_step_len = 8;
+            let mut paths = vec![split];
+            for index in 0..40 {
+                let suffix = format!("用{index}");
+                paths.push(test_path(
+                    &mut arena,
+                    &["这个", "才能", "用", suffix.as_str()],
+                    "这个",
+                    "才能",
+                    1_000 - i64::from(index),
+                ));
+            }
+            let mut scratch = PruneScratch::default();
+            scratch.long_sentence_diversity = true;
+            prune_paths(
+                &mut arena,
+                &mut paths,
+                40,
+                100,
+                BeamPathReserve::None,
+                false,
+                &mut scratch,
+            );
+            assert_eq!(paths.len(), 40);
+            assert!(paths.iter().any(|path| arena.full_text(path.node) == "这个菜能用"));
         }
     };
 }

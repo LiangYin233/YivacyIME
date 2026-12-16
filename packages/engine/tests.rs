@@ -232,7 +232,11 @@ macro_rules! yivacy_tests {
             let composed_freq = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(composed_freq.total_count, 3);
+            assert_eq!(
+                composed_freq.total_count, 3,
+                "frequency entries: {:?}",
+                composed_freq.entries
+            );
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(1)));
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(1)));
             assert!(composed_freq.entries.iter().all(|entry| !entry.probation && entry.text != "你好汉语"));
@@ -1390,9 +1394,10 @@ macro_rules! yivacy_tests {
             session.set_left_context("").unwrap();
             assert_eq!(session.gram_context(), "");
 
-            // Default parameters keep octagram.context_enabled off and avoid committed context propagation.
-            let disabled_params = EngineParameters::default();
-            assert!(!disabled_params.octagram.context_enabled);
+            // Default parameters enable Octagram context; an explicit opt-out stops propagation.
+            let mut disabled_params = EngineParameters::default();
+            assert!(disabled_params.octagram.context_enabled);
+            disabled_params.octagram.context_enabled = false;
             let disabled_engine = Engine::from_parameters(
                 MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000)]),
                 disabled_params,

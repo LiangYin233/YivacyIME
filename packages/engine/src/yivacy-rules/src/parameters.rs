@@ -104,7 +104,7 @@ pub struct OctagramParameters {
 
 impl OctagramParameters {
     pub const DEFAULT: Self = Self {
-        context_enabled: false,
+        context_enabled: true,
     };
 }
 
@@ -234,7 +234,11 @@ fn is_valid_abbreviation_prefix(value: &str) -> bool {
 pub mod decoder_defaults {
     pub const MAX_SEGMENT_EDGES: usize = 256;
     pub const MAX_EDGE_ENTRIES: usize = 16;
-    pub const MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES: usize = 40;
+    /// Expanded bucket depth for high-conflict edges whose tail ranks are close.
+    pub const EXTENDED_EDGE_ENTRIES: usize = 24;
+    /// Maximum static score gap between ranks 16 and 24 that enables extension.
+    pub const EDGE_ENTRY_EXTENSION_GAP_Q16: i32 = 8_192;
+    pub const MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES: usize = 24;
     pub const MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES: usize = 24;
     pub const OCTAGRAM_START_EDGE_ENTRIES: usize = 24;
     pub const MAX_PREFIX_ENTRIES: usize = 16;
@@ -267,6 +271,12 @@ pub mod decoder_defaults {
     pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = 256;
     pub const PATHS_PER_CONTEXT: usize = 2;
     pub const BEAM_WIDTH: usize = 24;
+    /// Inputs at least this long use a wider intermediate beam.
+    pub const LONG_SENTENCE_BEAM_MIN_CODE_LEN: usize = 20;
+    /// Inputs at least this long use the widest intermediate beam.
+    pub const VERY_LONG_SENTENCE_BEAM_MIN_CODE_LEN: usize = 30;
+    pub const LONG_SENTENCE_BEAM_WIDTH: usize = 32;
+    pub const VERY_LONG_SENTENCE_BEAM_WIDTH: usize = 40;
     pub const LAST_WORD_LIMIT: usize = 8;
     pub const OCTAGRAM_START_BEAM_WIDTH: usize = 40;
     pub const PRUNE_BATCH_MULTIPLIER: usize = 2;
@@ -281,8 +291,21 @@ pub mod decoder_defaults {
     pub const SHORT_RERANK_MIN_CODE_LEN: usize = 10;
     /// Candidate cap for the margin-gated mid/short rerank channel.
     pub const SHORT_RERANK_MAX_CANDIDATES: usize = 5;
+    /// Extra diversity candidates admitted to a long-sentence rerank batch.
+    pub const RERANK_DIVERSITY_SLOTS: usize = 8;
     /// Minimum display length for candidates reranked in the mid/short channel.
     pub const SHORT_RERANK_MIN_CHARS: usize = 3;
+
+    /// Returns the intermediate beam width for an input of `code_len` letters.
+    pub const fn beam_width_for_code_len(code_len: usize) -> usize {
+        if code_len >= VERY_LONG_SENTENCE_BEAM_MIN_CODE_LEN {
+            VERY_LONG_SENTENCE_BEAM_WIDTH
+        } else if code_len >= LONG_SENTENCE_BEAM_MIN_CODE_LEN {
+            LONG_SENTENCE_BEAM_WIDTH
+        } else {
+            BEAM_WIDTH
+        }
+    }
 }
 
 /// Internal Q16 scoring weights and penalties.
@@ -292,6 +315,8 @@ pub mod ranking_defaults {
     pub const BOUNDARY_PENALTY_UNITS: u8 = 20;
     pub const ASCII_BOUNDARY_PENALTY_UNITS: u8 = 32;
     pub const OCTAGRAM_BOUNDARY_PENALTY_UNITS: u8 = 56;
+    /// Milder boundary baseline when Octagram has no positive collocation support.
+    pub const OCTAGRAM_MISS_BOUNDARY_PENALTY_UNITS: u8 = 28;
     pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
     pub const FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16: i32 = 81_920;
     /// A single-syllable full-spelling token is fragile below this share of

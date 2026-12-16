@@ -337,12 +337,17 @@ impl<'a> CandidateRanker<'a> {
                 true
             })
             .map(|(index, _)| index);
+        let batch_limit = if channel == RerankChannel::Long {
+            limit.saturating_add(decoder_defaults::RERANK_DIVERSITY_SLOTS)
+        } else {
+            limit
+        };
         let selected = if channel == RerankChannel::Variant {
             variant_slots(eligible, limit, |&index| {
                 ranked[index].candidate.is_correction()
             })
         } else {
-            eligible.take(limit).collect()
+            eligible.take(batch_limit).collect()
         };
         let &[first, second, ..] = selected.as_slice() else {
             return None;

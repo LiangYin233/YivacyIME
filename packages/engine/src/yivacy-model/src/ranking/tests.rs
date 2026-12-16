@@ -5,6 +5,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::recall::candidate_order;
+        use crate::scoring::resolve_initial_octagram_words;
         use crate::tests::{build_gram_bytes, make_dict};
         use yivacy_lm::{encode_unicode, OctagramModel};
 

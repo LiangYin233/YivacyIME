@@ -547,7 +547,11 @@ impl Session {
         CandidateInput {
             code,
             context: selected_token_context(selection_history),
-            octagram_context: self.gram_context().to_owned(),
+            octagram_context: if self.engine.octagram_model.is_some() {
+                self.gram_context().to_owned()
+            } else {
+                String::new()
+            },
             user_context_word: self
                 .engine
                 .parameters

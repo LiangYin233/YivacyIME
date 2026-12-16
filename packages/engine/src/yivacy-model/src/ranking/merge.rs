@@ -90,6 +90,9 @@ fn merge_entry_winner(
         has_reservable_embedded_ascii,
         is_prefix_completion,
     } = incoming;
+    let same_text = current.candidate.text == candidate.text;
+    let prefer_fewer_tokens = !token_path.is_empty()
+        && (current.token_path.is_empty() || token_path.len() < current.token_path.len());
     let replaced = merge_candidate_winner(&mut current.candidate, candidate);
     current.is_prefix_completion |= is_prefix_completion;
     if replaced {
@@ -105,11 +108,15 @@ fn merge_entry_winner(
         {
             current.token_path = displaced_token_path;
         }
-    } else if current.token_path.is_empty()
-        && !token_path.is_empty()
+    } else if same_text
+        && prefer_fewer_tokens
         && token_path_matches_winner(dictionary, current, &token_path)
     {
+        // The same text can come from different segmentations; keep the coarser
+        // token path so learned context records the longer word, not its pieces.
         current.token_path = token_path;
+        current.uses_penalized_embedded_literal = uses_penalized_embedded_literal;
+        current.has_reservable_embedded_ascii = has_reservable_embedded_ascii;
     }
 }
 

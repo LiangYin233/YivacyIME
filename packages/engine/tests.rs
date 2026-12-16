@@ -3089,8 +3089,13 @@ macro_rules! yivacy_tests {
         }
 
         use std::sync::atomic::{AtomicU64, Ordering};
+        use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
         yivacy_tests!(temp_db);
         yivacy_tests!(test_reranker);
+
+        fn bigram_log_score(score_q16: i32) -> f32 {
+            score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2
+        }
 
         fn prediction_store(db: &TempDb, character: &str) -> Arc<yivacy_user::LearningStore> {
             let store = yivacy_user::LearningStore::open(db.path()).unwrap();
@@ -3136,6 +3141,8 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn predict_next_delegates_to_the_reranker_model() {
+            use yivacy_rules::ranking_defaults::PREDICTION_USER_BIGRAM_ALPHA;
+
             let reranker = open_test_reranker();
             let engine = Engine::new().with_reranker_model(Arc::new(reranker));
 

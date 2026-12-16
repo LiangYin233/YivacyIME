@@ -1,11 +1,12 @@
 //! Read-only language models for the portable engine: the Octagram collocation
-//! grammar and the neural sentence reranker.
+//! grammar, the neural sentence reranker, and next-character prediction.
 //!
 //! Both models are trained elsewhere and only ever read here. The crate owns
 //! loading, validation, caching and scoring, and knows nothing about the
 //! decoder's own candidate and path types.
 
 mod octagram;
+mod prediction;
 mod reranker;
 
 pub use octagram::{
@@ -13,6 +14,7 @@ pub use octagram::{
     OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
+pub use prediction::{NextPrediction, NextPredictionSources};
 pub use reranker::{
     CharPrediction, LinearEosPolicy, NeuralReranker, RerankCandidate, TextScoringContext,
     RERANKER_CONTEXT_CHARS, RERANKER_MAX_SEQUENCE_LENGTH,

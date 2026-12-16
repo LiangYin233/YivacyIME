@@ -1,28 +1,16 @@
 //! Immutable engine resources, configuration, and session creation.
 
 use super::session::Session;
-use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_extensions::ExtensionResources;
+pub use yivacy_lm::NextPrediction;
 use yivacy_lm::{NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
-use yivacy_rules::ranking_defaults::{PREDICTION_USER_BIGRAM_ALPHA, Q16_SCORE_UNIT};
 pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
-
-/// A next character or learned word with an unnormalized log score.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NextPrediction {
-    pub text: String,
-    pub logit: f32,
-}
-
-fn bigram_log_score(score_q16: i32) -> f32 {
-    score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2
-}
 
 /// Resource stage at which [`Engine::open`] failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,72 +267,11 @@ impl Engine {
         left_context: &str,
         max_candidates: usize,
     ) -> Result<Vec<NextPrediction>, YivacyError> {
-        if self.reranker_model.is_none() && self.learning_sink.is_none() {
-            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+        yivacy_lm::NextPredictionSources {
+            reranker: self.reranker_model.as_deref(),
+            learning_sink: self.learning_sink.as_deref(),
         }
-        if max_candidates == 0 {
-            return Ok(Vec::new());
-        }
-        let bigram_limit = if self.reranker_model.is_some() {
-            max_candidates.max(32)
-        } else {
-            max_candidates
-        };
-        let bigrams = self
-            .learning_sink
-            .as_ref()
-            .and_then(|sink| sink.context_score_snapshot())
-            .map(|snapshot| snapshot.predict_context_bigrams(left_context, bigram_limit))
-            .unwrap_or_default();
-        let Some(model) = &self.reranker_model else {
-            return Ok(bigrams
-                .into_iter()
-                .map(|(text, score)| NextPrediction {
-                    text,
-                    logit: bigram_log_score(score),
-                })
-                .collect());
-        };
-        let predictions = model
-            .predict_next(left_context, max_candidates.max(32), None)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        if bigrams.is_empty() {
-            return Ok(predictions
-                .into_iter()
-                .take(max_candidates)
-                .map(|p| NextPrediction {
-                    text: p.ch.to_string(),
-                    logit: p.logit,
-                })
-                .collect());
-        }
-        let floor = predictions.last().map_or(0.0, |p| p.logit);
-        let logits: HashMap<_, _> = predictions.into_iter().map(|p| (p.ch, p.logit)).collect();
-        let mut merged = HashMap::new();
-        for (word, score) in bigrams {
-            let base = word
-                .chars()
-                .next()
-                .and_then(|ch| logits.get(&ch))
-                .copied()
-                .unwrap_or(floor);
-            let logit = base + PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(score);
-            merged.insert(word, logit);
-        }
-        for (ch, logit) in logits {
-            merged.entry(ch.to_string()).or_insert(logit);
-        }
-        let mut ranked: Vec<_> = merged
-            .into_iter()
-            .map(|(text, logit)| NextPrediction { text, logit })
-            .collect();
-        ranked.sort_unstable_by(|a, b| {
-            b.logit
-                .total_cmp(&a.logit)
-                .then_with(|| a.text.cmp(&b.text))
-        });
-        ranked.truncate(max_candidates);
-        Ok(ranked)
+        .predict_next(left_context, max_candidates)
     }
 
     pub(crate) fn terminate_cancellable_rerank(&self) {

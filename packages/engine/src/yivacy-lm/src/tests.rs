@@ -254,4 +254,253 @@ macro_rules! yivacy_tests {
             );
         }
     };
+    (prediction) => {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
+        use yivacy_types::{ContextScoreSnapshot, LearningEvent, LearningSink};
+
+        struct FakeSnapshot {
+            scores: Vec<(String, i32)>,
+            requested_limit: AtomicUsize,
+        }
+
+        impl ContextScoreSnapshot for FakeSnapshot {
+            fn owner_id(&self) -> u64 {
+                0
+            }
+
+            fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                0
+            }
+
+            fn predict_context_bigrams(
+                &self,
+                _left_context: &str,
+                max_candidates: usize,
+            ) -> Vec<(String, i32)> {
+                self.requested_limit.store(max_candidates, Ordering::SeqCst);
+                self.scores.iter().take(max_candidates).cloned().collect()
+            }
+        }
+
+        struct FakeLearningSink {
+            snapshot: Option<Arc<FakeSnapshot>>,
+            snapshot_calls: AtomicUsize,
+        }
+
+        impl FakeLearningSink {
+            fn new(scores: Option<Vec<(String, i32)>>) -> Self {
+                Self {
+                    snapshot: scores.map(|scores| {
+                        Arc::new(FakeSnapshot {
+                            scores,
+                            requested_limit: AtomicUsize::new(0),
+                        })
+                    }),
+                    snapshot_calls: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl LearningSink for FakeLearningSink {
+            fn record(&self, _event: LearningEvent) -> bool {
+                false
+            }
+
+            fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+                self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                let snapshot = self.snapshot.as_ref()?;
+                let snapshot: Arc<FakeSnapshot> = Arc::clone(snapshot);
+                let snapshot: Arc<dyn ContextScoreSnapshot> = snapshot;
+                Some(snapshot)
+            }
+        }
+
+        #[test]
+        fn predict_next_without_sources_is_unsupported() {
+            let sources = NextPredictionSources {
+                reranker: None,
+                learning_sink: None,
+            };
+            assert_eq!(
+                sources.predict_next("", 0).unwrap_err().code(),
+                ErrorCode::UnsupportedPack
+            );
+            assert_eq!(
+                sources.predict_next("今天天气", 4).unwrap_err().code(),
+                ErrorCode::UnsupportedPack
+            );
+        }
+
+        #[test]
+        fn predict_next_with_zero_candidates_skips_sources() {
+            let sink = FakeLearningSink::new(Some(vec![("很".to_string(), Q16_SCORE_UNIT)]));
+            let sources = NextPredictionSources {
+                reranker: None,
+                learning_sink: Some(&sink),
+            };
+            assert!(sources.predict_next("今天天气", 0).unwrap().is_empty());
+            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                sink.snapshot
+                    .as_ref()
+                    .unwrap()
+                    .requested_limit
+                    .load(Ordering::SeqCst),
+                0
+            );
+        }
+
+        #[test]
+        fn predict_next_from_learning_sink_only_preserves_order_and_limit() {
+            let sink = FakeLearningSink::new(Some(vec![
+                ("很".to_string(), Q16_SCORE_UNIT * 2),
+                ("很好".to_string(), Q16_SCORE_UNIT),
+            ]));
+            let sources = NextPredictionSources {
+                reranker: None,
+                learning_sink: Some(&sink),
+            };
+            assert_eq!(
+                sources.predict_next("今天天气", 2).unwrap(),
+                vec![
+                    NextPrediction {
+                        text: "很".to_string(),
+                        logit: bigram_log_score(Q16_SCORE_UNIT * 2),
+                    },
+                    NextPrediction {
+                        text: "很好".to_string(),
+                        logit: bigram_log_score(Q16_SCORE_UNIT),
+                    },
+                ]
+            );
+            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                sink.snapshot
+                    .as_ref()
+                    .unwrap()
+                    .requested_limit
+                    .load(Ordering::SeqCst),
+                2
+            );
+        }
+
+        #[test]
+        fn predict_next_without_snapshot_returns_empty_list() {
+            let sink = FakeLearningSink::new(None);
+            let sources = NextPredictionSources {
+                reranker: None,
+                learning_sink: Some(&sink),
+            };
+            assert!(sources.predict_next("今天天气", 4).unwrap().is_empty());
+            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn char_predictions_preserve_model_order_and_truncate() {
+            let predictions = vec![
+                CharPrediction { ch: '乙', logit: 1.0 },
+                CharPrediction { ch: '甲', logit: 1.0 },
+                CharPrediction { ch: '丙', logit: 0.5 },
+            ];
+            assert_eq!(
+                char_predictions(predictions.clone(), 2),
+                vec![
+                    NextPrediction {
+                        text: "乙".to_string(),
+                        logit: 1.0,
+                    },
+                    NextPrediction {
+                        text: "甲".to_string(),
+                        logit: 1.0,
+                    },
+                ]
+            );
+            assert!(char_predictions(predictions, 0).is_empty());
+        }
+
+        #[test]
+        fn fuse_predictions_uses_first_character_or_floor_as_base() {
+            let predictions = vec![
+                CharPrediction { ch: '你', logit: 3.0 },
+                CharPrediction { ch: '我', logit: 1.0 },
+            ];
+            let bonus = PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT);
+            assert_eq!(
+                fuse_predictions(
+                    predictions,
+                    vec![
+                        ("你好".to_string(), Q16_SCORE_UNIT),
+                        ("很".to_string(), Q16_SCORE_UNIT),
+                    ],
+                    8,
+                ),
+                vec![
+                    NextPrediction {
+                        text: "你好".to_string(),
+                        logit: 3.0 + bonus,
+                    },
+                    NextPrediction {
+                        text: "你".to_string(),
+                        logit: 3.0,
+                    },
+                    NextPrediction {
+                        text: "很".to_string(),
+                        logit: 1.0 + bonus,
+                    },
+                    NextPrediction {
+                        text: "我".to_string(),
+                        logit: 1.0,
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn fuse_predictions_with_empty_character_pool_uses_zero_floor() {
+            assert_eq!(
+                fuse_predictions(
+                    Vec::new(),
+                    vec![("龘好".to_string(), Q16_SCORE_UNIT)],
+                    4,
+                ),
+                vec![NextPrediction {
+                    text: "龘好".to_string(),
+                    logit: PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT),
+                }]
+            );
+        }
+
+        #[test]
+        fn fuse_predictions_keeps_bigram_score_for_duplicate_single_character() {
+            assert_eq!(
+                fuse_predictions(
+                    vec![CharPrediction { ch: '好', logit: 1.0 }],
+                    vec![("好".to_string(), Q16_SCORE_UNIT)],
+                    8,
+                ),
+                vec![NextPrediction {
+                    text: "好".to_string(),
+                    logit: 1.0 + PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT),
+                }]
+            );
+        }
+
+        #[test]
+        fn fuse_predictions_breaks_logit_ties_by_text_and_truncates() {
+            let predictions = vec![
+                CharPrediction { ch: '甲', logit: 1.0 },
+                CharPrediction { ch: '乙', logit: 1.0 },
+            ];
+            let bigrams = vec![("乙".to_string(), 0)];
+            let fused = fuse_predictions(predictions.clone(), bigrams.clone(), 8);
+            assert_eq!(
+                fused.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+                vec!["乙", "甲"]
+            );
+            assert_eq!(fuse_predictions(predictions, bigrams, 1).len(), 1);
+        }
+    };
 }

@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use yivacy_lm::{OctagramScoringContextKey, PreparedOctagramContext};
-use yivacy_rules::{cache_defaults, decoder_defaults, ranking_defaults};
+use yivacy_rules::{cache_defaults, decoder_defaults, octagram_defaults, ranking_defaults};
 use yivacy_types::{is_cancelled, retain_top_sorted};
 
 #[derive(Clone, Copy)]
@@ -330,7 +330,6 @@ where
     let constant_octagram_q16 = request.env.scoring.constant_octagram_score_q16(
         request.path.edge_count,
         request.ends_input,
-        request.env.settings,
         request.prepared_context,
     );
     let octagram_upper_q16 = if constant_octagram_q16.is_none() {
@@ -341,10 +340,7 @@ where
             .zip(request.prepared_context)
             .map(|(model, context)| {
                 model
-                    .max_context_score_q16(
-                        context,
-                        request.env.settings.octagram_q16_per_score_point,
-                    )
+                    .max_context_score_q16(context, octagram_defaults::Q16_PER_SCORE_POINT)
                     .max(0)
             })
     } else {

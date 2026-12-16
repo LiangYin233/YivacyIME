@@ -335,22 +335,16 @@ macro_rules! yivacy_tests {
             let path_a = PathScoringContext {
                 score_q16: 0,
                 octagram_score_q16: 0,
-                user_score_q16: 0,
                 edge_count: 0,
-                previous_word: "远A",
                 last_word: "前",
-                octagram_history: &[],
                 history: Some(&history_a),
             };
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
             let path_b = PathScoringContext {
                 score_q16: 0,
                 octagram_score_q16: 0,
-                user_score_q16: 0,
                 edge_count: 1,
-                previous_word: "远B",
                 last_word: "前",
-                octagram_history: &[],
                 history: Some(&history_b),
             };
 
@@ -423,22 +417,16 @@ macro_rules! yivacy_tests {
             let path_a2 = PathScoringContext {
                 score_q16: 0,
                 octagram_score_q16: 0,
-                user_score_q16: 0,
                 edge_count: 0,
-                previous_word: "远A",
                 last_word: "前",
-                octagram_history: &[],
                 history: Some(&history_a2),
             };
             let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
             let path_b2 = PathScoringContext {
                 score_q16: 0,
                 octagram_score_q16: 0,
-                user_score_q16: 0,
                 edge_count: 1,
-                previous_word: "远B",
                 last_word: "前",
-                octagram_history: &[],
                 history: Some(&history_b2),
             };
             let _ = unwindowed.extension_score_parts_q16(
@@ -908,23 +896,6 @@ macro_rules! yivacy_tests {
             assert_eq!(metadata.token_path[0].reading, ["xi", "an"]);
             assert_eq!(recall("闲").1.token_path[0].reading, ["xian"]);
             assert_eq!(recall("𠀀").1.token_path[0].reading, ["xian"]);
-        }
-
-        #[test]
-        fn single_initial_recall_falls_back_for_unchecked_empty_prefixes() {
-            let dictionary = make_dict(&[("xianzan", "赞", 10, &["xian", "zan"])]);
-            let mut params = EngineParameters::default();
-            params.pinyin.abbreviations = vec![
-                AbbreviationConfig::FirstLetter,
-                AbbreviationConfig::InitialPrefixes {
-                    prefixes: vec![String::new()],
-                },
-            ];
-            let rules = SpellingRules::new(&params);
-            let (rows, scored, legacy_scored) =
-                compare_single_initial_search(&dictionary, "z", &rules, false, 64);
-            assert_eq!(rows[0].candidate.text, "赞");
-            assert_eq!(scored, legacy_scored);
         }
 
         #[test]

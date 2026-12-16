@@ -64,12 +64,10 @@ pub(super) struct PathFlags {
 #[derive(Clone, Debug)]
 pub(super) struct PartialPath {
     pub(super) node: u32,
-    pub(super) token_count: usize,
     pub(super) text_hash: u64,
     pub(super) text_len: usize,
     pub(super) score_q16: i64,
     pub(super) octagram_score_q16: i64,
-    pub(super) user_score_q16: i64,
     pub(super) edge_count: u16,
     pub(super) flags: PathFlags,
     pub(super) last_word_id: u32,
@@ -79,7 +77,6 @@ pub(super) struct PartialPath {
     pub(super) last_step_len: u8,
     /// Word ids of the first three tokens, used to protect prefix diversity.
     pub(super) prefix_words: [u32; 3],
-    pub(super) prefix_len: u8,
 }
 
 impl PartialPath {
@@ -98,12 +95,10 @@ impl PartialPath {
         let previous_word_id = arena.intern_word(&previous_word);
         Self {
             node: ROOT_NODE,
-            token_count: 0,
             text_hash: 0xcbf29ce484222325,
             text_len: 0,
             score_q16: 0,
             octagram_score_q16: 0,
-            user_score_q16: 0,
             edge_count: 0,
             flags: PathFlags::default(),
             last_word_id,
@@ -111,7 +106,6 @@ impl PartialPath {
             octagram_history: OctagramHistory::from_initial(initial_context, octagram_context),
             last_step_len: 0,
             prefix_words: [0; 3],
-            prefix_len: 0,
         }
     }
 
@@ -125,29 +119,25 @@ impl PartialPath {
     ) -> Self {
         let word = scored.entry.text();
         let word_id = arena.intern_word(word);
-        let annotation = (self.token_count == 0)
+        let annotation = (self.edge_count == 0)
             .then(|| scored.entry.annotation().map(Box::from))
             .flatten();
         let text_hash = extend_text_hash(self.text_hash, word);
         let text_len = self.text_len.saturating_add(word.len());
         let node = arena.extend(self.node, word_id, annotation, token_ref);
-        let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
+        let (score_q16, octagram_score_q16) = scored.scores;
         let is_penalized_embedded_ascii = edge.penalize_embedded_ascii && word.is_ascii();
         let is_reservable_embedded_ascii = edge.reserve_embedded_ascii && word.is_ascii();
         let mut prefix_words = self.prefix_words;
-        let mut prefix_len = self.prefix_len;
-        if usize::from(prefix_len) < prefix_words.len() {
-            prefix_words[usize::from(prefix_len)] = word_id;
-            prefix_len += 1;
+        if let Some(slot) = prefix_words.get_mut(usize::from(self.edge_count)) {
+            *slot = word_id;
         }
         Self {
             node,
-            token_count: self.token_count + 1,
             text_hash,
             text_len,
             score_q16,
             octagram_score_q16,
-            user_score_q16,
             edge_count: self.edge_count.saturating_add(1),
             flags: PathFlags {
                 correction_edits: self
@@ -168,7 +158,6 @@ impl PartialPath {
             octagram_history: self.octagram_history.extended(word),
             last_step_len: u8::try_from(edge.end.saturating_sub(edge.start)).unwrap_or(u8::MAX),
             prefix_words,
-            prefix_len,
         }
     }
 }
@@ -176,7 +165,7 @@ impl PartialPath {
 /// One scored dictionary or learned entry, ready to become a path edge.
 pub(super) struct ScoredBeamEntry<'a> {
     pub(super) entry: BeamEntry<'a>,
-    pub(super) scores: (i64, i64, i64),
+    pub(super) scores: (i64, i64),
 }
 
 #[derive(Clone, Debug)]
@@ -339,10 +328,6 @@ impl PathArena {
     #[inline(always)]
     pub(super) fn word(&self, id: u32) -> &str {
         self.word_pool.get(id)
-    }
-
-    pub(super) fn node_word_id(&self, node: u32) -> u32 {
-        self.get(node).map_or(0, |item| item.word_id)
     }
 
     pub(super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {

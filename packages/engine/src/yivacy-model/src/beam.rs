@@ -885,11 +885,8 @@ impl BeamLattice {
                     let path_ctx = PathScoringContext {
                         score_q16: path.score_q16,
                         octagram_score_q16: path.octagram_score_q16,
-                        user_score_q16: path.user_score_q16,
                         edge_count: path.edge_count,
-                        previous_word: self.arena.word(path.previous_word_id),
                         last_word: self.arena.word(path.last_word_id),
-                        octagram_history: path.octagram_history.as_slice(),
                         history: path_history.as_ref(),
                     };
                     let request = EdgeRankRequest {
@@ -1002,12 +999,11 @@ impl BeamLattice {
         let embedded_reserve_cap = embedded_ascii_reserve_slots(candidate_limit);
         let mut reserved_embedded = Vec::with_capacity(embedded_reserve_cap);
         let mut heap = BinaryHeap::with_capacity(complete.len());
-        let mut structural_items = Vec::new();
+        let mut structural_items: Vec<(KBestDecodedItem, [u32; 3])> = Vec::new();
         for path in complete {
             let is_reservable_embedded = path.is_reservable_embedded_ascii();
             let nodes = self.arena.collect_chain(path.node);
             let branch_limit = nodes.len();
-            let prefix_key = nodes_prefix_key(&self.arena, &nodes);
             let item = KBestDecodedItem {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
@@ -1015,9 +1011,8 @@ impl BeamLattice {
                 nodes,
                 branch_limit,
                 deviation_depth: 0,
-                prefix_key,
             };
-            structural_items.push(item.clone());
+            structural_items.push((item.clone(), path.prefix_words));
             if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
                 reserved_embedded.push(item.clone());
             }
@@ -1065,6 +1060,10 @@ impl BeamLattice {
             return None;
         }
         pops += 1;
+        let best_prefix_key = structural_items
+            .iter()
+            .find_map(|(item, prefix_key)| (item == &best).then_some(*prefix_key))
+            .expect("highest-scoring complete path is a structural item");
         let best_text = self.arena.chain_full_text(&best.nodes);
         sink.emit(&best, best_text, edges_by_start, scoring);
         let mut branch_alternatives: Vec<Vec<KBestDecodedItem>> = Vec::new();
@@ -1078,7 +1077,6 @@ impl BeamLattice {
                 let mut child_nodes = self.arena.collect_chain(arc.alt_node);
                 let branch_limit = child_nodes.len();
                 child_nodes.extend_from_slice(&best.nodes[index + 1..]);
-                let prefix_key = nodes_prefix_key(&self.arena, &child_nodes);
                 let child = KBestDecodedItem {
                     score_q16: best.score_q16.saturating_sub(arc.score_gap),
                     octagram_score_q16: best.octagram_score_q16.saturating_sub(arc.octagram_gap),
@@ -1086,7 +1084,6 @@ impl BeamLattice {
                     nodes: child_nodes,
                     branch_limit,
                     deviation_depth: best.deviation_depth.saturating_add(1),
-                    prefix_key,
                 };
                 heap.push(child.clone());
                 local.push(child);
@@ -1126,12 +1123,12 @@ impl BeamLattice {
         }
         // Keep one terminal candidate from other segmentation shapes, then one
         // from other opening-word groups, before score-greedy filling.
-        structural_items.sort_by(|left, right| right.cmp(left));
+        structural_items.sort_by(|left, right| right.0.cmp(&left.0));
         let mut used_edge_counts = vec![best.nodes.len()];
-        let mut used_prefixes = vec![best.prefix_key];
+        let mut used_prefixes = vec![best_prefix_key];
         let mut seen_structural_texts: HashSet<String> = HashSet::default();
         let mut structural_emitted = 0usize;
-        for item in &structural_items {
+        for (item, prefix_key) in &structural_items {
             if structural_emitted >= K_BEST_STRUCTURAL_SLOTS / 2
                 || sink.is_full()
                 || sink.candidates.len() >= shallow_quota
@@ -1149,10 +1146,10 @@ impl BeamLattice {
                 structural_emitted += 1;
             }
             used_edge_counts.push(item.nodes.len());
-            used_prefixes.push(item.prefix_key);
+            used_prefixes.push(*prefix_key);
         }
         let mut seen_prefix_texts: HashSet<String> = HashSet::default();
-        for item in &structural_items {
+        for (item, prefix_key) in &structural_items {
             if structural_emitted >= K_BEST_STRUCTURAL_SLOTS
                 || sink.is_full()
                 || sink.candidates.len() >= shallow_quota
@@ -1163,9 +1160,9 @@ impl BeamLattice {
             if !seen_prefix_texts.insert(text.clone()) {
                 continue;
             }
-            let prefix = item.prefix_key;
+            let prefix = *prefix_key;
             if used_prefixes.contains(&prefix)
-                || (prefix == best.prefix_key && item.nodes.len() == best.nodes.len())
+                || (prefix == best_prefix_key && item.nodes.len() == best.nodes.len())
             {
                 continue;
             }
@@ -1433,7 +1430,6 @@ fn push_recombined_children(
             let mut child_nodes = arena.collect_chain(arc.alt_node);
             let branch_limit = child_nodes.len();
             child_nodes.extend_from_slice(&item.nodes[index + 1..]);
-            let prefix_key = nodes_prefix_key(arena, &child_nodes);
             target.push(KBestDecodedItem {
                 score_q16: item.score_q16.saturating_sub(arc.score_gap),
                 octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
@@ -1441,18 +1437,9 @@ fn push_recombined_children(
                 nodes: child_nodes,
                 branch_limit,
                 deviation_depth: item.deviation_depth.saturating_add(1),
-                prefix_key,
             });
         }
     }
-}
-
-fn nodes_prefix_key(arena: &PathArena, nodes: &[u32]) -> [u32; 3] {
-    let mut key = [0u32; 3];
-    for (slot, &node) in key.iter_mut().zip(nodes.iter()) {
-        *slot = arena.node_word_id(node);
-    }
-    key
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1517,7 +1504,6 @@ struct KBestDecodedItem {
     nodes: Vec<u32>,
     branch_limit: usize,
     deviation_depth: u8,
-    prefix_key: [u32; 3],
 }
 
 impl Ord for KBestDecodedItem {

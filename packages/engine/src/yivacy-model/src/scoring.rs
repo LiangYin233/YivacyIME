@@ -242,11 +242,8 @@ impl OctagramHistory {
 pub(super) struct PathScoringContext<'a> {
     pub(super) score_q16: i64,
     pub(super) octagram_score_q16: i64,
-    pub(super) user_score_q16: i64,
     pub(super) edge_count: u16,
-    pub(super) previous_word: &'a str,
     pub(super) last_word: &'a str,
-    pub(super) octagram_history: &'a [char],
     pub(super) history: Option<&'a HistorySnapshot>,
 }
 
@@ -355,7 +352,6 @@ pub(super) struct BeamModelSettings {
     pub(super) user_context_weight_percent: u8,
     pub(super) boundary_penalty_units: u8,
     pub(super) weight_scale: DictionaryWeightScale,
-    pub(super) octagram_q16_per_score_point: f64,
     pub(super) max_edge_entries: usize,
     pub(super) max_octagram_single_syllable_entries: usize,
     pub(super) max_octagram_multi_syllable_entries: usize,
@@ -455,16 +451,6 @@ impl<'data> BeamScoreCache<'data> {
 
     pub(super) fn into_octagram_contexts(self) -> OctagramContextCache {
         self.octagram_contexts
-    }
-
-    pub(super) fn prepare_octagram_parts(
-        &mut self,
-        model: &OctagramModel,
-        previous_word: &str,
-        last_word: &str,
-    ) -> PreparedOctagramContext {
-        self.octagram_contexts
-            .prepare_parts_cached(model, previous_word, last_word)
     }
 
     pub(super) fn prepare_octagram_history(
@@ -712,7 +698,6 @@ impl BeamModelSettings {
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale,
-            octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
             max_octagram_single_syllable_entries:
                 decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
@@ -766,7 +751,6 @@ impl<'model> BeamScoringContext<'model> {
         &self,
         edge_count: u16,
         ends_input: bool,
-        settings: &BeamModelSettings,
         prepared_context: Option<&PreparedOctagramContext>,
     ) -> Option<i32> {
         if self.octagram_for(edge_count).is_none() {
@@ -775,7 +759,7 @@ impl<'model> BeamScoringContext<'model> {
         prepared_context?
             .constant_score(ends_input)
             .map(|raw_score| {
-                octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
+                octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
             })
     }
 
@@ -806,7 +790,7 @@ impl<'model> BeamScoringContext<'model> {
         &self,
         path: &PathScoringContext<'_>,
         input: &ExtensionScoreInput<'_, 'data>,
-        mut score_cache: Option<&mut BeamScoreCache<'data>>,
+        score_cache: Option<&mut BeamScoreCache<'data>>,
     ) -> EntryScoreParts {
         let settings = input.settings;
         let octagram_score = input.prepared_octagram_score.unwrap_or_else(|| {
@@ -819,34 +803,11 @@ impl<'model> BeamScoringContext<'model> {
                         &prepared_word
                     }
                 };
-                let prepared;
-                let context = match input.prepared_context {
-                    Some(context) => context,
-                    None => {
-                        prepared = if path.octagram_history.is_empty() {
-                            match score_cache.as_deref_mut() {
-                                Some(cache) => cache.prepare_octagram_parts(
-                                    model,
-                                    path.previous_word,
-                                    path.last_word,
-                                ),
-                                None => {
-                                    model.prepare_context_parts(path.previous_word, path.last_word)
-                                }
-                            }
-                        } else {
-                            match score_cache.as_deref_mut() {
-                                Some(cache) => {
-                                    cache.prepare_octagram_history(model, path.octagram_history)
-                                }
-                                None => model.prepare_context_history(path.octagram_history),
-                            }
-                        };
-                        &prepared
-                    }
-                };
+                let context = input
+                    .prepared_context
+                    .expect("octagram scoring requires a prepared context");
                 let raw_score = model.score_prepared_word(context, word, input.ends_input);
-                octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
+                octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
             })
         });
         let user_score_q16 = input.prepared_user_score.unwrap_or_else(|| {
@@ -897,20 +858,7 @@ impl<'model> BeamScoringContext<'model> {
         let boundary_relief = if input.has_prior_edge {
             let function_word_bonus =
                 function_word_bonus_q16(input.entry.text(), input.entry.code(), has_octagram);
-            let ascii_boundary_relief = if has_octagram
-                && octagram_score == 0
-                && settings.boundary_penalty_units > ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS
-                && ascii_boundary
-            {
-                let base_boundary = i32::from(ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS)
-                    .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
-                raw_boundary.saturating_sub(base_boundary)
-            } else {
-                0
-            };
-            function_word_bonus
-                .max(ascii_boundary_relief)
-                .min(raw_boundary)
+            function_word_bonus.min(raw_boundary)
         } else {
             0
         };
@@ -936,16 +884,12 @@ pub(super) struct EntryScoreParts {
 }
 
 impl EntryScoreParts {
-    pub(super) fn scores(self, path: &PathScoringContext<'_>) -> (i64, i64, i64) {
+    pub(super) fn scores(self, path: &PathScoringContext<'_>) -> (i64, i64) {
         let score =
             path.score_q16 + i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
                 - i64::from(self.boundary_penalty)
                 - i64::from(self.edge_penalty);
-        (
-            score,
-            path.octagram_score_q16 + i64::from(self.octagram),
-            path.user_score_q16 + i64::from(self.user),
-        )
+        (score, path.octagram_score_q16 + i64::from(self.octagram))
     }
 
     pub(super) fn relative_delta(self) -> i64 {
@@ -996,7 +940,7 @@ pub(super) fn score_dictionary_text_with_context(
         .map_or(0, |(model, context)| {
             let word = model.prepare_word(text);
             let raw_score = model.score_prepared_word(context, &word, ends_input);
-            octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
+            octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
         });
     let user_score = scoring.user_context.map_or(0, |model| {
         weighted_user_score_q16(
@@ -1026,7 +970,6 @@ pub(crate) struct DictionaryWeightScale {
     total_mass: f64,
     zero_mass: f64,
     learned_reference_mass: f64,
-    score_unit: i32,
 }
 
 impl Default for DictionaryWeightScale {
@@ -1035,7 +978,6 @@ impl Default for DictionaryWeightScale {
             total_mass: 1.0,
             zero_mass: ranking_defaults::ZERO_WEIGHT_MASS_RATIO,
             learned_reference_mass: 1.0,
-            score_unit: ranking_defaults::Q16_SCORE_UNIT,
         }
     }
 }
@@ -1047,7 +989,6 @@ impl DictionaryWeightScale {
                 total_mass: dictionary.candidate_count().max(1) as f64,
                 zero_mass: 1.0,
                 learned_reference_mass: 1.0,
-                score_unit: ranking_defaults::Q16_SCORE_UNIT,
             };
         };
         let zero_mass = f64::from(minimum) * ranking_defaults::ZERO_WEIGHT_MASS_RATIO;
@@ -1061,12 +1002,12 @@ impl DictionaryWeightScale {
                 + dictionary.zero_weight_count() as f64 * zero_mass,
             zero_mass,
             learned_reference_mass: dictionary.total_weight() as f64 / positive_rows as f64,
-            score_unit: ranking_defaults::Q16_SCORE_UNIT,
         }
     }
 
     fn score_for_mass(self, mass: f64) -> i32 {
-        ((mass / self.total_mass).log2() * f64::from(self.score_unit)).round() as i32
+        ((mass / self.total_mass).log2() * f64::from(ranking_defaults::Q16_SCORE_UNIT)).round()
+            as i32
     }
 
     pub(crate) fn score_q16(self, weight: i32) -> i32 {

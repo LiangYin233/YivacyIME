@@ -164,7 +164,7 @@ fn abbreviation_candidates_inner(
     let mut search_general = true;
     if let Some(initial) = abbreviation.chars().next().filter(|_| single_initial) {
         let mut terminals = dictionary.single_syllable_terminals_for_initial(initial);
-        search_general = rules.has_empty_abbreviation_prefix();
+        search_general = false;
         for (code, key_id) in terminals.by_ref().take(single_initial_limit) {
             if is_cancelled(cancellation) {
                 return None;
@@ -360,12 +360,6 @@ pub(crate) struct PrefixScoreBounds {
 }
 
 impl PrefixScoreBounds {
-    fn supports(&self) -> bool {
-        ranking_defaults::Q16_SCORE_UNIT >= 0
-            && ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16 >= 0
-            && ranking_defaults::COMPLETE_CODE_EXTENSION_PENALTY_Q16 >= 0
-    }
-
     fn apply(&self, mut score: i32, code_len: usize) -> i32 {
         score = score.saturating_add(self.context_adjustment_upper_q16);
         subtract_prefix_penalties(
@@ -443,7 +437,7 @@ pub(crate) fn prefix_candidates(
         }
     } else {
         let keys = dictionary.prefix_code_range(&stripped_code);
-        if let Some(bounds) = bounds.filter(|bounds| bounds.supports()) {
+        if let Some(bounds) = bounds {
             recall.collect(root, &keys, PrefixRowClass::Single)?;
             recall.search_words(root, &keys, &bounds)?;
         } else {

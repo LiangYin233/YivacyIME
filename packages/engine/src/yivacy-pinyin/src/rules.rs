@@ -79,11 +79,6 @@ impl SpellingRules {
         }
     }
 
-    /// Whether an unchecked configuration allows abbreviating a syllable to no input.
-    pub fn has_empty_abbreviation_prefix(&self) -> bool {
-        self.abbreviations.contains_key("")
-    }
-
     pub fn fuzzy(&self) -> FuzzyPinyinConfig {
         self.fuzzy
     }

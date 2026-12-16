@@ -101,17 +101,15 @@ macro_rules! yivacy_tests {
             let mut text_hash = 0xcbf29ce484222325_u64;
             let mut text_len = 0usize;
             let mut prefix_words = [0u32; 3];
-            let mut prefix_len = 0u8;
-            for word in tokens {
+            for (index, word) in tokens.iter().enumerate() {
                 for byte in word.bytes() {
                     text_hash ^= u64::from(byte);
                     text_hash = text_hash.wrapping_mul(0x100000001b3);
                 }
                 text_len += word.len();
                 let word_id = arena.intern_word(word);
-                if usize::from(prefix_len) < prefix_words.len() {
-                    prefix_words[usize::from(prefix_len)] = word_id;
-                    prefix_len += 1;
+                if index < prefix_words.len() {
+                    prefix_words[index] = word_id;
                 }
                 node = arena.extend(
                     node,
@@ -131,12 +129,10 @@ macro_rules! yivacy_tests {
             }
             PartialPath {
                 node,
-                token_count: tokens.len(),
                 text_hash,
                 text_len,
                 score_q16,
                 octagram_score_q16: 0,
-                user_score_q16: 0,
                 edge_count: 1,
                 flags: PathFlags::default(),
                 last_word_id,
@@ -144,7 +140,6 @@ macro_rules! yivacy_tests {
                 octagram_history,
                 last_step_len: 0,
                 prefix_words,
-                prefix_len,
             }
         }
 
@@ -156,11 +151,8 @@ macro_rules! yivacy_tests {
             PathScoringContext {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
-                user_score_q16: path.user_score_q16,
                 edge_count: path.edge_count,
-                previous_word: arena.word(path.previous_word_id),
                 last_word: arena.word(path.last_word_id),
-                octagram_history: path.octagram_history.as_slice(),
                 history,
             }
         }
@@ -688,7 +680,7 @@ macro_rules! yivacy_tests {
 
             // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
             let miss_path_ctx = path_ctx(&arena, &miss_path, None);
-            let miss_ctx = model.prepare_context_parts("", "无匹配");
+            let miss_ctx = model.prepare_context_history(&['无', '匹', '配']);
             let miss_status = rank_edge_entries(
                 &EdgeRankRequest {
                     env,
@@ -728,7 +720,7 @@ macro_rules! yivacy_tests {
 
             // 3. Matching context node scans all 6 prepared entries and promotes collocation "后".
             let hit_path_ctx = path_ctx(&arena, &hit_path, None);
-            let hit_ctx = model.prepare_context_parts("", "前");
+            let hit_ctx = model.prepare_context_history(&['前']);
             let hit_status = rank_edge_entries(
                 &EdgeRankRequest {
                     env,

@@ -53,7 +53,7 @@ macro_rules! yivacy_tests {
             ]);
             let model = OctagramModel::from_shared(Arc::new(bytes)).unwrap();
 
-            let strong_ctx = model.prepare_context_parts("一二", "");
+            let strong_ctx = model.prepare_context_history(&['一', '二']);
             let strong_word = model.prepare_word("三四");
             let strong_score = model.score_prepared_word(&strong_ctx, &strong_word, false);
             assert!(
@@ -62,7 +62,7 @@ macro_rules! yivacy_tests {
                     < 1e-9
             );
 
-            let weak_ctx = model.prepare_context_parts("", "甲");
+            let weak_ctx = model.prepare_context_history(&['甲']);
             let weak_word = model.prepare_word("乙丙");
             let weak_score = model.score_prepared_word(&weak_ctx, &weak_word, false);
             assert!(
@@ -72,7 +72,7 @@ macro_rules! yivacy_tests {
                     < 1e-9
             );
 
-            let rear_ctx = model.prepare_context_parts("", "无关");
+            let rear_ctx = model.prepare_context_history(&['无', '关']);
             let rear_word = model.prepare_word("尾词");
             let rear_score = model.score_prepared_word(&rear_ctx, &rear_word, true);
             assert!(
@@ -87,7 +87,7 @@ macro_rules! yivacy_tests {
 
             // Empty context with is_rear=true still evaluates `$` rear penalty,
             // and up to 5-char context matches long collocations.
-            let empty_ctx = model.prepare_context_parts("", "");
+            let empty_ctx = model.prepare_context_history(&[]);
             assert!(empty_ctx.constant_score(false).is_some());
             assert!(empty_ctx.constant_score(true).is_none());
             assert!(
@@ -106,7 +106,7 @@ macro_rules! yivacy_tests {
                 (&four_rear, 120_000),
             ]);
             let long_model = OctagramModel::from_bytes(long_bytes).unwrap();
-            let long_ctx = long_model.prepare_context_parts("零一二", "三四五");
+            let long_ctx = long_model.prepare_context_history(&['零', '一', '二', '三', '四', '五']);
             let long_word = long_model.prepare_word("六");
             assert!(
                 (long_model.score_prepared_word(&long_ctx, &long_word, false)
@@ -136,8 +136,8 @@ macro_rules! yivacy_tests {
             let model = OctagramModel::from_bytes(bytes).expect("gram fixture should open");
             let word = model.prepare_word("国");
 
-            let dead_a = model.prepare_context_parts("", "丙中");
-            let dead_b = model.prepare_context_parts("", "丁中");
+            let dead_a = model.prepare_context_history(&['丙', '中']);
+            let dead_b = model.prepare_context_history(&['丁', '中']);
             assert_eq!(dead_a.scoring_suffix_key(), dead_b.scoring_suffix_key());
             assert_eq!(
                 model.score_prepared_word(&dead_a, &word, false),
@@ -146,15 +146,15 @@ macro_rules! yivacy_tests {
 
             // Entire context `"中"` is live (`first_live_is_full_context = true`), whereas `"丙中"`
             // trims dead leading `'丙'` (`first_live_is_full_context = false`). Keep their keys distinct.
-            let full_live = model.prepare_context_parts("", "中");
+            let full_live = model.prepare_context_history(&['中']);
             assert_ne!(full_live.scoring_suffix_key(), dead_a.scoring_suffix_key());
 
             let mut cache = OctagramContextCache::new(4);
-            let cached_z = cache.prepare_parts_cached(&model, "", "中");
+            let cached_z = cache.prepare_history_cached(&model, &['中']);
             assert_eq!(cache.contexts.len(), 1);
-            let cached_a = cache.prepare_parts_cached(&model, "", "丙中");
-            let cached_b = cache.prepare_parts_cached(&model, "", "丁中");
-            let cached_c = cache.prepare_parts_cached(&model, "", "甲中");
+            let cached_a = cache.prepare_history_cached(&model, &['丙', '中']);
+            let cached_b = cache.prepare_history_cached(&model, &['丁', '中']);
+            let cached_c = cache.prepare_history_cached(&model, &['甲', '中']);
             assert_eq!(cache.contexts.len(), 4);
             assert_eq!(cached_a.scoring_suffix_key(), dead_a.scoring_suffix_key());
             assert_eq!(cached_b.scoring_suffix_key(), dead_b.scoring_suffix_key());
@@ -214,7 +214,7 @@ macro_rules! yivacy_tests {
             let model = OctagramModel::from_bytes(bytes).unwrap();
 
             // 2-char context + 1st char of multi-char word should NOT grant collocation bonus.
-            let women_ctx = model.prepare_context_parts("", "我们");
+            let women_ctx = model.prepare_context_history(&['我', '们']);
             let xiao_yinger = model.prepare_word("小婴儿");
             let women_score = model.score_prepared_word(&women_ctx, &xiao_yinger, false);
             assert!(
@@ -224,7 +224,7 @@ macro_rules! yivacy_tests {
             );
 
             // 2-char context + 1-char whole word still scores full collocation.
-            let quchi_ctx = model.prepare_context_parts("", "去吃");
+            let quchi_ctx = model.prepare_context_history(&['去', '吃']);
             let fan_word = model.prepare_word("饭");
             assert!(
                 (model.score_prepared_word(&quchi_ctx, &fan_word, false)
@@ -234,7 +234,7 @@ macro_rules! yivacy_tests {
             );
 
             // 2-char context + 2-char prefix of longer word ("文物展") still scores full collocation.
-            let changcheng_ctx = model.prepare_context_parts("", "长城");
+            let changcheng_ctx = model.prepare_context_history(&['长', '城']);
             let wenwuzhan = model.prepare_word("文物展");
             assert!(
                 (model.score_prepared_word(&changcheng_ctx, &wenwuzhan, false)
@@ -244,7 +244,7 @@ macro_rules! yivacy_tests {
             );
 
             // 1-char context + 2-char word ("吃" + "宵夜") still scores full collocation.
-            let chi_ctx = model.prepare_context_parts("", "吃");
+            let chi_ctx = model.prepare_context_history(&['吃']);
             let xiaoye = model.prepare_word("宵夜");
             assert!(
                 (model.score_prepared_word(&chi_ctx, &xiaoye, false)

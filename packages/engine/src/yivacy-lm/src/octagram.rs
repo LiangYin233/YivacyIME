@@ -67,10 +67,6 @@ impl CompactUnicodeKey {
         )
     }
 
-    fn suffix_parts(previous_word: &str, last_word: &str) -> Self {
-        Self::from_reversed_suffix(last_word.chars().rev().chain(previous_word.chars().rev()))
-    }
-
     fn from_history(history: &[char]) -> Self {
         let start = history.len().saturating_sub(MAX_CONTEXT_CHARS);
         let mut characters = ['\0'; MAX_CONTEXT_CHARS];
@@ -79,20 +75,6 @@ impl CompactUnicodeKey {
         Self {
             characters,
             length: suffix.len() as u8,
-        }
-    }
-
-    fn from_reversed_suffix(characters: impl Iterator<Item = char>) -> Self {
-        let mut suffix = ['\0'; MAX_CONTEXT_CHARS];
-        let mut length = 0;
-        for character in characters.take(MAX_CONTEXT_CHARS) {
-            suffix[length] = character;
-            length += 1;
-        }
-        suffix[..length].reverse();
-        Self {
-            characters: suffix,
-            length: length as u8,
         }
     }
 
@@ -256,18 +238,6 @@ impl OctagramContextCache {
         }
     }
 
-    /// Prepares one context suffix through the bounded cache and returns a copy
-    /// that callers can reuse across all candidate words for the same path.
-    pub fn prepare_parts_cached(
-        &mut self,
-        model: &OctagramModel,
-        previous_word: &str,
-        last_word: &str,
-    ) -> PreparedOctagramContext {
-        let suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        self.prepare_cached(model, suffix)
-    }
-
     /// Prepares one trailing-character history through the bounded cache.
     pub fn prepare_history_cached(
         &mut self,
@@ -384,15 +354,6 @@ impl OctagramModel {
         } else {
             scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
         }
-    }
-
-    pub fn prepare_context_parts(
-        &self,
-        previous_word: &str,
-        last_word: &str,
-    ) -> PreparedOctagramContext {
-        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        self.prepare_context_suffix(context_suffix)
     }
 
     /// Prepares Octagram context from the trailing Unicode scalars of a beam path.

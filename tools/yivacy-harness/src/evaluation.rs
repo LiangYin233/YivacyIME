@@ -148,8 +148,11 @@ pub struct EvaluationArtifact {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct EvaluationReport {
+    /// Full Git HEAD of the harness checkout at build time. Absent without Git metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_revision: Option<String>,
+    /// Staged or unstaged changes to tracked files at build time, not untracked files.
+    /// An absent field means unknown, not clean.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_dirty: Option<bool>,
     pub dictionary_rows: usize,
@@ -735,16 +738,9 @@ fn build_evaluation_report(
         .collect();
     let total = summarize_cases(&cases.iter().collect::<Vec<_>>());
     let pairs = summarize_pairs(&cases);
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git").args(args).output().ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
     EvaluationReport {
-        git_revision: git(&["rev-parse", "HEAD"]),
-        git_dirty: git(&["status", "--porcelain"]).map(|status| !status.is_empty()),
+        git_revision: option_env!("YIVACY_HARNESS_REVISION").map(str::to_owned),
+        git_dirty: option_env!("YIVACY_HARNESS_DIRTY").and_then(|value| value.parse().ok()),
         dictionary_rows: engine.dictionary_size(),
         pack_read_ms: 0.0,
         grammar_load_ms: 0.0,

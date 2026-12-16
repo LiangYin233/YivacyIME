@@ -69,7 +69,12 @@ impl SentenceQuota {
         }
     }
 
-    pub(super) fn accept(&mut self, text: &str, ascii: bool, defer_stem_dedup: bool) -> bool {
+    pub(super) fn accept(
+        &mut self,
+        text: &str,
+        ascii: bool,
+        defer_stem_dedup: bool,
+    ) -> Result<(), &'static str> {
         let stem = if ascii {
             None
         } else {
@@ -79,49 +84,47 @@ impl SentenceQuota {
             let count = stem_count(&self.stems, stem);
             // Tail variants enter the rerank batch without consuming another stem slot.
             if defer_stem_dedup && count > 0 {
-                return true;
+                return Ok(());
             }
             if count >= MAX_SENTENCES_PER_STEM {
-                #[cfg(feature = "evaluation-diagnostics")]
-                super::diagnostics::drop_sentence(text, "stem_dedup");
-                return false;
+                return Err("stem_dedup");
             }
         }
         if self.remaining == 0 {
             if !ascii || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS {
-                #[cfg(feature = "evaluation-diagnostics")]
-                super::diagnostics::drop_sentence(text, "role_quota");
-                return false;
+                return Err("role_quota");
             }
             self.reserved_ascii += 1;
-            return true;
+            return Ok(());
         }
         self.remaining -= 1;
         if let Some((count, prefix)) = stem {
             self.stems.push((count, prefix.to_owned()));
         }
-        true
+        Ok(())
     }
 
     /// Applies the post-rerank stem cap without consuming a sentence quota slot.
-    pub(super) fn accept_stem_dedup(&mut self, text: &str, ascii: bool) -> bool {
+    pub(super) fn accept_stem_dedup(
+        &mut self,
+        text: &str,
+        ascii: bool,
+    ) -> Result<(), &'static str> {
         let stem = if ascii {
             None
         } else {
             sentence_stem_prefix(text)
         };
         let Some((char_count, prefix)) = stem else {
-            return true;
+            return Ok(());
         };
         let stem = (char_count, prefix);
         let count = stem_count(&self.stems, stem);
         if count >= MAX_SENTENCES_PER_STEM {
-            #[cfg(feature = "evaluation-diagnostics")]
-            super::diagnostics::drop_sentence(text, "stem_dedup");
-            return false;
+            return Err("stem_dedup");
         }
         self.stems.push((char_count, prefix.to_owned()));
-        true
+        Ok(())
     }
 }
 
@@ -137,7 +140,12 @@ impl BucketCounts {
         let (count, limit) = match role {
             CandidateRole::SingleChar | CandidateRole::ExactWord => return true,
             CandidateRole::ComposedSentence => {
-                return self.sentences.accept(text, ascii, defer_stem_dedup)
+                let accepted = self.sentences.accept(text, ascii, defer_stem_dedup);
+                #[cfg(feature = "evaluation-diagnostics")]
+                if let Err(reason) = accepted {
+                    super::diagnostics::drop_sentence(text, reason);
+                }
+                return accepted.is_ok();
             }
             CandidateRole::PartialWord => (
                 &mut self.partial_words,

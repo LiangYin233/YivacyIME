@@ -221,10 +221,10 @@ pub(super) fn drop_sentence(text: &str, reason: &str) {
     });
 }
 
-pub(super) fn record_post_rerank_trim(entry: &RankedEntry) {
+pub(super) fn record_post_rerank_trim(entry: &RankedEntry, reason: &str) {
     update(|trace| {
         if matches(trace, entry) {
-            trace["post_rerank_trim_reason"] = trace["drop_reason"].take();
+            trace["post_rerank_trim_reason"] = reason.into();
             trace["drop_reason"] = "post_rerank_trim".into();
         }
     });

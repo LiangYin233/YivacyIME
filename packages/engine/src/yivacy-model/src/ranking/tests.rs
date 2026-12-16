@@ -814,14 +814,16 @@ macro_rules! yivacy_tests {
                     )
                 })
                 .collect();
+            // Only the first two same-stem sentences survive. Do not spend a
+            // third reserved slot on a protected entry that stem dedup rejects.
+            let protected = ["今天天气", "今天天晴", "今天天阴"].map(String::from);
+            ranked.extend(protected.iter().cloned().map(|text| make_entry(text, true)));
             ranked.extend((15..18).map(|index| {
                 make_entry(
                     format!("你{}吗{}", character(index), character(index + 32)),
                     false,
                 )
             }));
-            let protected = vec![ranked[14].candidate.text.clone()];
-
             ranker.trim_reranked_sentences(&mut ranked, 12, &protected);
 
             let reranked_count = ranked
@@ -834,12 +836,13 @@ macro_rules! yivacy_tests {
                 .count();
             assert_eq!(reranked_count, 12, "reranked sentence quota");
             assert_eq!(unreranked_count, 3, "unreranked pagination tail");
-            assert!(
-                ranked
-                    .iter()
-                    .any(|entry| entry.candidate.text == protected[0]),
-                "a protected top-ranked sentence must survive beyond the quota"
-            );
+            for text in &protected[..2] {
+                assert!(
+                    ranked.iter().any(|entry| &entry.candidate.text == text),
+                    "protected sentence {text} must survive beyond the ordinary quota"
+                );
+            }
+            assert!(!ranked.iter().any(|entry| entry.candidate.text == protected[2]));
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -881,6 +884,48 @@ macro_rules! yivacy_tests {
             let mut identity = [10, 20, 30];
             permute_selected_in_place(&mut identity, &[0, 2], &[0, 1]);
             assert_eq!(identity, [10, 20, 30]);
+        }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn long_rerank_respects_total_batch_limit_for_exact_words() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今天天气", ["jin", "tian", "tian", "qi"], 100_000),
+                DictionaryEntry::from_syllables("金田天气", ["jin", "tian", "tian", "qi"], 99_000),
+                DictionaryEntry::from_syllables("津田天气", ["jin", "tian", "tian", "qi"], 98_000),
+            ]);
+            let mut params = EngineParameters::default();
+            params.reranker.max_candidates = 2;
+            let result = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqi",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &Arc::new(params),
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(result.candidates.len(), 3);
+            assert_eq!(
+                result
+                    .candidates
+                    .iter()
+                    .filter(|(candidate, _)| candidate.has_attribute(CandidateAttribute::Onnx))
+                    .count(),
+                2
+            );
         }
 
         #[cfg(feature = "neural-reranker")]

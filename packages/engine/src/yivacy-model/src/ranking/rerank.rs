@@ -29,7 +29,7 @@ pub(crate) struct RerankerBinding<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RerankChannel {
     Variant,
-    /// Full-length sentences: every qualifying candidate is reranked.
+    /// Full-length candidates within the configured batch limit.
     Long,
     /// Full-spelling characters and words, or ambiguous mid-length compositions.
     Contextual,
@@ -337,17 +337,12 @@ impl<'a> CandidateRanker<'a> {
                 true
             })
             .map(|(index, _)| index);
-        let batch_limit = if channel == RerankChannel::Long {
-            limit.saturating_add(decoder_defaults::RERANK_DIVERSITY_SLOTS)
-        } else {
-            limit
-        };
         let selected = if channel == RerankChannel::Variant {
             variant_slots(eligible, limit, |&index| {
                 ranked[index].candidate.is_correction()
             })
         } else {
-            eligible.take(batch_limit).collect()
+            eligible.take(limit).collect()
         };
         let &[first, second, ..] = selected.as_slice() else {
             return None;
@@ -377,43 +372,57 @@ impl<'a> CandidateRanker<'a> {
         sentence_limit: usize,
         protected: &[String],
     ) {
-        let protected_count = ranked
+        let is_protected_sentence = |entry: &RankedEntry| {
+            entry.candidate.has_attribute(CandidateAttribute::Onnx)
+                && protected.iter().any(|text| text == &entry.candidate.text)
+        };
+        let mut reserved = ranked
             .iter()
             .filter(|entry| {
                 self.classify_candidate(entry) == CandidateRole::ComposedSentence
-                    && entry.candidate.has_attribute(CandidateAttribute::Onnx)
-                    && protected.iter().any(|text| text == &entry.candidate.text)
+                    && is_protected_sentence(entry)
             })
             .count();
-        let mut quota = SentenceQuota::new(sentence_limit.saturating_sub(protected_count));
-        let mut keep = vec![true; ranked.len()];
-        for (index, entry) in ranked.iter().enumerate() {
-            if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
-                continue;
-            }
-            let ascii_reserved = is_full_ascii_sentence(
-                &entry.candidate,
-                CandidateRole::ComposedSentence,
-                self.input_code_len,
-            );
-            let is_protected = protected.iter().any(|text| text == &entry.candidate.text);
-            let accepted = if entry.candidate.has_attribute(CandidateAttribute::Onnx) {
-                if is_protected {
-                    quota.accept_stem_dedup(&entry.candidate.text, ascii_reserved)
-                } else {
-                    quota.accept(&entry.candidate.text, ascii_reserved, false)
+        let mut rejected = vec![None; ranked.len()];
+        loop {
+            let mut quota = SentenceQuota::new(sentence_limit.saturating_sub(reserved));
+            let mut kept_protected = 0;
+            for (entry, rejection) in ranked.iter().zip(&mut rejected) {
+                if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
+                    continue;
                 }
-            } else {
-                quota.accept_stem_dedup(&entry.candidate.text, ascii_reserved)
-            };
-            keep[index] = accepted;
-            #[cfg(feature = "evaluation-diagnostics")]
-            if !accepted {
-                super::diagnostics::record_post_rerank_trim(entry);
+                let candidate = &entry.candidate;
+                let ascii_reserved = is_full_ascii_sentence(
+                    candidate,
+                    CandidateRole::ComposedSentence,
+                    self.input_code_len,
+                );
+                let is_protected = is_protected_sentence(entry);
+                *rejection =
+                    if is_protected || !candidate.has_attribute(CandidateAttribute::Onnx) {
+                        quota.accept_stem_dedup(&candidate.text, ascii_reserved)
+                    } else {
+                        quota.accept(&candidate.text, ascii_reserved, false)
+                    }
+                    .err();
+                kept_protected += usize::from(is_protected && rejection.is_none());
             }
+            if kept_protected == reserved {
+                break;
+            }
+            // Backfill slots lost to stem deduplication, preserving rank-order dedup.
+            // Increasing the ordinary quota can only reduce the protected survivors.
+            reserved = kept_protected;
         }
-        let mut keep = keep.into_iter();
-        ranked.retain(|_| keep.next().unwrap_or(true));
+        let mut rejected = rejected.into_iter();
+        ranked.retain(|_entry| {
+            let reason = rejected.next().expect("one trim result per candidate");
+            #[cfg(feature = "evaluation-diagnostics")]
+            if let Some(reason) = reason {
+                super::diagnostics::record_post_rerank_trim(_entry, reason);
+            }
+            reason.is_none()
+        });
     }
 
     /// Runs the rerank pass selected for this refresh; `false` when cancelled.

@@ -2451,6 +2451,44 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn rejected_correction_does_not_hide_same_text_full_spelling() {
+            let dict = make_dict(&[
+                ("wo", "我", 100_000, &["wo"]),
+                ("xianxie", "现写", 1, &["xian", "xie"]),
+                ("xianxie", "献血", 2, &["xian", "xie"]),
+                ("xianxue", "鲜血", 5_500_000, &["xian", "xue"]),
+                ("xianxue", "显学", 5_416_666, &["xian", "xue"]),
+                ("xianxue", "献血", 5_000_000, &["xian", "xue"]),
+            ]);
+            let result = refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "woxianxie",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &Arc::new(EngineParameters::default()),
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            let candidate = result
+                .candidates
+                .iter()
+                .find(|(candidate, _)| candidate.text == "我献血")
+                .expect("the full-spelling path should survive the correction quota");
+            assert!(!candidate.0.is_correction());
+        }
+
+        #[test]
         fn function_word_protection_applies_only_in_multi_word_sentences() {
             let dict = make_dict(&[
                 ("bai", "摆", 80_000, &["bai"]),

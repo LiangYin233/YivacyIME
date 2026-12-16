@@ -52,6 +52,21 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn report_serializes_only_build_time_git_metadata() {
+            let report = build_evaluation_report(&eval_engine(), vec![], vec![], false, None);
+            let json = serde_json::to_value(report).unwrap();
+            let revision = option_env!("YIVACY_HARNESS_REVISION");
+            let dirty = option_env!("YIVACY_HARNESS_DIRTY").map(|s| s.parse::<bool>().unwrap());
+            assert_eq!(
+                json.get("git_revision"),
+                revision.map(serde_json::Value::from).as_ref()
+            );
+            assert_eq!(
+                json.get("git_dirty"),
+                dirty.map(serde_json::Value::from).as_ref()
+            );
+        }
+        #[test]
         fn refresh_trace_preserves_compound_path_and_reading() {
             let cases = [EvaluationCase {
                 id: "compound".into(),

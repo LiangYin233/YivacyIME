@@ -291,8 +291,6 @@ pub mod decoder_defaults {
     pub const SHORT_RERANK_MIN_CODE_LEN: usize = 10;
     /// Candidate cap for the margin-gated mid/short rerank channel.
     pub const SHORT_RERANK_MAX_CANDIDATES: usize = 5;
-    /// Extra diversity candidates admitted to a long-sentence rerank batch.
-    pub const RERANK_DIVERSITY_SLOTS: usize = 8;
     /// Minimum display length for candidates reranked in the mid/short channel.
     pub const SHORT_RERANK_MIN_CHARS: usize = 3;
 

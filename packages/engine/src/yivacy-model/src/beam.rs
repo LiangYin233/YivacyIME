@@ -1348,7 +1348,7 @@ impl DecodedCandidateSink<'_> {
         edges_by_start: &[Vec<BeamEdge<'edge>>],
         scoring: &BeamScoringContext<'scoring>,
     ) -> bool {
-        if !self.seen_texts.insert(text.clone()) {
+        if self.seen_texts.contains(&text) {
             return false;
         }
         let is_correction_word =
@@ -1381,6 +1381,8 @@ impl DecodedCandidateSink<'_> {
             *self.correction_slots.entry(slot_key).or_default() += 1;
             self.correction_words += 1;
         }
+        // Quota-rejected paths must not mask another path to the same text.
+        self.seen_texts.insert(text.clone());
         let counts_toward_embedded = item.flags.has_reservable_embedded_ascii
             && item.flags.correction_edits == 0
             && self.embedded_emitted < self.reserved_embedded_len;

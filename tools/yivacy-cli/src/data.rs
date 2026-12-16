@@ -13,7 +13,7 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 pub(super) enum DataCommand {
     /// Install bundled defaults into the data directory and build the dictionary image.
     Init {
-        /// Program directory containing bundled `assets/` and `config.default.json` (defaults to executable directory).
+        /// Program directory containing bundled `assets/` (defaults to executable directory).
         #[arg(long)]
         program_dir: Option<PathBuf>,
         /// Override data directory (defaults to `YIVACY_DATA_DIR` or `%LOCALAPPDATA%\YivacyIME`).

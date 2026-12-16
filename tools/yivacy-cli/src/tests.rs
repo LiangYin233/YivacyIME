@@ -223,18 +223,12 @@ macro_rules! yivacy_tests {
     (data) => {
         use super::*;
         use crate::tests::{run_args, TempDir};
-        use yivacy_host::package::{
-            DEFAULT_EMOJI_PATH, DEFAULT_RUNTIME_CONFIG_NAME, DEFAULT_SYMBOL_PATH,
-        };
+        use yivacy_host::package::{DEFAULT_EMOJI_PATH, DEFAULT_SYMBOL_PATH};
 
         fn create_bundled_package(root: &std::path::Path) {
             for (relative, bytes) in [
                 (DEFAULT_EMOJI_PATH, b"{}".as_slice()),
                 (DEFAULT_SYMBOL_PATH, b"{}".as_slice()),
-                (
-                    DEFAULT_RUNTIME_CONFIG_NAME,
-                    &serde_json::to_vec(&yivacy_host::RuntimeConfig::default()).unwrap(),
-                ),
             ] {
                 let target = root.join(relative);
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();

@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 pub const PRODUCT_NAME: &str = "Yivacy IME";
 pub const MANIFEST_FILE: &str = "manifest.json";
-pub const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
 pub const DEFAULT_SYMBOL_PATH: &str = "assets/extensions/symbol.json";
 pub const ONNXRUNTIME_DLL_NAME: &str = "onnxruntime.dll";
@@ -39,14 +38,13 @@ reranker_files!(
     ),
 );
 
-pub const REQUIRED_FILES: [&str; 17] = [
+pub const REQUIRED_FILES: [&str; 16] = [
     "yivacy-server.exe",
     "yivacy_tsf.dll",
     "yivacy_tsf_x86.dll",
     "yivacy-ui.exe",
     "yivacy.exe",
     ONNXRUNTIME_DLL_NAME,
-    DEFAULT_RUNTIME_CONFIG_NAME,
     "assets/logo.ico",
     "assets/yivacy-zh.ico",
     "assets/yivacy-en.ico",

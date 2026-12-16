@@ -6,15 +6,13 @@ use super::{
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 use yivacy_host::package::{
-    PackageFile, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME,
-    REQUIRED_FILES,
+    PackageFile, MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME, REQUIRED_FILES,
 };
 
 /// Folder that holds the built product. It is also the single runtime location:
 /// the registered bridge DLL, the server process, and the window all run from
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
-const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -128,7 +126,6 @@ pub(super) fn package_with_versions(
     if code != 0 {
         return Ok(code);
     }
-    write_default_runtime_config(root)?;
 
     let artifacts = packaged_artifacts(profile);
 
@@ -352,19 +349,6 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_default_runtime_config(root: &Path) -> Result<(), String> {
-    let path = root.join(DEFAULT_RUNTIME_CONFIG_SOURCE);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
-    let config = yivacy_host::RuntimeConfig::default();
-    let contents = serde_json::to_vec_pretty(&config)
-        .map_err(|error| format!("could not serialize the default runtime config: {error}"))?;
-    fs::write(&path, contents)
-        .map_err(|error| format!("could not write {}: {error}", path.display()))
-}
-
 /// The files every package stages into [`ARTIFACTS_DIR`].
 ///
 /// This list names the runtime files staged for the engine, TSF bridge, and UI.
@@ -397,9 +381,6 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
                 ),
                 "yivacy.exe" => ("tool", target.join(name)),
                 ONNXRUNTIME_DLL_NAME => ("reranker", ort_dylib_source.clone()),
-                DEFAULT_RUNTIME_CONFIG_NAME => {
-                    ("config", PathBuf::from(DEFAULT_RUNTIME_CONFIG_SOURCE))
-                }
                 _ => ("asset", PathBuf::from(name)),
             };
             Artifact { part, name, source }

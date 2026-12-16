@@ -61,6 +61,14 @@ enum CandidateRefresh {
     Deferred,
 }
 
+/// Text immediately before the caret, with its source and lifetime.
+pub enum LeftContext<'a> {
+    /// Portable callers supply context as part of the session's rolling history.
+    Provided(&'a str),
+    /// The host supplies the authoritative prefix for this composition, even if empty.
+    Host(&'a str),
+}
+
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     instance: u64,
@@ -72,6 +80,7 @@ pub struct Session {
     selection_history: Vec<PartialSelection>,
     committed_gram_context: String,
     committed_reranker_context: String,
+    host_context_authoritative: bool,
     last_committed_learning_word: Option<String>,
     candidate_learning: CandidateLearning,
     refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
@@ -236,6 +245,7 @@ impl Session {
             selection_history: Vec::new(),
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
+            host_context_authoritative: false,
             last_committed_learning_word: None,
             candidate_learning: CandidateLearning::new(1),
             refresh_cache: None,
@@ -441,9 +451,20 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`YivacyError`] if called off the session owner thread.
-    pub fn set_left_context(&mut self, text: &str) -> Result<(), YivacyError> {
+    pub fn set_left_context(&mut self, left_context: LeftContext<'_>) -> Result<(), YivacyError> {
         self.ensure_owner_thread()?;
-        self.clear_committed_contexts();
+        self.clear_model_left_context();
+        let text = match left_context {
+            LeftContext::Provided(text) => {
+                self.host_context_authoritative = false;
+                self.last_committed_learning_word = None;
+                text
+            }
+            LeftContext::Host(text) => {
+                self.host_context_authoritative = true;
+                text
+            }
+        };
         if self.engine.parameters.octagram.context_enabled {
             push_context_text(
                 &mut self.committed_gram_context,
@@ -468,9 +489,25 @@ impl Session {
     }
 
     pub(super) fn clear_committed_contexts(&mut self) {
+        self.clear_model_left_context();
+        self.last_committed_learning_word = None;
+    }
+
+    fn clear_model_left_context(&mut self) {
         self.committed_gram_context.clear();
         self.committed_reranker_context.clear();
-        self.last_committed_learning_word = None;
+        if self.host_context_authoritative {
+            self.refresh_cache = None;
+        }
+    }
+
+    fn expire_host_context_if_idle(&mut self) {
+        if self.host_context_authoritative
+            && self.input.is_empty()
+            && self.selection_history.is_empty()
+        {
+            self.clear_model_left_context();
+        }
     }
 
     fn reranker_context_enabled(&self) -> bool {
@@ -487,7 +524,8 @@ impl Session {
         canonical_text: &str,
         suffix: &str,
     ) {
-        if !self.reranker_context_enabled()
+        if self.host_context_authoritative
+            || !self.reranker_context_enabled()
             || matches!(
                 source,
                 CandidateSource::Fallback | CandidateSource::Generated
@@ -516,7 +554,8 @@ impl Session {
         canonical_text: &str,
         suffix: &str,
     ) {
-        if !self.engine.parameters.octagram.context_enabled
+        if self.host_context_authoritative
+            || !self.engine.parameters.octagram.context_enabled
             || matches!(
                 source,
                 CandidateSource::Fallback | CandidateSource::Generated
@@ -559,7 +598,15 @@ impl Session {
                 .enabled
                 .then(|| self.last_committed_learning_word.clone())
                 .flatten(),
-            reranker_context: self.reranker_context(selection_history),
+            reranker_context: {
+                use yivacy_lm::TextScoringContext::{Host, Session as Portable};
+                let text = self.reranker_context(selection_history);
+                if self.host_context_authoritative && !self.committed_reranker_context.is_empty() {
+                    Host(text)
+                } else {
+                    Portable(text)
+                }
+            },
             prior_utf16_len: selected_utf16_len(selection_history),
             refresh_cache: self.refresh_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
@@ -806,6 +853,8 @@ impl Session {
         self.input_changed();
         if resets_session {
             self.clear_committed_contexts();
+        } else {
+            self.expire_host_context_if_idle();
         }
         let snapshot = match plan {
             PlannedPublish::Computed(result) => {

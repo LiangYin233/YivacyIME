@@ -217,11 +217,19 @@ impl SharedState {
             super::runtime::allow_foreground_window();
         }
         let preceded_by_digit = phase == KeyEventPhase::Down && self.last_key_was_digit.get();
+        let left_context = (phase == KeyEventPhase::Down
+            && !composing
+            && input_mode == yivacy_ipc::engine::InputMode::Chinese
+            && stroke.modifiers.0 == 0
+            && stroke.unicode.is_some_and(|ch| ch.is_ascii_alphabetic())
+            && std::env::var_os("YIVACY_TSF_SURROUNDING_TEXT").is_some_and(|value| value == "1"))
+        .then(|| super::edit_session::read_surrounding_prefix(self, context, key));
         let consumed = self.route_key_event(
             key,
             KeyRouteRequest {
                 stroke,
                 phase,
+                left_context,
                 context: KeyRoutingContext {
                     input_mode,
                     viewport,

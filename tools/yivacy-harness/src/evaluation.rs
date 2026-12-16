@@ -11,7 +11,8 @@ use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
     ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session, SnapshotStatus,
+    LeftContext, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
+    SnapshotStatus,
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_user::UserOverlay;
@@ -783,7 +784,7 @@ fn evaluate_engine_inner(
         let case_engine = engine_for_case(engine, &case.learning_events);
         let mut session = case_engine.new_session();
         if !case.context.is_empty() {
-            session.set_left_context(&case.context)?;
+            session.set_left_context(LeftContext::Provided(&case.context))?;
         }
         let replay = replay_before(&mut session, &case.before, incremental)
             .map_err(|error| format!("replay for {}: {error}", case.id))?;

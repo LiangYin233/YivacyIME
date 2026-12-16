@@ -23,7 +23,7 @@ const MAX_RERANK_VARIANT_WORDS: usize = 16;
 pub(crate) struct RerankerBinding<'a> {
     pub(crate) model: &'a NeuralReranker,
     pub(crate) params: RerankerParameters,
-    pub(crate) context: &'a str,
+    pub(crate) context: yivacy_lm::TextScoringContext<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,7 +114,7 @@ impl<'a> CandidateRanker<'a> {
         let context = if binding.params.context_enabled {
             binding.context
         } else {
-            ""
+            "".into()
         };
         if scoring == RerankScoring::NextCharacter {
             let characters: Vec<_> = indices
@@ -123,7 +123,7 @@ impl<'a> CandidateRanker<'a> {
                 .collect();
             return binding
                 .model
-                .rerank_characters(context, &characters, cancellation);
+                .rerank_characters(context.text(), &characters, cancellation);
         }
         for &index in indices {
             let entry = &mut entries[index];

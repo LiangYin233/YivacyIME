@@ -174,7 +174,7 @@ macro_rules! yivacy_tests {
                 reranker
                     .inner
                     .scorer
-                    .score_texts(context, &["她"], None)
+                    .score_texts(context.into(), &["她"], None)
                     .expect("scoring should succeed")
             };
             let plain = score("");
@@ -182,6 +182,26 @@ macro_rules! yivacy_tests {
             let male = score("小明对小红说");
             assert_ne!(plain, female, "left context must change conditional NLL");
             assert_ne!(female, male, "different left contexts must not share a cache entry");
+        }
+
+        #[test]
+        fn host_context_neither_reads_nor_populates_shared_scores() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let context = "小红对小刚说";
+            let text = "她";
+            assert!(scorer
+                .score_texts(TextScoringContext::Host(context), &[text], None)
+                .is_some());
+            assert!(scorer.cache_for_test().get(context, text).is_none());
+
+            let dummy = Default::default();
+            scorer.cache_for_test().insert((context.to_owned(), text.to_owned()), dummy);
+            assert_ne!(
+                scorer.score_texts(TextScoringContext::Host(context), &[text], None),
+                Some(vec![dummy]),
+            );
+            assert_eq!(scorer.cache_for_test().get(context, text), Some(dummy));
         }
 
         #[test]

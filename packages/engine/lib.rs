@@ -22,7 +22,7 @@ pub use engine::{
     EngineOpenStage, EngineParameters, ExtensionConfig, NeuralRerankerInputs, NextPrediction,
     SharedResourceBytes,
 };
-pub use session::{EditResult, Session};
+pub use session::{EditResult, LeftContext, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
     CandidateNav as ConfigCandidateNav, CandidateOverride, CandidateOverrideKind, CandidateSource,

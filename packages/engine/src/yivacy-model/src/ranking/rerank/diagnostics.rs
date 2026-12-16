@@ -66,10 +66,11 @@ impl CandidateRanker<'_> {
             };
             trace["rerank_channel"] = name.into();
             trace["skip_reason"] = Value::Null;
-            trace["left_context"] = if binding.params.context_enabled {
-                binding.context
-            } else {
-                ""
+            trace["left_context"] = match binding.context {
+                yivacy_lm::TextScoringContext::Session(text) if binding.params.context_enabled => {
+                    text
+                }
+                _ => "",
             }
             .into();
             trace["batch"] = json!(selected.iter().map(|i| i + 1).collect::<Vec<_>>());

@@ -14,8 +14,8 @@ pub use octagram::{
     OCTAGRAM_CONTEXT_CHARS,
 };
 pub use reranker::{
-    CharPrediction, LinearEosPolicy, NeuralReranker, RerankCandidate, RERANKER_CONTEXT_CHARS,
-    RERANKER_MAX_SEQUENCE_LENGTH,
+    CharPrediction, LinearEosPolicy, NeuralReranker, RerankCandidate, TextScoringContext,
+    RERANKER_CONTEXT_CHARS, RERANKER_MAX_SEQUENCE_LENGTH,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

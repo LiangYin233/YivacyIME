@@ -15,6 +15,8 @@ pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
 /// Maximum entries returned by one user-dictionary page, keeping responses
 /// comfortably below the engine frame limit.
 pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
+/// Maximum host document prefix carried with the first key of a composition.
+pub const MAX_HOST_LEFT_CONTEXT_UTF16: usize = 48;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
@@ -55,11 +57,27 @@ pub enum ClientRole {
 }
 
 /// One synchronous physical key event routing request from the TSF callback.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyRouteRequest {
     pub stroke: KeyStroke,
     pub phase: KeyEventPhase,
     pub context: KeyRoutingContext,
+    /// A fresh host prefix at composition start. Empty means no usable prefix;
+    /// absent means this key does not provide a host context update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_context: Option<String>,
+}
+
+impl std::fmt::Debug for KeyRouteRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KeyRouteRequest")
+            .field("stroke", &self.stroke)
+            .field("phase", &self.phase)
+            .field("context", &self.context)
+            .field("has_left_context", &self.left_context.is_some())
+            .finish()
+    }
 }
 
 /// Minimal document edit payload carried between engine server and TSF without candidate arrays.

@@ -21,7 +21,7 @@ use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::{NeuralReranker, OctagramModel};
+use yivacy_lm::{NeuralReranker, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{
@@ -38,7 +38,7 @@ pub struct CandidateInput<'a> {
     /// Last committed dictionary word in the same sentence, fed only to user learning context.
     pub user_context_word: Option<&'a str>,
     /// Trailing committed text used to condition neural reranking on the left context.
-    pub reranker_context: &'a str,
+    pub reranker_context: TextScoringContext<&'a str>,
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
     pub parameters: &'a Arc<EngineParameters>,

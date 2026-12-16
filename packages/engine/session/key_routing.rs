@@ -131,16 +131,20 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         self.ensure_owner_thread()?;
         let decision = match event.phase {
-            KeyEventPhase::Down => self.route_key_down(event.stroke, context)?,
-            KeyEventPhase::Up => self.route_key_up(event.stroke, context)?,
+            KeyEventPhase::Down => self.route_key_down(event.stroke, context),
+            KeyEventPhase::Up => self.route_key_up(event.stroke, context),
         };
-        if decision.disposition == KeyDisposition::PassThrough
-            && event.phase == KeyEventPhase::Down
+        if event.phase == KeyEventPhase::Down
+            && decision
+                .as_ref()
+                .is_ok_and(|reply| reply.disposition == KeyDisposition::PassThrough)
             && !is_non_editing_key(event.stroke.virtual_key)
         {
             self.clear_committed_contexts();
+        } else {
+            self.expire_host_context_if_idle();
         }
-        Ok(decision)
+        decision
     }
 
     fn is_num_extension_mode(&self) -> bool {

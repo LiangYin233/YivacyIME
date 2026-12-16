@@ -1387,11 +1387,11 @@ macro_rules! yivacy_tests {
             assert_eq!(session.gram_context(), "");
 
             // External left_context injection replaces gram_context using the same break & length rules.
-            session.set_left_context("今天天气真好啊，我们去").unwrap();
+            session.set_left_context(LeftContext::Provided("今天天气真好啊，我们去")).unwrap();
             assert_eq!(session.gram_context(), "我们去");
-            session.set_left_context("一二三四五六七").unwrap();
+            session.set_left_context(LeftContext::Provided("一二三四五六七")).unwrap();
             assert_eq!(session.gram_context(), "三四五六七");
-            session.set_left_context("").unwrap();
+            session.set_left_context(LeftContext::Provided("")).unwrap();
             assert_eq!(session.gram_context(), "");
 
             // Default parameters enable Octagram context; an explicit opt-out stops propagation.
@@ -1407,6 +1407,47 @@ macro_rules! yivacy_tests {
             disabled_session.handle(Action::InsertText("nihao".into())).unwrap();
             disabled_session.handle(Action::Commit).unwrap();
             assert_eq!(disabled_session.gram_context(), "");
+        }
+
+        #[test]
+        fn host_context_is_model_only_and_expires_after_each_composition() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine =
+                make_engine_with_parameters(Arc::clone(&sink), ExtensionConfig::default(), EngineParameters::default());
+            let mut session = engine.new_session();
+            session.last_committed_learning_word = Some("汉语".into());
+            session.set_left_context(LeftContext::Host("上一句。前台")).unwrap();
+
+            let query_input = session.candidate_input("hanyu".into(), &[]);
+            assert!(matches!(query_input.reranker_context, yivacy_lm::TextScoringContext::Host(_)));
+            assert_eq!(query_input.reranker_context.as_deref().text(), "前台");
+            assert_eq!(query_input.user_context_word.as_deref(), Some("汉语"));
+            assert_eq!(session.gram_context(), "前台");
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            session.handle(Action::Cancel).unwrap();
+            assert_eq!(session.reranker_context(&[]), "");
+            assert_eq!(session.gram_context(), "");
+
+            session.set_left_context(LeftContext::Host("前台")).unwrap();
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].previous_word.as_deref(), Some("汉语"));
+            assert_eq!(session.reranker_context(&[]), "");
+            assert_eq!(session.gram_context(), "");
+            assert!(session.host_context_authoritative);
+            assert!(matches!(session.candidate_input("nihao".into(), &[]).reranker_context, yivacy_lm::TextScoringContext::Session(_)));
+
+            session.set_left_context(LeftContext::Host("前台")).unwrap();
+            session.set_left_context(LeftContext::Host("")).unwrap();
+            assert_eq!(session.reranker_context(&[]), "");
+
+            session.set_left_context(LeftContext::Provided("汉语")).unwrap();
+            assert!(!session.host_context_authoritative);
+            assert!(matches!(session.candidate_input("nihao".into(), &[]).reranker_context, yivacy_lm::TextScoringContext::Session(_)));
+            assert_eq!(session.reranker_context(&[]), "汉语");
+            assert!(session.last_committed_learning_word.is_none());
         }
 
         #[test]
@@ -1551,11 +1592,22 @@ macro_rules! yivacy_tests {
 
                 let mut session = engine.new_session();
                 session.handle(Action::InsertText(prior_code.into())).unwrap();
-                session.handle(Action::Commit).unwrap();
+                let commit = session.handle(Action::Commit).unwrap();
+                let left = &commit.committed.as_ref().unwrap().text;
                 session.handle(Action::InsertText(code.into())).unwrap();
                 let after = &session.snapshot().candidates[0];
                 assert_eq!(after.text, contextual);
                 assert!(after.has_attribute(CandidateAttribute::Onnx));
+
+                let mut host = engine.new_session();
+                host.set_left_context(LeftContext::Host(left)).unwrap();
+                let host_snapshot = host.handle(Action::InsertText(code.into())).unwrap();
+                let mut portable = engine.new_session();
+                portable.set_left_context(LeftContext::Provided(left)).unwrap();
+                let portable_snapshot = portable.handle(Action::InsertText(code.into())).unwrap();
+                assert_eq!(host_snapshot.candidates, portable_snapshot.candidates);
+                assert_eq!(host_snapshot.candidates[0].text, contextual);
+                assert!(host_snapshot.candidates[0].has_attribute(CandidateAttribute::Onnx));
             }
         }
 
@@ -3170,7 +3222,7 @@ macro_rules! yivacy_tests {
                 context: Vec::new(),
                 octagram_context: String::new(),
                 user_context_word: None,
-                reranker_context: String::new(),
+                reranker_context: yivacy_lm::TextScoringContext::Session(String::new()),
                 prior_utf16_len: 0,
                 refresh_cache: None,
                 next_candidate_id: 1,

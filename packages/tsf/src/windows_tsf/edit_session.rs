@@ -1,4 +1,12 @@
 use super::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{VariantClear, VT_UNKNOWN};
+use windows::Win32::UI::TextServices::{
+    ITfInputScope, ITfThreadMgrEx, InputScope, GUID_PROP_INPUTSCOPE, IS_CHINESE_FULLWIDTH,
+    IS_CHINESE_HALFWIDTH, IS_TEXT, TF_ES_SYNC, TF_TMF_SECUREMODE, TS_SD_LOADING, TS_SD_READONLY,
+    TS_SS_DISJOINTSEL, TS_SS_NOHIDDENTEXT, TS_SS_REGIONS, TS_SS_TRANSITORY,
+};
+use yivacy_ipc::engine::MAX_HOST_LEFT_CONTEXT_UTF16;
 
 struct ScopeGuard<F: FnOnce()>(Option<F>);
 
@@ -218,6 +226,10 @@ impl ITfTextEditSink_Impl for TextLayoutSink_Impl {
 }
 
 fn default_selection_range(context: &ITfContext, ec: u32) -> windows::core::Result<ITfRange> {
+    default_selection(context, ec).map(|(range, _)| range)
+}
+
+fn default_selection(context: &ITfContext, ec: u32) -> windows::core::Result<(ITfRange, bool)> {
     let mut selections = [TF_SELECTION {
         range: std::mem::ManuallyDrop::new(None),
         style: TF_SELECTIONSTYLE {
@@ -231,7 +243,164 @@ fn default_selection_range(context: &ITfContext, ec: u32) -> windows::core::Resu
         return Err(windows::core::Error::from_hresult(E_FAIL));
     }
     unsafe { std::mem::ManuallyDrop::take(&mut selections[0].range) }
+        .map(|range| (range, selections[0].style.fInterimChar.as_bool()))
         .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
+}
+
+/// Trial: try one synchronous, read-only lock. Nothing crosses the cookie
+/// boundary except this bounded text value, and no IPC occurs under the lock.
+pub(super) fn read_surrounding_prefix(
+    state: &SharedState,
+    context: &ITfContext,
+    key: usize,
+) -> String {
+    let generation = state.generation.get();
+    let still_current = || can_read_surrounding_prefix(state, key, generation);
+    let manager = state.thread_manager.borrow().clone();
+    let public_session = manager
+        .and_then(|manager| manager.cast::<ITfThreadMgrEx>().ok())
+        .and_then(|manager| unsafe { manager.GetActiveFlags() }.ok())
+        .is_some_and(|flags| flags & TF_TMF_SECUREMODE == 0);
+    if !public_session || !still_current() {
+        return String::new();
+    }
+    let output = Rc::new(RefCell::new(String::new()));
+    let in_flight = Rc::new(Cell::new(true));
+    let session = ClosureEditSession::into_interface({
+        let (context, output) = (context.clone(), Rc::clone(&output));
+        let (state, in_flight) = (state.self_weak.clone(), Rc::clone(&in_flight));
+        move |ec| {
+            if !in_flight.get() {
+                return Ok(());
+            }
+            *output.borrow_mut() = read_public_prefix(&context, ec, || {
+                in_flight.get()
+                    && state
+                        .upgrade()
+                        .is_some_and(|state| can_read_surrounding_prefix(&state, key, generation))
+            })
+            .unwrap_or_default();
+            Ok(())
+        }
+    });
+    let request_guard = ScopeGuard::new(|| in_flight.set(false));
+    let result = unsafe {
+        context.RequestEditSession(state.thread_id.get(), &session, TF_ES_READ | TF_ES_SYNC)
+    };
+    drop(request_guard);
+    // Strict S_OK prevents accepting an asynchronous or rejected lock. Never retry.
+    if !result.is_ok_and(|status| status == windows::Win32::Foundation::S_OK) || !still_current() {
+        return String::new();
+    }
+    output.take()
+}
+
+fn can_read_surrounding_prefix(state: &SharedState, key: usize, generation: u64) -> bool {
+    // Focus queries may themselves reenter the host; check local state afterward.
+    state
+        .focused_context()
+        .is_some_and(|focus| com_identity(&focus) == key)
+        && state.generation.get() == generation
+        && state.is_active_context(key)
+        && !state.pending_disabled_cancellation.get()
+        && !state.has_pending_edits()
+}
+
+fn is_public_text_scope(scopes: &[InputScope]) -> bool {
+    // Do not infer safety from IS_DEFAULT, NOHIDDENTEXT, or the process name.
+    // Password/PIN/private and any unknown or mixed scope fail closed.
+    matches!(
+        scopes,
+        [IS_TEXT | IS_CHINESE_FULLWIDTH | IS_CHINESE_HALFWIDTH]
+    )
+}
+
+fn read_public_prefix(
+    context: &ITfContext,
+    ec: u32,
+    still_current: impl FnOnce() -> bool,
+) -> Option<String> {
+    let status = unsafe { context.GetStatus() }.ok()?;
+    if status.dwDynamicFlags & (TS_SD_READONLY | TS_SD_LOADING) != 0
+        || status.dwStaticFlags & (TS_SS_DISJOINTSEL | TS_SS_REGIONS | TS_SS_TRANSITORY) != 0
+        || status.dwStaticFlags & TS_SS_NOHIDDENTEXT == 0
+    {
+        return None;
+    }
+    let (range, interim) = default_selection(context, ec).ok()?;
+    if interim || !unsafe { range.IsEmpty(ec) }.ok()?.as_bool() {
+        return None;
+    }
+    let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE) }.ok()?;
+    let scope_allowed = || {
+        let Ok(mut value) = (unsafe { property.GetValue(ec, &range) }) else {
+            return false;
+        };
+        // SAFETY: GetValue initialized the VARIANT; access the union member
+        // only for VT_UNKNOWN and release the owned value after QueryInterface.
+        let scope = unsafe {
+            let raw = &*value.Anonymous.Anonymous;
+            (raw.vt == VT_UNKNOWN)
+                .then(|| {
+                    (*raw.Anonymous.punkVal)
+                        .as_ref()?
+                        .cast::<ITfInputScope>()
+                        .ok()
+                })
+                .flatten()
+        };
+        let _ = unsafe { VariantClear(&mut value) };
+        let Some(scope) = scope else { return false };
+        let (mut scopes, mut count) = (std::ptr::null_mut(), 0);
+        let result = unsafe { scope.GetInputScopes(&mut scopes, &mut count) };
+        // SAFETY: Read only the first result when exactly one item is returned.
+        let allowed = result.is_ok()
+            && count == 1
+            && !scopes.is_null()
+            && is_public_text_scope(std::slice::from_ref(unsafe { &*scopes }));
+        unsafe { CoTaskMemFree(Some(scopes.cast())) };
+        allowed
+    };
+    if !scope_allowed() {
+        return None;
+    }
+    let mut shifted = 0;
+    unsafe {
+        range.ShiftStart(
+            ec,
+            -(MAX_HOST_LEFT_CONTEXT_UTF16 as i32),
+            &mut shifted,
+            std::ptr::null(),
+        )
+    }
+    .ok()?;
+    if !(-(MAX_HOST_LEFT_CONTEXT_UTF16 as i32)..0).contains(&shifted)
+        || !scope_allowed()
+        || !still_current()
+    {
+        return None;
+    }
+    let mut text = [0u16; MAX_HOST_LEFT_CONTEXT_UTF16];
+    let mut read = 0;
+    unsafe { range.GetText(ec, 0, &mut text, &mut read) }.ok()?;
+    // Reject partial or embedded-object reads rather than guessing the caret boundary.
+    if read != shifted.unsigned_abs() {
+        return None;
+    }
+    decode_prefix(text.get(..read as usize)?)
+}
+
+fn decode_prefix(text: &[u16]) -> Option<String> {
+    // Moving a fixed number of UTF-16 units can land on a low surrogate.
+    let text = if matches!(text.first(), Some(0xdc00..=0xdfff)) {
+        &text[1..]
+    } else {
+        text
+    };
+    if text.contains(&0) || text.contains(&0xfffc) {
+        return None;
+    }
+    String::from_utf16(text).ok()
 }
 
 fn is_current_composition(

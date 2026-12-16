@@ -406,6 +406,7 @@ macro_rules! yivacy_tests {
                     &mut tsf,
                     req_id,
                     &EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                        left_context: (req_id == 3).then(|| "host prefix".into()),
                         phase: KeyEventPhase::Down,
                         stroke: KeyStroke {
                             virtual_key: vk,

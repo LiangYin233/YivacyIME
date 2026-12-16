@@ -161,10 +161,10 @@ impl NeuralReranker {
     ///
     /// `order[i]` is the input position that belongs in slot `i`; the caller
     /// owns the candidates and applies the permutation.
-    pub fn rerank_order(
+    pub fn rerank_order<'a>(
         &self,
         code: &str,
-        left_context: &str,
+        left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[RerankCandidate<'_>],
         fuzzy: FuzzyPinyinConfig,
         eos_policy: LinearEosPolicy,
@@ -180,7 +180,7 @@ impl NeuralReranker {
         let lm_scores = self
             .inner
             .scorer
-            .score_texts(left_context, &texts, cancellation)?;
+            .score_texts(left_context.into(), &texts, cancellation)?;
         let (mut order, linear_scores) =
             self.linear_order(code, candidates, &lm_scores, fuzzy, eos_policy)?;
         #[cfg(feature = "evaluation-diagnostics")]
@@ -239,10 +239,10 @@ impl NeuralReranker {
     ///
     /// When `exact_spelling` is `Some((code, fuzzy))` and at least two exact non-variant
     /// candidates are present, their relative order is refined with the linear model.
-    pub fn rerank_variants(
+    pub fn rerank_variants<'a>(
         &self,
         exact_spelling: Option<(&str, FuzzyPinyinConfig)>,
-        context: &str,
+        context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[RerankCandidate<'_>],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
@@ -256,7 +256,7 @@ impl NeuralReranker {
         let scores = self
             .inner
             .scorer
-            .score_texts(context, &texts, cancellation)?;
+            .score_texts(context.into(), &texts, cancellation)?;
         let is_exact = |index: usize| {
             let candidate = candidates[index].candidate;
             !candidate.is_abbreviation() && !candidate.is_correction()
@@ -370,6 +370,43 @@ impl NeuralReranker {
     }
 }
 
+/// Model conditioning text, with its shared-cache policy.
+#[derive(Clone, Copy)]
+pub enum TextScoringContext<T> {
+    Session(T),
+    Host(T),
+}
+
+impl TextScoringContext<String> {
+    #[must_use]
+    pub fn as_deref(&self) -> TextScoringContext<&str> {
+        match self {
+            Self::Session(text) => TextScoringContext::Session(text),
+            Self::Host(text) => TextScoringContext::Host(text),
+        }
+    }
+}
+
+impl<'a> TextScoringContext<&'a str> {
+    #[must_use]
+    pub const fn text(self) -> &'a str {
+        match self {
+            Self::Session(text) | Self::Host(text) => text,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.text().is_empty()
+    }
+}
+
+impl<'a> From<&'a str> for TextScoringContext<&'a str> {
+    fn from(text: &'a str) -> Self {
+        Self::Session(text)
+    }
+}
+
 #[cfg(not(feature = "neural-reranker"))]
 impl NeuralReranker {
     /// Returns [`ErrorCode::UnsupportedPack`] when compiled without `neural-reranker`.
@@ -383,10 +420,10 @@ impl NeuralReranker {
     }
 
     /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_order(
+    pub fn rerank_order<'a>(
         &self,
         _code: &str,
-        _left_context: &str,
+        _left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[RerankCandidate<'_>],
         _fuzzy: FuzzyPinyinConfig,
         _eos_policy: LinearEosPolicy,
@@ -396,10 +433,10 @@ impl NeuralReranker {
     }
 
     /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_variants(
+    pub fn rerank_variants<'a>(
         &self,
         _exact_spelling: Option<(&str, FuzzyPinyinConfig)>,
-        _context: &str,
+        _context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[RerankCandidate<'_>],
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {

@@ -169,6 +169,7 @@ macro_rules! yivacy_tests {
                 .unwrap();
 
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
+                left_context: None,
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
                 stroke: yivacy_ipc::engine::KeyStroke {
                     unicode: Some('a'),

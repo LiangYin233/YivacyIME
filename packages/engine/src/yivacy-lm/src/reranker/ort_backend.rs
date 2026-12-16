@@ -194,6 +194,11 @@ impl OrtLmScorer {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn cache_for_test(&self) -> std::sync::MutexGuard<'_, LmScoreCache> {
+        self.cache.lock().unwrap()
+    }
+
     pub(super) fn terminate_cancellable_run(&self) {
         let run_options = self
             .active_cancellable_run
@@ -253,25 +258,34 @@ impl OrtLmScorer {
 
     pub(crate) fn score_texts(
         &self,
-        left_context: &str,
+        context: super::TextScoringContext<&str>,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<LmTextScore>> {
         if is_cancelled(cancellation) {
             return None;
         }
+        let (left_context, use_shared_cache) = match context {
+            super::TextScoringContext::Session(text) => (text, true),
+            super::TextScoringContext::Host(text) => (text, false),
+        };
+        let lock_cache = || {
+            self.cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         let mut results = vec![LmTextScore::default(); texts.len()];
         let mut uncached_indices = Vec::new();
         let mut uncached_map: HashMap<&str, usize> = HashMap::default();
         let mut uncached_texts: Vec<&str> = Vec::new();
 
         {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = use_shared_cache.then(lock_cache);
             for (index, &text) in texts.iter().enumerate() {
-                if let Some(cached) = cache.get(left_context, text) {
+                if let Some(cached) = cache
+                    .as_mut()
+                    .and_then(|cache| cache.get(left_context, text))
+                {
                     results[index] = cached;
                 } else {
                     let unique_idx = *uncached_map.entry(text).or_insert_with(|| {
@@ -297,11 +311,7 @@ impl OrtLmScorer {
             #[cfg(feature = "evaluation-diagnostics")]
             &mut details,
         )?;
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mut cache) = use_shared_cache.then(lock_cache) {
             for (row, (&text, &score)) in uncached_texts.iter().zip(&computed).enumerate() {
                 #[cfg(not(feature = "evaluation-diagnostics"))]
                 let _ = row;

@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_engine::{
     Action, CandidateAction, CandidateActionOutcome, CandidateQuery, CandidateQueryResult,
-    ErrorCode, KeyStroke, Session, Snapshot, YivacyError,
+    ErrorCode, KeyStroke, LeftContext, Session, Snapshot, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -235,7 +235,7 @@ pub unsafe extern "C" fn yivacy_session_set_left_context(
         let session = unsafe { &mut *session };
         // SAFETY: `utf8_text` is checked by `required_utf8_str`.
         let text = unsafe { required_utf8_str(utf8_text) }?;
-        session.inner.set_left_context(text)
+        session.inner.set_left_context(LeftContext::Provided(text))
     })
 }
 

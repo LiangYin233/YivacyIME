@@ -455,6 +455,32 @@ macro_rules! yivacy_tests {
         }
     };
     (edit_session) => {
+
+        #[test]
+        fn surrounding_trial_requires_one_explicit_public_text_scope() {
+            use windows::Win32::UI::TextServices::{
+                IS_ALPHANUMERIC_PIN, IS_CHINESE_FULLWIDTH, IS_CHINESE_HALFWIDTH, IS_DEFAULT,
+                IS_NUMERIC_PASSWORD, IS_PASSWORD, IS_PRIVATE, IS_TEXT,
+            };
+            assert!(is_public_text_scope(&[IS_TEXT]));
+            assert!(is_public_text_scope(&[IS_CHINESE_FULLWIDTH]));
+            assert!(is_public_text_scope(&[IS_CHINESE_HALFWIDTH]));
+            assert!(!is_public_text_scope(&[]));
+            for scope in [IS_DEFAULT, IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_PRIVATE, IS_ALPHANUMERIC_PIN] {
+                assert!(!is_public_text_scope(&[scope]));
+                assert!(!is_public_text_scope(&[IS_TEXT, scope]));
+            }
+        }
+
+        #[test]
+        fn surrounding_trial_decodes_cut_utf16_but_rejects_malformed_or_embedded_text() {
+            let mut cut = vec![0xdc00];
+            cut.extend("旧𠀀词".encode_utf16());
+            assert_eq!(decode_prefix(&cut).as_deref(), Some("旧𠀀词"));
+            assert_eq!(decode_prefix(&[0xd800]), None);
+            assert_eq!(decode_prefix(&[0]), None);
+            assert_eq!(decode_prefix(&[0xfffc]), None);
+        }
         use super::*;
         use windows::Win32::UI::TextServices::{TF_LC_CHANGE, TF_LC_CREATE, TF_LC_DESTROY};
 

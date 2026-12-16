@@ -10,8 +10,8 @@ use std::sync::Arc;
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
     EngineOpenOptions, EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent,
-    KeyRoutingDecision, LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus,
-    YivacyError,
+    KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs, Session, Snapshot,
+    SnapshotStatus, YivacyError,
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
@@ -21,8 +21,8 @@ use yivacy_ipc::candidate::{
 use yivacy_ipc::engine::{
     error_code, CandidateOverridePageResponse, ClientRole, EngineHello, EngineRequest,
     EngineResponse, EngineStatus, InputMode, KeyCandidateViewport, KeyDecisionResponse, KeyEffect,
-    KeyPreflightRule, KeyRouteRequest, TextEdit, UserContextBigramPageResponse,
-    UserDictionaryDeleteRequest, UserDictionaryPageResponse,
+    KeyEventPhase, KeyPreflightRule, KeyRouteRequest, TextEdit, UserContextBigramPageResponse,
+    UserDictionaryDeleteRequest, UserDictionaryPageResponse, MAX_HOST_LEFT_CONTEXT_UTF16,
 };
 use yivacy_ipc::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
@@ -1192,6 +1192,11 @@ impl EngineHost {
         connection: ConnectionId,
         mut route: KeyRouteRequest,
     ) -> HostStep {
+        // Host text describes this physical key only; never retain it on a deferred key.
+        let left_context = route
+            .left_context
+            .take()
+            .filter(|_| self.client_role(connection) == Some(ClientRole::Tsf));
         let Some(active) = self
             .session
             .as_mut()
@@ -1227,6 +1232,29 @@ impl EngineHost {
 
         let custom_ui = active.custom_ui();
         let was_composing = !active.session.snapshot().preedit.is_empty();
+        if let Some(text) = left_context.as_deref().filter(|_| {
+            !was_composing
+                && route.phase == KeyEventPhase::Down
+                && route.context.input_mode == InputMode::Chinese
+        }) {
+            let text = if text
+                .encode_utf16()
+                .take(MAX_HOST_LEFT_CONTEXT_UTF16 + 1)
+                .count()
+                > MAX_HOST_LEFT_CONTEXT_UTF16
+            {
+                ""
+            } else {
+                text
+            };
+            if let Err(failure) = active.session.set_left_context(LeftContext::Host(text)) {
+                return HostStep::reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
+            }
+        }
         let mut decision = match active.session.route_key_event(event, &route.context) {
             Ok(decision) => decision,
             Err(failure) => {

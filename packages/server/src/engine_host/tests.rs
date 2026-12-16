@@ -55,6 +55,7 @@ macro_rules! yivacy_tests {
 
         fn route_text(ch: char) -> EngineRequest {
             EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                left_context: None,
                 phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
                     virtual_key: ch.to_ascii_uppercase() as u16,
@@ -133,6 +134,7 @@ macro_rules! yivacy_tests {
 
         fn route_space() -> KeyRouteRequest {
             KeyRouteRequest {
+                left_context: None,
                 phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
                     virtual_key: VK_SPACE,
@@ -148,6 +150,7 @@ macro_rules! yivacy_tests {
 
         fn route_down() -> KeyRouteRequest {
             KeyRouteRequest {
+                left_context: None,
                 phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
                     virtual_key: VK_DOWN,
@@ -163,6 +166,7 @@ macro_rules! yivacy_tests {
 
         fn route_digit_one(viewport: Option<KeyCandidateViewport>) -> KeyRouteRequest {
             KeyRouteRequest {
+                left_context: None,
                 phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
                     virtual_key: 0x31,
@@ -1310,7 +1314,13 @@ macro_rules! yivacy_tests {
             );
             let _ = host.handle(1, EngineRequest::Attach);
 
-            let mut step1 = host.handle_request(10, 1, std::process::id(), route_text('n'));
+            let EngineRequest::RouteKeyEvent(mut first_key) = route_text('n') else {
+                unreachable!("route_text constructs a key");
+            };
+            first_key.left_context = Some("host prefix".into());
+            let mut step1 = host.handle_request(
+                10, 1, std::process::id(), EngineRequest::RouteKeyEvent(first_key),
+            );
             let work1 = step1.work.take().expect("first query scheduled");
 
             // Rapid second key cancels `work1` and advances the session revision.
@@ -1318,14 +1328,18 @@ macro_rules! yivacy_tests {
             assert!(step2.work.is_none());
 
             // Space while stale `work1` is still in flight must defer instead of computing sync.
+            let mut space = route_space();
+            space.left_context = Some("must not survive deferral".into());
             let step3 = host.handle_request(
                 12,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
+                EngineRequest::RouteKeyEvent(space),
             );
             assert!(step3.replies.is_empty());
             assert!(step3.work.is_none());
+            let (_, deferred) = host.session.as_ref().unwrap().deferred_key.as_ref().unwrap();
+            assert!(deferred.left_context.is_none());
 
             // Completing stale `work1` re-parks Space and launches one fresh query for `ni`.
             let step4 = host.finish_query(work1.owner, work1.query_id, work1.query.run());
@@ -1419,6 +1433,7 @@ macro_rules! yivacy_tests {
             let english_step = host.handle_with_step(
                 1,
                 EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    left_context: None,
                     phase: KeyEventPhase::Down,
                     stroke: KeyStroke {
                         virtual_key: b'N' as u16,
@@ -1448,6 +1463,7 @@ macro_rules! yivacy_tests {
             let comma_step = host.handle_with_step(
                 1,
                 EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    left_context: None,
                     phase: KeyEventPhase::Down,
                     stroke: KeyStroke {
                         virtual_key: 0xBC,

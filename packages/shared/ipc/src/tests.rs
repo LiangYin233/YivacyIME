@@ -112,6 +112,27 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
+        fn route_key_host_context_round_trips_without_entering_debug_output() {
+            let mut route = KeyRouteRequest {
+                stroke: KeyStroke::default(),
+                phase: KeyEventPhase::Down,
+                context: KeyRoutingContext::default(),
+                left_context: None,
+            };
+            assert!(serde_json::to_value(&route)
+                .unwrap()
+                .get("left_context")
+                .is_none());
+            for left_context in [None, Some(String::new()), Some("private prefix".into())] {
+                route.left_context = left_context;
+                let request = EngineRequest::RouteKeyEvent(route.clone());
+                let encoded = encode_engine_request(&request).unwrap();
+                assert_eq!(decode_engine_request(&encoded).unwrap(), request);
+                assert!(!format!("{request:?}").contains("private prefix"));
+            }
+        }
+
+        #[test]
         fn protocol_examples_fixture_round_trips_all_pipe_frames() {
             let raw = include_str!("../../../../tests/fixtures/protocol-examples.json");
             let doc: serde_json::Value = serde_json::from_str(raw).unwrap();

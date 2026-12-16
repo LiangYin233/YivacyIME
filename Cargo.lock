@@ -1364,7 +1364,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "chrono",
  "semver",
@@ -1372,12 +1372,11 @@ dependencies = [
  "toml_edit",
  "yivacy-host",
  "yivacy-ipc",
- "yivacy-rime-import",
 ]
 
 [[package]]
 name = "yivacy-cli"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "clap",
  "serde_json",
@@ -1430,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "clap",
  "serde",
@@ -1442,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "chrono",
  "garde",
@@ -1460,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1525,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "serde_json",
  "windows",
@@ -1558,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.40.0"
+version = "0.40.3"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1566,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.40.0"
+version = "0.40.3"
 
 [[package]]
 name = "zmij"

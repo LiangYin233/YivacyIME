@@ -80,7 +80,7 @@ pub(super) fn engine_command(command: EngineCommand) -> i32 {
 pub(super) fn run_tsf(command: TsfCommand) -> i32 {
     #[cfg(windows)]
     {
-        use yivacy_host::tsf_registration;
+        use crate::tsf_registration;
 
         let (action, result) = match command {
             TsfCommand::Register { dll, dll_x86 } => {

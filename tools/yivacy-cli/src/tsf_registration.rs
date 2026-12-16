@@ -387,7 +387,7 @@ fn step<T>(name: &str, result: Result<T>) -> Result<T> {
         if std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some() {
             eprintln!(
                 "{}",
-                crate::log_timestamp::timestamped(&format!(
+                yivacy_host::log_timestamp::timestamped(&format!(
                     "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
                     error.code().0 as u32
                 ))
@@ -448,6 +448,5 @@ fn guid_registry_text(guid: &GUID) -> String {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(tsf_registration);
+    crate::tests::yivacy_tests!(tsf_registration);
 }

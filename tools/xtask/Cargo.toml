@@ -9,9 +9,8 @@ license.workspace = true
 chrono.workspace = true
 semver.workspace = true
 serde_json.workspace = true
-yivacy-host = { workspace = true, features = ["dictionary-build"] }
+yivacy-host.workspace = true
 yivacy-ipc.workspace = true
-yivacy-rime-import = { workspace = true, features = ["compiler"] }
 toml_edit.workspace = true
 
 [lints]

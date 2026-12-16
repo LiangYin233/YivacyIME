@@ -15,9 +15,9 @@ description: Measure candidate ranking, recall, segmentation, correction, abbrev
 | Which engine stage is slow? | Bench build with `benchmark-timings` |
 
 Run from the repository root using a release build. If you need a dictionary image,
-run `cargo xtask build-dictionary --source "<dictionary-source>" --out build/dictionary.bin`
-with a Rime dictionary file or directory suitable for the benchmark. The bundled
-fixture is only for smoke tests.
+run `cargo xtask build-dictionary --source "<dictionary-source>" --out build`
+with a Rime dictionary file or directory suitable for the benchmark; the image is
+written to `build/dictionary.bin`. The bundled fixture is only for smoke tests.
 
 ```powershell
 cargo build --release --offline --locked -p yivacy-harness

@@ -6,6 +6,8 @@ mod dictionary;
 mod host;
 mod model;
 mod runtime;
+#[cfg(windows)]
+mod tsf_registration;
 mod user;
 
 #[cfg(test)]

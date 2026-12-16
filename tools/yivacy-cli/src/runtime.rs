@@ -113,12 +113,12 @@ mod windows_runtime {
                 raw_roots.push(parent.to_path_buf());
             }
         }
-        if let Ok(Some(dll)) = yivacy_host::tsf_registration::registered_dll() {
+        if let Ok(Some(dll)) = crate::tsf_registration::registered_dll() {
             if let Some(parent) = dll.parent() {
                 raw_roots.push(parent.to_path_buf());
             }
         }
-        if let Ok(Some(dll)) = yivacy_host::tsf_registration::registered_dll_x86() {
+        if let Ok(Some(dll)) = crate::tsf_registration::registered_dll_x86() {
             if let Some(parent) = dll.parent() {
                 raw_roots.push(parent.to_path_buf());
             }
@@ -167,12 +167,12 @@ mod windows_runtime {
         verify_registered_dll(
             &directory.join(TSF_DLL),
             "TSF DLL",
-            yivacy_host::tsf_registration::registered_dll,
+            crate::tsf_registration::registered_dll,
         )?;
         verify_registered_dll(
             &directory.join(TSF_DLL_X86),
             "32-bit TSF DLL",
-            yivacy_host::tsf_registration::registered_dll_x86,
+            crate::tsf_registration::registered_dll_x86,
         )?;
 
         start_runtime(&directory)?;

@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-yivacy-host = { workspace = true, features = ["tsf-registration", "dictionary-build"] }
+yivacy-host = { workspace = true, features = ["dictionary-build"] }
 serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-ipc.workspace = true
@@ -23,6 +23,7 @@ yivacy-winpipe.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_RemoteDesktop",
     "Win32_UI_Shell",

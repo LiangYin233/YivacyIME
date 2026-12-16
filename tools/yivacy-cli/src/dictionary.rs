@@ -17,7 +17,7 @@ pub(super) enum DictCommand {
         #[arg(long)]
         strict: bool,
     },
-    /// Compile a source directory into a dictionary image and manifest.
+    /// Compile a source directory or single file into a dictionary image and manifest.
     Build {
         #[arg(long)]
         source: PathBuf,
@@ -84,7 +84,7 @@ fn check(path: &Path, strict: bool) -> i32 {
 }
 
 fn build(source: &Path, out: &Path) -> i32 {
-    let report = match run_report(source, false) {
+    let report = match run_report(source, true) {
         Ok(report) => report,
         Err(code) => return code,
     };

@@ -177,76 +177,41 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, key-codes [--check], licenses [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, key-codes [--check], licenses [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <dir>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
 
-/// Compiles a dictionary image from one source file or a source directory.
+/// Compiles a dictionary source directory or file through the CLI.
 ///
-/// `cargo xtask build-dictionary` builds `tests/fixtures/dictionary.dict.yaml`
-/// into `build/base.bin`. The explicit form compiles a merged directory of
-/// `*.dict.yaml` sources, for example
-/// `--source "<dictionary-source-dir>" --out build/dictionary.bin`.
+/// `cargo xtask build-dictionary` builds `tests/fixtures` into `build`.
+/// The explicit form compiles a merged directory of `*.dict.yaml` sources or a
+/// single source file, for example
+/// `--source "<dictionary-source>" --out build`.
 fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
     let (source, out) = match args {
-        [] => (
-            PathBuf::from("tests/fixtures/dictionary.dict.yaml"),
-            PathBuf::from("build").join("base.bin"),
-        ),
+        [] => ("tests/fixtures", "build"),
         [flag, source, out_flag, out] if flag == "--source" && out_flag == "--out" => {
-            (PathBuf::from(source), PathBuf::from(out))
+            (source.as_str(), out.as_str())
         }
-        _ => return Err("usage: build-dictionary [--source <dir|file> --out <file>]".to_owned()),
+        _ => return Err("usage: build-dictionary [--source <dir|file> --out <dir>]".to_owned()),
     };
-    let source = root.join(source);
-    let out = root.join(out);
-    let report = if source.is_dir() {
-        yivacy_host::files::build_dictionary_directory(&source).map_err(|error| match error {
-            yivacy_host::files::DictionaryBuildError::Read(error) => {
-                format!("failed to read dictionary sources: {error}")
-            }
-            yivacy_host::files::DictionaryBuildError::Build(code) => {
-                format!(
-                    "dictionary build failed (error {code}): {}",
-                    source.display()
-                )
-            }
-        })?
-    } else {
-        let name = source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("invalid source filename: {}", source.display()))?;
-        let bytes = std::fs::read(&source)
-            .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
-        yivacy_rime_import::build_source(name, &bytes).map_err(|error| {
-            format!(
-                "dictionary build failed (error {}): {}",
-                error.code().as_u32(),
-                source.display()
-            )
-        })?
-    };
-    if let Some(diagnostic) = report
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.severity == yivacy_rime_import::DiagnosticSeverity::Error)
-    {
-        return Err(format!(
-            "dictionary build failed at {}:{}: {}",
-            diagnostic.file, diagnostic.line, diagnostic.message
-        ));
-    }
-    yivacy_host::files::write_atomic(&out, report.dictionary.to_image_bytes())
-        .map_err(|error| format!("could not write {}: {error}", out.display()))?;
-    println!(
-        "wrote {} ({} rows from {})",
-        out.display(),
-        report.manifest.total_rows,
-        source.display()
-    );
-    Ok(0)
+    run_cargo(
+        root,
+        &[
+            "run",
+            "--offline",
+            "--package",
+            "yivacy-cli",
+            "--",
+            "dict",
+            "build",
+            "--source",
+            source,
+            "--out",
+            out,
+        ],
+    )
 }
 
 /// Validates version ownership, key code constants, and crate boundaries before building.

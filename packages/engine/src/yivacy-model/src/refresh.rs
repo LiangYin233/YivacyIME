@@ -175,7 +175,7 @@ fn rank_candidates(
         ranking_defaults::BOUNDARY_PENALTY_UNITS
     };
     let beam_settings = BeamSearchSettings::new(
-        decoder_defaults::BEAM_WIDTH,
+        decoder_defaults::beam_width_for_code_len(analysis.code().chars().count()),
         if analysis.correction_graph.is_none() {
             decoder_defaults::MAX_BEAM_CANDIDATES
         } else {

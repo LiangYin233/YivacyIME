@@ -2,21 +2,43 @@
 
 use super::learned::BeamEdge;
 use crate::analysis::SegmentEdge;
-use crate::scoring::{resolve_initial_octagram_words, BeamEntry, HistorySnapshot};
+use crate::scoring::{resolve_initial_octagram_words, BeamEntry, HistorySnapshot, OctagramHistory};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
+use yivacy_rules::decoder_defaults;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
 pub(super) const ROOT_NODE: u32 = u32::MAX;
-const MAX_RECOMBINED_ALTERNATIVES: usize = 4;
+const MAX_RECOMBINED_ALTERNATIVES: usize = 16;
 const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
 const EMBEDDED_ASCII_BEAM_RESERVE: usize = 2;
+/// Fraction of the beam protected for competing segmentation shapes.
+const SEGMENTATION_RESERVE_DIVISOR: usize = 8;
+const MIN_SEGMENTATION_RESERVE_SLOTS: usize = 2;
+const MAX_SEGMENTATION_RESERVE_SLOTS: usize = 5;
 
 pub(super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize {
     if beam_width >= 8 {
         EMBEDDED_ASCII_BEAM_RESERVE
+    } else {
+        0
+    }
+}
+
+fn segmentation_reserve_slots(beam_width: usize) -> usize {
+    (beam_width / SEGMENTATION_RESERVE_DIVISOR)
+        .clamp(
+            MIN_SEGMENTATION_RESERVE_SLOTS,
+            MAX_SEGMENTATION_RESERVE_SLOTS,
+        )
+        .min(beam_width / 3)
+}
+
+fn prefix_reserve_slots(beam_width: usize) -> usize {
+    if beam_width >= decoder_defaults::LONG_SENTENCE_BEAM_WIDTH {
+        (beam_width / 5).clamp(2, 8)
     } else {
         0
     }
@@ -51,6 +73,12 @@ pub(super) struct PartialPath {
     pub(super) flags: PathFlags,
     pub(super) last_word_id: u32,
     pub(super) previous_word_id: u32,
+    pub(super) octagram_history: OctagramHistory,
+    /// Input bytes consumed by the most recent edge.
+    pub(super) last_step_len: u8,
+    /// Word ids of the first three tokens, used to protect prefix diversity.
+    pub(super) prefix_words: [u32; 3],
+    pub(super) prefix_len: u8,
 }
 
 impl PartialPath {
@@ -79,6 +107,10 @@ impl PartialPath {
             flags: PathFlags::default(),
             last_word_id,
             previous_word_id,
+            octagram_history: OctagramHistory::from_initial(initial_context, octagram_context),
+            last_step_len: 0,
+            prefix_words: [0; 3],
+            prefix_len: 0,
         }
     }
 
@@ -100,6 +132,12 @@ impl PartialPath {
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         let is_penalized_embedded_ascii = edge.penalize_embedded_ascii && word.is_ascii();
         let is_reservable_embedded_ascii = edge.reserve_embedded_ascii && word.is_ascii();
+        let mut prefix_words = self.prefix_words;
+        let mut prefix_len = self.prefix_len;
+        if usize::from(prefix_len) < prefix_words.len() {
+            prefix_words[usize::from(prefix_len)] = word_id;
+            prefix_len += 1;
+        }
         Self {
             node,
             token_count: self.token_count + 1,
@@ -123,6 +161,10 @@ impl PartialPath {
             },
             last_word_id: word_id,
             previous_word_id: self.last_word_id,
+            octagram_history: self.octagram_history.extended(word),
+            last_step_len: u8::try_from(edge.end.saturating_sub(edge.start)).unwrap_or(u8::MAX),
+            prefix_words,
+            prefix_len,
         }
     }
 }
@@ -236,17 +278,36 @@ struct PruneContextKey {
     previous_word_id: u32,
     last_word_id: u32,
     flags: PathFlags,
+    octagram_history_hash: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SegmentationKey {
+    edge_count: u16,
+    last_step_len: u8,
+}
+
+fn segmentation_key(path: &PartialPath) -> SegmentationKey {
+    SegmentationKey {
+        edge_count: path.edge_count,
+        last_step_len: path.last_step_len,
+    }
 }
 
 #[derive(Default)]
 pub(super) struct PruneScratch {
     pub(super) last_word_limit: usize,
+    pub(super) octagram_history_diversity: bool,
+    pub(super) long_sentence_diversity: bool,
     last_word_counts: HashMap<u32, usize>,
     context_counts: HashMap<PruneContextKey, PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
     deferred: Vec<usize>,
     recombined_pending: Vec<(u32, RecombinedArc)>,
+    segmentation_counts: HashMap<SegmentationKey, usize>,
+    selected_segments: Vec<SegmentationKey>,
+    selected_prefixes: Vec<[u32; 3]>,
 }
 
 #[derive(Default)]
@@ -273,6 +334,10 @@ impl PathArena {
     #[inline(always)]
     pub(super) fn word(&self, id: u32) -> &str {
         self.word_pool.get(id)
+    }
+
+    pub(super) fn node_word_id(&self, node: u32) -> u32 {
+        self.get(node).map_or(0, |item| item.word_id)
     }
 
     pub(super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {
@@ -570,11 +635,18 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
         })
 }
 
-fn context_key(path: &PartialPath) -> PruneContextKey {
+fn context_key(arena: &PathArena, path: &PartialPath, history_diversity: bool) -> PruneContextKey {
+    let last_word_is_single_char = arena.word(path.last_word_id).chars().count() == 1;
+    let octagram_history_hash = if history_diversity && last_word_is_single_char {
+        path.octagram_history.stable_hash()
+    } else {
+        0
+    };
     PruneContextKey {
         previous_word_id: path.previous_word_id,
         last_word_id: path.last_word_id,
         flags: path.flags,
+        octagram_history_hash,
     }
 }
 
@@ -645,7 +717,7 @@ fn try_recombine_into_existing(
     paths: &[PartialPath],
     scratch: &mut PruneScratch,
 ) -> bool {
-    let key = context_key(path);
+    let key = context_key(arena, path, scratch.octagram_history_diversity);
     let PruneScratch {
         context_counts,
         text_indices,
@@ -681,7 +753,7 @@ fn try_select_path(
     recombine: bool,
     scratch: &mut PruneScratch,
 ) -> bool {
-    let key = context_key(path);
+    let key = context_key(arena, path, scratch.octagram_history_diversity);
     let PruneScratch {
         context_counts,
         text_indices,
@@ -738,6 +810,9 @@ pub(super) fn prune_paths(
     scratch.selected.clear();
     scratch.deferred.clear();
     scratch.recombined_pending.clear();
+    scratch.segmentation_counts.clear();
+    scratch.selected_segments.clear();
+    scratch.selected_prefixes.clear();
     let reserve_slots = reserve.slots();
     let has_protected = reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
     let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
@@ -748,13 +823,42 @@ pub(super) fn prune_paths(
             0
         };
     let effective_beam = beam_width.saturating_sub(embedded_slots);
-    let unprotected_cap = if has_protected {
-        effective_beam.saturating_sub(reserve_slots.min(effective_beam))
+    let dominant_segmentation = paths.first().map(segmentation_key);
+    let dominant_prefix = paths.first().map(|path| path.prefix_words);
+    for path in paths.iter() {
+        *scratch
+            .segmentation_counts
+            .entry(segmentation_key(path))
+            .or_default() += 1;
+    }
+    let has_segmentation_alternatives = dominant_segmentation.is_some_and(|dominant| {
+        paths.iter().any(|path| {
+            let key = segmentation_key(path);
+            key != dominant && scratch.segmentation_counts.get(&key).copied().unwrap_or(0) >= 2
+        })
+    });
+    let segmentation_reserve = if scratch.long_sentence_diversity && has_segmentation_alternatives {
+        segmentation_reserve_slots(beam_width)
     } else {
-        effective_beam
+        0
+    };
+    let has_prefix_alternatives = dominant_prefix
+        .is_some_and(|dominant| paths.iter().any(|path| path.prefix_words != dominant));
+    let prefix_reserve = if scratch.long_sentence_diversity && has_prefix_alternatives {
+        prefix_reserve_slots(beam_width)
+    } else {
+        0
+    };
+    let normal_beam = effective_beam.saturating_sub(segmentation_reserve + prefix_reserve);
+    let unprotected_cap = if has_protected {
+        normal_beam.saturating_sub(reserve_slots.min(normal_beam))
+    } else {
+        normal_beam
     };
     let mut selected_unprotected = 0usize;
     let mut selected_embedded = 0usize;
+    let mut selected_segmentation_reserved = 0usize;
+    let mut selected_prefix_reserved = 0usize;
     let mut min_selected_score = i64::MAX;
     for (index, path) in paths.iter().enumerate() {
         if scratch.selected.len() == beam_width {
@@ -770,12 +874,35 @@ pub(super) fn prune_paths(
             && path.is_reservable_embedded_ascii()
             && selected_embedded < embedded_slots;
         let is_protected = reserve_slots > 0 && reserve.protects(path);
+        let segmentation = segmentation_key(path);
+        let prefix = path.prefix_words;
+        let takes_prefix_slot = !takes_embedded_slot
+            && prefix_reserve > 0
+            && selected_prefix_reserved < prefix_reserve
+            && dominant_prefix.is_some_and(|dominant| prefix != dominant)
+            && !scratch.selected_prefixes.contains(&prefix);
+        let takes_segmentation_slot = !takes_embedded_slot
+            && !takes_prefix_slot
+            && segmentation_reserve > 0
+            && selected_segmentation_reserved < segmentation_reserve
+            && dominant_segmentation.is_some_and(|dominant| segmentation != dominant)
+            && scratch
+                .segmentation_counts
+                .get(&segmentation)
+                .copied()
+                .unwrap_or(0)
+                >= 2
+            && !scratch.selected_segments.contains(&segmentation);
         let regular_selected = scratch.selected.len().saturating_sub(selected_embedded);
         let exceeds_regular_cap = !takes_embedded_slot
-            && (regular_selected >= effective_beam
+            && !takes_prefix_slot
+            && !takes_segmentation_slot
+            && (regular_selected >= normal_beam
                 || (!is_protected && selected_unprotected >= unprotected_cap));
         let repeated = scratch.last_word_limit > 0
             && !takes_embedded_slot
+            && !takes_prefix_slot
+            && !takes_segmentation_slot
             && !is_protected
             && scratch
                 .last_word_counts
@@ -805,8 +932,20 @@ pub(super) fn prune_paths(
                     .entry(path.last_word_id)
                     .or_default() += 1;
             }
+            scratch.selected_segments.push(segmentation);
+            scratch.selected_prefixes.push(prefix);
             if takes_embedded_slot {
                 selected_embedded += 1;
+            } else if takes_prefix_slot {
+                selected_prefix_reserved += 1;
+                if !is_protected {
+                    selected_unprotected += 1;
+                }
+            } else if takes_segmentation_slot {
+                selected_segmentation_reserved += 1;
+                if !is_protected {
+                    selected_unprotected += 1;
+                }
             } else if !is_protected {
                 selected_unprotected += 1;
             }

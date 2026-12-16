@@ -435,6 +435,7 @@ macro_rules! yivacy_tests {
                 edge_count: 0,
                 previous_word: "远A",
                 last_word: "前",
+                octagram_history: &[],
                 history: Some(&history_a),
             };
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
@@ -445,6 +446,7 @@ macro_rules! yivacy_tests {
                 edge_count: 1,
                 previous_word: "远B",
                 last_word: "前",
+                octagram_history: &[],
                 history: Some(&history_b),
             };
 
@@ -521,6 +523,7 @@ macro_rules! yivacy_tests {
                 edge_count: 0,
                 previous_word: "远A",
                 last_word: "前",
+                octagram_history: &[],
                 history: Some(&history_a2),
             };
             let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
@@ -531,6 +534,7 @@ macro_rules! yivacy_tests {
                 edge_count: 1,
                 previous_word: "远B",
                 last_word: "前",
+                octagram_history: &[],
                 history: Some(&history_b2),
             };
             let _ = unwindowed.extension_score_parts_q16(
@@ -1793,7 +1797,9 @@ macro_rules! yivacy_tests {
             let mut entries: Vec<(&str, String, i32, &[&str])> = (0..20)
                 .map(|i| ("baxi", format!("把戏{i:02}"), 10_000 - i * 100, &["ba", "xi"][..]))
                 .collect();
-            entries.push(("baxi", "巴西".into(), 7_000, &["ba", "xi"]));
+            // Far enough below rank 16 that the plain bucket extension does not
+            // retain it; the sentence-start bucket limit still reaches rank 21.
+            entries.push(("baxi", "巴西".into(), 1_000, &["ba", "xi"]));
             entries.push(("wo", "我".into(), 10_000, &["wo"]));
             entries.push(("de", "的".into(), 10_000, &["de"]));
             let entry_refs: Vec<_> = entries

@@ -49,12 +49,17 @@ fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {
 }
 
 fn merge_entry_winner(current: &mut RankedEntry, incoming: RankedEntry) {
+    let same_text = current.candidate.text == incoming.candidate.text;
+    // The same text can come from different segmentations; keep the coarser
+    // token path so learned context records the longer word, not its pieces.
+    let prefer_fewer_tokens = !incoming.token_path.is_empty()
+        && (current.token_path.is_empty() || incoming.token_path.len() < current.token_path.len());
     let replaced = merge_candidate_winner(&mut current.candidate, incoming.candidate);
     current.is_prefix_completion |= incoming.is_prefix_completion;
     if incoming.lookup_code.is_some() {
         current.lookup_code = incoming.lookup_code;
     }
-    if replaced {
+    if replaced || (same_text && prefer_fewer_tokens) {
         if !incoming.token_path.is_empty() {
             current.token_path = incoming.token_path;
             current.uses_penalized_embedded_literal = incoming.uses_penalized_embedded_literal;
@@ -68,10 +73,6 @@ fn merge_entry_winner(current: &mut RankedEntry, incoming: RankedEntry) {
         {
             current.match_kind = incoming.match_kind;
         }
-    } else if current.token_path.is_empty() && !incoming.token_path.is_empty() {
-        current.token_path = incoming.token_path;
-        current.uses_penalized_embedded_literal = incoming.uses_penalized_embedded_literal;
-        current.has_reservable_embedded_ascii = incoming.has_reservable_embedded_ascii;
     }
 }
 

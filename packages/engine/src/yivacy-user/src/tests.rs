@@ -1,4 +1,33 @@
 macro_rules! yivacy_tests {
+    (temp_db) => {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct TempDb(std::path::PathBuf);
+
+        impl TempDb {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-user-{label}-{}-{}.db",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                Self(path)
+            }
+
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+
+        impl Drop for TempDb {
+            fn drop(&mut self) {
+                for ext in ["db", "db-wal", "db-shm"] {
+                    let _ = std::fs::remove_file(self.0.with_extension(ext));
+                }
+            }
+        }
+    };
     (support) => {
         use yivacy_types::{CandidateSource, LearningEvent, LearningToken, PhraseLearningMode};
 
@@ -434,37 +463,16 @@ macro_rules! yivacy_tests {
         use crate::policy::StoreLimits;
         use crate::storage::{export_json, open_connection, parse_user_export};
         use crate::writer::publish_event_batch;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        struct TempMergeDb(std::path::PathBuf);
-
-        impl TempMergeDb {
-            fn new() -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                Self(std::env::temp_dir().join(format!(
-                    "yivacy-user-merge-{}-{}.db",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                )))
-            }
-        }
-
-        impl Drop for TempMergeDb {
-            fn drop(&mut self) {
-                for ext in ["db", "db-wal", "db-shm"] {
-                    let _ = std::fs::remove_file(self.0.with_extension(ext));
-                }
-            }
-        }
+        yivacy_tests!(temp_db);
 
         #[test]
         fn merge_export_merges_both_layers_and_detects_reading_conflicts() {
-            let db = TempMergeDb::new();
+            let db = TempDb::new("merge");
             let limits = StoreLimits {
                 max_context_entries: 3,
                 ..StoreLimits::DEFAULT
             };
-            let mut conn = open_connection(&limits, &db.0).unwrap();
+            let mut conn = open_connection(&limits, db.path()).unwrap();
             let published = crate::overlay::PublishedIndex::default();
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
@@ -535,9 +543,9 @@ macro_rules! yivacy_tests {
             use yivacy_rules::{CandidateOverride, CandidateOverrideKind, CandidateOverrideRow};
             use yivacy_types::ContextScoreSnapshot;
 
-            let db = TempMergeDb::new();
+            let db = TempDb::new("merge");
             let limits = StoreLimits::DEFAULT;
-            let mut conn = open_connection(&limits, &db.0).unwrap();
+            let mut conn = open_connection(&limits, db.path()).unwrap();
             upsert_override(
                 &mut conn,
                 limits,
@@ -585,28 +593,7 @@ macro_rules! yivacy_tests {
     (storage) => {
         use super::*;
         use crate::data::UserDataExport;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        struct TempStorageDb(std::path::PathBuf);
-
-        impl TempStorageDb {
-            fn new() -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                Self(std::env::temp_dir().join(format!(
-                    "yivacy-user-storage-{}-{}.db",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                )))
-            }
-        }
-
-        impl Drop for TempStorageDb {
-            fn drop(&mut self) {
-                for ext in ["db", "db-wal", "db-shm"] {
-                    let _ = std::fs::remove_file(self.0.with_extension(ext));
-                }
-            }
-        }
+        yivacy_tests!(temp_db);
 
         /// The export-document path: an overlay built from `read_export_data` rows.
         fn overlay_from_export(export: UserDataExport, limits: StoreLimits) -> UserOverlay {
@@ -647,13 +634,13 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn load_overlay_matches_the_export_derived_overlay_across_clamping_and_limits() {
-            let db = TempStorageDb::new();
+            let db = TempDb::new("storage");
             let limits = StoreLimits {
                 max_context_entries: 2,
                 ..StoreLimits::DEFAULT
             };
             let over = limits.count_limit + 25;
-            let conn = open_connection(&limits, &db.0).unwrap();
+            let conn = open_connection(&limits, db.path()).unwrap();
             for (code, text, frequency, effective_frequency, source, reading) in [
                 ("shu", "数", 3i64, 2.5f64, 1i64, "shu"),
                 ("bao", "保底", over, limits.count_limit as f64 + 0.5, 3, ""),
@@ -744,9 +731,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn load_overlay_and_export_reject_unknown_frequency_sources() {
-            let db = TempStorageDb::new();
+            let db = TempDb::new("storage");
             let limits = StoreLimits::DEFAULT;
-            let conn = open_connection(&limits, &db.0).unwrap();
+            let conn = open_connection(&limits, db.path()).unwrap();
             conn.execute(
                 "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
                  VALUES ('x', '某', 1, 1.0, 9, '')",
@@ -760,16 +747,16 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn reopening_drops_overrides_stored_under_a_retired_kind() {
-            let db = TempStorageDb::new();
+            let db = TempDb::new("storage");
             let limits = StoreLimits::DEFAULT;
-            let conn = open_connection(&limits, &db.0).unwrap();
+            let conn = open_connection(&limits, db.path()).unwrap();
             conn.execute(
                 "INSERT INTO user_candidate_override(code, text, kind, weight)                  VALUES ('nihao', '你好', 3, 32768)",
                 [],
             )
             .unwrap();
 
-            let reopened = open_connection(&limits, &db.0).unwrap();
+            let reopened = open_connection(&limits, db.path()).unwrap();
             assert_eq!(read_override_page(&reopened, 0, 8).unwrap().total_count, 0);
         }
 
@@ -777,9 +764,9 @@ macro_rules! yivacy_tests {
         fn override_rows_round_trip_through_pages_overlay_export_and_clear() {
             use yivacy_types::ContextScoreSnapshot;
 
-            let db = TempStorageDb::new();
+            let db = TempDb::new("storage");
             let limits = StoreLimits::DEFAULT;
-            let mut conn = open_connection(&limits, &db.0).unwrap();
+            let mut conn = open_connection(&limits, db.path()).unwrap();
 
             upsert_override(
                 &mut conn,
@@ -874,12 +861,12 @@ macro_rules! yivacy_tests {
         #[test]
         fn adjust_dictionary_frequency_respects_zero_context_entry_limit() {
             use yivacy_types::ContextScoreSnapshot;
-            let db = TempStorageDb::new();
+            let db = TempDb::new("storage");
             let limits = StoreLimits {
                 max_context_entries: 0,
                 ..StoreLimits::DEFAULT
             };
-            let mut conn = open_connection(&limits, &db.0).unwrap();
+            let mut conn = open_connection(&limits, db.path()).unwrap();
 
             let overlay = adjust_dictionary_frequency(
                 &mut conn,
@@ -911,37 +898,12 @@ macro_rules! yivacy_tests {
             UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
         };
         use crate::policy::StoreLimits;
-        use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, Instant};
         use yivacy_rules::learning_defaults;
         use yivacy_types::{ErrorCode, LearningSink};
 
-        struct TempDb(std::path::PathBuf);
-
-        impl TempDb {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-user-{label}-{}-{}.db",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                Self(path)
-            }
-
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-
-        impl Drop for TempDb {
-            fn drop(&mut self) {
-                for ext in ["db", "db-wal", "db-shm"] {
-                    let _ = std::fs::remove_file(self.0.with_extension(ext));
-                }
-            }
-        }
+        yivacy_tests!(temp_db);
 
         fn plain_event(code: &str, text: &str) -> LearningEvent {
             path_event(code, text, &[])

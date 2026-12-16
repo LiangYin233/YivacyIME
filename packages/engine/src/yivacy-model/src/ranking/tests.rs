@@ -6,7 +6,7 @@ macro_rules! yivacy_tests {
         use crate::analysis::SegmentationAnalysis;
         use crate::recall::candidate_order;
         use crate::scoring::resolve_initial_octagram_words;
-        use crate::tests::{build_gram_bytes, make_dict};
+        use crate::tests::{build_gram_bytes, candidate_input, make_dict};
         use yivacy_lm::{encode_unicode, OctagramModel};
 
         #[test]
@@ -166,17 +166,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "huichao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &Default::default(),
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("huichao", &Default::default()),
                 None,
             )
             .unwrap()
@@ -424,17 +414,7 @@ macro_rules! yivacy_tests {
                     None,
                     None,
                     None,
-                    &crate::refresh::CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &Default::default(),
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &Default::default()),
                     None,
                 )
                 .unwrap()
@@ -648,6 +628,8 @@ macro_rules! yivacy_tests {
         }
     };
     (rerank) => {
+        #[cfg(feature = "neural-reranker")]
+        use crate::{refresh::CandidateInput, tests::candidate_input};
         use super::*;
         #[cfg(feature = "neural-reranker")]
         use std::path::{Path, PathBuf};
@@ -916,17 +898,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqi",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &Arc::new(params),
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqi", &Arc::new(params)),
                 None,
             )
             .unwrap()
@@ -959,17 +931,7 @@ macro_rules! yivacy_tests {
                     None,
                     reranker,
                     None,
-                    &crate::refresh::CandidateInput {
-                        code: "jintiantianqizhenhao",
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input("jintiantianqizhenhao", params),
                     None,
                 )
                 .unwrap()
@@ -1032,17 +994,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "zljd",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("zljd", &params),
                 None,
             )
             .unwrap()
@@ -1079,16 +1031,9 @@ macro_rules! yivacy_tests {
                     None,
                     Some(&reranker),
                     None,
-                    &crate::refresh::CandidateInput {
-                        code: "jintiantianqi",
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
+                    &CandidateInput {
                         reranker_context: context.into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
+                        ..candidate_input("jintiantianqi", &params)
                     },
                     None,
                 )
@@ -1131,16 +1076,9 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqihao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
+                &CandidateInput {
                     reranker_context: "我们刚才在讨论".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
+                    ..candidate_input("jintiantianqihao", &params)
                 },
                 None,
             )
@@ -1267,17 +1205,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "nihao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihao", &params),
                 None,
             )
             .unwrap()
@@ -1294,17 +1222,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqi",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqi", &params),
                 None,
             )
             .unwrap()
@@ -1319,17 +1237,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1344,17 +1252,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1367,11 +1265,9 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn neural_reranker_gates_incomplete_spelling_and_promotes_beyond_cap() {
+        fn neural_reranker_gates_incomplete_spelling_and_skips_user_candidates() {
             let reranker = open_test_reranker();
-            // Give 今天/天气 lower weight than homophones (distinct stems so sentence_stem_prefix
-            // keeps them) so beam places "今天天气真好" outside MAX_LONG_SENTENCE_CANDIDATES (6) before
-            // ONNX reranking, while reranking promotes it into the final cap and excludes User-tagged candidates.
+            // Make the target sentence a lower-prior alternative before reranking.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 120_000),
                 DictionaryEntry::from_syllables("金田", ["jin", "tian"], 115_000),
@@ -1388,17 +1284,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1458,17 +1344,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 Some(&user_sink),
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1487,17 +1363,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhaom",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhaom", &params),
                 None,
             )
             .unwrap()
@@ -1552,17 +1418,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1575,17 +1431,7 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&failing_reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )
             .unwrap()
@@ -1603,16 +1449,9 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&failing_reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "jintiantianqizhenhao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
+                &CandidateInput {
                     cancellation: Some(&cancelled),
+                    ..candidate_input("jintiantianqizhenhao", &params)
                 },
                 None,
             )
@@ -1643,16 +1482,9 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "zhongguoren",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
+                &CandidateInput {
                     reranker_context: "我们都是".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
+                    ..candidate_input("zhongguoren", &params)
                 },
                 None,
             )
@@ -1672,16 +1504,9 @@ macro_rules! yivacy_tests {
                 None,
                 Some(&reranker),
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "zhongguorenmin",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
+                &CandidateInput {
                     reranker_context: "我们都是".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
+                    ..candidate_input("zhongguorenmin", &params)
                 },
                 None,
             )

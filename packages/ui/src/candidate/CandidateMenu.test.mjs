@@ -25,7 +25,6 @@ const labels = (container) =>
 
 test("CandidateMenu renders the opened target and forwards the chosen action", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
       return undefined;
@@ -52,7 +51,7 @@ test("CandidateMenu renders the opened target and forwards the chosen action", a
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", target);
       });
-      await flushUi(3);
+      await flushUi();
 
       const items = Array.from(mounted.container.querySelectorAll(".candidate-menu-item"));
       assert.deepEqual(labels(mounted.container), ["屏蔽", "置顶", "用户词典次数 +1", "用户词典次数 −1", "删除该用户词"]);
@@ -75,7 +74,7 @@ test("CandidateMenu renders the opened target and forwards the chosen action", a
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", { ...target, menu_id: 8, text: "世界" });
       });
-      await flushUi(3);
+      await flushUi();
       assert.equal(mounted.container.querySelector(".candidate-menu-title").textContent, "世界");
       assert.deepEqual(sizes().map((call) => call.args.menuId), [7, 8]);
       assert.equal(readies().length, 1, "re-rendering an opening never repeats the readiness");
@@ -89,7 +88,6 @@ test("CandidateMenu renders the opened target and forwards the chosen action", a
 
 test("CandidateMenu reports readiness only after its listener is installed", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
       return undefined;
@@ -118,14 +116,14 @@ test("CandidateMenu reports readiness only after its listener is installed", asy
       await act(async () => {
         installed.resolve(() => registered());
       });
-      await flushUi(3);
+      await flushUi();
       assert.equal(readies().length, 1, "the installed listener reports readiness once");
 
       // Only after that readiness does an opening reach this page.
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", target);
       });
-      await flushUi(3);
+      await flushUi();
       const sizes = dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_menu_size");
       assert.deepEqual(sizes.map((call) => call.args.menuId), [7]);
       assert.equal(readies().length, 1);
@@ -137,9 +135,8 @@ test("CandidateMenu reports readiness only after its listener is installed", asy
   }
 });
 
-test("CandidateMenu hides the user entry action for candidates that are not user words", async () => {
+test("CandidateMenu hides delete and adjusts the dynamic count for non-user words", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
       return undefined;
@@ -155,37 +152,9 @@ test("CandidateMenu hides the user entry action for candidates that are not user
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", { ...target, user_entry: false });
       });
-      await flushUi(3);
+      await flushUi();
 
       assert.deepEqual(labels(mounted.container), ["屏蔽", "置顶", "动态调频 +1", "动态调频 −1"]);
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
-});
-
-test("CandidateMenu adjusts the count of the layer the candidate belongs to", async () => {
-  const dom = installUiDom({
-    tauri: true,
-    invokeHandler: async (cmd) => {
-      if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
-      return undefined;
-    },
-  });
-
-  try {
-    const React = await import("react");
-    const { CandidateMenu } = await loadUiModule("src/candidate/CandidateMenu.tsx");
-    const mounted = await mountReact(React.createElement(CandidateMenu));
-
-    try {
-      await act(async () => {
-        dom.bridge.emit("candidate-menu-open", { ...target, user_entry: false });
-      });
-      await flushUi(3);
-
       const items = Array.from(mounted.container.querySelectorAll(".candidate-menu-item"));
       await clickElement(items[2]);
       await clickElement(items[3]);
@@ -206,7 +175,6 @@ test("CandidateMenu adjusts the count of the layer the candidate belongs to", as
 
 test("CandidateMenu marks the pin action of an already pinned candidate", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
       return undefined;
@@ -222,7 +190,7 @@ test("CandidateMenu marks the pin action of an already pinned candidate", async 
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", { ...target, pinned: true });
       });
-      await flushUi(3);
+      await flushUi();
 
       const pin = mounted.container.querySelector('.candidate-menu-item[data-pinned="true"]');
       assert.ok(pin, "only the pin action carries the pinned mark");
@@ -244,7 +212,6 @@ test("CandidateMenu marks the pin action of an already pinned candidate", async 
 
 test("CandidateMenu disables every action for a candidate the engine cannot act on", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
       return undefined;
@@ -260,7 +227,7 @@ test("CandidateMenu disables every action for a candidate the engine cannot act 
       await act(async () => {
         dom.bridge.emit("candidate-menu-open", { ...target, actionable: false });
       });
-      await flushUi(3);
+      await flushUi();
 
       const items = Array.from(mounted.container.querySelectorAll(".candidate-menu-item"));
       assert.equal(items.length, 5);

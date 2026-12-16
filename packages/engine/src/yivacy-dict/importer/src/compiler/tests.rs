@@ -652,22 +652,17 @@ fn bounds_auto_pinyin_for_an_eighteen_combination_polyphone() {
         report.diagnostics
     );
     assert_eq!(report.dictionary.candidate_count(), 8);
-    let all: Vec<_> = [
+    for (code, expected) in [
         ("cancanzhang", true),
         ("cencanchang", true),
         ("cencenzhang", false),
-    ]
-    .into_iter()
-    .map(|(code, expected)| {
+    ] {
         let found = report
             .dictionary
             .lookup(code, 8)
             .any(|entry| entry.text() == "参参长");
         assert_eq!(found, expected, "code={code}");
-        found
-    })
-    .collect();
-    assert_eq!(all, vec![true, true, false]);
+    }
 }
 
 #[test]

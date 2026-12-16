@@ -13,7 +13,6 @@ import {
 test("AppearancePage saves theme/page size changes and locks theme cards for custom colors", async () => {
   let state = createSampleSettings();
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_update") {
@@ -46,7 +45,7 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
       React.createElement(SettingsProvider, null, React.createElement(AppearancePage)),
     );
     try {
-      await flushUi(3);
+      await flushUi();
       const saveBtn = () => first.container.querySelector(".primary-button");
       const previewLayout = () => first.container.querySelector(".appearance-preview .candidate-surface").dataset.layout;
       const previewRows = () => first.container.querySelectorAll(".appearance-preview .candidate-list .candidate-row");
@@ -143,7 +142,7 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
       React.createElement(SettingsProvider, null, React.createElement(AppearancePage)),
     );
     try {
-      await flushUi(3);
+      await flushUi();
       assert.ok(customMount.container.querySelector(".theme-picker.is-locked"));
       assert.match(customMount.container.textContent, /当前使用自定义配色/);
       assert.equal(

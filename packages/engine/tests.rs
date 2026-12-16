@@ -22,6 +22,27 @@ macro_rules! yivacy_tests {
         }
 
     };
+    (test_reranker) => {
+        #[cfg(feature = "neural-reranker")]
+        fn open_test_reranker() -> yivacy_lm::NeuralReranker {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            let dir = root.join("assets/reranker");
+            yivacy_lm::NeuralReranker::open_from_bytes(
+                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
+                dylib.as_deref(),
+            )
+            .unwrap()
+        }
+    };
     (session) => {
         use super::*;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,6 +64,7 @@ macro_rules! yivacy_tests {
         use yivacy_user::LearningStore;
 
         yivacy_tests!(temp_db);
+        yivacy_tests!(test_reranker);
 
         #[derive(Default)]
         struct RecordingSink {
@@ -1542,22 +1564,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranking_uses_committed_text_for_characters_and_short_words() {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let dylib = std::env::var_os("ORT_DYLIB_PATH")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_file())
-                .or_else(|| {
-                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
-                    staged.is_file().then_some(staged)
-                });
-            let dir = root.join("assets/reranker");
-            let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
-                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
-                &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
-                dylib.as_deref(),
-            )
-            .unwrap();
+            let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables(
                     "这条河里有很多",
@@ -3054,6 +3061,7 @@ macro_rules! yivacy_tests {
 
         use std::sync::atomic::{AtomicU64, Ordering};
         yivacy_tests!(temp_db);
+        yivacy_tests!(test_reranker);
 
         fn prediction_store(db: &TempDb, character: &str) -> Arc<yivacy_user::LearningStore> {
             let store = yivacy_user::LearningStore::open(db.path()).unwrap();
@@ -3099,22 +3107,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn predict_next_delegates_to_the_reranker_model() {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let dylib = std::env::var_os("ORT_DYLIB_PATH")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_file())
-                .or_else(|| {
-                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
-                    staged.is_file().then_some(staged)
-                });
-            let dir = root.join("assets/reranker");
-            let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
-                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
-                &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
-                dylib.as_deref(),
-            )
-            .unwrap();
+            let reranker = open_test_reranker();
             let engine = Engine::new().with_reranker_model(Arc::new(reranker));
 
             let predictions = engine.predict_next("今天天气", 3).unwrap();
@@ -3159,27 +3152,7 @@ macro_rules! yivacy_tests {
         use yivacy_types::candidate_override_code;
         use yivacy_user::LearningStore;
 
-        struct TempComputeDb(std::path::PathBuf);
-        impl TempComputeDb {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                Self(std::env::temp_dir().join(format!(
-                    "yivacy-engine-compute-{label}-{}-{}.db",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                )))
-            }
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-        impl Drop for TempComputeDb {
-            fn drop(&mut self) {
-                for ext in ["db", "db-wal", "db-shm"] {
-                    let _ = std::fs::remove_file(self.0.with_extension(ext));
-                }
-            }
-        }
+        yivacy_tests!(temp_db);
 
         fn make_compute_engine(sink: Option<Arc<LearningStore>>) -> Engine {
             let dict = MemoryDictionary::new([
@@ -3246,7 +3219,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn blocked_candidates_leave_the_computed_list() {
-            let db = TempComputeDb::new("blocked");
+            let db = TempDb::new("compute-blocked");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_compute_engine(Some(Arc::clone(&store)));
 
@@ -3277,7 +3250,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn blocked_abbreviations_honor_the_raw_input_override_key() {
-            let db = TempComputeDb::new("block-raw-abbreviation");
+            let db = TempDb::new("compute-block-raw-abbreviation");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_compute_engine(Some(Arc::clone(&store)));
             let input = compute_input("nh");
@@ -3291,7 +3264,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn blocked_candidates_release_their_quota_slot_to_the_next_candidate() {
-            let db = TempComputeDb::new("block-refill");
+            let db = TempDb::new("compute-block-refill");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             // An unrelated override keeps the user snapshot rankable in both
             // passes, so only the blocked candidate differs between them.
@@ -3371,7 +3344,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn pinned_candidates_move_to_the_front_without_reordering_the_rest() {
-            let db = TempComputeDb::new("pinned");
+            let db = TempDb::new("compute-pinned");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_compute_engine(Some(Arc::clone(&store)));
 
@@ -3403,7 +3376,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn an_empty_override_table_computes_exactly_like_no_learning_sink() {
-            let db = TempComputeDb::new("empty");
+            let db = TempDb::new("compute-empty");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let with_empty_store = make_compute_engine(Some(store));
             let without_sink = make_compute_engine(None);

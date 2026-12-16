@@ -15,7 +15,6 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
   });
 
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return state;
       if (cmd === "settings_get_engine_status") return null;
@@ -55,7 +54,7 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
     );
 
     try {
-      await flushUi(3);
+      await flushUi();
       const rerankerToggle = mounted.container.querySelector("#reranker-enabled-toggle");
       assert.ok(rerankerToggle);
       assert.equal(rerankerToggle.checked, true);

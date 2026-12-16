@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{collections::BTreeMap, sync::Arc};
+
+use crate::refresh::CandidateInput;
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{ReadingTrie, SyllableTrie};
+use yivacy_rules::EngineParameters;
 use yivacy_types::{
     CandidateOverride, ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer,
-    LearningToken,
+    LearningEvent, LearningSink, LearningToken,
 };
 
 #[derive(Clone, Default)]
@@ -180,136 +183,37 @@ impl ContextScoreSnapshot for TestUserContext {
     }
 }
 
-#[derive(Default)]
-struct Trie {
-    value: Option<u32>,
-    children: BTreeMap<u8, Trie>,
+#[path = "../../../../../tests/fixtures/octagram_darts.rs"]
+mod octagram_darts;
+pub(crate) use octagram_darts::build_gram_bytes;
+
+pub(crate) fn candidate_input<'a>(
+    code: &'a str,
+    parameters: &'a Arc<EngineParameters>,
+) -> CandidateInput<'a> {
+    CandidateInput {
+        code,
+        context: &[],
+        octagram_context: "",
+        user_context_word: None,
+        reranker_context: "".into(),
+        prior_utf16_len: 0,
+        parameters,
+        previous_cache: None,
+        cancellation: None,
+    }
 }
 
-impl Trie {
-    fn insert(&mut self, key: &[u8], value: u32) {
-        let mut cur = self;
-        for &b in key {
-            cur = cur.children.entry(b).or_default();
-        }
-        cur.value = Some(value);
-    }
-}
+pub(crate) struct TestLearningSink(pub(crate) Arc<dyn ContextScoreSnapshot>);
 
-pub(crate) fn build_gram_bytes(entries: &[(&[u8], u32)]) -> Vec<u8> {
-    let mut root = Trie::default();
-    for (k, v) in entries {
-        root.insert(k, *v);
-    }
-    let mut array = vec![0u32; 512];
-    let mut used = HashSet::<u32>::from([0u32]);
-    let mut used_bases = HashSet::<u32>::new();
-
-    fn place(
-        node: &Trie,
-        node_idx: u32,
-        label_bits: u32,
-        array: &mut Vec<u32>,
-        used: &mut HashSet<u32>,
-        used_bases: &mut HashSet<u32>,
-    ) {
-        let has_leaf = node.value.is_some();
-        let mut base = 1u32;
-        loop {
-            let off = node_idx ^ base;
-            let off_ok = off < 512 || (off & 0xff) == 0;
-            let leaf_ok = !has_leaf || !used.contains(&base);
-            let base_ok = !used_bases.contains(&base);
-            let children_ok = node.children.keys().all(|&b| {
-                let target = base ^ u32::from(b);
-                target != 0 && !used.contains(&target) && !(has_leaf && target == base)
-            });
-            if off_ok && leaf_ok && base_ok && children_ok {
-                break;
-            }
-            base += 1;
-        }
-        used_bases.insert(base);
-        if let Some(val) = node.value {
-            used.insert(base);
-            let needed_leaf = base as usize + 1;
-            if array.len() < needed_leaf {
-                array.resize(needed_leaf, 0);
-            }
-            array[base as usize] = val | (1 << 31);
-        }
-        for &b in node.children.keys() {
-            used.insert(base ^ u32::from(b));
-        }
-        let needed = used.iter().copied().max().unwrap_or(0).max(node_idx) as usize + 1;
-        if array.len() < needed {
-            array.resize(needed, 0);
-        }
-        let off = node_idx ^ base;
-        let off_bits = if off < 512 {
-            off << 10
-        } else {
-            ((off >> 8) << 10) | (1 << 9)
-        };
-        let leaf_flag = if has_leaf { 1 << 8 } else { 0 };
-        array[node_idx as usize] = off_bits | leaf_flag | label_bits;
-        for (&b, child) in &node.children {
-            place(
-                child,
-                base ^ u32::from(b),
-                u32::from(b),
-                array,
-                used,
-                used_bases,
-            );
-        }
+impl LearningSink for TestLearningSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        false
     }
 
-    let mut root_base = 1u32;
-    loop {
-        let off_ok = root_base < 512 || (root_base & 0xff) == 0;
-        if off_ok
-            && root
-                .children
-                .keys()
-                .all(|&b| (root_base ^ u32::from(b)) != 0)
-        {
-            break;
-        }
-        root_base += 1;
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(Arc::clone(&self.0))
     }
-    used_bases.insert(root_base);
-    for &b in root.children.keys() {
-        used.insert(root_base ^ u32::from(b));
-    }
-    let off_bits = if root_base < 512 {
-        root_base << 10
-    } else {
-        ((root_base >> 8) << 10) | (1 << 9)
-    };
-    array[0] = off_bits;
-    for (&b, child) in &root.children {
-        place(
-            child,
-            root_base ^ u32::from(b),
-            u32::from(b),
-            &mut array,
-            &mut used,
-            &mut used_bases,
-        );
-    }
-    let len = (used.iter().copied().max().unwrap_or(1) as usize + 1).max(2);
-    array.truncate(len);
-
-    let mut out = vec![0u8; 44];
-    let format = b"Rime::Grammar/1.0";
-    out[..format.len()].copy_from_slice(format);
-    out[36..40].copy_from_slice(&(array.len() as u32).to_le_bytes());
-    out[40..44].copy_from_slice(&4i32.to_le_bytes());
-    for unit in array {
-        out.extend_from_slice(&unit.to_le_bytes());
-    }
-    out
 }
 
 macro_rules! yivacy_tests {
@@ -1047,7 +951,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::tests::{
-            build_gram_bytes, make_dict, TestLearnedLayer, TestUserContext,
+            build_gram_bytes, candidate_input, make_dict, TestLearnedLayer, TestLearningSink,
+            TestUserContext,
         };
         use std::collections::BTreeMap;
         use std::sync::atomic::AtomicBool;
@@ -1055,15 +960,7 @@ macro_rules! yivacy_tests {
         use yivacy_dict::DictionaryEntry;
         use yivacy_lm::{encode_unicode, OctagramModel};
         use yivacy_rules::EngineParameters;
-        use yivacy_types::{ContextScoreSnapshot, LearnedWord, LearningEvent, LearningSink};
-
-        struct TestLearningSink(Arc<dyn ContextScoreSnapshot>);
-        impl LearningSink for TestLearningSink {
-            fn record(&self, _event: LearningEvent) -> bool { false }
-            fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-                Some(Arc::clone(&self.0))
-            }
-        }
+        use yivacy_types::LearnedWord;
 
         #[test]
         fn refresh_combines_exact_beam_learned_and_prefixes_and_handles_cancellation() {
@@ -1091,17 +988,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 Some(&sink),
-                &CandidateInput {
-                    code: "nihao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihao", &params),
                 None,
             )
             .unwrap()
@@ -1116,17 +1003,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 Some(&sink),
-                &CandidateInput {
-                    code: "nihaom",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihaom", &params),
                 None,
             )
             .unwrap()
@@ -1140,15 +1017,8 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 &CandidateInput {
-                    code: "zzz",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
                     previous_cache: Some(&out.cache),
-                    cancellation: None,
+                    ..candidate_input("zzz", &params)
                 },
                 None,
             )
@@ -1164,15 +1034,8 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 &CandidateInput {
-                    code: "nihao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
                     cancellation: Some(&cancelled),
+                    ..candidate_input("nihao", &params)
                 },
                 None,
             )
@@ -1198,17 +1061,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "suibao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("suibao", &params),
                 None,
             )
             .unwrap()
@@ -1230,17 +1083,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "suib",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("suib", &params),
                 None,
             )
             .unwrap()
@@ -1290,17 +1133,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "nihaoma",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihaoma", &params),
                 None,
             )
             .unwrap()
@@ -1344,17 +1177,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "ni",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("ni", &params),
                 None,
             )
             .unwrap()
@@ -1380,17 +1203,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "nihaoma",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihaoma", &params),
                 None,
             )
             .unwrap()
@@ -1438,17 +1251,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     None,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()
@@ -1532,17 +1335,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     sink,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()
@@ -1703,17 +1496,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     None,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()
@@ -1747,17 +1530,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "zehhsigejuicuo",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &disabled,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("zehhsigejuicuo", &disabled),
                 None,
             )
             .unwrap()
@@ -1800,17 +1573,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     None,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: custom_params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, custom_params),
                     None,
                 )
                 .unwrap()
@@ -1869,17 +1632,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "basale",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &cap_params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("basale", &cap_params),
                 None,
             )
             .unwrap()
@@ -1894,17 +1647,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "basalem",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &cap_params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("basalem", &cap_params),
                 None,
             )
             .unwrap()
@@ -1943,17 +1686,7 @@ macro_rules! yivacy_tests {
                     octagram,
                 None,
                     None,
-                    &CandidateInput {
-                        code: "minglingxing",
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input("minglingxing", params),
                     None,
                 )
                 .unwrap()
@@ -2011,17 +1744,7 @@ macro_rules! yivacy_tests {
                 Some(&model),
                 None,
                 None,
-                &CandidateInput {
-                    code: "wobaxide",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("wobaxide", &params),
                 None,
             )
             .unwrap()
@@ -2034,17 +1757,7 @@ macro_rules! yivacy_tests {
                 Some(&model),
                 None,
                 None,
-                &CandidateInput {
-                    code: "baxide",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("baxide", &params),
                 None,
             )
             .unwrap()
@@ -2116,17 +1829,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     sink,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()
@@ -2274,17 +1977,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "luer",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("luer", &params),
                 None,
             )
             .unwrap()
@@ -2297,17 +1990,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "lueshi",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("lueshi", &params),
                 None,
             )
             .unwrap()
@@ -2321,17 +2004,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "bejiing",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("bejiing", &params),
                 None,
             )
             .unwrap()
@@ -2350,17 +2023,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "zidao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &fuzzy_params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("zidao", &fuzzy_params),
                 None,
             )
             .unwrap()
@@ -2393,17 +2056,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "wozidao",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &fuzzy_params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("wozidao", &fuzzy_params),
                 None,
             )
             .unwrap()
@@ -2418,17 +2071,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "woxihuanzongguo",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &fuzzy_params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("woxihuanzongguo", &fuzzy_params),
                 None,
             )
             .unwrap()
@@ -2492,17 +2135,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "nihaomawomen",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("nihaomawomen", &params),
                 None,
             )
             .unwrap()
@@ -2537,17 +2170,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "baoxiuhuanxin",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("baoxiuhuanxin", &params),
                 None,
             )
             .unwrap()
@@ -2590,17 +2213,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 Some(&sink),
-                &CandidateInput {
-                    code: "migntian",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("migntian", &params),
                 None,
             )
             .unwrap()
@@ -2610,17 +2223,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "migntian",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("migntian", &params),
                 None,
             )
             .unwrap()
@@ -2658,17 +2261,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "woxianxie",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &Arc::new(EngineParameters::default()),
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("woxianxie", &Arc::new(EngineParameters::default())),
                 None,
             )
             .unwrap()
@@ -2697,17 +2290,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "zhe",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("zhe", &params),
                 None,
             )
             .unwrap()
@@ -2720,17 +2303,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &CandidateInput {
-                    code: "baizhe",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("baizhe", &params),
                 None,
             )
             .unwrap()
@@ -2773,15 +2346,8 @@ macro_rules! yivacy_tests {
                 None,
                     Some(&sink),
                     &CandidateInput {
-                        code: prefix,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
                         previous_cache: previous_cache.as_ref(),
-                        cancellation: None,
+                        ..candidate_input(prefix, &params)
                     },
                     None,
                 )
@@ -2792,17 +2358,7 @@ macro_rules! yivacy_tests {
                     None,
                 None,
                     Some(&sink),
-                    &CandidateInput {
-                        code: prefix,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(prefix, &params),
                     None,
                 )
                 .unwrap()
@@ -2862,17 +2418,7 @@ macro_rules! yivacy_tests {
                     gram,
                 None,
                     None,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()
@@ -2908,17 +2454,7 @@ macro_rules! yivacy_tests {
                 Some(&gram),
                 None,
                 None,
-                &CandidateInput {
-                    code: "wo'make",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("wo'make", &params),
                 None,
             )
             .unwrap()
@@ -3001,17 +2537,7 @@ macro_rules! yivacy_tests {
                     None,
                     None,
                     None,
-                    &CandidateInput {
-                        code,
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input(code, &params),
                     None,
                 )
                 .unwrap()

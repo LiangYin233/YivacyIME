@@ -1,44 +1,8 @@
 macro_rules! yivacy_tests {
-    (support) => {
+    (host) => {
+        use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-
-        fn test_dict() -> MemoryDictionary {
-            MemoryDictionary::new([
-                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
-                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
-                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 2_000),
-            ])
-        }
-
-        #[allow(dead_code)]
-        struct TempDir(std::path::PathBuf);
-        impl TempDir {
-            #[allow(dead_code)]
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-srv-host-{label}-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-            #[allow(dead_code)]
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-    };
-    (host) => {
-        yivacy_tests!(support);
-        use super::*;
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
             ConfigKeyMappingTrigger as KeyMappingTrigger, ConfigKeyModifiers as KeyModifiers,
@@ -50,23 +14,62 @@ macro_rules! yivacy_tests {
             UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
             UserDictionarySort,
         };
+
+        fn test_dict() -> MemoryDictionary {
+            MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 2_000),
+            ])
+        }
+
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-srv-host-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
         const VK_SPACE: u16 = 0x20;
         const VK_DOWN: u16 = 0x28;
 
-        fn route_text(ch: char) -> EngineRequest {
-            EngineRequest::RouteKeyEvent(KeyRouteRequest {
+        fn key_event(virtual_key: u16, unicode: Option<char>) -> KeyRouteRequest {
+            KeyRouteRequest {
                 left_context: None,
                 phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
-                    virtual_key: ch.to_ascii_uppercase() as u16,
-                    unicode: Some(ch),
+                    virtual_key,
+                    unicode,
                     ..Default::default()
                 },
                 context: KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     ..Default::default()
                 },
-            })
+            }
+        }
+
+        fn text_key(ch: char) -> KeyRouteRequest {
+            key_event(ch.to_ascii_uppercase() as u16, Some(ch))
+        }
+
+        fn route_text(ch: char) -> EngineRequest {
+            EngineRequest::RouteKeyEvent(text_key(ch))
         }
 
         fn test_key_mappings() -> Vec<KeyMapping> {
@@ -132,53 +135,16 @@ macro_rules! yivacy_tests {
             mappings
         }
 
-        fn route_space() -> KeyRouteRequest {
-            KeyRouteRequest {
-                left_context: None,
-                phase: KeyEventPhase::Down,
-                stroke: KeyStroke {
-                    virtual_key: VK_SPACE,
-                    unicode: Some(' '),
-                    ..Default::default()
-                },
-                context: KeyRoutingContext {
-                    input_mode: InputMode::Chinese,
-                    ..Default::default()
-                },
-            }
+        fn attach_tsf(host: &mut EngineHost) {
+            let _ = host.handle(1, EngineRequest::Hello { role: ClientRole::Tsf });
+            let _ = host.handle(1, EngineRequest::Attach);
         }
 
-        fn route_down() -> KeyRouteRequest {
-            KeyRouteRequest {
-                left_context: None,
-                phase: KeyEventPhase::Down,
-                stroke: KeyStroke {
-                    virtual_key: VK_DOWN,
-                    unicode: None,
-                    ..Default::default()
-                },
-                context: KeyRoutingContext {
-                    input_mode: InputMode::Chinese,
-                    ..Default::default()
-                },
-            }
-        }
-
-        fn route_digit_one(viewport: Option<KeyCandidateViewport>) -> KeyRouteRequest {
-            KeyRouteRequest {
-                left_context: None,
-                phase: KeyEventPhase::Down,
-                stroke: KeyStroke {
-                    virtual_key: 0x31,
-                    unicode: Some('1'),
-                    ..Default::default()
-                },
-                context: KeyRoutingContext {
-                    input_mode: InputMode::Chinese,
-                    viewport,
-                    ..Default::default()
-                },
-            }
+        fn attached_host(label: &str) -> EngineHost {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, label)
+                .with_key_mappings(test_key_mappings());
+            attach_tsf(&mut host);
+            host
         }
 
         #[test]
@@ -191,13 +157,7 @@ macro_rules! yivacy_tests {
                     role: ClientRole::Ui,
                 },
             );
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
 
             // Typing without UpdatePresentation runs query internally and buffers UI pushes (no (0,0) flicker).
             let mut s1 = host.handle_with_step(1, route_text('n'));
@@ -230,7 +190,7 @@ macro_rules! yivacy_tests {
             };
 
             // Down arrow emits UiPush::Intent to UI and clears decision.effect for TSF.
-            let nav_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(route_down()));
+            let nav_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(key_event(VK_DOWN, None)));
             assert!(matches!(
                 nav_step.replies.as_slice(),
                 [(ReplyTarget { request_id: 1, .. }, EngineResponse::KeyDecision(ref d))]
@@ -272,7 +232,7 @@ macro_rules! yivacy_tests {
             ));
 
             // In UIless mode, Down keeps KeyEffect::Navigate for TSF.
-            let host_nav = host.handle(1, EngineRequest::RouteKeyEvent(route_down()));
+            let host_nav = host.handle(1, EngineRequest::RouteKeyEvent(key_event(VK_DOWN, None)));
             assert!(matches!(
                 host_nav,
                 EngineResponse::KeyDecision(ref d)
@@ -311,76 +271,53 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_projection_matches_candidate_navigation_fixture_and_deferred_digit() {
-            let candidate_ids = [101u32, 102, 103, 104, 105];
-            let initial = CandidateViewport {
-                page_starts: vec![0, 2, 4],
-                navigation_id: 0,
-                page_index: 0,
-                generation: 1,
-                selected_index: Some(1),
+        fn candidate_projection_matches_candidate_navigation_fixture() {
+            let doc: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/candidate-navigation.json"
+            ))
+            .unwrap();
+            let snapshot: CandidateSnapshot = serde_json::from_value(doc["snapshot"].clone()).unwrap();
+            let initial: CandidateViewport = serde_json::from_value(doc["initial"].clone()).unwrap();
+
+            let mut proj = CandidateProjection {
+                generation: snapshot.generation,
+                candidates: snapshot.candidates.clone().into(),
+                visible: snapshot.visible,
+                selectable: snapshot.selectable,
+                ..Default::default()
             };
-            let steps = [
-                (1u32, CandidateNav::Move { delta: 1 }, 1u16, Some(0u32)),
-                (2, CandidateNav::Page { delta: 1 }, 2, Some(0)),
-                (3, CandidateNav::Move { delta: 1 }, 2, Some(0)),
-                (4, CandidateNav::Page { delta: 1 }, 2, Some(0)),
-                (5, CandidateNav::Move { delta: -4 }, 0, Some(0)),
-                (6, CandidateNav::Page { delta: -1 }, 0, Some(0)),
-                (7, CandidateNav::Move { delta: 3 }, 1, Some(1)),
-                (8, CandidateNav::Page { delta: -1 }, 0, Some(0)),
-                (9, CandidateNav::Move { delta: -1 }, 0, Some(0)),
-            ];
-
-            let mut proj = CandidateProjection::default();
-            proj.generation = 1;
-            proj.candidates = candidate_ids
-                .iter()
-                .map(|&id| CandidateItem {
-                    id,
-                    text: id.to_string(),
-                    tags: Vec::new(),
-                    annotation: None,
-                    actionable: true,
-                    pinned: false,
-                })
-                .collect();
-            proj.visible = true;
-            proj.selectable = true;
             assert!(proj.accept_viewport(initial));
+            assert_eq!(proj.selected_id(), snapshot.selected_id);
 
-            for (nav_id, nav, page_index, selected_index) in steps {
-                let emitted = proj.project_navigation(nav).expect("valid nav");
-                assert_eq!(emitted.navigation_id, nav_id);
-                let page_starts = [0usize, 2, 4];
-                let expected_id = selected_index
-                    .map(|idx| candidate_ids[page_starts[page_index as usize] + idx as usize]);
+            for step in doc["steps"].as_array().unwrap() {
+                let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
+                let expected: CandidateViewport =
+                    serde_json::from_value(step["expected"].clone()).unwrap();
+                assert_eq!(proj.project_navigation(intent.nav), Some(intent));
+                let page = usize::from(expected.page_index);
+                assert_eq!(proj.page, page);
+                let expected_id = expected.selected_index.map(|idx| {
+                    snapshot.candidates[(expected.page_starts[page] + idx) as usize].id
+                });
                 assert_eq!(proj.selected_id(), expected_id);
             }
+        }
 
-            // Deferred digit key replays with stale generation on server.
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "digit")
-                .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+        #[test]
+        fn deferred_digit_replays_with_stale_generation() {
+            let mut host = attached_host("digit");
             let _ = host.handle_with_step(1, route_text('n'));
             let mut s2 = host.handle_request(51, 1, std::process::id(), route_text('i'));
             let work = s2.work.take().expect("expected background query");
+            let mut digit = key_event(0x31, Some('1'));
+            digit.context.viewport = Some(KeyCandidateViewport {
+                generation: 999,
+                page_start: 0,
+                page_len: 1,
+                selected_index: None,
+            });
             let host_step = host.handle_request(
-                52,
-                1,
-                std::process::id(),
-                EngineRequest::RouteKeyEvent(route_digit_one(Some(KeyCandidateViewport {
-                    generation: 999,
-                    page_start: 0,
-                    page_len: 1,
-                    selected_index: None,
-                }))),
+                52, 1, std::process::id(), EngineRequest::RouteKeyEvent(digit),
             );
             assert!(host_step.replies.is_empty());
             let finished = host.finish_query(work.owner, work.query_id, work.query.run());
@@ -401,13 +338,7 @@ macro_rules! yivacy_tests {
                     role: ClientRole::Ui,
                 },
             );
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
             let _ = host.handle(
                 1,
                 EngineRequest::UpdatePresentation {
@@ -496,13 +427,7 @@ macro_rules! yivacy_tests {
                     role: ClientRole::Ui,
                 },
             );
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
 
             let anchor1 = anchor(50, 60);
             let _ = host.handle(
@@ -522,7 +447,7 @@ macro_rules! yivacy_tests {
                     ..
                 }] if s.anchor == anchor1
             ));
-            let commit_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(route_space()));
+            let commit_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))));
             assert!(matches!(
                 commit_step.pushes.as_slice(),
                 [HostPush::Ui {
@@ -753,18 +678,12 @@ macro_rules! yivacy_tests {
             let mut host = EngineHost::open(HostOptions::new(data_dir))
                 .unwrap()
                 .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
 
             for ch in ['n', 'i', 'h', 'a', 'o'] {
                 let _ = host.handle(1, route_text(ch));
             }
-            let commit_resp = host.handle(1, EngineRequest::RouteKeyEvent(route_space()));
+            let commit_resp = host.handle(1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))));
             assert!(matches!(
                 commit_resp,
                 EngineResponse::KeyDecision(ref d)
@@ -955,9 +874,7 @@ macro_rules! yivacy_tests {
             );
         }
 
-        #[test]
-        fn ui_candidate_action_stores_an_override_and_republishes_the_list() {
-            let dir = TempDir::new("candidate-action");
+        fn host_with_candidate(dir: &TempDir) -> (EngineHost, u32, u64) {
             let root = DataRoot::from_path(dir.path().join("root")).unwrap();
             root.ensure_layout().unwrap();
             std::fs::write(
@@ -977,13 +894,7 @@ macro_rules! yivacy_tests {
                     role: ClientRole::Ui,
                 },
             );
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
             let _ = host.handle(
                 1,
                 EngineRequest::UpdatePresentation {
@@ -1015,6 +926,13 @@ macro_rules! yivacy_tests {
                 .iter()
                 .find(|item| item.text == "你好")
                 .expect("nihao recalls 你好");
+            (host, candidate.id, snapshot.revision)
+        }
+
+        #[test]
+        fn ui_candidate_action_stores_an_override_and_republishes_the_list() {
+            let dir = TempDir::new("candidate-action");
+            let (mut host, candidate_id, revision) = host_with_candidate(&dir);
             let action = |candidate_id, snapshot_revision, action| {
                 EngineRequest::UiCandidateAction(CandidateActionRequest {
                     candidate_id,
@@ -1028,7 +946,7 @@ macro_rules! yivacy_tests {
                 0,
                 1,
                 std::process::id(),
-                action(candidate.id, snapshot.revision, CandidateAction::Block),
+                action(candidate_id, revision, CandidateAction::Block),
             );
             assert!(from_tsf.pushes.is_empty());
 
@@ -1036,7 +954,7 @@ macro_rules! yivacy_tests {
                 0,
                 2,
                 std::process::id(),
-                action(candidate.id, snapshot.revision, CandidateAction::Block),
+                action(candidate_id, revision, CandidateAction::Block),
             );
             assert!(blocked.pushes.iter().any(|push| matches!(
                 push,
@@ -1050,7 +968,7 @@ macro_rules! yivacy_tests {
                 HostPush::Ui {
                     connection: 2,
                     push: UiPush::Snapshot(republished),
-                } if republished.revision != snapshot.revision
+                } if republished.revision != revision
                     && republished.candidates.iter().all(|item| item.text != "你好")
             )));
 
@@ -1075,7 +993,7 @@ macro_rules! yivacy_tests {
                 0,
                 2,
                 std::process::id(),
-                action(candidate.id, snapshot.revision, CandidateAction::Pin),
+                action(candidate_id, revision, CandidateAction::Pin),
             );
             assert!(stale.pushes.is_empty());
 
@@ -1120,63 +1038,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn ui_candidate_action_reports_overrides_and_adjusts_counts() {
             let dir = TempDir::new("candidate-action-restore");
-            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
-            root.ensure_layout().unwrap();
-            std::fs::write(
-                root.dictionary_dir().join("base.dict.yaml"),
-                "nihao\t你好\t10\n",
-            )
-            .unwrap();
-            root.transaction()
-                .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
-                .unwrap();
-            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned()))
-                .unwrap()
-                .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                2,
-                EngineRequest::Hello {
-                    role: ClientRole::Ui,
-                },
-            );
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
-            let _ = host.handle(
-                1,
-                EngineRequest::UpdatePresentation {
-                    anchor: ScreenRect {
-                        left: 10,
-                        top: 20,
-                        right: 30,
-                        bottom: 40,
-                    },
-                    custom_ui: true,
-                },
-            );
-
-            let mut pushed = None;
-            for ch in ['n', 'i', 'h', 'a', 'o'] {
-                for push in host.handle_with_step(1, route_text(ch)).pushes {
-                    if let HostPush::Ui {
-                        push: UiPush::Snapshot(snapshot),
-                        ..
-                    } = push
-                    {
-                        pushed = Some(snapshot);
-                    }
-                }
-            }
-            let snapshot = pushed.expect("composition publishes a candidate snapshot");
-            let candidate = snapshot
-                .candidates
-                .iter()
-                .find(|item| item.text == "你好")
-                .expect("nihao recalls 你好");
+            let (mut host, candidate_id, revision) = host_with_candidate(&dir);
 
             let mut act = |candidate_id, snapshot_revision, action| {
                 host.handle_request(
@@ -1200,7 +1062,7 @@ macro_rules! yivacy_tests {
                 })
             };
 
-            let pinned = act(candidate.id, snapshot.revision, CandidateAction::Pin);
+            let pinned = act(candidate_id, revision, CandidateAction::Pin);
             let pinned = republished(&pinned).expect("pinning republishes the list");
             let pinned_candidate = pinned
                 .candidates
@@ -1242,22 +1104,14 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn disconnect_detach_and_attach_takeover_fail_deferred_key() {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
-                .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+        fn disconnect_and_detach_fail_deferred_key() {
+            let mut host = attached_host("c");
             let _ = host.handle_request(10, 1, std::process::id(), route_text('n'));
             let deferred = host.handle_request(
                 11,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
+                EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             assert!(deferred.replies.is_empty());
 
@@ -1272,19 +1126,13 @@ macro_rules! yivacy_tests {
                 )]
             ));
 
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            attach_tsf(&mut host);
             let _ = host.handle_request(20, 1, std::process::id(), route_text('n'));
             let _ = host.handle_request(
                 21,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
+                EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             let detach_step =
                 host.handle_request(22, 1, std::process::id(), EngineRequest::Detach);
@@ -1304,19 +1152,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn blind_typing_defers_space_across_cancelled_query_and_commits_after_fresh_query() {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "blind")
-                .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            let mut host = attached_host("blind");
 
-            let EngineRequest::RouteKeyEvent(mut first_key) = route_text('n') else {
-                unreachable!("route_text constructs a key");
-            };
+            let mut first_key = text_key('n');
             first_key.left_context = Some("host prefix".into());
             let mut step1 = host.handle_request(
                 10, 1, std::process::id(), EngineRequest::RouteKeyEvent(first_key),
@@ -1328,7 +1166,7 @@ macro_rules! yivacy_tests {
             assert!(step2.work.is_none());
 
             // Space while stale `work1` is still in flight must defer instead of computing sync.
-            let mut space = route_space();
+            let mut space = key_event(VK_SPACE, Some(' '));
             space.left_context = Some("must not survive deferral".into());
             let step3 = host.handle_request(
                 12,
@@ -1357,15 +1195,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn deferred_key_still_replies_when_current_revision_query_fails() {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "err")
-                .with_key_mappings(test_key_mappings());
-            let _ = host.handle(
-                1,
-                EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
-            let _ = host.handle(1, EngineRequest::Attach);
+            let mut host = attached_host("err");
 
             let mut step1 = host.handle_request(10, 1, std::process::id(), route_text('n'));
             let work1 = step1.work.take().expect("first query scheduled");
@@ -1374,7 +1204,7 @@ macro_rules! yivacy_tests {
                 11,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
+                EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             assert!(step2.replies.is_empty());
 

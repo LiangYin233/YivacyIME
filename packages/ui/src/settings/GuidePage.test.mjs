@@ -16,7 +16,6 @@ test("GuidePage walks step-by-step through welcome, dictionary, octagram, and co
   });
   const openedLinks = [];
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_take_pending_section") return "guide";
@@ -88,7 +87,7 @@ test("GuidePage walks step-by-step through welcome, dictionary, octagram, and co
         Array.from(mounted.container.querySelectorAll(".guide-nav-bar button"))
           .find((btn) => btn.textContent?.includes("完成设置")),
       );
-      await flushUi(3);
+      await flushUi();
 
       assert.equal(mounted.container.querySelector(".guide-shell"), null);
       assert.ok(mounted.container.querySelector(".settings-nav"));

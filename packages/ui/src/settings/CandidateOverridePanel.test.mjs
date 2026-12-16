@@ -20,7 +20,6 @@ test("CandidateOverridePanel lists overrides, clears one row, and gates clearing
   let pendingClearAll = null;
   let clearAllCalls = 0;
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") return null;
@@ -210,7 +209,6 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
   let candidateQueries = 0;
   let countsQueries = 0;
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") return null;
@@ -282,7 +280,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
         setSelectValue.call(sortSelect, "alphabetical");
         sortSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
       });
-      await flushUi(3);
+      await flushUi();
       const setInputValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
       await act(async () => {
         setInputValue.call(searchInput, "词条");
@@ -293,7 +291,7 @@ test("UserPage exposes accessible tabs, preserves table state, reports counts, a
       });
       await flushUi(4);
       await clickElement(mounted.container.querySelector('button[aria-label="下一页：用户词典记忆"]'));
-      await flushUi(3);
+      await flushUi();
       assert.equal(sortSelect.value, "alphabetical");
       assert.equal(searchInput.value, "词条");
       assert.equal(pageQueries.at(-1).offset, 8);

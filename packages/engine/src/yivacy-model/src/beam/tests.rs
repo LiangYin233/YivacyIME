@@ -7,15 +7,17 @@ macro_rules! yivacy_tests {
             BeamModelSettings, BeamScoreCache, BeamScoringContext, HistorySnapshot,
             OctagramHistory, PathScoringContext, PreparedEntryCache,
         };
+        use crate::refresh::CandidateInput;
         use crate::tests::{
-            build_gram_bytes, make_dict, tok, TestLearnedLayer, TestUserContext,
+            build_gram_bytes, candidate_input, make_dict, tok, TestLearnedLayer, TestLearningSink,
+            TestUserContext,
         };
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use yivacy_dict::DictionaryEntry;
         use yivacy_lm::encode_unicode;
         use yivacy_rules::EngineParameters;
-        use yivacy_types::{ContextScoreSnapshot, LearnedWord};
+        use yivacy_types::LearnedWord;
 
         #[test]
         fn permanent_attribute_uses_the_decoded_reading_for_partial_input() {
@@ -332,17 +334,7 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "tangzhuangma",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("tangzhuangma", &params),
                 None,
             )
             .unwrap()
@@ -368,17 +360,7 @@ macro_rules! yivacy_tests {
                 Some(&model),
                 None,
                 None,
-                &crate::refresh::CandidateInput {
-                    code: "tangzhuangma",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("tangzhuangma", &params),
                 None,
             )
             .unwrap()
@@ -1484,14 +1466,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn octagram_context_reranks_without_triggering_user_context_scores() {
-            struct Sink(Arc<dyn ContextScoreSnapshot>);
-            impl yivacy_types::LearningSink for Sink {
-                fn record(&self, _event: yivacy_types::LearningEvent) -> bool { false }
-                fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-                    Some(Arc::clone(&self.0))
-                }
-            }
-
             let mut ab_key = encode_unicode("今天");
             ab_key.extend_from_slice(&encode_unicode("天气"));
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&ab_key, 200_000)])).unwrap();
@@ -1508,24 +1482,14 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             user.bigrams.insert(("今天".into(), "添气".into()), 200_000);
-            let sink = Sink(Arc::new(user));
+            let sink = TestLearningSink(Arc::new(user));
 
             let baseline = crate::refresh::refresh(
                 &dict,
                 Some(&model),
                 None,
                 Some(&sink),
-                &crate::refresh::CandidateInput {
-                    code: "tianqi",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("tianqi", &params),
                 None,
             )
             .unwrap()
@@ -1537,16 +1501,9 @@ macro_rules! yivacy_tests {
                 Some(&model),
                 None,
                 Some(&sink),
-                &crate::refresh::CandidateInput {
-                    code: "tianqi",
-                    context: &[],
+                &CandidateInput {
                     octagram_context: "今天",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
+                    ..candidate_input("tianqi", &params)
                 },
                 None,
             )
@@ -1600,16 +1557,9 @@ macro_rules! yivacy_tests {
                         octagram,
                 None,
                         None,
-                        &crate::refresh::CandidateInput {
-                            code: prefix,
-                            context: &[],
-                            octagram_context: "",
-                            user_context_word: None,
-                            reranker_context: "".into(),
-                            prior_utf16_len: 0,
-                            parameters: &params,
+                        &CandidateInput {
                             previous_cache: previous_cache.as_ref(),
-                            cancellation: None,
+                            ..candidate_input(prefix, &params)
                         },
                         None,
                     )
@@ -1620,17 +1570,7 @@ macro_rules! yivacy_tests {
                         octagram,
                 None,
                         None,
-                        &crate::refresh::CandidateInput {
-                            code: prefix,
-                            context: &[],
-                            octagram_context: "",
-                            user_context_word: None,
-                            reranker_context: "".into(),
-                            prior_utf16_len: 0,
-                            parameters: &params,
-                            previous_cache: None,
-                            cancellation: None,
-                        },
+                        &candidate_input(prefix, &params),
                         None,
                     )
                     .unwrap()
@@ -1648,16 +1588,9 @@ macro_rules! yivacy_tests {
                     octagram,
                 None,
                     None,
-                    &crate::refresh::CandidateInput {
-                        code: "womenxiawuqutushugua",
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
+                    &CandidateInput {
                         previous_cache: previous_cache.as_ref(),
-                        cancellation: None,
+                        ..candidate_input("womenxiawuqutushugua", &params)
                     },
                     None,
                 )
@@ -1668,17 +1601,7 @@ macro_rules! yivacy_tests {
                     octagram,
                 None,
                     None,
-                    &crate::refresh::CandidateInput {
-                        code: "womenxiawuqutushugua",
-                        context: &[],
-                        octagram_context: "",
-                        user_context_word: None,
-                        reranker_context: "".into(),
-                        prior_utf16_len: 0,
-                        parameters: &params,
-                        previous_cache: None,
-                        cancellation: None,
-                    },
+                    &candidate_input("womenxiawuqutushugua", &params),
                     None,
                 )
                 .unwrap()
@@ -1731,16 +1654,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn beam_prefix_cache_invalidates_when_user_context_word_changes() {
-            struct Sink(Arc<dyn ContextScoreSnapshot>);
-            impl yivacy_types::LearningSink for Sink {
-                fn record(&self, _event: yivacy_types::LearningEvent) -> bool {
-                    false
-                }
-                fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-                    Some(Arc::clone(&self.0))
-                }
-            }
-
             let dict = make_dict(&[
                 ("kai", "开", 1_000, &["kai"]),
                 ("xin", "新", 1_000, &["xin"]),
@@ -1754,24 +1667,14 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             ctx.bigrams.insert(("你好".into(), "开心".into()), 80_000);
-            let sink = Sink(Arc::new(ctx));
+            let sink = TestLearningSink(Arc::new(ctx));
 
             let first = crate::refresh::refresh(
                 &dict,
                 None,
                 None,
                 Some(&sink),
-                &crate::refresh::CandidateInput {
-                    code: "kaixin",
-                    context: &[],
-                    octagram_context: "",
-                    user_context_word: None,
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
-                    previous_cache: None,
-                    cancellation: None,
-                },
+                &candidate_input("kaixin", &params),
                 None,
             )
             .unwrap()
@@ -1783,16 +1686,10 @@ macro_rules! yivacy_tests {
                 None,
                 None,
                 Some(&sink),
-                &crate::refresh::CandidateInput {
-                    code: "kaixin",
-                    context: &[],
-                    octagram_context: "",
+                &CandidateInput {
                     user_context_word: Some("你好"),
-                    reranker_context: "".into(),
-                    prior_utf16_len: 0,
-                    parameters: &params,
                     previous_cache: Some(&first.cache),
-                    cancellation: None,
+                    ..candidate_input("kaixin", &params)
                 },
                 None,
             )

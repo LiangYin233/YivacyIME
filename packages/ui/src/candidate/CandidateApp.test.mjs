@@ -35,7 +35,6 @@ function snapshotPayload(overrides = {}) {
 test("CandidateApp measures pages, navigates via intents, appends tail, and gates selection", async () => {
   const initialTags = Promise.withResolvers();
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return { ...createDefaultCandidateUi(), candidates_per_page: 2, enter_ms: 0, exit_ms: 10 };
@@ -275,7 +274,6 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
 
 test("CandidateApp commits the candidate only on a primary-button press", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
@@ -346,7 +344,6 @@ test("CandidateApp commits the candidate only on a primary-button press", async 
 
 test("CandidateApp opens the candidate menu after resting the pointer and reports actionability", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
@@ -464,7 +461,6 @@ test("CandidateApp opens the candidate menu after resting the pointer and report
 
 test("CandidateApp keeps the menu closed while the setting disables it", async () => {
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return {
@@ -528,7 +524,6 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
   const horizontal = { ...vertical, layout: "horizontal" };
   let delayedResize;
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "candidate_get_ui_config") return savedAppearance.promise;
       if (cmd === "candidate_content_size") return args.height === 91 && delayedResize ? delayedResize.promise : true;
@@ -607,7 +602,6 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
 test("CandidateApp follows system color mode while the candidate window stays open", async () => {
   const appearance = createDefaultCandidateUi();
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") return appearance;
       if (cmd === "candidate_content_size") return true;

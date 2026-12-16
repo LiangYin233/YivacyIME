@@ -9,6 +9,7 @@ import { Window } from "happy-dom";
 
 const uiRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
+const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const candidateThemes = JSON.parse(readFileSync(new URL("../candidate-themes.json", import.meta.url), "utf8"));
 
 const REACT_EXTERNALS = new Map(
@@ -70,15 +71,13 @@ export function createSampleSettings(overrides = {}) {
   };
 }
 
-export function installUiDom({ tauri = true, invokeHandler } = {}) {
+export function installUiDom({ invokeHandler } = {}) {
   const win = new Window({ url: "http://localhost/" });
   const listeners = new Map();
   const invokeCalls = [];
   const modalDialogs = [];
 
-  if (tauri) {
-    win.__TAURI_INTERNALS__ = {};
-  }
+  win.__TAURI_INTERNALS__ = {};
   win.confirm = () => true;
 
   // happy-dom does not model the native top layer, so track showModal() calls.
@@ -244,7 +243,7 @@ export async function loadUiModules(entries) {
     jsx: "automatic",
     plugins: [uiTestPlugin],
     define: {
-      __APP_VERSION__: '"0.17.11"',
+      __APP_VERSION__: JSON.stringify(appVersion),
       __YIVACY_PREVIEW_DATA_DIR__: '""',
     },
   });

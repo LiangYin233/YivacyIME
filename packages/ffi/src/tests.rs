@@ -1262,10 +1262,10 @@ macro_rules! yivacy_tests {
         }
 
         #[cfg(feature = "user-learning")]
-        #[test]
-        fn pinned_candidates_report_the_pinned_attribute_after_refresh() {
-            let dir = TempDir::new("pin-attribute");
-            let dict_bytes = test_dictionary_bytes();
+        fn open_learning_session(
+            dir: &TempDir,
+            dict_bytes: &[u8],
+        ) -> (*mut YivacyLearningStore, *mut YivacyEngine, *mut YivacySession) {
             let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
 
             let mut store = null_mut();
@@ -1274,11 +1274,32 @@ macro_rules! yivacy_tests {
                 unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
                 YIVACY_OK
             );
-            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
+            let engine = open_test_engine(dict_bytes, false, null_mut(), store);
             let mut session = null_mut();
             // SAFETY: Valid engine and out session.
             assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
+            (store, engine, session)
+        }
 
+        #[cfg(feature = "user-learning")]
+        unsafe fn find_nihao(snap: *const YivacySnapshot) -> u32 {
+            // SAFETY: `snap` is a valid snapshot for the duration of the call.
+            let view = unsafe { &*yivacy_snapshot_view(snap) };
+            // SAFETY: `candidates` has `candidate_count` elements.
+            let candidates =
+                unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
+            candidates
+                .iter()
+                .find(|candidate| {
+                    // SAFETY: Candidate text is NUL-terminated for the snapshot lifetime.
+                    unsafe { CStr::from_ptr(candidate.text) }.to_bytes() == "你好".as_bytes()
+                })
+                .map(|candidate| candidate.id)
+                .expect("nihao should recall 你好")
+        }
+
+        #[cfg(feature = "user-learning")]
+        fn prepare_nihao_candidate(session: *mut YivacySession) -> u32 {
             let input = CString::new("nihao").unwrap();
             // SAFETY: Valid session and C string.
             assert_eq!(
@@ -1291,26 +1312,22 @@ macro_rules! yivacy_tests {
                 unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
                 YIVACY_OK
             );
-            let find_nihao = |snap: *const YivacySnapshot| {
-                // SAFETY: `snap` is a valid snapshot for the duration of the call.
-                let view = unsafe { &*yivacy_snapshot_view(snap) };
-                // SAFETY: `candidates` has `candidate_count` elements.
-                let candidates =
-                    unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
-                candidates
-                    .iter()
-                    .find(|candidate| {
-                        // SAFETY: Candidate text is NUL-terminated for the snapshot lifetime.
-                        unsafe { CStr::from_ptr(candidate.text) }.to_bytes() == "你好".as_bytes()
-                    })
-                    .map(|candidate| candidate.id)
-                    .expect("nihao should recall 你好")
-            };
-            let candidate_id = find_nihao(snap);
+            // SAFETY: The refreshed snapshot remains valid until it is destroyed below.
+            let candidate_id = unsafe { find_nihao(snap) };
             // SAFETY: Destroy snapshot before reuse.
             unsafe {
                 yivacy_snapshot_destroy(snap);
             }
+            candidate_id
+        }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn pinned_candidates_report_the_pinned_attribute_after_refresh() {
+            let dir = TempDir::new("pin-attribute");
+            let dict_bytes = test_dictionary_bytes();
+            let (store, engine, session) = open_learning_session(&dir, &dict_bytes);
+            let candidate_id = prepare_nihao_candidate(session);
 
             // SAFETY: Valid session; the action is applied to its own candidate.
             assert_eq!(
@@ -1324,12 +1341,14 @@ macro_rules! yivacy_tests {
                 },
                 YIVACY_OK
             );
+            let mut snap = null_mut();
             // SAFETY: Valid session and writable out snapshot.
             assert_eq!(
                 unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
                 YIVACY_OK
             );
-            assert_eq!(find_nihao(snap), {
+            // SAFETY: The refreshed snapshot remains valid until it is destroyed below.
+            assert_eq!(unsafe { find_nihao(snap) }, {
                 // SAFETY: Valid snapshot pointer.
                 let view = unsafe { &*yivacy_snapshot_view(snap) };
                 // SAFETY: A pinned nonempty list has at least one candidate.
@@ -1356,50 +1375,8 @@ macro_rules! yivacy_tests {
         fn candidate_adjust_count_writes_the_dynamic_frequency_layer() {
             let dir = TempDir::new("adjust-count");
             let dict_bytes = test_dictionary_bytes();
-            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
-
-            let mut store = null_mut();
-            // SAFETY: Valid path and writable out store.
-            assert_eq!(
-                unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
-                YIVACY_OK
-            );
-            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
-            let mut session = null_mut();
-            // SAFETY: Valid engine and out session.
-            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
-
-            let input = CString::new("nihao").unwrap();
-            // SAFETY: Valid session and C string.
-            assert_eq!(
-                unsafe { yivacy_session_edit_insert_text(session, input.as_ptr(), null_mut()) },
-                YIVACY_OK
-            );
-            let mut snap = null_mut();
-            // SAFETY: Valid session and writable out snapshot.
-            assert_eq!(
-                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
-                YIVACY_OK
-            );
-            let candidate_id = {
-                // SAFETY: Valid snapshot pointer.
-                let view = unsafe { &*yivacy_snapshot_view(snap) };
-                // SAFETY: `candidates` has `candidate_count` elements.
-                let candidates =
-                    unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
-                candidates
-                    .iter()
-                    .find(|candidate| {
-                        // SAFETY: Candidate text is NUL-terminated for the snapshot lifetime.
-                        unsafe { CStr::from_ptr(candidate.text) }.to_bytes() == "你好".as_bytes()
-                    })
-                    .map(|candidate| candidate.id)
-                    .expect("nihao should recall 你好")
-            };
-            // SAFETY: Destroy snapshot before reuse.
-            unsafe {
-                yivacy_snapshot_destroy(snap);
-            }
+            let (store, engine, session) = open_learning_session(&dir, &dict_bytes);
+            let candidate_id = prepare_nihao_candidate(session);
 
             let adjust = |delta: i64| {
                 let mut result = null_mut();

@@ -14,7 +14,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
   let state = createSampleSettings();
 
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return state;
       if (cmd === "settings_get_engine_status") return null;
@@ -55,7 +54,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     );
 
     try {
-      await flushUi(3);
+      await flushUi();
       assert.equal(mounted.container.querySelector("#candidate-tag-onnx"), null);
       assert.deepEqual(
         Array.from(mounted.container.querySelectorAll(".settings-card h2"), (heading) => heading.textContent),

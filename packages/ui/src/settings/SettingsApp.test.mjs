@@ -15,7 +15,6 @@ test("appearance draft and pending restart survive navigation until saved or res
   const state = createSampleSettings();
   let restartFails = true;
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return state;
       if (cmd === "settings_update") {
@@ -45,24 +44,24 @@ test("appearance draft and pending restart survive navigation until saved or res
       await navigate("用户词典");
       await clickElement(find("#user-tab-overrides"));
       await clickElement(find("#candidate-menu-enabled"));
-      await flushUi(3);
+      await flushUi();
       assert.equal(find(".restart-notice"), null);
       await navigate("输入配置");
       await clickElement(find("#learning-toggle"));
-      await flushUi(3);
+      await flushUi();
       assert.ok(find(".restart-notice"));
       await navigate("候选框外观");
       assert.equal(find("#candidate-layout").value, "vertical");
       await clickElement(find(".appearance-actions .primary-button"));
-      await flushUi(3);
+      await flushUi();
       assert.equal(state.candidate_ui.layout, "vertical");
       assert.equal(state.candidate_ui.candidate_menu_enabled, false);
       await clickElement(find(".restart-notice button"));
-      await flushUi(3);
+      await flushUi();
       assert.ok(find(".restart-notice"));
       restartFails = false;
       await clickElement(find(".restart-notice button"));
-      await flushUi(3);
+      await flushUi();
       assert.equal(find(".restart-notice"), null);
     } finally {
       await mounted.unmount();
@@ -84,7 +83,6 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
   };
 
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "settings_get_state") {
         if (corrupted) {
@@ -196,7 +194,6 @@ test("SettingsProvider keeps restart status when an older poll resolves later", 
   const pendingStatus = Promise.withResolvers();
   let statusCalls = 0;
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") {
@@ -235,7 +232,7 @@ test("SettingsProvider keeps restart status when an older poll resolves later", 
       assert.equal(mounted.container.firstElementChild?.getAttribute("data-engine-version"), "restarted");
 
       await act(async () => { pendingStatus.resolve(staleStatus); });
-      await flushUi(3);
+      await flushUi();
       assert.equal(mounted.container.firstElementChild?.getAttribute("data-engine-version"), "restarted");
     } finally {
       await mounted.unmount();
@@ -260,7 +257,6 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   });
 
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_get_engine_status") return null;
@@ -333,7 +329,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
 
       // Advance permanent table to page 2 (only 1 item), then delete it; frequency must not refresh.
       await clickElement(mounted.container.querySelector('button[aria-label="下一页：用户词典记忆"]'));
-      await flushUi(3);
+      await flushUi();
       pageQueries.length = 0;
 
       await clickElement(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词9"]'));
@@ -469,7 +465,7 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
       const importButton = find("#user-restore");
       const exportButton = mounted.container.querySelector("#user-export");
       await clickElement(importButton);
-      await flushUi(3);
+      await flushUi();
       assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_data"), false);
 
       selected = path;
@@ -501,12 +497,12 @@ test("UserPage merges JSON, refreshes every tab and clears each dataset independ
         search.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 230)); });
-      await flushUi(3);
+      await flushUi();
       const query = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "settings_get_user_context_bigram_page").at(-1);
       assert.deepEqual(query.args, { offset: 0, pageSize: 8, sort: "alphabetical", search: "天气" });
       assert.doesNotMatch(find("#user-table-bigram").textContent, /明天/);
       await clickElement(find("#user-table-bigram .row-menu"));
-      await flushUi(3);
+      await flushUi();
       assert.equal(find("#user-tab-bigram .user-tab-count").textContent, "1");
       assert.match(find("#user-table-bigram").textContent, /没有匹配/);
       await clickElement(find("#user-tab-permanent"));
@@ -629,7 +625,6 @@ test("SettingsApp switches to full-window guide on pending section or settings-n
   const state = createSampleSettings();
   let pendingSection = "guide";
   const dom = installUiDom({
-    tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_get_engine_status") return null;
@@ -663,7 +658,7 @@ test("SettingsApp switches to full-window guide on pending section or settings-n
       assert.match(coldMounted.container.textContent, /欢迎使用 Yivacy IME/);
 
       await clickElement(coldMounted.container.querySelector(".guide-skip-button"));
-      await flushUi(3);
+      await flushUi();
       assert.equal(coldMounted.container.querySelector(".guide-shell"), null);
       assert.ok(coldMounted.container.querySelector(".settings-nav"));
     } finally {
@@ -684,7 +679,7 @@ test("SettingsApp switches to full-window guide on pending section or settings-n
       await act(async () => {
         dom.bridge.emit("settings-navigate", "guide");
       });
-      await flushUi(3);
+      await flushUi();
       assert.ok(warmMounted.container.querySelector(".guide-shell"));
       assert.equal(warmMounted.container.querySelector(".settings-nav"), null);
     } finally {

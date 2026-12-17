@@ -2916,6 +2916,95 @@ macro_rules! yivacy_tests {
             assert_eq!(after.entries[0].frequency, learned_frequency);
         }
 
+        fn punctuation_mapping() -> KeyMapping {
+            KeyMapping {
+                key: KeyPattern {
+                    virtual_key: key_codes::VK_OEM_COMMA,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(','),
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::CommitTextAfterComposition { text: "，".to_owned() },
+            }
+        }
+
+        fn route_comma(session: &mut Session, index: Option<usize>) -> Arc<Snapshot> {
+            let viewport = index.map(|i| KeyCandidateViewport {
+                generation: session.snapshot().generation,
+                page_start: (i / 7 * 7) as u32,
+                page_len: 7,
+                selected_index: Some((i % 7) as u32),
+            });
+            session.route_key_event(
+                KeyInputEvent {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStroke { virtual_key: key_codes::VK_OEM_COMMA, ..KeyStroke::text(',') },
+                },
+                &KeyRoutingContext { viewport, ..Default::default() },
+            ).unwrap().snapshot.unwrap()
+        }
+
+        #[test]
+        fn punctuation_after_a_highlighted_prefix_matches_selecting_then_punctuation() {
+            let sink = Arc::new(RecordingSink::default());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 10_000),
+                DictionaryEntry::from_syllables("今", ["jin"], 1_000),
+                DictionaryEntry::from_syllables("天", ["tian"], 1_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 10_000),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap().with_learning_sink(Arc::clone(&sink));
+            for (code, corrected) in [("wo'jintain", true), ("wo'jintian", false)] {
+                let make = || {
+                    let mut session = engine.new_session_with_key_mappings(vec![punctuation_mapping()]);
+                    let snapshot = session.handle(Action::InsertText(code.to_owned())).unwrap();
+                    let index = snapshot.candidates.iter().position(|candidate| candidate.text == "我").unwrap();
+                    (session, index)
+                };
+                let (mut split, index) = make();
+                let id = split.snapshot().candidates[index].id;
+                split.select_candidate_deferred(id).unwrap();
+                assert!(sink.take().is_empty());
+                assert_eq!(split.refresh_candidates().unwrap().candidates[0].is_correction(), corrected);
+                let separate = route_comma(&mut split, None);
+                let separate_learning = sink.take();
+                let (mut combined, index) = make();
+                let combined = route_comma(&mut combined, Some(index));
+                assert_eq!(combined.committed.as_ref().unwrap().text, "我今天，");
+                assert_eq!(separate.committed, combined.committed);
+                assert_eq!(separate_learning, sink.take());
+                assert_eq!(separate_learning.is_empty(), corrected);
+            }
+        }
+
+        #[test]
+        fn punctuation_keeps_processing_when_the_remainder_starts_with_a_pinned_prefix() {
+            let db = TempDb::new("punctuation-pinned-prefix");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_syllables("今", ["jin"], 1_000),
+                DictionaryEntry::from_syllables("天", ["tian"], 1_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 1_000),
+            ]);
+            store.set_override("jin".into(), "今".into(), yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned)).unwrap();
+            let engine = Engine::from_parameters(dict, EngineParameters::default()).unwrap().with_learning_sink(store);
+            let mut session = engine.new_session_with_key_mappings(vec![punctuation_mapping()]);
+            session.handle(Action::InsertText("jintian".into())).unwrap();
+            assert_eq!(session.snapshot().candidates[0].text, "今");
+            assert_eq!(session.snapshot().candidates[0].consumed_code_len, 3);
+            let typed = session.handle(Action::Cancel).and_then(|_| session.handle(Action::InsertText("wo'jintian".into()))).unwrap();
+            let leading = typed.candidates.iter().position(|c| c.text == "我").unwrap();
+            let committed = route_comma(&mut session, Some(leading));
+            assert!(committed.preedit.is_empty());
+            assert_eq!(committed.committed.as_ref().unwrap().text, "我今天，");
+        }
+
         #[test]
         fn composed_prefix_partial_selection_recovers_tail_character_and_learns() {
             let sink = Arc::new(RecordingSink::default());
@@ -2976,6 +3065,26 @@ macro_rules! yivacy_tests {
                     ("号", "hao"),
                 ]
             );
+
+            // A synthesized prefix uses the exact same override key as any dictionary row,
+            // even when the full sentence that supplied it remains selectable.
+            let db = TempDb::new("composed-prefix-block");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let mut session = engine.clone().with_learning_sink(store).new_session();
+            let code = "jin'tian'tian'qi'zhen'hao";
+            let typed = session.handle(Action::InsertText(code.into())).unwrap();
+            let prefix = typed.candidates.iter().find(|c| c.text == "今天天气真").unwrap();
+            session.apply_candidate_action(prefix.id, CandidateAction::Block).unwrap();
+            let refreshed = session.refresh_candidates().unwrap();
+            assert_eq!(refreshed.candidates[0].text, "今天天气真好");
+            assert!(refreshed.candidates.iter().all(|c| c.text != "今天天气真"));
+
+            drop(session);
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let mut reopened = engine.with_learning_sink(store).new_session();
+            let after = reopened.handle(Action::InsertText(code.into())).unwrap();
+            assert_eq!(after.candidates[0].text, "今天天气真好");
+            assert!(after.candidates.iter().all(|c| c.text != "今天天气真"));
         }
     };
     (engine) => {

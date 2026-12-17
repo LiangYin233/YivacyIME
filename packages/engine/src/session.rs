@@ -728,7 +728,13 @@ impl Session {
         code: String,
         selection_history: &[PartialSelection],
     ) -> Result<CandidateComputation, YivacyError> {
-        let input = self.candidate_input(code, selection_history);
+        self.compute_candidate_input(self.candidate_input(code, selection_history))
+    }
+
+    fn compute_candidate_input(
+        &self,
+        input: CandidateInput,
+    ) -> Result<CandidateComputation, YivacyError> {
         self.engine
             .compute(&input, None)?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))

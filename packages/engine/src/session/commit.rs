@@ -5,7 +5,9 @@ use super::{
     collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
     CompositionMode, PartialSelection, Session,
 };
-use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
+use crate::candidates::{
+    default_commit_candidate, first_selectable_candidate, take_candidate_id, CandidateLearning,
+};
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
@@ -86,10 +88,25 @@ impl Session {
             };
             return self.commit_mode_option(candidate.id, suffix);
         }
-        let prepared = self.prepare_default_commit(
+        if self.input.is_empty() && self.selection_history.is_empty() {
+            return Err(YivacyError::new(ErrorCode::NoComposition));
+        }
+        let candidate = if mode.is_extension() {
+            self.snapshot.candidates.first()
+        } else {
+            default_commit_candidate(&self.snapshot.candidates, self.input.len())
+        };
+        let selection = if let Some(candidate) = candidate {
+            CommitSelection::Candidate(candidate)
+        } else if self.input.is_empty() {
+            CommitSelection::SelectedText
+        } else {
+            CommitSelection::RawInput
+        };
+        let prepared = self.prepare_commit(
             &self.input,
             &self.selection_history,
-            mode,
+            selection,
             &self.snapshot.candidates,
             &self.candidate_learning,
         )?;
@@ -142,32 +159,6 @@ impl Session {
         let computation =
             self.compute_candidates_for(self.input.as_string(), &self.selection_history)?;
         Ok(self.publish_computation(computation, None))
-    }
-
-    fn prepare_default_commit(
-        &self,
-        input: &InputBuffer,
-        selection_history: &[PartialSelection],
-        mode: CompositionMode,
-        candidates: &[Candidate],
-        learning: &CandidateLearning,
-    ) -> Result<PreparedCommit, YivacyError> {
-        if input.is_empty() && selection_history.is_empty() {
-            return Err(YivacyError::new(ErrorCode::NoComposition));
-        }
-        let candidate = if mode.is_extension() {
-            candidates.first()
-        } else {
-            default_commit_candidate(candidates, input.len())
-        };
-        let selection = if let Some(candidate) = candidate {
-            CommitSelection::Candidate(candidate)
-        } else if input.is_empty() {
-            CommitSelection::SelectedText
-        } else {
-            CommitSelection::RawInput
-        };
-        self.prepare_commit(input, selection_history, selection, candidates, learning)
     }
 
     pub(super) fn commit_selection(
@@ -492,7 +483,7 @@ impl Session {
     /// Returns [`YivacyError`] if called off the session owner thread, if candidates are
     /// stale or out of range, or if committing exceeds output limits.
     pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<Arc<Snapshot>, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Immediate, None)
+        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Immediate, "")
     }
 
     /// Applies selection immediately and leaves suffix candidates for the query worker.
@@ -505,7 +496,7 @@ impl Session {
         &mut self,
         candidate_id: u32,
     ) -> Result<Arc<Snapshot>, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, None)
+        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, "")
     }
 
     /// Commits a candidate or its locked prefix plus synchronously resolved remainder with `suffix`.
@@ -514,26 +505,21 @@ impl Session {
         candidate_id: u32,
         suffix: &str,
     ) -> Result<Arc<Snapshot>, YivacyError> {
-        let refresh = if suffix.is_empty() {
-            CandidateRefresh::Deferred
-        } else {
-            CandidateRefresh::Immediate
-        };
-        self.commit_candidate_with_refresh(candidate_id, refresh, Some(suffix))
+        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, suffix)
     }
 
     fn commit_candidate_with_refresh(
         &mut self,
         candidate_id: u32,
         refresh: CandidateRefresh,
-        commit_suffix: Option<&str>,
+        suffix: &str,
     ) -> Result<Arc<Snapshot>, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
         if self.mode.is_selecting() {
-            return self.commit_mode_option(candidate_id, commit_suffix.unwrap_or_default());
+            return self.commit_mode_option(candidate_id, suffix);
         }
         let candidate = self
             .snapshot
@@ -541,13 +527,8 @@ impl Session {
             .iter()
             .find(|candidate| candidate.id == candidate_id)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-        let remaining_len = self.input.len();
-        let consumed_len = usize::from(candidate.consumed_code_len);
-        if consumed_len == 0 || consumed_len > remaining_len {
-            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-        }
-
-        if consumed_len == remaining_len {
+        let consumed_len = checked_candidate_span(candidate, &self.input)?;
+        if consumed_len == self.input.len() {
             let prepared = self.prepare_commit(
                 &self.input,
                 &self.selection_history,
@@ -555,66 +536,28 @@ impl Session {
                 &self.snapshot.candidates,
                 &self.candidate_learning,
             )?;
-            return self.finish_commit(prepared, commit_suffix.unwrap_or(""));
+            return self.finish_commit(prepared, suffix);
         }
 
-        let (candidate_metadata, selection_signal) = self.candidate_learning.selection_learning(
-            &self.snapshot.candidates,
-            candidate.id,
-            remaining_len,
-        )?;
         let mut draft_input = self.input.clone();
-        let consumed_code = draft_input
-            .consume_prefix(consumed_len)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-        if selected_utf16_len(&self.selection_history)
-            + candidate.text.encode_utf16().count()
-            + draft_input.utf16_len()
-            > MAX_PREEDIT_UTF16
-        {
-            return Err(YivacyError::new(ErrorCode::ResourceLimit));
-        }
         let mut selection_history = self.selection_history.clone();
-        let (canonical_text, token_path, learnable) =
-            match candidate_metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
-                Some(meta) => (meta.canonical_text.clone(), meta.token_path.clone(), true),
-                None => (candidate.text.clone(), Vec::new(), false),
-            };
-        selection_history.push(PartialSelection {
-            canonical_text,
-            rendered_text: candidate.text.clone(),
-            code: consumed_code,
-            source: candidate.source,
-            candidate_id: candidate.id,
-            token_path,
-            learnable,
-            selection_signal,
-            is_correction: is_correction_candidate(candidate),
-        });
+        lock_candidate_prefix(
+            &mut draft_input,
+            &mut selection_history,
+            candidate,
+            consumed_len,
+            &self.snapshot.candidates,
+            &self.candidate_learning,
+        )?;
+        if !suffix.is_empty() {
+            return self.commit_after_partial(draft_input, selection_history, suffix);
+        }
         let computation = match refresh {
             CandidateRefresh::Immediate => {
                 Some(self.compute_candidates_for(draft_input.as_string(), &selection_history)?)
             }
             CandidateRefresh::Deferred => None,
         };
-        if let Some(suffix) = commit_suffix.filter(|suffix| !suffix.is_empty()) {
-            let computation = computation.expect("immediate candidate query computed");
-            #[cfg(feature = "benchmark-timings")]
-            let timings = computation.timings;
-            let prepared = self.prepare_default_commit(
-                &draft_input,
-                &selection_history,
-                CompositionMode::Normal,
-                &computation.candidates,
-                &computation.learning,
-            )?;
-            let result = self.finish_commit(prepared, suffix)?;
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.last_candidate_timings = timings;
-            }
-            return Ok(result);
-        }
         self.set_composition(draft_input, selection_history, CompositionMode::Normal);
         if let Some(result) = computation {
             return Ok(self.publish_computation(result, Some(SnapshotStatus::CandidateVisible)));
@@ -627,4 +570,100 @@ impl Session {
             None,
         ))
     }
+
+    /// Resolve the draft as if the leading candidate had been selected before
+    /// this punctuation key. Never publish or learn from an unfinished draft.
+    fn commit_after_partial(
+        &mut self,
+        mut input: InputBuffer,
+        mut history: Vec<PartialSelection>,
+        suffix: &str,
+    ) -> Result<Arc<Snapshot>, YivacyError> {
+        let mut query = self.candidate_input(input.as_string(), &history);
+        loop {
+            let computation = self.compute_candidate_input(query)?;
+            let selection = match first_selectable_candidate(&computation.candidates, false) {
+                Some(candidate) => {
+                    let span = checked_candidate_span(candidate, &input)?;
+                    if span < input.len() {
+                        lock_candidate_prefix(
+                            &mut input,
+                            &mut history,
+                            candidate,
+                            span,
+                            &computation.candidates,
+                            &computation.learning,
+                        )?;
+                        query = self.candidate_input(input.as_string(), &history);
+                        query.next_candidate_id = computation.learning.next_id();
+                        query.refresh_cache = computation.refresh_cache;
+                        continue;
+                    }
+                    CommitSelection::Candidate(candidate)
+                }
+                None => CommitSelection::RawInput,
+            };
+            let prepared = self.prepare_commit(
+                &input,
+                &history,
+                selection,
+                &computation.candidates,
+                &computation.learning,
+            )?;
+            let result = self.finish_commit(prepared, suffix)?;
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = computation.timings;
+            }
+            return Ok(result);
+        }
+    }
+}
+
+fn checked_candidate_span(
+    candidate: &Candidate,
+    input: &InputBuffer,
+) -> Result<usize, YivacyError> {
+    let span = usize::from(candidate.consumed_code_len);
+    if span == 0 || span > input.len() {
+        return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+    }
+    Ok(span)
+}
+
+fn lock_candidate_prefix(
+    input: &mut InputBuffer,
+    history: &mut Vec<PartialSelection>,
+    candidate: &Candidate,
+    span: usize,
+    candidates: &[Candidate],
+    learning: &CandidateLearning,
+) -> Result<(), YivacyError> {
+    let (metadata, selection_signal) =
+        learning.selection_learning(candidates, candidate.id, input.len())?;
+    let code = input
+        .consume_prefix(span)
+        .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+    if selected_utf16_len(history) + candidate.text.encode_utf16().count() + input.utf16_len()
+        > MAX_PREEDIT_UTF16
+    {
+        return Err(YivacyError::new(ErrorCode::ResourceLimit));
+    }
+    let (canonical_text, token_path, learnable) =
+        match metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
+            Some(meta) => (meta.canonical_text.clone(), meta.token_path.clone(), true),
+            None => (candidate.text.clone(), Vec::new(), false),
+        };
+    history.push(PartialSelection {
+        canonical_text,
+        rendered_text: candidate.text.clone(),
+        code,
+        source: candidate.source,
+        candidate_id: candidate.id,
+        token_path,
+        learnable,
+        selection_signal,
+        is_correction: is_correction_candidate(candidate),
+    });
+    Ok(())
 }

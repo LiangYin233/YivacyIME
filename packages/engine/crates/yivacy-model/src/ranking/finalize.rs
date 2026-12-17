@@ -17,20 +17,13 @@ impl<'a> CandidateRanker<'a> {
         entries: Vec<RankedEntry>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<RankedEntry>> {
-        let Some(snapshot) = self.scoring.user_context else {
+        if self.scoring.user_context.is_none() {
             return Some(entries);
-        };
+        }
         let mut retained = Vec::with_capacity(entries.len());
         for mut entry in entries {
             self.ensure_token_path(&mut entry, None, cancellation)?;
-            if lookup_candidate_override(
-                snapshot,
-                &entry.candidate.code,
-                &entry.candidate.text,
-                &entry.token_path,
-            )
-            .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
-            {
+            if self.is_blocked(&entry) {
                 #[cfg(feature = "evaluation-diagnostics")]
                 super::diagnostics::drop_entry(&entry, "blocked_override");
                 continue;
@@ -38,6 +31,18 @@ impl<'a> CandidateRanker<'a> {
             retained.push(entry);
         }
         Some(retained)
+    }
+
+    pub(super) fn is_blocked(&self, entry: &RankedEntry) -> bool {
+        self.scoring.user_context.is_some_and(|snapshot| {
+            lookup_candidate_override(
+                snapshot,
+                &entry.candidate.code,
+                &entry.candidate.text,
+                &entry.token_path,
+            )
+            .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
+        })
     }
 
     pub(super) fn resolve_final_candidates(
@@ -103,6 +108,7 @@ impl<'a> CandidateRanker<'a> {
                 },
             ));
         }
+        resolve_display_spans(&mut final_candidates, code);
         Some(final_candidates)
     }
 
@@ -143,4 +149,50 @@ impl<'a> CandidateRanker<'a> {
         });
         Some(())
     }
+}
+
+/// Drop a shorter row only when the same text can consume the whole input
+/// without correction. Distinct partial endings remain selectable.
+pub(super) fn resolve_display_spans(
+    candidates: &mut Vec<(Candidate, CandidateMetadata)>,
+    code: &str,
+) {
+    #[derive(Default)]
+    struct DisplaySpans {
+        longest: u16,
+        shortest: Option<u16>,
+        ordinary_complete: bool,
+    }
+
+    let input_len = code.chars().count();
+    let mut by_text: FxHashMap<String, DisplaySpans> = FxHashMap::default();
+    for (candidate, _) in candidates.iter() {
+        let span = candidate.consumed_code_len;
+        let spans = by_text.entry(candidate.text.clone()).or_default();
+        spans.longest = spans.longest.max(span);
+        spans.shortest = Some(spans.shortest.map_or(span, |shortest| shortest.min(span)));
+        spans.ordinary_complete |= usize::from(span) == input_len && !candidate.is_correction();
+    }
+    candidates.retain_mut(|(candidate, _)| {
+        let spans = &by_text[&candidate.text];
+        if usize::from(candidate.consumed_code_len) == input_len {
+            return true;
+        }
+        if spans.ordinary_complete {
+            return false;
+        }
+        if spans.shortest != Some(spans.longest) {
+            let tail: String = code
+                .chars()
+                .skip(usize::from(candidate.consumed_code_len))
+                .collect();
+            let annotation = candidate.annotation.get_or_insert_with(String::new);
+            if !annotation.is_empty() {
+                annotation.push_str(" · ");
+            }
+            annotation.push_str("余码 ");
+            annotation.push_str(&tail);
+        }
+        true
+    });
 }

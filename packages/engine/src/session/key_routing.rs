@@ -2,13 +2,14 @@
 
 use super::commit::CommitSelection;
 use super::{CompositionMode, Session};
+use crate::candidates::first_selectable_candidate;
 use std::collections::HashMap;
 use std::sync::Arc;
 use yivacy_extensions::ExtensionModeKind;
 use yivacy_types::key_codes::*;
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyIdentity, KeyInputEvent, KeyMapping as ConfigKeyMapping,
+    Action, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect, KeyEventPhase,
+    KeyIdentity, KeyInputEvent, KeyMapping as ConfigKeyMapping,
     KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
@@ -585,23 +586,10 @@ impl Session {
     }
 
     fn active_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        self.selected_candidate(context)
-            .or_else(|| self.first_selectable_candidate())
-    }
-
-    fn first_selectable_candidate(&self) -> Option<u32> {
-        if self.mode.is_extension() {
-            self.snapshot
-                .candidates
-                .first()
+        self.selected_candidate(context).or_else(|| {
+            first_selectable_candidate(&self.snapshot.candidates, self.mode.is_extension())
                 .map(|candidate| candidate.id)
-        } else {
-            self.snapshot
-                .candidates
-                .iter()
-                .find(|candidate| candidate.source != CandidateSource::Generated)
-                .map(|candidate| candidate.id)
-        }
+        })
     }
 
     fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {

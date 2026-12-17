@@ -474,6 +474,9 @@ impl<'a> CandidateRanker<'a> {
             has_reservable_embedded_ascii: false,
             is_prefix_completion: false,
         };
+        if self.is_blocked(&entry) {
+            return;
+        }
         let insert_idx = ranked
             .iter()
             .position(|entry| self.classify_candidate(entry) == CandidateRole::PartialWord)

@@ -626,6 +626,66 @@ macro_rules! yivacy_tests {
             assert_eq!(merged.len(), 1);
             assert!(merged[0].token_path.is_empty());
         }
+
+        #[test]
+        fn mixed_spelling_keeps_a_valid_split_but_does_not_duplicate_the_same_word() {
+            let dict = make_dict(&[
+                ("banbenhao", "版本号", 10_000, &["ban", "ben", "hao"] as &[&str]),
+                ("wushu", "无数", 10_000, &["wu", "shu"]),
+                ("huodong", "活动", 10_000, &["huo", "dong"]),
+                ("shuo", "说", 5_000, &["shuo"]),
+                ("wo", "我", 5_000, &["wo"]),
+            ]);
+            let spans = |code, text| {
+                crate::refresh::refresh(
+                    &dict,
+                    None,
+                    None,
+                    None,
+                    &candidate_input(code, &Default::default()),
+                    None,
+                ).unwrap().unwrap().candidates.into_iter()
+                    .filter_map(|(c, _)| (c.text == text).then_some(c.consumed_code_len))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(spans("bbhao", "版本号"), [5]);
+            assert!(spans("wshuodong", "无数").contains(&2));
+            assert!(spans("ws'huodong", "无数").contains(&3));
+        }
+
+        #[test]
+        fn longer_ordinary_rows_supersede_same_text_but_corrections_leave_a_prefix_choice() {
+            use super::finalize::resolve_display_spans;
+            use yivacy_types::CandidateMetadata;
+
+            let entry = |text: &str, span, correction| {
+                (
+                    Candidate {
+                        consumed_code_len: span,
+                        attributes: if correction { vec![CandidateAttribute::Correction] } else { Vec::new() },
+                        ..merge_candidate(text, "abcde", 0)
+                    },
+                    CandidateMetadata {
+                        canonical_text: text.to_owned(),
+                        token_path: Vec::new(),
+                    },
+                )
+            };
+            let mut candidates = vec![
+                entry("A", 3, false),
+                entry("B", 5, true),
+                entry("A", 5, false),
+                entry("B", 2, false),
+                entry("B", 3, false),
+                entry("C", 2, false),
+            ];
+            resolve_display_spans(&mut candidates, "abcde");
+            let kept: Vec<_> = candidates
+                .iter()
+                .map(|(candidate, _)| (candidate.text.as_str(), candidate.consumed_code_len, candidate.annotation.as_deref()))
+                .collect();
+            assert_eq!(kept, [("B", 5, None), ("A", 5, None), ("B", 2, Some("余码 cde")), ("B", 3, Some("余码 de")), ("C", 2, None)]);
+        }
     };
     (rerank) => {
         #[cfg(feature = "neural-reranker")]

@@ -176,6 +176,16 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
     Ok(id)
 }
 
+/// The first candidate selected by a physical commit without a current highlight.
+pub(super) fn first_selectable_candidate(
+    candidates: &[Candidate],
+    extension_mode: bool,
+) -> Option<&Candidate> {
+    candidates
+        .iter()
+        .find(|candidate| extension_mode || candidate.source != CandidateSource::Generated)
+}
+
 pub(super) fn default_commit_candidate(
     candidates: &[Candidate],
     input_code_len: usize,

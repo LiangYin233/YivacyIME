@@ -132,6 +132,13 @@ impl TextService_Impl {
         self.set_action_waker(None);
     }
 
+    fn reset_runtime_state(&self) {
+        self.busy.set(false);
+        self.pending_disabled_cancellation.set(false);
+        self.prepared_key.set(None);
+        self.last_key_was_digit.set(false);
+    }
+
     fn reset_context(&self) {
         clear_slot(&self.active_context);
         clear_slot(&self.disabled_watch);
@@ -154,13 +161,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             clear_slot(&self.thread_manager);
             self.reset_context();
             self.tap_release.set(None);
-            self.prepared_key.set(None);
-            self.last_key_was_digit.set(false);
+            self.reset_runtime_state();
             self.preflight.replace(Arc::from([]));
             self.generation.set(0);
             self.thread_id.set(thread_id);
-            self.busy.set(false);
-            self.pending_disabled_cancellation.set(false);
             self.thread_manager_event_cookie.set(None);
             self.thread_focus_cookie.set(None);
             runtime::schedule_runtime_start()
@@ -227,10 +231,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             // Drop the wake window first, so a message that is already queued
             // cannot apply an action while the transport is being torn down.
             self.reset_notifier();
-            self.busy.set(false);
-            self.pending_disabled_cancellation.set(false);
-            self.prepared_key.set(None);
-            self.last_key_was_digit.set(false);
+            self.reset_runtime_state();
             self.detach_all();
             self.presenter.deactivate();
             self.remove_language_bar();

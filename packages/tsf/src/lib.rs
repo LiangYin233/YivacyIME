@@ -23,7 +23,7 @@ mod engine_client;
 mod notify;
 
 #[cfg(windows)]
-mod windows_tsf;
+mod service;
 
 #[cfg(windows)]
-pub use windows_tsf::{DllCanUnloadNow, DllGetClassObject};
+pub use service::{DllCanUnloadNow, DllGetClassObject};

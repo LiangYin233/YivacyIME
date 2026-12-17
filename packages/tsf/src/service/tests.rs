@@ -60,6 +60,17 @@ macro_rules! yivacy_tests {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
 
         #[test]
+        fn modifier_membership_matches_the_previous_key_set() {
+            let modifiers = [
+                VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+            ];
+            for key in 0..=u16::MAX {
+                assert_eq!(is_modifier_key(key), modifiers.contains(&VIRTUAL_KEY(key)));
+            }
+        }
+
+        #[test]
         fn normalize_key_extracts_vk_scan_extended_and_repeat() {
             let key_a_down = LPARAM(((0x1Eu32 << 16) | (1u32 << 30)) as isize);
             let stroke = normalize_key(WPARAM(0x41), key_a_down);
@@ -237,7 +248,7 @@ macro_rules! yivacy_tests {
             }
         }
     };
-    (mod) => {
+    (service) => {
         use super::composition::EndSessionDisposition;
         use super::*;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -436,6 +447,18 @@ macro_rules! yivacy_tests {
         }
     };
     (edit_session) => {
+        #[test]
+        fn teardown_and_disabled_cancellation_keep_distinct_lock_policy() {
+            for (kind, teardown, force_async) in [
+                (EditKind::Update { force_async: false }, false, false),
+                (EditKind::Update { force_async: true }, false, true),
+                (EditKind::Teardown, true, true),
+                (EditKind::CancelDisabled, true, false),
+            ] {
+                assert_eq!(kind.is_teardown(), teardown);
+                assert_eq!(kind.force_async(), force_async);
+            }
+        }
 
         #[test]
         fn surrounding_text_requires_one_explicit_public_text_scope() {
@@ -982,6 +1005,7 @@ macro_rules! yivacy_tests {
             guid: GUID,
             value: Cell<i32>,
             sink: RefCell<Option<ITfCompartmentEventSink>>,
+            reject_advise: bool,
             _lifetime: ObjectLifetime,
         }
 
@@ -991,6 +1015,7 @@ macro_rules! yivacy_tests {
                     guid,
                     value: Cell::new(initial),
                     sink: RefCell::new(None),
+                    reject_advise: false,
                     _lifetime: ObjectLifetime::new(),
                 }
             }
@@ -1034,6 +1059,9 @@ macro_rules! yivacy_tests {
                 if riid.is_null() || unsafe { *riid } != ITfCompartmentEventSink::IID {
                     return Err(E_NOINTERFACE.into());
                 }
+                if self.reject_advise {
+                    return Err(E_FAIL.into());
+                }
                 self.sink.borrow_mut().replace(punk.ok()?.clone().cast()?);
                 Ok(1)
             }
@@ -1047,6 +1075,30 @@ macro_rules! yivacy_tests {
                     Err(E_INVALIDARG.into())
                 }
             }
+        }
+
+        #[test]
+        fn polling_uses_live_handles_after_one_advise_fails() {
+            let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            let [conversion_guid, open_guid] = LANGUAGE_BAR_COMPARTMENTS;
+            let conversion: ITfCompartment = MockCompartment::new(conversion_guid, 0).into();
+            let open: ITfCompartment = MockCompartment {
+                reject_advise: true,
+                ..MockCompartment::new(open_guid, 1)
+            }.into();
+            let mut watch = CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS);
+            watch.attach_compartments([Some(conversion.clone()), Some(open)], |_| {
+                panic!("failed subscription group must unadvise its other sink");
+            });
+            assert!(!watch.is_event_driven());
+            unsafe { conversion.SetValue(1, &variant_i4(1)) }.unwrap();
+            assert_eq!(watch.value(0), Some(0));
+            let [conversion_handle, _] = watch.compartments();
+            assert_eq!(conversion_handle.as_ref().and_then(compartment_value), Some(1));
+            let values = watch.prepare_refresh(Some(conversion_guid)).read();
+            watch.apply_refresh(values);
+            assert_eq!(watch.value(0), Some(1));
+            assert_eq!(watch.value(1), Some(1));
         }
 
         #[test]

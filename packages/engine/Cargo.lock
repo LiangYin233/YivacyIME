@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.40.7"
+version = "0.40.8"
 dependencies = [
  "chrono",
  "garde",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.40.7"
+version = "0.40.8"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.40.7"
+version = "0.40.8"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.40.7"
+version = "0.40.8"
 
 [[package]]
 name = "zmij"

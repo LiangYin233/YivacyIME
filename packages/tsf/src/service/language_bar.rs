@@ -79,34 +79,34 @@ pub(super) fn compartment_value(compartment: &ITfCompartment) -> Option<i32> {
         .flatten()
 }
 
-/// Watches `N` integer TSF compartments via sink events with polling fallback.
-pub(super) struct CompartmentWatch<const N: usize> {
+/// Watches two integer TSF compartments via sink events with polling fallback.
+pub(super) struct CompartmentWatch {
     // Drop subscriptions before releasing the compartments they advise.
     subscriptions: Vec<CompartmentSubscription>,
-    compartments: [Option<ITfCompartment>; N],
-    guids: [GUID; N],
-    values: [Option<i32>; N],
+    compartments: [Option<ITfCompartment>; 2],
+    guids: [GUID; 2],
+    values: [Option<i32>; 2],
     event_driven: bool,
 }
 
-impl<const N: usize> CompartmentWatch<N> {
-    pub(super) fn new(guids: [GUID; N]) -> Self {
+impl CompartmentWatch {
+    pub(super) fn new(guids: [GUID; 2]) -> Self {
         Self {
             subscriptions: Vec::new(),
-            compartments: [const { None }; N],
+            compartments: [const { None }; 2],
             guids,
-            values: [None; N],
+            values: [None; 2],
             event_driven: false,
         }
     }
 
     pub(super) fn attach_compartments(
         &mut self,
-        compartments: [Option<ITfCompartment>; N],
+        compartments: [Option<ITfCompartment>; 2],
         on_change: impl Fn(GUID) + Clone + 'static,
     ) {
         self.subscriptions.clear();
-        let mut subscriptions = Vec::with_capacity(N);
+        let mut subscriptions = Vec::with_capacity(2);
         let mut event_driven = true;
         for (i, compartment) in compartments.iter().enumerate() {
             self.values[i] = compartment.as_ref().and_then(compartment_value);
@@ -127,17 +127,17 @@ impl<const N: usize> CompartmentWatch<N> {
         }
     }
 
-    pub(super) fn prepare_refresh(&self, guid: Option<GUID>) -> CompartmentRefresh<N> {
+    pub(super) fn prepare_refresh(&self, guid: Option<GUID>) -> CompartmentRefresh<ITfCompartment> {
         match guid.and_then(|target| self.guids.iter().position(|candidate| *candidate == target)) {
             Some(index) => CompartmentRefresh::Single(index, self.compartments[index].clone()),
             None => CompartmentRefresh::All(self.compartments.clone()),
         }
     }
 
-    pub(super) fn apply_refresh(&mut self, values: CompartmentValues<N>) {
+    pub(super) fn apply_refresh(&mut self, values: CompartmentRefresh<i32>) {
         match values {
-            CompartmentValues::Single(index, value) => self.values[index] = value,
-            CompartmentValues::All(values) => self.values = values,
+            CompartmentRefresh::Single(index, value) => self.values[index] = value,
+            CompartmentRefresh::All(values) => self.values = values,
         }
     }
 
@@ -153,32 +153,31 @@ impl<const N: usize> CompartmentWatch<N> {
         self.compartments[index].clone()
     }
 
+    pub(super) fn compartments(&self) -> [Option<ITfCompartment>; 2] {
+        self.compartments.clone()
+    }
+
     pub(super) fn set_cached_value(&mut self, index: usize, value: i32) {
         self.values[index] = Some(value);
     }
 }
 
-pub(super) enum CompartmentRefresh<const N: usize> {
-    Single(usize, Option<ITfCompartment>),
-    All([Option<ITfCompartment>; N]),
+pub(super) enum CompartmentRefresh<T> {
+    Single(usize, Option<T>),
+    All([Option<T>; 2]),
 }
 
-impl<const N: usize> CompartmentRefresh<N> {
-    pub(super) fn read(self) -> CompartmentValues<N> {
+impl CompartmentRefresh<ITfCompartment> {
+    pub(super) fn read(self) -> CompartmentRefresh<i32> {
         match self {
             Self::Single(index, compartment) => {
-                CompartmentValues::Single(index, compartment.as_ref().and_then(compartment_value))
+                CompartmentRefresh::Single(index, compartment.as_ref().and_then(compartment_value))
             }
-            Self::All(compartments) => CompartmentValues::All(
+            Self::All(compartments) => CompartmentRefresh::All(
                 compartments.map(|item| item.as_ref().and_then(compartment_value)),
             ),
         }
     }
-}
-
-pub(super) enum CompartmentValues<const N: usize> {
-    Single(usize, Option<i32>),
-    All([Option<i32>; N]),
 }
 
 struct CachedIcon(HICON);
@@ -208,7 +207,7 @@ pub(crate) struct LanguageBarState {
     input_open: Cell<bool>,
     generation: Cell<u64>,
     thread_id: Cell<u32>,
-    watch: RefCell<CompartmentWatch<2>>,
+    watch: RefCell<CompartmentWatch>,
     sink: RefCell<Option<ITfLangBarItemSink>>,
     icons: RefCell<[Option<CachedIcon>; 2]>,
 }

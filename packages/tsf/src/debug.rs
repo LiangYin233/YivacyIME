@@ -183,11 +183,17 @@ fn read_debug_config(config_path: &Path) -> bool {
         .is_some_and(|bytes| is_debug_config_bytes(&bytes))
 }
 
+#[derive(serde::Deserialize)]
+struct DebugConfig {
+    log_level: Option<String>,
+}
+
 /// Checks whether a UTF-8 JSON object has a top-level `"log_level": "debug"` member.
 fn is_debug_config_bytes(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .is_ok_and(|config| config["log_level"] == "debug")
+    bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
+        && serde_json::from_slice::<DebugConfig>(bytes)
+            .is_ok_and(|config| config.log_level.as_deref() == Some("debug"))
 }
 
 #[cfg(test)]

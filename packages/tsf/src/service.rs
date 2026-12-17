@@ -162,6 +162,8 @@ struct CompositionSlot {
     generation: u64,
     in_own_edit: bool,
     anchor_session_pending: bool,
+    anchor: RECT,
+    cursor_utf16: u32,
 }
 
 #[implement(
@@ -258,8 +260,6 @@ struct ContextState {
     /// Last `(anchor, custom_ui)` notification sent for this context.
     last_presentation: Option<(ScreenRect, bool)>,
     composition: Rc<RefCell<CompositionSlot>>,
-    anchor: Rc<RefCell<RECT>>,
-    cursor_utf16: Rc<Cell<u32>>,
     layout_source: ITfSource,
     layout_sink_cookie: u32,
     edit_sink_cookie: Option<u32>,
@@ -420,7 +420,7 @@ impl SharedState {
         unsafe { manager.AddItem(&item)? };
         unsafe { item.Show(true)? };
         tsf_debug!("language bar item registered");
-        super::windows_tsf::replace_slot(
+        replace_slot(
             &self.language_bar,
             Some(LanguageBarRegistration { manager, item }),
         );
@@ -440,6 +440,6 @@ impl SharedState {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(mod);
+    include!("service/tests.rs");
+    yivacy_tests!(service);
 }

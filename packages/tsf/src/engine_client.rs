@@ -331,7 +331,7 @@ impl Drop for EngineClient {
         self.shared.stop.store(true, Ordering::Release);
         disconnect_locked(&self.shared, &mut lock(&self.shared.connection));
         if let Some(worker) = self.worker.take() {
-            crate::windows_tsf::track_background_worker(worker);
+            crate::service::track_background_worker(worker);
         }
     }
 }

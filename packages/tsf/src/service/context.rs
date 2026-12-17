@@ -4,11 +4,10 @@ use super::composition::EndSessionDisposition;
 use super::edit_session;
 use super::language_bar::{compartment_value, CompartmentWatch};
 use super::{connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use windows::core::Interface;
-use windows::Win32::Foundation::RECT;
+use windows::core::{Interface, GUID};
 use windows::Win32::UI::TextServices::{
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
     GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -17,7 +16,7 @@ use yivacy_ipc::engine::{EngineRequest, EngineResponse, InputMode};
 
 pub(super) struct ContextDisabledWatch {
     context_key: usize,
-    watch: CompartmentWatch<2>,
+    watch: CompartmentWatch,
 }
 
 impl ContextDisabledWatch {
@@ -26,53 +25,51 @@ impl ContextDisabledWatch {
     }
 }
 
-fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
-    [
-        GUID_COMPARTMENT_KEYBOARD_DISABLED,
-        GUID_COMPARTMENT_EMPTYCONTEXT,
-    ]
-    .iter()
-    .any(|guid| {
-        unsafe { manager.GetCompartment(guid) }
-            .ok()
-            .and_then(|item| compartment_value(&item))
-            .is_some_and(|v| v != 0)
-    })
-}
+const DISABLED_COMPARTMENTS: [GUID; 2] = [
+    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_EMPTYCONTEXT,
+];
 
 impl SharedState {
     pub(super) fn is_context_disabled(&self, context: &ITfContext) -> bool {
         let key = edit_session::com_identity(context);
-        let cached = self
-            .disabled_watch
-            .borrow()
-            .as_ref()
-            .filter(|watch| watch.context_key == key)
-            .map(|watch| (watch.watch.is_event_driven(), watch.is_disabled()));
-        if let Some((event_driven, disabled)) = cached {
-            if event_driven {
-                return disabled;
+        let polling = {
+            let slot = self.disabled_watch.borrow();
+            match slot.as_ref().filter(|watch| watch.context_key == key) {
+                Some(entry) if entry.watch.is_event_driven() => return entry.is_disabled(),
+                Some(entry) => Some(entry.watch.compartments()),
+                None => None,
             }
-            return context
-                .cast::<ITfCompartmentMgr>()
-                .is_ok_and(|manager| compartments_disable_input(&manager));
+        };
+        if let Some(compartments) = polling {
+            // Read live values outside the watch borrow. Retry only an initially missing handle.
+            let mut manager = None;
+            return compartments
+                .into_iter()
+                .zip(DISABLED_COMPARTMENTS)
+                .any(|(item, guid)| {
+                    item.or_else(|| {
+                        manager
+                            .get_or_insert_with(|| context.cast::<ITfCompartmentMgr>().ok())
+                            .as_ref()
+                            .and_then(|manager| unsafe { manager.GetCompartment(&guid) }.ok())
+                    })
+                    .as_ref()
+                    .and_then(compartment_value)
+                    .is_some_and(|v| v != 0)
+                });
         }
 
         // Unadvise old context sinks before attaching to the new context.
         let old_watch = self.disabled_watch.borrow_mut().take();
         drop(old_watch);
 
-        let mut watch = CompartmentWatch::new([
-            GUID_COMPARTMENT_KEYBOARD_DISABLED,
-            GUID_COMPARTMENT_EMPTYCONTEXT,
-        ]);
+        let mut watch = CompartmentWatch::new(DISABLED_COMPARTMENTS);
         if let Ok(manager) = context.cast::<ITfCompartmentMgr>() {
-            let disabled_compartment =
-                unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) }.ok();
-            let empty_compartment =
-                unsafe { manager.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT) }.ok();
+            let compartments =
+                DISABLED_COMPARTMENTS.map(|guid| unsafe { manager.GetCompartment(&guid) }.ok());
             let weak_state = self.self_weak.clone();
-            watch.attach_compartments([disabled_compartment, empty_compartment], move |guid| {
+            watch.attach_compartments(compartments, move |guid| {
                 if let Some(state) = weak_state.upgrade() {
                     state.on_context_compartment_changed(key, guid);
                 }
@@ -349,14 +346,10 @@ impl SharedState {
             self.presenter.clear();
         }
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
-        let anchor = Rc::new(RefCell::new(RECT::default()));
-        let cursor_utf16 = Rc::new(Cell::new(0));
         let (layout_source, layout_sink_cookie, edit_sink_cookie) =
             edit_session::advise_layout_sink(
                 context,
                 Rc::clone(&composition),
-                Rc::clone(&anchor),
-                Rc::clone(&cursor_utf16),
                 self.self_weak.clone(),
                 key,
                 self.thread_id.get(),
@@ -370,8 +363,6 @@ impl SharedState {
             session: None,
             last_presentation: None,
             composition,
-            anchor,
-            cursor_utf16,
             layout_source,
             layout_sink_cookie,
             edit_sink_cookie,

@@ -73,8 +73,6 @@ impl SharedState {
                     session,
                     state._context.clone(),
                     Rc::clone(&state.composition),
-                    Rc::clone(&state.anchor),
-                    Rc::clone(&state.cursor_utf16),
                 )
             });
             let cleared = if clear_context && extracted.is_some() {
@@ -91,9 +89,7 @@ impl SharedState {
             self.presenter.set_active_context(None);
         }
 
-        let Some((target_key, attached, cached_session, context, composition, anchor, cursor)) =
-            target
-        else {
+        let Some((target_key, attached, cached_session, context, composition)) = target else {
             return;
         };
 
@@ -105,7 +101,7 @@ impl SharedState {
                 .map_or(0, |edit| edit.preedit.encode_utf16().count())
         );
 
-        *anchor.borrow_mut() = RECT::default();
+        composition.borrow_mut().anchor = RECT::default();
 
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
@@ -113,22 +109,18 @@ impl SharedState {
             }
         }
 
-        let has_composition = composition.borrow().composition.is_some();
+        let kind = if matches!(disposition, EndSessionDisposition::CancelComposition) {
+            edit_session::EditKind::CancelDisabled
+        } else {
+            edit_session::EditKind::Teardown
+        };
         let teardown_edit = match disposition {
             EndSessionDisposition::None => None,
-            EndSessionDisposition::CancelComposition => {
-                if has_composition {
-                    if let Err(error) = edit_session::request_cancellation(
-                        &context,
-                        composition.clone(),
-                        self.self_weak.clone(),
-                        target_key,
-                    ) {
-                        tsf_error("disabled context composition cancellation", &error);
-                    }
-                }
-                None
-            }
+            EndSessionDisposition::CancelComposition => composition
+                .borrow()
+                .composition
+                .is_some()
+                .then(TextEdit::ended),
             EndSessionDisposition::TeardownCached => cached_session
                 .as_ref()
                 .filter(|edit| edit.composing)
@@ -136,27 +128,31 @@ impl SharedState {
             EndSessionDisposition::ExplicitTeardown(edit) => Some(edit),
         };
         if let Some(edit) = teardown_edit {
-            tsf_debug!(
-                "{} reason={reason} context={target_key:#x} preedit_utf16_len={}",
-                if edit.commit.is_some() {
-                    "literal preedit commit"
-                } else {
-                    "composition cancellation"
-                },
-                edit.preedit.encode_utf16().count()
-            );
-            if let Err(error) = edit_session::request_update(edit_session::UpdateSession {
-                context: &context,
+            if kind != edit_session::EditKind::CancelDisabled {
+                tsf_debug!(
+                    "{} reason={reason} context={target_key:#x} preedit_utf16_len={}",
+                    if edit.commit.is_some() {
+                        "literal preedit commit"
+                    } else {
+                        "composition cancellation"
+                    },
+                    edit.preedit.encode_utf16().count()
+                );
+            }
+            if let Err(error) = edit_session::request_update(edit_session::EditRequest {
+                context,
                 edit,
                 composition,
-                anchor,
-                cursor,
-                is_teardown: true,
+                kind,
                 state: self.self_weak.clone(),
                 context_key: target_key,
-                force_async: true,
             }) {
-                tsf_error("composition teardown edit session", &error);
+                let stage = if kind == edit_session::EditKind::CancelDisabled {
+                    "disabled context composition cancellation"
+                } else {
+                    "composition teardown edit session"
+                };
+                tsf_error(stage, &error);
             }
         }
     }
@@ -221,8 +217,6 @@ impl SharedState {
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),
-                Rc::clone(&state.anchor),
-                Rc::clone(&state.cursor_utf16),
                 state.session.as_ref().is_none_or(|previous| {
                     previous.composing != edit.composing
                         || previous.preedit != edit.preedit
@@ -230,22 +224,21 @@ impl SharedState {
                 }),
             )
         };
-        let (context, composition, anchor, cursor, input_changed) = prepared;
+        let (context, composition, input_changed) = prepared;
         let needs_edit = input_changed || edit.commit.is_some() || edit.end_composition;
         let outcome = match if needs_edit {
-            edit_session::request_update(edit_session::UpdateSession {
-                context: &context,
+            edit_session::request_update(edit_session::EditRequest {
+                context,
                 edit: edit.clone(),
-                composition,
-                anchor: Rc::clone(&anchor),
-                cursor,
-                is_teardown: false,
+                composition: Rc::clone(&composition),
+                kind: edit_session::EditKind::Update { force_async },
                 state: self.self_weak.clone(),
                 context_key: key,
-                force_async,
             })
         } else {
-            Ok(edit_session::UpdateOutcome::Applied(*anchor.borrow()))
+            Ok(edit_session::UpdateOutcome::Applied(
+                composition.borrow().anchor,
+            ))
         } {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -286,7 +279,7 @@ impl SharedState {
                 self.send_presentation_update(key, screen_rect(anchor_rect));
             }
         } else {
-            *anchor.borrow_mut() = RECT::default();
+            composition.borrow_mut().anchor = RECT::default();
             self.presenter.clear();
             if let Some(state) = self
                 .active_context
@@ -385,7 +378,7 @@ impl SharedState {
                 .borrow()
                 .as_ref()
                 .filter(|state| state.attached && state.composing())
-                .map(|state| (state.key, screen_rect(*state.anchor.borrow())));
+                .map(|state| (state.key, screen_rect(state.composition.borrow().anchor)));
             if let Some((key, anchor)) = current {
                 self.send_presentation_update(key, anchor);
             }

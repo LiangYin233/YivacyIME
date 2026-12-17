@@ -78,8 +78,6 @@ struct CompositionSink {
 #[implement(ITfTextLayoutSink, ITfTextEditSink)]
 struct TextLayoutSink {
     composition: Rc<RefCell<CompositionSlot>>,
-    anchor: Rc<RefCell<RECT>>,
-    cursor_utf16: Rc<Cell<u32>>,
     state: Weak<SharedState>,
     context_key: usize,
     thread_id: u32,
@@ -127,8 +125,6 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
             let session = ClosureEditSession::into_interface({
                 let context = context.clone();
                 let composition_slot = Rc::clone(&self.composition);
-                let anchor = Rc::clone(&self.anchor);
-                let cursor_utf16 = Rc::clone(&self.cursor_utf16);
                 let state = self.state.clone();
                 let context_key = self.context_key;
                 move |ec| {
@@ -136,10 +132,10 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
                     if !is_current_composition(&composition_slot, &composition) {
                         return Ok(());
                     }
-                    let caret_range =
-                        composition_caret_range(ec, &composition, cursor_utf16.get())?;
+                    let cursor = composition_slot.borrow().cursor_utf16;
+                    let caret_range = composition_caret_range(ec, &composition, cursor)?;
                     let full_range = unsafe { composition.GetRange() }.ok();
-                    let previous = *anchor.borrow();
+                    let previous = composition_slot.borrow().anchor;
                     if let Some(rect) = measure_composition_anchor(
                         ec,
                         &context,
@@ -150,7 +146,7 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
                         if !is_current_composition(&composition_slot, &composition) {
                             return Ok(());
                         }
-                        *anchor.borrow_mut() = rect;
+                        composition_slot.borrow_mut().anchor = rect;
                         if let Some(state) = state.upgrade() {
                             state.send_candidate_anchor_if_current(context_key, rect);
                         }
@@ -417,8 +413,6 @@ fn is_current_composition(
 pub(super) fn advise_layout_sink(
     context: &ITfContext,
     composition: Rc<RefCell<CompositionSlot>>,
-    anchor: Rc<RefCell<RECT>>,
-    cursor_utf16: Rc<Cell<u32>>,
     state: Weak<SharedState>,
     context_key: usize,
     thread_id: u32,
@@ -426,8 +420,6 @@ pub(super) fn advise_layout_sink(
     let source: ITfSource = context.cast()?;
     let sink: ITfTextLayoutSink = TextLayoutSink {
         composition,
-        anchor,
-        cursor_utf16,
         state,
         context_key,
         thread_id,
@@ -482,33 +474,49 @@ fn enter_own_edit(composition: &RefCell<CompositionSlot>) -> impl Drop + '_ {
     ScopeGuard::new(move || composition.borrow_mut().in_own_edit = previous)
 }
 
-pub(super) struct UpdateSession<'a> {
-    pub(super) context: &'a ITfContext,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditKind {
+    Update {
+        force_async: bool,
+    },
+    Teardown,
+    /// The host disabled input; cancel without forcing an asynchronous lock.
+    CancelDisabled,
+}
+
+impl EditKind {
+    fn is_teardown(self) -> bool {
+        !matches!(self, Self::Update { .. })
+    }
+
+    fn force_async(self) -> bool {
+        matches!(self, Self::Teardown | Self::Update { force_async: true })
+    }
+}
+
+pub(super) struct EditRequest {
+    pub(super) context: ITfContext,
     pub(super) edit: TextEdit,
     pub(super) composition: Rc<RefCell<CompositionSlot>>,
-    pub(super) anchor: Rc<RefCell<RECT>>,
-    pub(super) cursor: Rc<Cell<u32>>,
-    pub(super) is_teardown: bool,
+    pub(super) kind: EditKind,
     pub(super) state: Weak<SharedState>,
     pub(super) context_key: usize,
-    pub(super) force_async: bool,
 }
 
-struct EditRequest {
-    context: ITfContext,
-    edit: TextEdit,
-    composition: Rc<RefCell<CompositionSlot>>,
-    anchor: Rc<RefCell<RECT>>,
-    is_teardown: bool,
-    state: Weak<SharedState>,
-    context_key: usize,
-}
-
-fn dispatch_edit(
-    request: EditRequest,
-    asynchronous: bool,
-    log_stage: Option<&str>,
-) -> windows::core::Result<HRESULT> {
+pub(super) fn request_update(request: EditRequest) -> windows::core::Result<UpdateOutcome> {
+    let kind = request.kind;
+    let composition = Rc::clone(&request.composition);
+    if kind != EditKind::CancelDisabled {
+        let preedit_utf16_len = request.edit.preedit.encode_utf16().count() as u32;
+        composition.borrow_mut().cursor_utf16 = request.edit.cursor_utf16.min(preedit_utf16_len);
+    }
+    let asynchronous = kind.force_async()
+        || request
+            .state
+            .upgrade()
+            .is_some_and(|shared| shared.has_pending_edits());
+    let _own_edit =
+        (!asynchronous && kind != EditKind::CancelDisabled).then(|| enter_own_edit(&composition));
     let flags = TF_ES_READWRITE
         | if asynchronous {
             TF_ES_ASYNC
@@ -517,7 +525,6 @@ fn dispatch_edit(
         };
     let context = request.context.clone();
     let state = &request.state;
-    let composition = &request.composition;
     let composition_generation = composition.borrow().generation;
     let thread_id = if let Some(shared) = state.upgrade() {
         shared.begin_pending_edit();
@@ -541,13 +548,13 @@ fn dispatch_edit(
             let EditRequest {
                 state,
                 composition,
-                anchor,
                 edit,
-                is_teardown,
+                kind,
                 context_key,
                 ..
             } = &request;
-            let (context_key, is_teardown) = (*context_key, *is_teardown);
+            let context_key = *context_key;
+            let is_teardown = kind.is_teardown();
             let run_edit = state.upgrade().is_some_and(|shared| {
                 shared.should_run_async_edit(
                     context_key,
@@ -565,12 +572,14 @@ fn dispatch_edit(
             if !sync_in_flight.get() {
                 if !is_teardown {
                     if let Some(shared) = state.upgrade().filter(|_| run_edit) {
+                        // Completion may tear this composition down reentrantly.
+                        let anchor = composition.borrow().anchor;
                         shared.complete_async_edit(
                             context_key,
                             composition,
                             composition_generation,
                             edit,
-                            *anchor.borrow(),
+                            anchor,
                             result.is_ok(),
                         );
                     }
@@ -590,76 +599,16 @@ fn dispatch_edit(
     let result = unsafe { context.RequestEditSession(thread_id, &session, flags) }?;
     if result.is_err() {
         let error = windows::core::Error::from_hresult(result);
-        if let Some(stage) = log_stage {
-            tsf_error(stage, &error);
+        if kind != EditKind::CancelDisabled {
+            tsf_error("RequestEditSession edit session", &error);
         }
         return Err(error);
     }
-    Ok(result)
-}
-
-pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<UpdateOutcome> {
-    let UpdateSession {
-        context,
-        edit,
-        composition,
-        anchor,
-        cursor,
-        is_teardown,
-        state,
-        context_key,
-        force_async,
-    } = params;
-    let preedit_utf16_len = edit.preedit.encode_utf16().count() as u32;
-    cursor.set(edit.cursor_utf16.min(preedit_utf16_len));
-    let asynchronous = force_async || has_pending_edits(&state);
-    let _own_edit = (!asynchronous).then(|| enter_own_edit(&composition));
-    let request = EditRequest {
-        context: context.clone(),
-        edit,
-        composition: Rc::clone(&composition),
-        anchor: Rc::clone(&anchor),
-        is_teardown,
-        state,
-        context_key,
-    };
-    let result = dispatch_edit(
-        request,
-        asynchronous,
-        Some("RequestEditSession edit session"),
-    )?;
     if result == TF_S_ASYNC {
         Ok(UpdateOutcome::Deferred)
     } else {
-        Ok(UpdateOutcome::Applied(*anchor.borrow()))
+        Ok(UpdateOutcome::Applied(composition.borrow().anchor))
     }
-}
-
-fn has_pending_edits(state: &Weak<SharedState>) -> bool {
-    state
-        .upgrade()
-        .is_some_and(|shared| shared.has_pending_edits())
-}
-
-/// Focus callbacks may run while the host cannot grant a synchronous write
-/// lock. Keep the old composition slot alive until cancellation can run.
-pub(super) fn request_cancellation(
-    context: &ITfContext,
-    composition: Rc<RefCell<CompositionSlot>>,
-    state: Weak<SharedState>,
-    context_key: usize,
-) -> windows::core::Result<()> {
-    let asynchronous = has_pending_edits(&state);
-    let request = EditRequest {
-        context: context.clone(),
-        edit: TextEdit::ended(),
-        composition,
-        anchor: Rc::new(RefCell::new(RECT::default())),
-        is_teardown: true,
-        state,
-        context_key,
-    };
-    dispatch_edit(request, asynchronous, None).map(|_| ())
 }
 
 fn apply_display_attribute(
@@ -795,13 +744,12 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
         context,
         edit,
         composition,
-        is_teardown,
-        anchor,
+        kind,
         state,
         context_key,
     } = request;
     let existing = composition.borrow().composition.clone();
-    if *is_teardown && existing.is_none() {
+    if kind.is_teardown() && existing.is_none() {
         return Ok(());
     }
     let mut initial_anchor = None;
@@ -819,8 +767,8 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
             Some(range) => range,
             None => tsf_result("GetSelection", default_selection_range(context, ec))?,
         };
-        if edit.commit.is_none() && !edit.end_composition && !rect_on_real_monitor(*anchor.borrow())
-        {
+        let previous = composition.borrow().anchor;
+        if edit.commit.is_none() && !edit.end_composition && !rect_on_real_monitor(previous) {
             initial_anchor = unsafe { context.GetActiveView() }
                 .ok()
                 .and_then(|view| measure_range_rect(ec, &view, &range));
@@ -874,11 +822,11 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
                 context.SetSelection(ec, std::slice::from_ref(selection))
             }),
         )?;
-        let previous = initial_anchor.unwrap_or_else(|| *anchor.borrow());
+        let previous = initial_anchor.unwrap_or_else(|| composition.borrow().anchor);
         if let Some(rect) =
             measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
         {
-            *anchor.borrow_mut() = rect;
+            composition.borrow_mut().anchor = rect;
         }
     }
     Ok(())

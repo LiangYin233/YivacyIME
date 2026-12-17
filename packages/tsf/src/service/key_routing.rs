@@ -70,20 +70,7 @@ pub(super) fn own_modifier_mask(virtual_key: u16) -> u16 {
 
 /// Modifier keys type no character, so they skip the layout translation.
 pub(super) fn is_modifier_key(virtual_key: u16) -> bool {
-    matches!(
-        VIRTUAL_KEY(virtual_key),
-        VK_SHIFT
-            | VK_LSHIFT
-            | VK_RSHIFT
-            | VK_CONTROL
-            | VK_LCONTROL
-            | VK_RCONTROL
-            | VK_MENU
-            | VK_LMENU
-            | VK_RMENU
-            | VK_LWIN
-            | VK_RWIN
-    )
+    own_modifier_mask(virtual_key) != 0
 }
 
 pub(super) fn letter_from_virtual_key(

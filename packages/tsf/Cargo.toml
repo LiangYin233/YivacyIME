@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
 yivacy-ipc.workspace = true
 yivacy-winpipe.workspace = true

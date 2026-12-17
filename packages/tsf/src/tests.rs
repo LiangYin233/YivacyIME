@@ -250,6 +250,11 @@ macro_rules! yivacy_tests {
                 b"\xEF\xBB\xBF {\n  \"other\": \"a\\\"b\",\n  \"nested\": {\"log_level\": \"warn\"},\n  \"log_level\" : \"debug\"\n}"
             ));
             assert!(!is_debug_config_bytes(br#"{"log_level":"warn"}"#));
+            assert!(is_debug_config_bytes(br#"{"log_level":"de\u0062ug","unrelated":[1,{}]}"#));
+            assert!(!is_debug_config_bytes(br#"["debug"]"#));
+            assert!(!is_debug_config_bytes(br#"{"log_level":["debug"]}"#));
+            assert!(!is_debug_config_bytes(br#"{"log_level":null}"#));
+            assert!(!is_debug_config_bytes(br#"{"log_level":"warn","log_level":"debug"}"#));
             assert!(!is_debug_config_bytes(
                 br#"{"nested":{"log_level":"debug"},"log_level":"info"}"#
             ));

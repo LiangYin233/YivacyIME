@@ -1,0 +1,575 @@
+//! Terminal beam paths: K-best alternatives, output quotas, and candidate emission.
+
+use super::learned::BeamEdge;
+use super::path::{
+    candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, BeamPathReserve, PathArena,
+    PathFlags,
+};
+use super::BeamLattice;
+use crate::entry::{CandidateMatchKind, RankedEntry};
+use crate::scoring::{candidate_attributes, BeamScoringContext};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::sync::atomic::AtomicBool;
+use yivacy_dict::MemoryDictionary;
+use yivacy_rules::decoder_defaults;
+use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource};
+
+impl BeamLattice {
+    /// Turns the paths that reached the end of the input into candidates.
+    pub(super) fn collect_decoded(
+        &mut self,
+        dictionary: &MemoryDictionary,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+        code: &str,
+        scoring: &BeamScoringContext<'_>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<RankedEntry>> {
+        let complete_index = self.beams.len() - 1;
+        let complete = std::mem::take(&mut self.beams[complete_index]);
+        let correction_limit = if self.max_correction_edits > 0 {
+            decoder_defaults::MAX_CORRECTION_CANDIDATES
+        } else {
+            0
+        };
+        let candidate_limit = self
+            .search
+            .limit
+            .min(decoder_defaults::MAX_BEAM_CANDIDATES + correction_limit);
+        let max_correction_words = match self.reserve {
+            BeamPathReserve::Exact(_) | BeamPathReserve::ExactWithOmission(_) => {
+                correction_limit.min(candidate_limit.saturating_sub(1))
+            }
+            BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
+        };
+        let embedded_reserve_cap = embedded_ascii_reserve_slots(candidate_limit);
+        let mut reserved_embedded = Vec::with_capacity(embedded_reserve_cap);
+        let mut heap = BinaryHeap::with_capacity(complete.len());
+        let mut structural_items: Vec<(KBestDecodedItem, [u32; 3])> = Vec::new();
+        for path in complete {
+            let is_reservable_embedded = path.is_reservable_embedded_ascii();
+            let nodes = self.arena.collect_chain(path.node);
+            let branch_limit = nodes.len();
+            let item = KBestDecodedItem {
+                score_q16: path.score_q16,
+                octagram_score_q16: path.octagram_score_q16,
+                flags: path.flags,
+                nodes,
+                branch_limit,
+                deviation_depth: 0,
+            };
+            structural_items.push((item.clone(), path.prefix_words));
+            if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
+                reserved_embedded.push(item.clone());
+            }
+            heap.push(item);
+        }
+        let regular_limit = candidate_limit.saturating_sub(reserved_embedded.len());
+        let consumed_code_len = u16::try_from(code.chars().count()).unwrap_or(u16::MAX);
+        let mut sink = DecodedCandidateSink {
+            arena: &self.arena,
+            dictionary,
+            code,
+            consumed_code_len,
+            max_correction_words,
+            reserved_embedded_len: reserved_embedded.len(),
+            candidate_limit,
+            regular_limit,
+            candidates: Vec::with_capacity(candidate_limit),
+            seen_texts: HashSet::with_capacity_and_hasher(candidate_limit, Default::default()),
+            correction_words: 0,
+            correction_first_words: HashMap::default(),
+            correction_slots: HashMap::default(),
+            embedded_emitted: 0,
+            profiles: Vec::with_capacity(candidate_limit),
+        };
+        let max_pops = candidate_limit
+            .saturating_mul(K_BEST_POPS_PER_CANDIDATE)
+            .max(K_BEST_MIN_POPS);
+        let deep_reserve = (candidate_limit / 4).clamp(1, K_BEST_DEEP_RESERVE_SLOTS);
+        let shallow_quota = candidate_limit.saturating_sub(deep_reserve);
+        let fork_quota = (candidate_limit.saturating_mul(K_BEST_FORK_SLOT_PERCENT) / 100)
+            .min(shallow_quota.saturating_sub(1));
+        let mut pops = 0usize;
+        let mut forks_emitted = 0usize;
+        let mut deferred: Vec<KBestDecodedItem> = Vec::new();
+        let mut consecutive_deferred = 0usize;
+        let mut deep_heap: BinaryHeap<KBestDecodedItem> = BinaryHeap::new();
+
+        // Slot 1 is always the highest-scoring complete path. Its single-point
+        // alternatives are then admitted round-robin before greedy K-best so a
+        // Cartesian cluster cannot crowd out a one-branch recovery.
+        let Some(best) = heap.pop() else {
+            return Some(Vec::new());
+        };
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        pops += 1;
+        let best_prefix_key = structural_items
+            .iter()
+            .find_map(|(item, prefix_key)| (item == &best).then_some(*prefix_key))
+            .expect("highest-scoring complete path is a structural item");
+        let best_text = self.arena.chain_full_text(&best.nodes);
+        sink.emit(&best, best_text, edges_by_start, scoring);
+        let mut branch_alternatives: Vec<Vec<KBestDecodedItem>> = Vec::new();
+        for index in 0..best.branch_limit {
+            let recombined = self.arena.recombined(best.nodes[index]);
+            if recombined.is_empty() {
+                continue;
+            }
+            let mut local = Vec::with_capacity(recombined.len());
+            for arc in recombined {
+                let mut child_nodes = self.arena.collect_chain(arc.alt_node);
+                let branch_limit = child_nodes.len();
+                child_nodes.extend_from_slice(&best.nodes[index + 1..]);
+                let child = KBestDecodedItem {
+                    score_q16: best.score_q16.saturating_sub(arc.score_gap),
+                    octagram_score_q16: best.octagram_score_q16.saturating_sub(arc.octagram_gap),
+                    flags: best.flags,
+                    nodes: child_nodes,
+                    branch_limit,
+                    deviation_depth: best.deviation_depth.saturating_add(1),
+                };
+                heap.push(child.clone());
+                local.push(child);
+            }
+            local.sort_by(|left, right| right.cmp(left));
+            local.truncate(K_BEST_FORK_ALTERNATIVES_PER_BRANCH);
+            branch_alternatives.push(local);
+        }
+        branch_alternatives.sort_by(|left, right| match (left.first(), right.first()) {
+            (Some(left), Some(right)) => right.cmp(left),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+        for rank in 0..K_BEST_FORK_ALTERNATIVES_PER_BRANCH {
+            if forks_emitted >= fork_quota
+                || sink.is_full()
+                || sink.candidates.len() >= shallow_quota
+            {
+                break;
+            }
+            for group in &branch_alternatives {
+                if forks_emitted >= fork_quota
+                    || sink.is_full()
+                    || sink.candidates.len() >= shallow_quota
+                {
+                    break;
+                }
+                let Some(item) = group.get(rank) else {
+                    continue;
+                };
+                let text = self.arena.chain_full_text(&item.nodes);
+                if sink.emit(item, text, edges_by_start, scoring) {
+                    forks_emitted += 1;
+                }
+            }
+        }
+        // Keep one terminal candidate from other segmentation shapes, then one
+        // from other opening-word groups, before score-greedy filling.
+        structural_items.sort_by(|left, right| right.0.cmp(&left.0));
+        let mut used_edge_counts = vec![best.nodes.len()];
+        let mut used_prefixes = vec![best_prefix_key];
+        let mut seen_structural_texts: HashSet<String> = HashSet::default();
+        let mut structural_emitted = 0usize;
+        for (item, prefix_key) in &structural_items {
+            if structural_emitted >= K_BEST_STRUCTURAL_SLOTS / 2
+                || sink.is_full()
+                || sink.candidates.len() >= shallow_quota
+            {
+                break;
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            if !seen_structural_texts.insert(text.clone()) {
+                continue;
+            }
+            if used_edge_counts.contains(&item.nodes.len()) {
+                continue;
+            }
+            if sink.emit(item, text, edges_by_start, scoring) {
+                structural_emitted += 1;
+            }
+            used_edge_counts.push(item.nodes.len());
+            used_prefixes.push(*prefix_key);
+        }
+        let mut seen_prefix_texts: HashSet<String> = HashSet::default();
+        for (item, prefix_key) in &structural_items {
+            if structural_emitted >= K_BEST_STRUCTURAL_SLOTS
+                || sink.is_full()
+                || sink.candidates.len() >= shallow_quota
+            {
+                break;
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            if !seen_prefix_texts.insert(text.clone()) {
+                continue;
+            }
+            let prefix = *prefix_key;
+            if used_prefixes.contains(&prefix)
+                || (prefix == best_prefix_key && item.nodes.len() == best.nodes.len())
+            {
+                continue;
+            }
+            if sink.emit(item, text, edges_by_start, scoring) {
+                structural_emitted += 1;
+            }
+            used_prefixes.push(prefix);
+        }
+
+        // Single-deviation paths (depth <= 1) are admitted before deeper
+        // combinations. A bounded deep reserve still lets multi-point
+        // recoveries compete after the one-branch alternatives.
+        while sink.candidates.len() < shallow_quota && !sink.is_full() {
+            let Some(item) = heap.pop() else {
+                break;
+            };
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            pops += 1;
+            if pops > max_pops {
+                break;
+            }
+            if item.deviation_depth == 0 {
+                push_recombined_children(&self.arena, &item, &mut heap);
+            } else {
+                push_recombined_children(&self.arena, &item, &mut deep_heap);
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            if sink.seen_texts.contains(&text) {
+                continue;
+            }
+            if sink.is_similar_variant(&text) {
+                deferred.push(item);
+                continue;
+            }
+            if sink.emit(&item, text, edges_by_start, scoring) {
+                consecutive_deferred = 0;
+            }
+        }
+        // Once the shallow quota is full, remaining single-deviation paths and
+        // deeper combinations compete purely by score so a low-ranked shallow
+        // recovery is not hidden behind lower-scoring deep descendants.
+        while !sink.is_full() {
+            let take_shallow = match (heap.peek(), deep_heap.peek()) {
+                (Some(shallow), Some(deep)) => shallow >= deep,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            let Some(item) = (if take_shallow {
+                heap.pop()
+            } else {
+                deep_heap.pop()
+            }) else {
+                break;
+            };
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            pops += 1;
+            if pops > max_pops {
+                break;
+            }
+            if item.deviation_depth == 0 {
+                push_recombined_children(&self.arena, &item, &mut heap);
+            } else {
+                push_recombined_children(&self.arena, &item, &mut deep_heap);
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            if sink.seen_texts.contains(&text) {
+                continue;
+            }
+            if sink.is_similar_variant(&text) {
+                deferred.push(item);
+                consecutive_deferred += 1;
+                if consecutive_deferred >= K_BEST_DEFERRED_FLUSH_THRESHOLD {
+                    break;
+                }
+                continue;
+            }
+            if sink.emit(&item, text, edges_by_start, scoring) {
+                consecutive_deferred = 0;
+            }
+        }
+        if !sink.is_full() && !deferred.is_empty() {
+            deferred.sort_by(|left, right| right.cmp(left));
+            for item in deferred {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
+                if sink.is_full() {
+                    break;
+                }
+                let text = self.arena.chain_full_text(&item.nodes);
+                sink.emit(&item, text, edges_by_start, scoring);
+            }
+        }
+        for item in reserved_embedded {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            if sink.candidates.len() >= candidate_limit {
+                break;
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            sink.emit(&item, text, edges_by_start, scoring);
+        }
+        Some(sink.candidates)
+    }
+}
+
+const K_BEST_FORK_SLOT_PERCENT: usize = 60;
+const K_BEST_DEEP_RESERVE_SLOTS: usize = 8;
+const K_BEST_STRUCTURAL_SLOTS: usize = 6;
+const K_BEST_FORK_ALTERNATIVES_PER_BRANCH: usize = 2;
+const K_BEST_POPS_PER_CANDIDATE: usize = 32;
+const K_BEST_MIN_POPS: usize = 128;
+const K_BEST_SIMILAR_PREFIX_PERCENT: usize = 75;
+const K_BEST_MAX_SIMILAR_PREFIX_VARIANTS: usize = 4;
+const K_BEST_MAX_SAME_TAIL_VARIANTS: usize = 12;
+const K_BEST_SIMILAR_TAIL_CHARS: usize = 2;
+const K_BEST_DEFERRED_FLUSH_THRESHOLD: usize = 64;
+
+struct EmittedProfile {
+    text: String,
+    trailing: String,
+}
+
+struct DecodedCandidateSink<'a> {
+    arena: &'a PathArena,
+    dictionary: &'a MemoryDictionary,
+    code: &'a str,
+    consumed_code_len: u16,
+    max_correction_words: usize,
+    reserved_embedded_len: usize,
+    candidate_limit: usize,
+    regular_limit: usize,
+    candidates: Vec<RankedEntry>,
+    seen_texts: HashSet<String>,
+    correction_words: usize,
+    correction_first_words: HashMap<String, usize>,
+    correction_slots: HashMap<(String, Option<(usize, usize)>), usize>,
+    embedded_emitted: usize,
+    profiles: Vec<EmittedProfile>,
+}
+
+impl DecodedCandidateSink<'_> {
+    fn is_full(&self) -> bool {
+        self.candidates.len() >= self.candidate_limit
+            || self.candidates.len().saturating_sub(self.embedded_emitted) >= self.regular_limit
+    }
+
+    fn is_similar_variant(&self, text: &str) -> bool {
+        let length = text.chars().count();
+        let trailing = trailing_chars(text, K_BEST_SIMILAR_TAIL_CHARS);
+        let mut similar_prefix = 0usize;
+        let mut same_tail = 0usize;
+        for profile in &self.profiles {
+            if profile.trailing == trailing {
+                same_tail += 1;
+            }
+            let other_length = profile.text.chars().count();
+            let max_length = length.max(other_length);
+            if max_length > 0
+                && common_prefix_chars(text, &profile.text) * 100
+                    > max_length * K_BEST_SIMILAR_PREFIX_PERCENT
+            {
+                similar_prefix += 1;
+            }
+        }
+        similar_prefix >= K_BEST_MAX_SIMILAR_PREFIX_VARIANTS
+            || same_tail >= K_BEST_MAX_SAME_TAIL_VARIANTS
+    }
+
+    fn emit<'edge, 'scoring>(
+        &mut self,
+        item: &KBestDecodedItem,
+        text: String,
+        edges_by_start: &[Vec<BeamEdge<'edge>>],
+        scoring: &BeamScoringContext<'scoring>,
+    ) -> bool {
+        if self.seen_texts.contains(&text) {
+            return false;
+        }
+        let is_correction_word =
+            item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
+        if is_correction_word {
+            if self.correction_words >= self.max_correction_words {
+                return false;
+            }
+            let first_word = self
+                .arena
+                .chain_first_word(&item.nodes)
+                .unwrap_or("")
+                .to_owned();
+            let edit_span = self
+                .arena
+                .chain_first_correction_span(&item.nodes, edges_by_start);
+            let first_word_slots = self
+                .correction_first_words
+                .get(&first_word)
+                .copied()
+                .unwrap_or(0);
+            let slot_key = (first_word.clone(), edit_span);
+            let slot_count = self.correction_slots.get(&slot_key).copied().unwrap_or(0);
+            if first_word_slots >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD
+                || slot_count >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_EDIT_POSITION
+            {
+                return false;
+            }
+            *self.correction_first_words.entry(first_word).or_default() += 1;
+            *self.correction_slots.entry(slot_key).or_default() += 1;
+            self.correction_words += 1;
+        }
+        // Quota-rejected paths must not mask another path to the same text.
+        self.seen_texts.insert(text.clone());
+        let counts_toward_embedded = item.flags.has_reservable_embedded_ascii
+            && item.flags.correction_edits == 0
+            && self.embedded_emitted < self.reserved_embedded_len;
+        self.embedded_emitted += usize::from(counts_toward_embedded);
+        self.profiles.push(EmittedProfile {
+            text: text.clone(),
+            trailing: trailing_chars(&text, K_BEST_SIMILAR_TAIL_CHARS),
+        });
+        self.candidates.push(build_decoded_candidate(
+            self.arena,
+            item,
+            text,
+            self.candidates.len(),
+            self.consumed_code_len,
+            self.code,
+            self.dictionary,
+            edges_by_start,
+            scoring,
+        ));
+        true
+    }
+}
+
+fn common_prefix_chars(left: &str, right: &str) -> usize {
+    left.chars()
+        .zip(right.chars())
+        .take_while(|(left, right)| left == right)
+        .count()
+}
+
+fn trailing_chars(text: &str, limit: usize) -> String {
+    let mut chars: Vec<char> = text.chars().rev().take(limit).collect();
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn push_recombined_children(
+    arena: &PathArena,
+    item: &KBestDecodedItem,
+    target: &mut BinaryHeap<KBestDecodedItem>,
+) {
+    for index in 0..item.branch_limit {
+        let recombined = arena.recombined(item.nodes[index]);
+        if recombined.is_empty() {
+            continue;
+        }
+        for arc in recombined {
+            let mut child_nodes = arena.collect_chain(arc.alt_node);
+            let branch_limit = child_nodes.len();
+            child_nodes.extend_from_slice(&item.nodes[index + 1..]);
+            target.push(KBestDecodedItem {
+                score_q16: item.score_q16.saturating_sub(arc.score_gap),
+                octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
+                flags: item.flags,
+                nodes: child_nodes,
+                branch_limit,
+                deviation_depth: item.deviation_depth.saturating_add(1),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_decoded_candidate(
+    arena: &PathArena,
+    item: &KBestDecodedItem,
+    text: String,
+    index: usize,
+    consumed_code_len: u16,
+    code: &str,
+    dictionary: &MemoryDictionary,
+    edges_by_start: &[Vec<BeamEdge<'_>>],
+    scoring: &BeamScoringContext<'_>,
+) -> RankedEntry {
+    let token_path = arena.chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
+    let permanent_user_entry = item.flags.correction_edits == 0
+        && candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
+    let match_kind = if item.flags.ends_with_partial {
+        CandidateMatchKind::PrefixCompletion
+    } else if item.flags.abbreviation_used {
+        CandidateMatchKind::Abbreviation
+    } else {
+        CandidateMatchKind::FullSpelling
+    };
+    let annotation = arena.chain_first_annotation(&item.nodes);
+    RankedEntry::decoded(
+        Candidate {
+            id: (index as u32).saturating_add(1),
+            text,
+            consumed_code_len,
+            code: code.to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: item
+                .score_q16
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            attributes: {
+                let mut attributes = candidate_attributes(
+                    item.octagram_score_q16
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                    permanent_user_entry,
+                    item.flags.abbreviation_used,
+                );
+                if item.flags.correction_edits > 0 {
+                    attributes.insert(0, CandidateAttribute::Correction);
+                }
+                attributes
+            },
+            annotation,
+        },
+        match_kind,
+        token_path,
+        item.flags.uses_penalized_embedded_literal,
+        item.flags.has_reservable_embedded_ascii,
+    )
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct KBestDecodedItem {
+    score_q16: i64,
+    octagram_score_q16: i64,
+    flags: PathFlags,
+    nodes: Vec<u32>,
+    branch_limit: usize,
+    deviation_depth: u8,
+}
+
+impl Ord for KBestDecodedItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score_q16
+            .cmp(&other.score_q16)
+            .then_with(|| {
+                other
+                    .flags
+                    .correction_edits
+                    .cmp(&self.flags.correction_edits)
+            })
+            .then_with(|| self.nodes.len().cmp(&other.nodes.len()))
+            .then_with(|| other.nodes.cmp(&self.nodes))
+    }
+}
+
+impl PartialOrd for KBestDecodedItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}

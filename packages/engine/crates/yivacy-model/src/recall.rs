@@ -2,7 +2,7 @@
 
 use crate::analysis::{lookup_edge_entries, SegmentationAnalysis};
 use crate::entry::{candidate_order, CandidateMatchKind, RankedEntry};
-use crate::scoring::subtract_prefix_penalties;
+use crate::scoring::PrefixScoreBounds;
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
@@ -349,23 +349,6 @@ impl PrefixBaseScore {
             ),
             Some(entry.key_id()),
             match_kind,
-        )
-    }
-}
-
-/// Runtime adjustments that bound the score of prefix rows.
-pub(crate) struct PrefixScoreBounds {
-    pub(crate) context_adjustment_upper_q16: i32,
-    pub(crate) flattened_code_len: usize,
-    pub(crate) complete_code_exists: bool,
-}
-
-impl PrefixScoreBounds {
-    fn apply(&self, mut score: i32, code_len: usize) -> i32 {
-        score = score.saturating_add(self.context_adjustment_upper_q16);
-        subtract_prefix_penalties(
-            score,
-            self.complete_code_exists && code_len > self.flattened_code_len,
         )
     }
 }

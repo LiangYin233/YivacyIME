@@ -312,12 +312,36 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
     }
 }
 
-pub(super) fn subtract_prefix_penalties(score_q16: i32, penalize_extension: bool) -> i32 {
+/// Applies the same prefix deductions to a recalled row and to its search upper bound.
+pub(super) fn prefix_score_q16(
+    score_q16: i32,
+    code_len: usize,
+    flattened_code_len: usize,
+    complete_code_exists: bool,
+) -> i32 {
     let score_q16 = score_q16.saturating_sub(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16);
-    if penalize_extension {
+    if complete_code_exists && code_len > flattened_code_len {
         score_q16.saturating_sub(ranking_defaults::COMPLETE_CODE_EXTENSION_PENALTY_Q16)
     } else {
         score_q16
+    }
+}
+
+/// Runtime adjustments that bound the score of prefix rows.
+pub(crate) struct PrefixScoreBounds {
+    pub(crate) context_adjustment_upper_q16: i32,
+    pub(crate) flattened_code_len: usize,
+    pub(crate) complete_code_exists: bool,
+}
+
+impl PrefixScoreBounds {
+    pub(super) fn apply(&self, score: i32, code_len: usize) -> i32 {
+        prefix_score_q16(
+            score.saturating_add(self.context_adjustment_upper_q16),
+            code_len,
+            self.flattened_code_len,
+            self.complete_code_exists,
+        )
     }
 }
 

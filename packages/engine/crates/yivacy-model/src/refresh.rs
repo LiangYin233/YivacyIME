@@ -59,29 +59,6 @@ pub struct CandidateOutput {
     pub timings: CandidateStageTimings,
 }
 
-/// Returns whether the code can only ever resolve to one terminal vowel.
-fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
-    !code.contains('\'') && is_single_vowel_syllable(canonical_code)
-}
-
-/// Rewrites u/v aliases per apostrophe-separated segment, only where the
-/// result is a valid pinyin spelling (so `bluetooth` is never altered).
-fn canonicalize_query_code(code: &str) -> String {
-    let mut result = String::with_capacity(code.len());
-    for (index, segment) in code.split('\'').enumerate() {
-        if index > 0 {
-            result.push('\'');
-        }
-        let candidate = canonicalize_code(segment);
-        if candidate != segment && can_split_pinyin(&candidate) {
-            result.push_str(&candidate);
-        } else {
-            result.push_str(segment);
-        }
-    }
-    result
-}
-
 /// Runs one complete candidate refresh.
 pub fn refresh(
     dictionary: &MemoryDictionary,
@@ -91,7 +68,8 @@ pub fn refresh(
     input: &CandidateInput<'_>,
     projection: Option<&dyn Fn(&str) -> String>,
 ) -> Result<Option<CandidateOutput>, YivacyError> {
-    if is_cancelled(input.cancellation) {
+    let cancellation = input.cancellation;
+    if is_cancelled(cancellation) {
         return Ok(None);
     }
     let code = input.code;
@@ -115,53 +93,12 @@ pub fn refresh(
             correction_edits,
             input.previous_cache.map(|cache| &cache.analysis),
             Arc::clone(input.parameters),
-            input.cancellation,
+            cancellation,
         )
     }) else {
         return Ok(None);
     };
-    let Some((candidates, beam_cache)) = rank_candidates(
-        dictionary,
-        octagram,
-        reranker,
-        learning,
-        projection,
-        input,
-        &canonical_code,
-        single_final_query,
-        &analysis,
-        &mut timings,
-    )?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(CandidateOutput {
-        cache: RefreshCache {
-            analysis,
-            beam: beam_cache,
-        },
-        candidates,
-        timings,
-    }))
-}
 
-type RankedCandidateBatch = (Vec<(Candidate, CandidateMetadata)>, Option<BeamPrefixCache>);
-
-#[allow(clippy::too_many_arguments)]
-fn rank_candidates(
-    dictionary: &MemoryDictionary,
-    octagram: Option<&OctagramModel>,
-    reranker: Option<&NeuralReranker>,
-    learning: Option<&dyn LearningSink>,
-    projection: Option<&dyn Fn(&str) -> String>,
-    input: &CandidateInput<'_>,
-    canonical_code: &str,
-    single_final_query: bool,
-    analysis: &SegmentationAnalysis,
-    timings: &mut CandidateStageTimings,
-) -> Result<Option<RankedCandidateBatch>, YivacyError> {
-    let code = input.code;
-    let cancellation = input.cancellation;
     if is_cancelled(cancellation) {
         return Ok(None);
     }
@@ -196,7 +133,7 @@ fn rank_candidates(
     };
     let mut ranker = CandidateRanker::new(
         dictionary,
-        analysis,
+        &analysis,
         &beam_model_settings,
         scoring,
         reranker.map(|model| crate::ranking::RerankerBinding {
@@ -204,15 +141,16 @@ fn rank_candidates(
             params: input.parameters.reranker,
             context: input.reranker_context,
         }),
-        canonical_code,
+        &canonical_code,
         single_final_query,
     );
 
+    // Exact texts and the presence of a complete match guide supplemental recall.
     let Some((exact_candidates, direct_texts)) =
-        yivacy_rules::measure_stage!(&mut *timings, exact_candidates_ns, {
+        yivacy_rules::measure_stage!(&mut timings, exact_candidates_ns, {
             exact_candidates_and_texts_with_analysis(
                 dictionary,
-                analysis,
+                &analysis,
                 |candidate| {
                     ranker.score_dictionary_candidate(candidate, cancellation);
                 },
@@ -225,7 +163,7 @@ fn rank_candidates(
     ranker.set_exact_results(exact_candidates, direct_texts);
 
     let mut beam_timings = BeamStageTimings::default();
-    let decoded = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
+    let decoded = yivacy_rules::measure_stage!(&mut timings, decode_beam_ns, {
         BeamLattice::decode(
             BeamDecodeEnv {
                 dictionary,
@@ -233,7 +171,7 @@ fn rank_candidates(
                 scoring: &scoring,
                 cancellation,
             },
-            analysis,
+            &analysis,
             beam_settings,
             input.previous_cache.and_then(|cache| cache.beam.as_ref()),
             &mut beam_timings,
@@ -246,76 +184,74 @@ fn rank_candidates(
     let Some((decoded_sentences, beam_cache)) = decoded else {
         return Ok(None);
     };
-    ranker.merge_beam_results(decoded_sentences, timings);
+    ranker.merge_beam_results(decoded_sentences, &mut timings);
 
-    if !single_final_query || user_context_for_ranking.is_some() {
-        let skip_full_spelling_abbreviations = analysis.full_spelling_coverage
-            && code.len() > decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN;
-        let has_ranking_context = ranker.has_ranking_context();
-        if !skip_full_spelling_abbreviations {
-            let Some(abbreviations) =
-                yivacy_rules::measure_stage!(&mut *timings, abbreviation_ns, {
-                    abbreviation_candidates(
-                        dictionary,
-                        code,
-                        analysis.spelling_rules(),
-                        RecallOptions {
-                            limit: decoder_defaults::MAX_PREFIX_ENTRIES,
-                            excluded_texts: Some(ranker.direct_texts()),
-                            has_context: has_ranking_context,
-                            cancellation,
-                        },
-                        |candidate| {
-                            #[cfg(feature = "benchmark-timings")]
-                            {
-                                timings.abbreviation_rows_scored += 1;
-                            }
-                            ranker.score_dictionary_candidate(candidate, cancellation);
-                        },
-                    )
-                })
-            else {
-                return Ok(None);
-            };
-            ranker.record_abbreviations(abbreviations);
-        }
+    let allow_supplemental = !single_final_query || user_context_for_ranking.is_some();
+    let long_full_spelling = analysis.full_spelling_coverage
+        && code.len() > decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN;
+    let has_ranking_context = ranker.has_ranking_context();
+    let single_syllable_query = ranker.is_single_syllable_query();
+    if allow_supplemental && !long_full_spelling {
+        let Some(abbreviations) = yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
+            abbreviation_candidates(
+                dictionary,
+                code,
+                analysis.spelling_rules(),
+                RecallOptions {
+                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
+                    excluded_texts: Some(ranker.direct_texts()),
+                    has_context: has_ranking_context,
+                    cancellation,
+                },
+                |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.abbreviation_rows_scored += 1;
+                    }
+                    ranker.score_dictionary_candidate(candidate, cancellation);
+                },
+            )
+        }) else {
+            return Ok(None);
+        };
+        ranker.record_abbreviations(abbreviations);
+    }
 
-        if !analysis.full_spelling_coverage || ranker.is_single_syllable_query() {
-            let Some(prefixes) = yivacy_rules::measure_stage!(&mut *timings, prefix_recall_ns, {
-                let bounds = ranker.prefix_score_bounds();
-                prefix_candidates(
-                    dictionary,
-                    analysis.code(),
-                    RecallOptions {
-                        limit: decoder_defaults::MAX_PREFIX_ENTRIES,
-                        excluded_texts: Some(ranker.direct_texts()),
-                        has_context: has_ranking_context,
-                        cancellation,
-                    },
-                    bounds,
-                    |candidate| {
-                        #[cfg(feature = "benchmark-timings")]
-                        {
-                            timings.prefix_rows_scored += 1;
-                        }
-                        ranker.score_prefix_candidate(candidate, cancellation);
-                    },
-                )
-            }) else {
-                return Ok(None);
-            };
-            ranker.record_prefixes(prefixes);
-        }
+    if allow_supplemental && (!analysis.full_spelling_coverage || single_syllable_query) {
+        let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
+            let bounds = ranker.prefix_score_bounds();
+            prefix_candidates(
+                dictionary,
+                analysis.code(),
+                RecallOptions {
+                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
+                    excluded_texts: Some(ranker.direct_texts()),
+                    has_context: has_ranking_context,
+                    cancellation,
+                },
+                bounds,
+                |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.prefix_rows_scored += 1;
+                    }
+                    ranker.score_prefix_candidate(candidate, cancellation);
+                },
+            )
+        }) else {
+            return Ok(None);
+        };
+        ranker.record_prefixes(prefixes);
     }
     ranker.finish_supplemental_candidates();
 
-    if !ranker.is_single_syllable_query() {
-        let has_ranking_context = ranker.has_ranking_context();
+    // Leading selections are separate from whole-query prefix completions.
+    if !single_syllable_query {
         let Some(candidates) =
-            yivacy_rules::measure_stage!(&mut *timings, prefix_unit_candidates_ns, {
+            yivacy_rules::measure_stage!(&mut timings, prefix_unit_candidates_ns, {
                 prefix_unit_candidates_with_ranking(
                     dictionary,
-                    analysis,
+                    &analysis,
                     decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
                     has_ranking_context,
                     |candidate| {
@@ -330,12 +266,47 @@ fn rank_candidates(
         ranker.record_partial_candidates(candidates);
     }
 
-    let Some(finalized) =
-        ranker.finalize(projection, input.prior_utf16_len, cancellation, timings)?
+    // Merge, filter, rerank and project the finalized candidates.
+    let Some(candidates) = ranker.finalize(
+        projection,
+        input.prior_utf16_len,
+        cancellation,
+        &mut timings,
+    )?
     else {
         return Ok(None);
     };
-    Ok(Some((finalized, beam_cache)))
+    Ok(Some(CandidateOutput {
+        cache: RefreshCache {
+            analysis,
+            beam: beam_cache,
+        },
+        candidates,
+        timings,
+    }))
+}
+
+/// Returns whether the code can only ever resolve to one terminal vowel.
+fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
+    !code.contains('\'') && is_single_vowel_syllable(canonical_code)
+}
+
+/// Rewrites u/v aliases per apostrophe-separated segment, only where the
+/// result is a valid pinyin spelling (so `bluetooth` is never altered).
+fn canonicalize_query_code(code: &str) -> String {
+    let mut result = String::with_capacity(code.len());
+    for (index, segment) in code.split('\'').enumerate() {
+        if index > 0 {
+            result.push('\'');
+        }
+        let candidate = canonicalize_code(segment);
+        if candidate != segment && can_split_pinyin(&candidate) {
+            result.push_str(&candidate);
+        } else {
+            result.push_str(segment);
+        }
+    }
+    result
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ use super::{
     SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS, SINGLE_SYLLABLE_LEADING_EXACT,
 };
 use crate::entry::RankedEntry;
-use crate::scoring::subtract_prefix_penalties;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
@@ -362,17 +361,6 @@ pub(super) fn candidate_has_learning_preference(
             has_entry_learning_preference(model, code, &token.text)
         })
     })
-}
-
-/// Applies prefix penalties to a dictionary prefix candidate.
-pub(super) fn apply_prefix_penalties(
-    candidate: &mut Candidate,
-    flattened_code_len: usize,
-    complete_code_exists: bool,
-) {
-    let extends_input = candidate.code.chars().count() > flattened_code_len;
-    candidate.score_q16 =
-        subtract_prefix_penalties(candidate.score_q16, complete_code_exists && extends_input);
 }
 
 impl<'a> CandidateRanker<'a> {

@@ -1,10 +1,10 @@
 //! Blocked-candidate pruning, final projection, and learning-path resolution.
 
-use super::CandidateRanker;
-use crate::entry::RankedEntry;
+use super::{CandidateRanker, CandidateRole};
+use crate::entry::{CandidateMatchKind, RankedEntry};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use std::sync::atomic::AtomicBool;
-use yivacy_rules::CandidateOverrideKind;
+use yivacy_rules::{ranking_defaults, CandidateOverrideKind};
 use yivacy_types::{
     is_cancelled, lookup_candidate_override, Candidate, CandidateMetadata, CandidateSource,
     LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
@@ -33,7 +33,7 @@ impl<'a> CandidateRanker<'a> {
         Some(retained)
     }
 
-    pub(super) fn is_blocked(&self, entry: &RankedEntry) -> bool {
+    fn is_blocked(&self, entry: &RankedEntry) -> bool {
         self.scoring.user_context.is_some_and(|snapshot| {
             lookup_candidate_override(
                 snapshot,
@@ -43,6 +43,76 @@ impl<'a> CandidateRanker<'a> {
             )
             .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
         })
+    }
+
+    pub(super) fn insert_composed_prefix_partial(&self, ranked: &mut Vec<RankedEntry>) {
+        let Some(top) = ranked.iter().find(|entry| {
+            self.classify_candidate(entry) == CandidateRole::ComposedSentence
+                && !entry.candidate.is_correction()
+                && !entry.candidate.is_abbreviation()
+                && entry.candidate.source == CandidateSource::Dictionary
+                && !entry.uses_penalized_embedded_literal
+                && entry.token_path.len() >= 2
+        }) else {
+            return;
+        };
+        let Some(last_token) = top.token_path.last() else {
+            return;
+        };
+        let prefix_tokens = &top.token_path[..top.token_path.len() - 1];
+        let Some(consumed_code_len) = align_composed_prefix_code(
+            self.analysis.code(),
+            prefix_tokens,
+            last_token,
+            self.input_code_len,
+        ) else {
+            return;
+        };
+
+        let mut prefix_text = String::new();
+        let mut prefix_code = String::new();
+        for token in prefix_tokens {
+            prefix_text.push_str(&token.text);
+            prefix_code.push_str(&token.code);
+        }
+
+        if ranked.iter().any(|entry| {
+            entry.candidate.text == prefix_text
+                && entry.candidate.consumed_code_len == consumed_code_len
+        }) {
+            return;
+        }
+
+        let entry = RankedEntry {
+            candidate: Candidate {
+                id: 0,
+                text: prefix_text,
+                consumed_code_len,
+                code: prefix_code,
+                source: CandidateSource::Dictionary,
+                score_q16: top
+                    .candidate
+                    .score_q16
+                    .saturating_sub(ranking_defaults::INCOMPLETE_CODE_PENALTY_Q16),
+                attributes: Vec::new(),
+                annotation: None,
+            },
+            key_id: None,
+            match_kind: CandidateMatchKind::PartialSelection,
+            lookup_code: None,
+            token_path: prefix_tokens.to_vec(),
+            uses_penalized_embedded_literal: false,
+            has_reservable_embedded_ascii: false,
+            is_prefix_completion: false,
+        };
+        if self.is_blocked(&entry) {
+            return;
+        }
+        let insert_idx = ranked
+            .iter()
+            .position(|entry| self.classify_candidate(entry) == CandidateRole::PartialWord)
+            .unwrap_or(ranked.len());
+        ranked.insert(insert_idx, entry);
     }
 
     pub(super) fn resolve_final_candidates(
@@ -149,6 +219,56 @@ impl<'a> CandidateRanker<'a> {
         });
         Some(())
     }
+}
+
+fn align_composed_prefix_code(
+    code: &str,
+    prefix_tokens: &[LearningToken],
+    last_token: &LearningToken,
+    input_code_len: usize,
+) -> Option<u16> {
+    let mut prefix_chars = prefix_tokens
+        .iter()
+        .flat_map(|token| token.code.chars())
+        .filter(|&ch| ch != '\'')
+        .peekable();
+    prefix_chars.peek()?;
+
+    let mut char_end = 0usize;
+    let mut byte_end = 0usize;
+    for (char_idx, (byte_idx, ch)) in code.char_indices().enumerate() {
+        if ch == '\'' {
+            continue;
+        }
+        let expected = prefix_chars.next()?;
+        if !ch.eq_ignore_ascii_case(&expected) {
+            return None;
+        }
+        if prefix_chars.peek().is_none() {
+            char_end = char_idx + 1;
+            byte_end = byte_idx + ch.len_utf8();
+            if code[byte_end..].starts_with('\'') {
+                char_end += 1;
+                byte_end += '\''.len_utf8();
+            }
+            break;
+        }
+    }
+    if prefix_chars.peek().is_some() || char_end == 0 || char_end >= input_code_len {
+        return None;
+    }
+
+    let mut remaining_chars = code[byte_end..].chars().filter(|&ch| ch != '\'');
+    let mut last_chars = last_token.code.chars().filter(|&ch| ch != '\'');
+    loop {
+        match (remaining_chars.next(), last_chars.next()) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+            (None, None) => break,
+            _ => return None,
+        }
+    }
+
+    u16::try_from(char_end).ok()
 }
 
 /// Drop a shorter row only when the same text can consume the whole input

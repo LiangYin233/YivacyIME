@@ -435,18 +435,67 @@ impl DecodedCandidateSink<'_> {
             text: text.clone(),
             trailing: trailing_chars(&text, K_BEST_SIMILAR_TAIL_CHARS),
         });
-        self.candidates.push(build_decoded_candidate(
-            self.arena,
-            item,
-            text,
-            self.candidates.len(),
-            self.consumed_code_len,
-            self.code,
-            self.dictionary,
-            edges_by_start,
-            scoring,
-        ));
+        let candidate = self.build_decoded_candidate(item, text, edges_by_start, scoring);
+        self.candidates.push(candidate);
         true
+    }
+
+    fn build_decoded_candidate(
+        &self,
+        item: &KBestDecodedItem,
+        text: String,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+        scoring: &BeamScoringContext<'_>,
+    ) -> RankedEntry {
+        let token_path =
+            self.arena
+                .chain_learning_tokens(&item.nodes, self.dictionary, edges_by_start);
+        let permanent_user_entry = item.flags.correction_edits == 0
+            && candidate_has_permanent_user_entry(
+                scoring.user_context,
+                self.code,
+                &text,
+                &token_path,
+            );
+        let match_kind = if item.flags.ends_with_partial {
+            CandidateMatchKind::PrefixCompletion
+        } else if item.flags.abbreviation_used {
+            CandidateMatchKind::Abbreviation
+        } else {
+            CandidateMatchKind::FullSpelling
+        };
+        let annotation = self.arena.chain_first_annotation(&item.nodes);
+        RankedEntry::decoded(
+            Candidate {
+                id: (self.candidates.len() as u32).saturating_add(1),
+                text,
+                consumed_code_len: self.consumed_code_len,
+                code: self.code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: item
+                    .score_q16
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32,
+                attributes: {
+                    let mut attributes = candidate_attributes(
+                        item.octagram_score_q16
+                            .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                            as i32,
+                        permanent_user_entry,
+                        item.flags.abbreviation_used,
+                    );
+                    if item.flags.correction_edits > 0 {
+                        attributes.insert(0, CandidateAttribute::Correction);
+                    }
+                    attributes
+                },
+                annotation,
+            },
+            match_kind,
+            token_path,
+            item.flags.uses_penalized_embedded_literal,
+            item.flags.has_reservable_embedded_ascii,
+        )
     }
 }
 
@@ -487,60 +536,6 @@ fn push_recombined_children(
             });
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_decoded_candidate(
-    arena: &PathArena,
-    item: &KBestDecodedItem,
-    text: String,
-    index: usize,
-    consumed_code_len: u16,
-    code: &str,
-    dictionary: &MemoryDictionary,
-    edges_by_start: &[Vec<BeamEdge<'_>>],
-    scoring: &BeamScoringContext<'_>,
-) -> RankedEntry {
-    let token_path = arena.chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
-    let permanent_user_entry = item.flags.correction_edits == 0
-        && candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
-    let match_kind = if item.flags.ends_with_partial {
-        CandidateMatchKind::PrefixCompletion
-    } else if item.flags.abbreviation_used {
-        CandidateMatchKind::Abbreviation
-    } else {
-        CandidateMatchKind::FullSpelling
-    };
-    let annotation = arena.chain_first_annotation(&item.nodes);
-    RankedEntry::decoded(
-        Candidate {
-            id: (index as u32).saturating_add(1),
-            text,
-            consumed_code_len,
-            code: code.to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: item
-                .score_q16
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-            attributes: {
-                let mut attributes = candidate_attributes(
-                    item.octagram_score_q16
-                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-                    permanent_user_entry,
-                    item.flags.abbreviation_used,
-                );
-                if item.flags.correction_edits > 0 {
-                    attributes.insert(0, CandidateAttribute::Correction);
-                }
-                attributes
-            },
-            annotation,
-        },
-        match_kind,
-        token_path,
-        item.flags.uses_penalized_embedded_literal,
-        item.flags.has_reservable_embedded_ascii,
-    )
 }
 
 #[derive(Clone, Eq, PartialEq)]

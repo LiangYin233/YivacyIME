@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
-use yivacy_rime_import::{dictionary_source_parts, DictionarySourceInput};
+use yivacy_dict::importer::{dictionary_source_parts, DictionarySourceInput};
 
 pub use crate::package::{RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE};
 
@@ -177,11 +177,11 @@ pub enum DictionaryBuildError {
 #[cfg(feature = "dictionary-build")]
 pub fn build_dictionary_directory(
     dir: &Path,
-) -> Result<yivacy_rime_import::BuildReport, DictionaryBuildError> {
+) -> Result<yivacy_dict::importer::BuildReport, DictionaryBuildError> {
     let loaded = read_dictionary_sources(dir).map_err(DictionaryBuildError::Read)?;
-    yivacy_rime_import::build_sources(
+    yivacy_dict::importer::build_sources(
         dictionary_source_inputs(&loaded),
-        yivacy_rime_import::BuildOptions::default(),
+        yivacy_dict::importer::BuildOptions::default(),
     )
     .map_err(|error| DictionaryBuildError::Build(error.code().as_u32()))
 }

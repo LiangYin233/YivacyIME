@@ -7,10 +7,10 @@ pub use source::{
     ImportDiagnostic, SourceFile, DICTIONARY_SOURCE_SUFFIX,
 };
 
-#[cfg(feature = "compiler")]
+#[cfg(any(test, feature = "compiler"))]
 mod compiler;
 
-#[cfg(feature = "compiler")]
+#[cfg(any(test, feature = "compiler"))]
 pub use compiler::{
     build_source, build_sources, build_sources_to_bytes, sources_digest, BuildOptions, BuildReport,
 };

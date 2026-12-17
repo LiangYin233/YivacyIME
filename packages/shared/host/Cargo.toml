@@ -7,14 +7,14 @@ license.workspace = true
 
 [features]
 # Compiles dictionary sources in-process; only the CLI tools that run a build need it.
-dictionary-build = ["yivacy-rime-import/compiler"]
+dictionary-build = ["yivacy-dict/compiler"]
 
 [dependencies]
 chrono.workspace = true
 garde = { version = "=0.23.0", features = ["derive"] }
 serde_path_to_error = "=0.1.20"
 yivacy-rules.workspace = true
-yivacy-rime-import.workspace = true
+yivacy-dict.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

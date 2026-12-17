@@ -101,9 +101,9 @@ macro_rules! yivacy_tests {
 
             let loaded =
                 yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
-            let mut report = yivacy_rime_import::build_sources(
+            let mut report = yivacy_dict::importer::build_sources(
                 yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_rime_import::BuildOptions::default(),
+                yivacy_dict::importer::BuildOptions::default(),
             )
             .unwrap();
             let write_build = |manifest: &BuildManifest| {
@@ -323,9 +323,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             let loaded = yivacy_host::files::read_dictionary_sources(stage.directory()).unwrap();
-            let report = yivacy_rime_import::build_sources(
+            let report = yivacy_dict::importer::build_sources(
                 yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_rime_import::BuildOptions::default(),
+                yivacy_dict::importer::BuildOptions::default(),
             )
             .unwrap();
             assert!(report.diagnostics.is_empty());

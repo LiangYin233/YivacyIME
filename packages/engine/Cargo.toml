@@ -33,7 +33,6 @@ members = [
     "crates/yivacy-user",
     "crates/yivacy-pinyin",
     "crates/yivacy-dict",
-    "crates/yivacy-dict/importer",
     "crates/yivacy-extensions",
     "crates/yivacy-lm",
     "crates/yivacy-model",
@@ -43,7 +42,7 @@ members = [
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.44.7"
+version = "0.44.8"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -53,7 +52,6 @@ yivacy-types = { path = "crates/yivacy-types" }
 yivacy-rules = { path = "crates/yivacy-rules" }
 yivacy-pinyin = { path = "crates/yivacy-pinyin" }
 yivacy-dict = { path = "crates/yivacy-dict" }
-yivacy-rime-import = { path = "crates/yivacy-dict/importer", default-features = false }
 yivacy-extensions = { path = "crates/yivacy-extensions" }
 yivacy-lm = { path = "crates/yivacy-lm", default-features = false }
 yivacy-model = { path = "crates/yivacy-model", default-features = false }

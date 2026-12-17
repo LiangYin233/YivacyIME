@@ -5,11 +5,25 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+compiler = ["dep:ferrous-opencc", "dep:pinyin", "dep:serde_yaml", "dep:sha2"]
+
 [dependencies]
+ferrous-opencc = { workspace = true, optional = true, features = ["t2s-conversion"] }
+pinyin = { workspace = true, optional = true }
 rustc-hash.workspace = true
+serde.workspace = true
+serde_yaml = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true
 yivacy-types.workspace = true
+
+[dev-dependencies]
+ferrous-opencc = { workspace = true, features = ["t2s-conversion"] }
+pinyin.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

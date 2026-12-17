@@ -1,8 +1,8 @@
 use crate::host_file;
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
+use yivacy_dict::importer::{build_source, BuildReport};
 use yivacy_host::files::DictionaryBuildError;
-use yivacy_rime_import::{build_source, BuildReport};
 use yivacy_types::ErrorCode;
 
 use yivacy_host::DataRoot;

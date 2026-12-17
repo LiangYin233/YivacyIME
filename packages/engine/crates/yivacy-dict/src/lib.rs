@@ -2,6 +2,7 @@
 
 mod dictionary;
 mod image;
+pub mod importer;
 mod prefix_index;
 mod search;
 

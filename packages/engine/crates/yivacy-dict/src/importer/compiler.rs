@@ -4,17 +4,17 @@
 //! into one dictionary image plus a manifest. Row-level problems become
 //! diagnostics; any error diagnostic invalidates the whole build.
 
-use crate::source::{
+use super::source::{
     BuildManifest, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic, SourceFile,
     DICTIONARY_SOURCE_SUFFIX,
 };
+use crate::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use ferrous_opencc::{config::BuiltinConfig, OpenCC};
 use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, Cursor};
-use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use yivacy_pinyin::{
     canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
     normalize_code_char, MAX_CODE_LENGTH,
@@ -1007,4 +1007,7 @@ fn parse_weight(value: &str) -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(compiler);
+}

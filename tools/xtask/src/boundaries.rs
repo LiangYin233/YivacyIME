@@ -17,7 +17,7 @@ const HOST_ALLOWED: &[&str] = &[
     "sha2", // Package file digests and stable database ownership keys.
     "tempfile",
     "yivacy-ipc",
-    "yivacy-rime-import",
+    "yivacy-dict",
     "yivacy-rules",
     "windows",
 ];
@@ -113,7 +113,7 @@ const FFI_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "yivacy-engine",
-    "yivacy-rime-import",
+    "yivacy-dict",
     "yivacy-user",
 ];
 

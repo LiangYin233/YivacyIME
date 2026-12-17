@@ -22,7 +22,7 @@ pub use data_transaction::{
     DataTransaction, DictionaryEdit, DictionaryPublishError, OctagramMetadata, StagedResource,
 };
 pub use installed_resources::InstalledResources;
-pub use yivacy_rime_import::BuildManifest;
+pub use yivacy_dict::importer::BuildManifest;
 pub use yivacy_rules::{
     AbbreviationConfig, ExtensionConfig, FuzzyPinyinConfig, OpenCcProfile, RerankerParameters,
 };

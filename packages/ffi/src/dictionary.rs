@@ -95,7 +95,7 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     max_warnings: usize,
     out_result: *mut *mut YivacyDictCompileResult,
 ) -> u32 {
-    use yivacy_rime_import::{
+    use yivacy_dict::importer::{
         build_sources_to_bytes, BuildManifest, BuildOptions, DiagnosticSeverity,
         DictionarySourceInput, ImportDiagnostic,
     };

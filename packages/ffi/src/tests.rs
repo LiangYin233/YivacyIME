@@ -90,11 +90,11 @@ macro_rules! yivacy_tests {
                 unsafe { yivacy_dictionary_validate(image_bytes.as_ptr(), image_bytes.len()) },
                 YIVACY_OK
             );
-            let in_memory = yivacy_rime_import::build_source("test.dict.yaml", valid_source.as_bytes()).unwrap();
+            let in_memory = yivacy_dict::importer::build_source("test.dict.yaml", valid_source.as_bytes()).unwrap();
             assert_eq!(in_memory.dictionary.to_image_bytes(), image_bytes);
             assert_eq!(
                 in_memory.manifest.source_digest,
-                yivacy_rime_import::sources_digest([yivacy_rime_import::DictionarySourceInput {
+                yivacy_dict::importer::sources_digest([yivacy_dict::importer::DictionarySourceInput {
                     file: "test.dict.yaml",
                     bytes: valid_source.as_bytes(),
                     modified_unix_nanos: 0,

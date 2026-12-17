@@ -1,8 +1,8 @@
 mod boundaries;
-mod key_codes;
 mod licenses;
 mod package;
 mod release;
+mod ui_contracts;
 mod versions;
 
 #[cfg(test)]
@@ -61,11 +61,11 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         [command] if command == "key-codes" => {
-            key_codes::run(&root, false)?;
+            ui_contracts::run(&root, false)?;
             Ok(0)
         }
         [command, flag] if command == "key-codes" && flag == "--check" => {
-            key_codes::run(&root, true)?;
+            ui_contracts::run(&root, true)?;
             Ok(0)
         }
         [command] if command == "check-boundaries" => {
@@ -217,7 +217,7 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
 /// Validates version ownership, key code constants, and crate boundaries before building.
 fn preflight_checks(root: &Path) -> Result<versions::Versions, String> {
     let versions = versions::check(root)?;
-    key_codes::run(root, true)?;
+    ui_contracts::run(root, true)?;
     licenses::run(root, true)?;
     check_boundaries_inner(root)?;
     Ok(versions)

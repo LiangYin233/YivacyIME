@@ -286,11 +286,7 @@ pub enum EngineResponse {
     UserContextBigramPage(UserContextBigramPageResponse),
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct PageResponse<T> {
-    pub total_count: u64,
-    pub entries: Vec<T>,
-}
+pub use yivacy_rules::Page as PageResponse;
 
 pub type UserContextBigramPageResponse = PageResponse<UserContextBigramRow>;
 pub type UserDictionaryPageResponse = PageResponse<UserDictionaryRow>;

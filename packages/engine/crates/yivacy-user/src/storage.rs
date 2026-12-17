@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
-    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
+    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow, Page,
     UserContextBigramPage, UserContextBigramRow, UserDictionarySort,
 };
 use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
@@ -558,7 +558,7 @@ fn read_page<T>(
     sort: UserDictionarySort,
     search: &str,
     map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<(u64, Vec<T>), YivacyError> {
+) -> Result<Page<T>, YivacyError> {
     let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
     let (first, second) = if table == "user_context_bigram" {
         ("previous_word", "next_word")
@@ -585,7 +585,10 @@ fn read_page<T>(
         )
         .map_err(map_io)?;
     if page_size == 0 {
-        return Ok((count, Vec::new()));
+        return Ok(Page {
+            total_count: count,
+            entries: Vec::new(),
+        });
     }
     let order = match sort {
         UserDictionarySort::Frequency => format!("frequency DESC, {first}, {second}"),
@@ -602,7 +605,10 @@ fn read_page<T>(
         .map_err(map_io)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_io)?;
-    Ok((count, entries))
+    Ok(Page {
+        total_count: count,
+        entries,
+    })
 }
 
 pub(super) fn read_dictionary_page(
@@ -613,7 +619,7 @@ pub(super) fn read_dictionary_page(
     sort: UserDictionarySort,
     search: &str,
 ) -> Result<UserDictionaryPage, YivacyError> {
-    let (total_count, entries) = read_page(
+    read_page(
         connection,
         layer_table(layer),
         offset,
@@ -632,11 +638,7 @@ pub(super) fn read_dictionary_page(
                 probation,
             })
         },
-    )?;
-    Ok(UserDictionaryPage {
-        total_count,
-        entries,
-    })
+    )
 }
 
 pub(super) fn read_bigram_page(
@@ -646,7 +648,7 @@ pub(super) fn read_bigram_page(
     sort: UserDictionarySort,
     search: &str,
 ) -> Result<UserContextBigramPage, YivacyError> {
-    let (total_count, entries) = read_page(
+    read_page(
         connection,
         "user_context_bigram",
         offset,
@@ -660,11 +662,7 @@ pub(super) fn read_bigram_page(
                 frequency: row.get::<_, i64>(2)? as u64,
             })
         },
-    )?;
-    Ok(UserContextBigramPage {
-        total_count,
-        entries,
-    })
+    )
 }
 
 pub(super) fn delete_bigram(

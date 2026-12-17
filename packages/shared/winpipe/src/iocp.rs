@@ -16,7 +16,7 @@ pub struct ReactorConfig {
 
 #[cfg(windows)]
 mod imp {
-    use super::{PipeError, ReactorConfig};
+    use super::{PipeError, ReactorConfig, ReactorHandler};
     use crate::windows_pipe::{
         create_server_pipe, is_product_pipe, pipe_security_for_name, session_scoped_name,
         wait_milliseconds,
@@ -288,20 +288,6 @@ mod imp {
                 self.close_after_write(connection);
             }
         }
-    }
-
-    /// Application callbacks driven on the [`PipeReactor`] thread.
-    pub trait ReactorHandler {
-        fn on_connect(
-            &mut self,
-            connection: u64,
-            client_pid: u32,
-            control: &mut ReactorControl<'_>,
-        );
-        fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>);
-        fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>);
-        fn on_wake(&mut self, control: &mut ReactorControl<'_>);
-        fn on_accept_error(&mut self, error: &PipeError);
     }
 
     /// Single-thread IOCP reactor for framed Windows Named Pipes.
@@ -942,7 +928,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{PipeError, ReactorConfig};
+    use super::{PipeError, ReactorConfig, ReactorHandler};
 
     #[derive(Clone)]
     pub struct ReactorWaker;
@@ -971,19 +957,6 @@ mod imp {
         pub fn shutdown_after_flush(&mut self, _timeout: std::time::Duration) {}
     }
 
-    pub trait ReactorHandler {
-        fn on_connect(
-            &mut self,
-            connection: u64,
-            client_pid: u32,
-            control: &mut ReactorControl<'_>,
-        );
-        fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>);
-        fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>);
-        fn on_wake(&mut self, control: &mut ReactorControl<'_>);
-        fn on_accept_error(&mut self, error: &PipeError);
-    }
-
     pub struct PipeReactor;
 
     impl PipeReactor {
@@ -993,7 +966,16 @@ mod imp {
     }
 }
 
-pub use imp::{PipeReactor, ReactorControl, ReactorHandler, ReactorWaker};
+pub use imp::{PipeReactor, ReactorControl, ReactorWaker};
+
+/// Application callbacks driven on the [`PipeReactor`] thread.
+pub trait ReactorHandler {
+    fn on_connect(&mut self, connection: u64, client_pid: u32, control: &mut ReactorControl<'_>);
+    fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>);
+    fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>);
+    fn on_wake(&mut self, control: &mut ReactorControl<'_>);
+    fn on_accept_error(&mut self, error: &PipeError);
+}
 
 impl<T: ReactorHandler + ?Sized> ReactorHandler for &mut T {
     fn on_connect(&mut self, connection: u64, client_pid: u32, control: &mut ReactorControl<'_>) {

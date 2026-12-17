@@ -273,22 +273,7 @@ impl CandidateRouting {
         if viewport.generation != snapshot.generation {
             return Err(RoutingError::Stale);
         }
-        let count = snapshot.candidates.len();
-        let page_index = usize::from(viewport.page_index);
-        if !yivacy_ipc::candidate::valid_page_starts(&viewport.page_starts, count) {
-            return Err(RoutingError::Invalid);
-        }
-        let Some(&page_start) = viewport.page_starts.get(page_index) else {
-            return Err(RoutingError::Invalid);
-        };
-        let next_start = viewport
-            .page_starts
-            .get(page_index + 1)
-            .map_or(count, |&next| next as usize);
-        if viewport
-            .selected_index
-            .is_some_and(|index| index as usize >= next_start - page_start as usize)
-        {
+        if viewport.resolve(snapshot.candidates.len()).is_none() {
             return Err(RoutingError::Invalid);
         }
         self.send_engine_request(EngineRequest::UiViewport(viewport))

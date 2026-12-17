@@ -63,6 +63,24 @@ pub enum UserDictionarySort {
     Alphabetical,
 }
 
+/// A page of rows and the total count before pagination.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Page<T> {
+    pub total_count: u64,
+    pub entries: Vec<T>,
+}
+
+impl<T> Default for Page<T> {
+    fn default() -> Self {
+        Self {
+            total_count: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+pub type UserDictionaryPage = Page<UserDictionaryRow>;
+
 /// One word row in a user dictionary page.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryRow {
@@ -80,11 +98,7 @@ pub struct UserContextBigramRow {
     pub frequency: u64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserContextBigramPage {
-    pub total_count: u64,
-    pub entries: Vec<UserContextBigramRow>,
-}
+pub type UserContextBigramPage = Page<UserContextBigramRow>;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MergeCounts {
@@ -176,11 +190,7 @@ pub struct CandidateOverrideRow {
 }
 
 /// A bounded page and database count for stored candidate overrides.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CandidateOverridePage {
-    pub total_count: u64,
-    pub entries: Vec<CandidateOverrideRow>,
-}
+pub type CandidateOverridePage = Page<CandidateOverrideRow>;
 
 /// Returns the shared default [`EngineParameters`] instance so `Arc::ptr_eq`
 /// fast paths succeed across crates.

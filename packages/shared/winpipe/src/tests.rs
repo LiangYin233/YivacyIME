@@ -267,6 +267,49 @@ macro_rules! yivacy_tests {
 
         #[cfg(windows)]
         #[test]
+        fn exchange_preserves_deadline_and_rejects_wrong_response_id() {
+            let pipe = unique_pipe("response-id");
+            let server = std::thread::spawn({
+                let pipe = pipe.clone();
+                move || {
+                    let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(3))
+                        .unwrap();
+                    let payload = read_frame_timeout(&mut stream, Duration::from_secs(3))
+                        .unwrap()
+                        .unwrap();
+                    let (id, request) = decode_engine_request_frame(&payload).unwrap();
+                    assert_eq!(id, SINGLE_REQUEST_ID);
+                    assert_eq!(request, EngineRequest::Status);
+                    let mut framed = Vec::new();
+                    encode_framed_engine_response_into(id + 1, &EngineResponse::Ack, &mut framed)
+                        .unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(3)).unwrap();
+                }
+            });
+
+            let mut stream = PipeStream::connect(&pipe, Duration::from_secs(3)).unwrap();
+            assert!(matches!(
+                exchange(
+                    &mut stream,
+                    &EngineRequest::Status,
+                    Instant::now() - Duration::from_secs(1),
+                ),
+                Err(ExchangeError::Write(PipeError::Io(error)))
+                    if error.kind() == std::io::ErrorKind::TimedOut
+            ));
+            assert!(matches!(
+                exchange(
+                    &mut stream,
+                    &EngineRequest::Status,
+                    Instant::now() + Duration::from_secs(3),
+                ),
+                Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload))
+            ));
+            server.join().unwrap();
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn engine_pipe_exchange_once_probe_and_rejection_paths_work() {
             let unreachable = unique_pipe("none");
             assert!(!probe_ready_on(&unreachable, Duration::from_millis(30)));

@@ -4,8 +4,8 @@ use super::policy::StoreLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use yivacy_rules::{
-    CandidateOverrideRow, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow,
-    UserDictionarySort,
+    CandidateOverrideRow, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
+    UserDictionaryRow, UserDictionarySort,
 };
 use yivacy_types::{
     is_valid_entry_text, valid_entry_code, valid_reading, CandidateSource, ErrorCode, YivacyError,
@@ -36,13 +36,6 @@ pub struct UserDataEntry {
     /// Weighted observation count including selection signals.
     pub effective_frequency: f64,
     pub source: Option<CandidateSource>,
-}
-
-/// A bounded page and database count for one dictionary layer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct UserDictionaryPage {
-    pub total_count: u64,
-    pub entries: Vec<UserDictionaryRow>,
 }
 
 /// One persisted adjacent-word transition used by the contextual ranker.

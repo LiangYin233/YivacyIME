@@ -15,14 +15,11 @@ use yivacy_engine::{
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
-use yivacy_ipc::candidate::{
-    key_candidate_viewport, page_for, page_starts, resolve_candidate_nav, valid_page_starts,
-};
+use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, resolve_candidate_nav};
 use yivacy_ipc::engine::{
-    error_code, CandidateOverridePageResponse, ClientRole, EngineHello, EngineRequest,
-    EngineResponse, EngineStatus, InputMode, KeyCandidateViewport, KeyDecisionResponse, KeyEffect,
-    KeyEventPhase, KeyPreflightRule, KeyRouteRequest, TextEdit, UserContextBigramPageResponse,
-    UserDictionaryDeleteRequest, UserDictionaryPageResponse, MAX_HOST_LEFT_CONTEXT_UTF16,
+    error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
+    KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule,
+    KeyRouteRequest, TextEdit, UserDictionaryDeleteRequest, MAX_HOST_LEFT_CONTEXT_UTF16,
 };
 use yivacy_ipc::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
@@ -327,29 +324,12 @@ impl CandidateProjection {
         if viewport.generation != self.generation || viewport.navigation_id != self.navigation_id {
             return false;
         }
-        let count = self.candidates.len();
-        if !valid_page_starts(&viewport.page_starts, count) {
-            return false;
-        }
-        let page = usize::from(viewport.page_index);
-        let Some(&start) = viewport.page_starts.get(page) else {
+        let Some((page, selection)) = viewport.resolve(self.candidates.len()) else {
             return false;
         };
-        let end = viewport
-            .page_starts
-            .get(page + 1)
-            .map_or(count, |&next| next as usize);
-        if viewport
-            .selected_index
-            .is_some_and(|index| index as usize >= end - start as usize)
-        {
-            return false;
-        }
         self.pages = viewport.page_starts;
         self.page = page;
-        self.selection = viewport
-            .selected_index
-            .map(|index| (start + index) as usize);
+        self.selection = selection;
         true
     }
 
@@ -913,15 +893,8 @@ impl EngineHost {
                 connection,
                 request_id,
                 self.with_learning(|store| store.bigram_page(offset, page_size, sort, search))
-                    .map_or_else(
-                        |response| response,
-                        |page| {
-                            EngineResponse::UserContextBigramPage(UserContextBigramPageResponse {
-                                total_count: page.total_count,
-                                entries: page.entries,
-                            })
-                        },
-                    ),
+                    .map(EngineResponse::UserContextBigramPage)
+                    .unwrap_or_else(|response| response),
             ),
             EngineRequest::UserContextBigramDelete {
                 previous_word,
@@ -1490,25 +1463,15 @@ impl EngineHost {
         sort: yivacy_ipc::engine::UserDictionarySort,
         search: String,
     ) -> EngineResponse {
-        match self
-            .with_learning(|store| store.dictionary_page(layer, offset, page_size, sort, search))
-        {
-            Ok(page) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
-                total_count: page.total_count,
-                entries: page.entries,
-            }),
-            Err(response) => response,
-        }
+        self.with_learning(|store| store.dictionary_page(layer, offset, page_size, sort, search))
+            .map(EngineResponse::UserDictionaryPage)
+            .unwrap_or_else(|response| response)
     }
 
     fn candidate_override_page(&self, offset: u64, page_size: u8) -> EngineResponse {
-        match self.with_learning(|store| store.override_page(offset, page_size)) {
-            Ok(page) => EngineResponse::CandidateOverridePage(CandidateOverridePageResponse {
-                total_count: page.total_count,
-                entries: page.entries,
-            }),
-            Err(response) => response,
-        }
+        self.with_learning(|store| store.override_page(offset, page_size))
+            .map(EngineResponse::CandidateOverridePage)
+            .unwrap_or_else(|response| response)
     }
 
     const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;

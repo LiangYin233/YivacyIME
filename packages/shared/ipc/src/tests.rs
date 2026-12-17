@@ -8,6 +8,32 @@ macro_rules! yivacy_tests {
         };
 
         #[test]
+        fn viewport_validates_pages_and_resolves_absolute_selection() {
+            let mut viewport = CandidateViewport {
+                page_starts: vec![0, 7],
+                navigation_id: 0,
+                page_index: 1,
+                generation: 3,
+                selected_index: Some(2),
+            };
+            assert_eq!(viewport.resolve(10), Some((1, Some(9))));
+            assert_eq!(viewport.resolve(9), None);
+            assert_eq!(viewport.resolve(0), None);
+
+            viewport.selected_index = None;
+            assert_eq!(viewport.resolve(10), Some((1, None)));
+            viewport.page_index = 2;
+            assert_eq!(viewport.resolve(10), None);
+
+            viewport.page_index = 0;
+            for invalid in [vec![], vec![1], vec![0, 0], vec![0, 12], vec![0, 65]] {
+                viewport.page_starts = invalid;
+                assert_eq!(viewport.resolve(10), None);
+            }
+            assert_eq!(viewport.resolve(70), None);
+        }
+
+        #[test]
         fn candidate_navigation_fixture_round_trips() {
             let raw = include_str!("../../../../tests/fixtures/candidate-navigation.json");
             let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
@@ -110,6 +136,79 @@ macro_rules! yivacy_tests {
     };
     (engine) => {
         use super::*;
+
+        #[test]
+        fn shared_pages_keep_legacy_messagepack_frames() {
+            #[derive(Serialize)]
+            struct LegacyPage<T> {
+                total_count: u64,
+                entries: Vec<T>,
+            }
+
+            #[derive(Serialize)]
+            #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+            #[allow(clippy::enum_variant_names)]
+            enum LegacyResponse {
+                UserDictionaryPage(LegacyPage<UserDictionaryRow>),
+                CandidateOverridePage(LegacyPage<CandidateOverrideRow>),
+                UserContextBigramPage(LegacyPage<UserContextBigramRow>),
+            }
+
+            let dictionary = UserDictionaryRow {
+                code: "ni".into(),
+                text: "you".into(),
+                frequency: Some(7),
+                probation: true,
+            };
+            let candidate_override = CandidateOverrideRow {
+                code: "ni".into(),
+                text: "you".into(),
+                kind: CandidateOverrideKind::Blocked,
+                weight: 0,
+            };
+            let empty = yivacy_rules::UserContextBigramPage::default();
+            assert_eq!(empty.total_count, 0);
+            assert!(empty.entries.is_empty());
+
+            for (legacy, shared) in [
+                (
+                    LegacyResponse::UserDictionaryPage(LegacyPage {
+                        total_count: 12,
+                        entries: vec![dictionary.clone()],
+                    }),
+                    EngineResponse::UserDictionaryPage(yivacy_rules::UserDictionaryPage {
+                        total_count: 12,
+                        entries: vec![dictionary],
+                    }),
+                ),
+                (
+                    LegacyResponse::CandidateOverridePage(LegacyPage {
+                        total_count: 4,
+                        entries: vec![candidate_override.clone()],
+                    }),
+                    EngineResponse::CandidateOverridePage(yivacy_rules::CandidateOverridePage {
+                        total_count: 4,
+                        entries: vec![candidate_override],
+                    }),
+                ),
+                (
+                    LegacyResponse::UserContextBigramPage(LegacyPage {
+                        total_count: 5,
+                        entries: Vec::new(),
+                    }),
+                    EngineResponse::UserContextBigramPage(yivacy_rules::UserContextBigramPage {
+                        total_count: 5,
+                        entries: empty.entries,
+                    }),
+                ),
+            ] {
+                let legacy = rmp_serde::to_vec_named(&(1u64, legacy)).unwrap();
+                let mut framed = Vec::new();
+                encode_framed_engine_response_into(1, &shared, &mut framed).unwrap();
+                assert_eq!(&framed[crate::FRAME_HEADER_BYTES..], legacy);
+                assert_eq!(decode_engine_response_frame(&legacy).unwrap(), (1, shared));
+            }
+        }
 
         #[test]
         fn route_key_host_context_round_trips_without_entering_debug_output() {

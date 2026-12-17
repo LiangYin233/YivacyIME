@@ -65,70 +65,35 @@ fn remaining(deadline: Instant) -> Result<Duration, PipeError> {
         .ok_or_else(|| PipeError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)))
 }
 
-/// Writes a multiplexed engine request frame using `buf` as scratch space.
-fn write_request_with_id(
-    stream: &mut PipeStream,
-    request_id: u64,
-    request: &EngineRequest,
-    deadline: Instant,
-    buf: &mut Vec<u8>,
-) -> Result<(), ExchangeError> {
-    buf.clear();
-    encode_framed_engine_request_into(request_id, request, buf).map_err(ExchangeError::Encode)?;
-    write_preframed_timeout(
-        stream,
-        buf,
-        remaining(deadline).map_err(ExchangeError::Write)?,
-    )
-    .map_err(ExchangeError::Write)
-}
-
-fn write_request(
-    stream: &mut PipeStream,
-    request: &EngineRequest,
-    deadline: Instant,
-) -> Result<(), ExchangeError> {
-    THREAD_IO_BUF.with(|slot| {
-        let mut buf = slot.borrow_mut();
-        write_request_with_id(stream, SINGLE_REQUEST_ID, request, deadline, &mut buf)
-    })
-}
-
-/// Reads and decodes one multiplexed `(request_id, EngineResponse)` frame using `buf` as scratch space.
-fn read_response_frame_into(
-    stream: &mut PipeStream,
-    deadline: Instant,
-    buf: &mut Vec<u8>,
-) -> Result<(u64, EngineResponse), ExchangeError> {
-    let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
-    if !read_frame_timeout_into(stream, timeout, buf).map_err(ExchangeError::Read)? {
-        return Err(ExchangeError::Disconnected);
-    }
-    decode_engine_response_frame(buf).map_err(ExchangeError::Decode)
-}
-
-fn read_response(
-    stream: &mut PipeStream,
-    deadline: Instant,
-) -> Result<EngineResponse, ExchangeError> {
-    let (request_id, response) = THREAD_IO_BUF.with(|slot| {
-        let mut buf = slot.borrow_mut();
-        read_response_frame_into(stream, deadline, &mut buf)
-    })?;
-    if request_id != SINGLE_REQUEST_ID {
-        return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
-    }
-    Ok(response)
-}
-
 /// Both directions use the caller's single absolute deadline.
 pub fn exchange(
     stream: &mut PipeStream,
     request: &EngineRequest,
     deadline: Instant,
 ) -> Result<EngineResponse, ExchangeError> {
-    write_request(stream, request, deadline)?;
-    read_response(stream, deadline)
+    THREAD_IO_BUF.with(|slot| {
+        let mut buf = slot.borrow_mut();
+        buf.clear();
+        encode_framed_engine_request_into(SINGLE_REQUEST_ID, request, &mut buf)
+            .map_err(ExchangeError::Encode)?;
+        write_preframed_timeout(
+            stream,
+            &buf,
+            remaining(deadline).map_err(ExchangeError::Write)?,
+        )
+        .map_err(ExchangeError::Write)?;
+
+        let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
+        if !read_frame_timeout_into(stream, timeout, &mut buf).map_err(ExchangeError::Read)? {
+            return Err(ExchangeError::Disconnected);
+        }
+        let (request_id, response) =
+            decode_engine_response_frame(&buf).map_err(ExchangeError::Decode)?;
+        if request_id != SINGLE_REQUEST_ID {
+            return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
+        }
+        Ok(response)
+    })
 }
 
 pub fn handshake_with_role(

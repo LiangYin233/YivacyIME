@@ -31,11 +31,11 @@ impl Drop for TempDir {
 }
 
 macro_rules! yivacy_tests {
-    (key_codes) => {
+    (ui_contracts) => {
         use super::*;
 
         #[test]
-        fn generated_key_codes_themes_and_contracts_match_workspace() {
+        fn generated_themes_and_ui_contracts_match_workspace() {
             let root = crate::tests::repo_root();
             run(&root, true).expect("generated TypeScript/SCSS artifacts must match Rust sources");
         }

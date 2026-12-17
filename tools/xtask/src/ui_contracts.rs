@@ -139,5 +139,5 @@ pub(super) fn run(root: &Path, check: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    crate::tests::yivacy_tests!(key_codes);
+    crate::tests::yivacy_tests!(ui_contracts);
 }

@@ -205,6 +205,27 @@ pub struct CandidateViewport {
     pub selected_index: Option<u32>,
 }
 
+impl CandidateViewport {
+    /// Validates the reported pages and returns the displayed page and absolute selection.
+    pub fn resolve(&self, candidate_count: usize) -> Option<(usize, Option<usize>)> {
+        if !valid_page_starts(&self.page_starts, candidate_count) {
+            return None;
+        }
+        let page = usize::from(self.page_index);
+        let start = *self.page_starts.get(page)? as usize;
+        let end = self
+            .page_starts
+            .get(page + 1)
+            .map_or(candidate_count, |&next| next as usize);
+        let selection = match self.selected_index {
+            Some(index) if (index as usize) < end - start => Some(start + index as usize),
+            Some(_) => return None,
+            None => None,
+        };
+        Some((page, selection))
+    }
+}
+
 impl CandidateIntent {
     /// Builds one intent.
     pub fn new(navigation_id: u32, nav: CandidateNav) -> Self {

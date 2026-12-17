@@ -15,6 +15,8 @@
 use yivacy_host::log_timestamp;
 
 #[cfg(windows)]
+mod host;
+#[cfg(windows)]
 mod server;
 
 use std::path::{Path, PathBuf};
@@ -61,7 +63,7 @@ pub(crate) fn sibling_ui_executable() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<server::UiOpenTarget>) {
+pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<host::UiOpenTarget>) {
     let Some(ui_path) = sibling_ui_executable() else {
         return;
     };
@@ -83,8 +85,8 @@ pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<serv
     };
     if let Some(target) = open_target {
         command.arg(match target {
-            server::UiOpenTarget::Settings => "--settings",
-            server::UiOpenTarget::Guide => "--guide",
+            host::UiOpenTarget::Settings => "--settings",
+            host::UiOpenTarget::Guide => "--guide",
         });
     }
     if let Err(error) = command.spawn() {
@@ -182,7 +184,7 @@ fn run(options: Options) -> ExitCode {
             return ExitCode::from(EXIT_SERVER);
         }
     };
-    use server::{EngineHost, HostOptions};
+    use host::{EngineHost, HostOptions};
 
     let data_dir = options
         .data_dir

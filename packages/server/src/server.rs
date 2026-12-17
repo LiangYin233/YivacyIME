@@ -3,6 +3,7 @@
 //! Runs a single-thread IOCP pipe reactor that multiplexes TSF, UI, and control
 //! connections directly on the host thread, offloading candidate computation.
 
+use crate::host::{ConnectionId, EngineHost, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
@@ -11,11 +12,6 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
-#[path = "engine_host/mod.rs"]
-pub(crate) mod engine_host;
-
-use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
-pub use engine_host::{EngineHost, HostOptions, UiOpenTarget};
 use yivacy_ipc::engine::{
     decode_engine_request_frame, encode_framed_engine_response_into, encode_ui_push_frames_into,
     error_code, ClientRole, EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
@@ -231,6 +227,33 @@ impl ServerCore {
         })
     }
 
+    fn send_encoded(
+        &mut self,
+        connection: ConnectionId,
+        control: &mut ReactorControl<'_>,
+        write_failure: &str,
+        encode_failure: &str,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), ProtocolErrorCode>,
+    ) -> bool {
+        if !self.connections.contains_key(&connection) {
+            return false;
+        }
+        if let Err(error) = encode(&mut self.encode_buf) {
+            self.logger.connection_warn(
+                connection,
+                format_args!("{encode_failure} ({})", error.as_u32()),
+            );
+            control.close(connection);
+            return false;
+        }
+        if !control.send(connection, &self.encode_buf) {
+            self.logger
+                .connection_warn(connection, format_args!("{write_failure} (closed)"));
+            return false;
+        }
+        true
+    }
+
     fn send_response(
         &mut self,
         connection: ConnectionId,
@@ -238,34 +261,24 @@ impl ServerCore {
         response: &EngineResponse,
         control: &mut ReactorControl<'_>,
     ) {
-        if !self.connections.contains_key(&connection) {
-            return;
-        }
         let close_after_response = matches!(
             response,
             EngineResponse::Error {
                 code: error_code::HELLO_REQUIRED,
             }
         );
-        self.encode_buf.clear();
-        match encode_framed_engine_response_into(wire_request_id, response, &mut self.encode_buf) {
-            Ok(()) => {
-                if !control.send(connection, &self.encode_buf) {
-                    self.logger
-                        .connection_warn(connection, format_args!("frame write failed (closed)"));
-                    return;
-                }
-                if close_after_response {
-                    control.close_after_write(connection);
-                }
-            }
-            Err(error) => {
-                self.logger.connection_warn(
-                    connection,
-                    format_args!("frame write failed ({})", error.as_u32()),
-                );
-                control.close(connection);
-            }
+        if self.send_encoded(
+            connection,
+            control,
+            "frame write failed",
+            "frame write failed",
+            |out| {
+                out.clear();
+                encode_framed_engine_response_into(wire_request_id, response, out)
+            },
+        ) && close_after_response
+        {
+            control.close_after_write(connection);
         }
     }
 
@@ -279,26 +292,13 @@ impl ServerCore {
                     self.send_response(connection, 0, &response, control);
                 }
                 HostPush::Ui { connection, push } => {
-                    if !self.connections.contains_key(&connection) {
-                        continue;
-                    }
-                    match encode_ui_push_frames_into(&push, &mut self.encode_buf) {
-                        Ok(()) => {
-                            if !control.send(connection, &self.encode_buf) {
-                                self.logger.connection_warn(
-                                    connection,
-                                    format_args!("ui push write failed (closed)"),
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            self.logger.connection_warn(
-                                connection,
-                                format_args!("ui push encode failed ({})", error.as_u32()),
-                            );
-                            control.close(connection);
-                        }
-                    }
+                    self.send_encoded(
+                        connection,
+                        control,
+                        "ui push write failed",
+                        "ui push encode failed",
+                        |out| encode_ui_push_frames_into(&push, out),
+                    );
                 }
             }
         }

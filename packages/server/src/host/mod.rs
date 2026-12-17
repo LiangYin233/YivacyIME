@@ -2,7 +2,6 @@
 //! persistence, and background query scheduling.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -11,23 +10,25 @@ use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
     EngineOpenOptions, EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent,
     KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs, Session, Snapshot,
-    SnapshotStatus, YivacyError,
+    YivacyError,
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
-use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, resolve_candidate_nav};
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
-    KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule,
-    KeyRouteRequest, TextEdit, UserDictionaryDeleteRequest, MAX_HOST_LEFT_CONTEXT_UTF16,
+    KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule, KeyRouteRequest, TextEdit,
+    UserDictionaryDeleteRequest, MAX_HOST_LEFT_CONTEXT_UTF16,
 };
 use yivacy_ipc::{
-    CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
-    CandidateViewport, HostCandidateBatch, ProtocolErrorCode, ScreenRect, UiPush,
+    CandidateItem, CandidateStateUpdate, CandidateViewport, HostCandidateBatch, ProtocolErrorCode,
+    ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
 
-use super::{error_response, view};
+mod projection;
+mod view;
+
+use projection::{CandidateProjection, PresentationState};
 
 pub type ConnectionId = u64;
 pub(crate) type QueryId = u64;
@@ -70,39 +71,6 @@ impl Default for HostOptions {
         }
     }
 }
-
-#[cfg(test)]
-impl HostOptions {
-    pub fn new(data_dir: PathBuf) -> Self {
-        Self {
-            data_dir,
-            ..Self::default()
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HostError {
-    #[cfg(test)]
-    DataRoot,
-    #[cfg(test)]
-    DataLayout,
-    Open(EngineOpenError),
-}
-
-impl fmt::Display for HostError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            #[cfg(test)]
-            Self::DataRoot => write!(f, "the data directory is not usable"),
-            #[cfg(test)]
-            Self::DataLayout => write!(f, "the data directory layout could not be created"),
-            Self::Open(open) => write!(f, "{open}"),
-        }
-    }
-}
-
-impl std::error::Error for HostError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LearningDrain {
@@ -172,6 +140,10 @@ impl HostStep {
         step
     }
 
+    fn error(connection: ConnectionId, request_id: u64, code: u32) -> Self {
+        Self::reply(connection, request_id, error_response(code))
+    }
+
     fn push_reply(&mut self, connection: ConnectionId, request_id: u64, response: EngineResponse) {
         if request_id == 0 {
             return;
@@ -187,12 +159,6 @@ impl HostStep {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PresentationState {
-    anchor: ScreenRect,
-    custom_ui: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DeliveredUi {
     snapshot_revision: u64,
     visible: bool,
@@ -204,151 +170,6 @@ struct DeliveredUi {
 struct DeliveredHost {
     generation: u64,
     selectable: bool,
-}
-
-#[derive(Default)]
-struct CandidateProjection {
-    snapshot_revision: u64,
-    generation: u64,
-    candidates: Arc<[CandidateItem]>,
-    visible: bool,
-    selectable: bool,
-    pages: Vec<u32>,
-    page: usize,
-    selection: Option<usize>,
-    navigation_id: u32,
-}
-
-impl CandidateProjection {
-    fn selected_id(&self) -> Option<u32> {
-        self.selection
-            .and_then(|index| self.candidates.get(index))
-            .map(|item| item.id)
-    }
-
-    fn reset_pages(&mut self) {
-        self.pages = page_starts(self.candidates.len());
-        self.page = self
-            .selection
-            .map_or(0, |index| page_for(&self.pages, index));
-    }
-
-    fn clear(&mut self, generation: u64) {
-        self.generation = generation;
-        self.candidates = Arc::default();
-        self.visible = false;
-        self.selectable = false;
-        self.pages.clear();
-        self.page = 0;
-        self.selection = None;
-        self.navigation_id = 0;
-    }
-
-    fn apply_snapshot(
-        &mut self,
-        snapshot: &Snapshot,
-        candidates_changed: bool,
-        candidates_current: bool,
-        next_revision: &mut u64,
-    ) -> bool {
-        if is_composition_ended(snapshot) {
-            self.clear(snapshot.generation);
-            return true;
-        }
-        if candidates_changed {
-            let items = view::candidate_items(snapshot);
-            if items.is_empty() {
-                self.clear(snapshot.generation);
-                return false;
-            }
-            self.snapshot_revision = *next_revision;
-            *next_revision = next_revision.wrapping_add(1).max(1);
-            self.generation = snapshot.generation;
-            self.candidates = items;
-            self.visible = true;
-            self.selectable = candidates_current;
-            self.navigation_id = 0;
-            self.selection = Some(0);
-            self.reset_pages();
-        } else {
-            self.visible = !self.candidates.is_empty();
-            self.selectable = candidates_current && self.visible;
-        }
-        false
-    }
-
-    fn to_ui_snapshot(&self, anchor: ScreenRect) -> CandidateSnapshot<Arc<[CandidateItem]>> {
-        let selected_id = self
-            .selected_id()
-            .or_else(|| self.candidates.first().map(|item| item.id));
-        CandidateSnapshot {
-            revision: self.snapshot_revision,
-            generation: self.generation,
-            selected_id,
-            visible: self.visible,
-            selectable: self.selectable,
-            anchor,
-            candidates: Arc::clone(&self.candidates),
-        }
-    }
-
-    fn contains_candidate(&self, id: u32) -> bool {
-        self.candidates.iter().any(|item| item.id == id)
-    }
-
-    fn project_navigation(&mut self, nav: CandidateNav) -> Option<CandidateIntent> {
-        if self.candidates.is_empty() || !nav.is_valid() {
-            return None;
-        }
-        let navigation_id = self.navigation_id.checked_add(1)?;
-        let old_page = self.page;
-        let old_selection = self.selection;
-        let (target_page, selection) = resolve_candidate_nav(
-            &self.pages,
-            self.candidates.len(),
-            self.page,
-            self.selection,
-            nav,
-        );
-        self.page = target_page;
-        self.selection = match selection {
-            Some(index) => Some(index),
-            None if target_page == old_page => old_selection,
-            None => self.pages.get(target_page).map(|&start| start as usize),
-        };
-        self.navigation_id = navigation_id;
-        Some(CandidateIntent::new(navigation_id, nav))
-    }
-
-    fn accept_viewport(&mut self, viewport: CandidateViewport) -> bool {
-        if viewport.generation != self.generation || viewport.navigation_id != self.navigation_id {
-            return false;
-        }
-        let Some((page, selection)) = viewport.resolve(self.candidates.len()) else {
-            return false;
-        };
-        self.pages = viewport.page_starts;
-        self.page = page;
-        self.selection = selection;
-        true
-    }
-
-    fn key_context(
-        &self,
-        snapshot: &Snapshot,
-        candidates_current: bool,
-    ) -> Option<KeyCandidateViewport> {
-        if snapshot.preedit.is_empty() || !candidates_current || !self.selectable {
-            return None;
-        }
-        key_candidate_viewport(
-            &self.pages,
-            self.candidates.len(),
-            self.generation,
-            self.page,
-            self.selection,
-        )
-    }
 }
 
 struct ActiveSession {
@@ -534,64 +355,10 @@ pub struct EngineHost {
 }
 
 impl EngineHost {
-    #[cfg(test)]
-    pub fn new(engine: Engine, pack_id: Option<String>, engine_commit: impl Into<String>) -> Self {
-        Self {
-            engine,
-            pack_id,
-            engine_commit: engine_commit.into(),
-            session: None,
-            clients: HashMap::new(),
-            ui_connection: None,
-            pending_ui_target: None,
-            needs_dictionary_guide: false,
-            guide_prompted: false,
-            key_mappings: Vec::new(),
-            key_preflight: Vec::new(),
-            debug_logging: false,
-            learning: None,
-            learning_enabled: false,
-            next_query_id: 1,
-            next_snapshot_revision: 1,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn with_key_mappings(mut self, mappings: Vec<ConfigKeyMapping>) -> Self {
-        self.key_preflight = mappings
-            .iter()
-            .map(ConfigKeyMapping::preflight_rule)
-            .collect();
-        self.key_mappings = mappings;
-        self
-    }
-
-    #[cfg(test)]
-    pub fn with_debug_logging(mut self, debug_logging: bool) -> Self {
-        self.debug_logging = debug_logging;
-        self
-    }
-
-    #[cfg(test)]
-    pub fn with_dictionary_guide(mut self, needs: bool) -> Self {
-        self.needs_dictionary_guide = needs;
-        self
-    }
-
-    #[cfg(test)]
-    pub fn open(options: HostOptions) -> Result<Self, HostError> {
-        let root = DataRoot::from_path(&options.data_dir).map_err(|_| HostError::DataRoot)?;
-        let transaction = root.transaction();
-        transaction
-            .ensure_layout()
-            .map_err(|_| HostError::DataLayout)?;
-        Self::open_with_transaction(options, &transaction)
-    }
-
     pub(crate) fn open_with_transaction(
         options: HostOptions,
         transaction: &DataTransaction<'_>,
-    ) -> Result<Self, HostError> {
+    ) -> Result<Self, EngineOpenError> {
         let octagram_bytes = match &options.octagram_model_id {
             Some(model_id) => {
                 let path = transaction
@@ -653,7 +420,7 @@ impl EngineHost {
         open_options.learning_sink = learning
             .as_ref()
             .map(|store| Arc::clone(store) as Arc<dyn LearningSink>);
-        let engine = Engine::open(open_options).map_err(HostError::Open)?;
+        let engine = Engine::open(open_options)?;
         let key_preflight = options
             .key_mappings
             .iter()
@@ -701,50 +468,6 @@ impl EngineHost {
         self.ui_connection
             .and_then(|connection| self.clients.get(&connection))
             .map(|client| client.process_id)
-    }
-
-    /// Synchronously drives one validated request for unit tests.
-    #[cfg(test)]
-    pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
-        let mut step = self.handle_with_step(connection, request);
-        if let Some(index) = step
-            .replies
-            .iter()
-            .position(|(target, _)| target.connection == connection && target.request_id == 1)
-        {
-            step.replies.swap_remove(index).1
-        } else {
-            EngineResponse::Ack
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn handle_with_step(
-        &mut self,
-        connection: ConnectionId,
-        request: EngineRequest,
-    ) -> HostStep {
-        let mut step = self.handle_request(1, connection, std::process::id(), request);
-        let mut all_pushes = std::mem::take(&mut step.pushes);
-        let mut all_closes = std::mem::take(&mut step.close_connections);
-        let mut spawn_ui = step.spawn_ui;
-        let shutdown = step.shutdown;
-        loop {
-            if step.work.is_none() {
-                step.pushes = all_pushes;
-                step.close_connections = all_closes;
-                step.spawn_ui = spawn_ui;
-                step.shutdown = shutdown;
-                return step;
-            }
-            let work = step.work.take().expect("work checked");
-            let mut next = self.finish_query(work.owner, work.query_id, work.query.run());
-            all_pushes.append(&mut next.pushes);
-            all_closes.append(&mut next.close_connections);
-            spawn_ui = spawn_ui.or(next.spawn_ui);
-            next.replies.extend(step.replies);
-            step = next;
-        }
     }
 
     /// Applies one IPC request or notification on a connection with its transport PID.
@@ -830,81 +553,19 @@ impl EngineHost {
             EngineRequest::UiViewport(viewport) => {
                 self.ui_viewport(request_id, connection, role, viewport)
             }
-            EngineRequest::Status => HostStep::reply(
-                connection,
-                request_id,
-                EngineResponse::Status(self.status()),
-            ),
-            EngineRequest::UserDictionaryPage(page) => HostStep::reply(
-                connection,
-                request_id,
-                self.user_dictionary_page(
-                    page.layer,
-                    page.offset,
-                    page.page_size,
-                    page.sort,
-                    page.search,
-                ),
-            ),
-            EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(|store| {
-                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
-                    store.delete_dictionary_entry(layer, code, text)
-                })
-                .map_or_else(|response| response, |_| EngineResponse::Ack),
-            ),
-            EngineRequest::UserDictionaryClear { scope } => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(|store| store.clear_dictionary(scope))
-                    .map_or_else(|response| response, |()| EngineResponse::Ack),
-            ),
-            EngineRequest::CandidateOverridePage { offset, page_size } => HostStep::reply(
-                connection,
-                request_id,
-                self.candidate_override_page(offset, page_size),
-            ),
-            EngineRequest::CandidateOverrideClear { code, text } => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(|store| store.clear_override(code, text))
-                    .map_or_else(|response| response, |()| EngineResponse::Ack),
-            ),
-            EngineRequest::CandidateOverrideClearAll => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(LearningStore::clear_all_overrides)
-                    .map_or_else(|response| response, |()| EngineResponse::Ack),
-            ),
-            EngineRequest::UserDataExport { path } => {
-                HostStep::reply(connection, request_id, self.export_user_data(&path))
+            request @ (EngineRequest::Status
+            | EngineRequest::UserDictionaryPage(_)
+            | EngineRequest::UserDictionaryDelete(_)
+            | EngineRequest::UserDictionaryClear { .. }
+            | EngineRequest::CandidateOverridePage { .. }
+            | EngineRequest::CandidateOverrideClear { .. }
+            | EngineRequest::CandidateOverrideClearAll
+            | EngineRequest::UserDataExport { .. }
+            | EngineRequest::UserDataImport { .. }
+            | EngineRequest::UserContextBigramPage { .. }
+            | EngineRequest::UserContextBigramDelete { .. }) => {
+                HostStep::reply(connection, request_id, self.handle_control_request(request))
             }
-            EngineRequest::UserDataImport { path } => {
-                HostStep::reply(connection, request_id, self.import_user_data(&path))
-            }
-            EngineRequest::UserContextBigramPage {
-                offset,
-                page_size,
-                sort,
-                search,
-            } => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(|store| store.bigram_page(offset, page_size, sort, search))
-                    .map(EngineResponse::UserContextBigramPage)
-                    .unwrap_or_else(|response| response),
-            ),
-            EngineRequest::UserContextBigramDelete {
-                previous_word,
-                next_word,
-            } => HostStep::reply(
-                connection,
-                request_id,
-                self.with_learning(|store| store.delete_bigram(previous_word, next_word))
-                    .map_or_else(|response| response, |_| EngineResponse::Ack),
-            ),
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
                 step.shutdown = true;
@@ -932,7 +593,7 @@ impl EngineHost {
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
         let mut step = HostStep::default();
-        let Some(active) = self.session.as_mut().filter(|active| active.owner == owner) else {
+        let Some(active) = owned_session_mut(&mut self.session, owner) else {
             return step;
         };
         let Some((in_flight_id, query_revision)) = active.query_in_flight else {
@@ -988,13 +649,6 @@ impl EngineHost {
         }
         self.clear_session_if_owned(connection, &mut step);
         step
-    }
-
-    #[cfg(test)]
-    pub(crate) fn learning_store(&self) -> Arc<LearningStore> {
-        self.learning
-            .clone()
-            .expect("host opened with learning database")
     }
 
     /// Reports engine identity and health without exposing user text.
@@ -1170,16 +824,8 @@ impl EngineHost {
             .left_context
             .take()
             .filter(|_| self.client_role(connection) == Some(ClientRole::Tsf));
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
-            return HostStep::reply(
-                connection,
-                request_id,
-                error_response(error_code::NO_ACTIVE_SESSION),
-            );
+        let Some(active) = owned_session_mut(&mut self.session, connection) else {
+            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
 
         if route.context.viewport.is_none() && active.custom_ui() {
@@ -1221,21 +867,13 @@ impl EngineHost {
                 text
             };
             if let Err(failure) = active.session.set_left_context(LeftContext::Host(text)) {
-                return HostStep::reply(
-                    connection,
-                    request_id,
-                    error_response(failure.code().as_u32()),
-                );
+                return HostStep::error(connection, request_id, failure.code().as_u32());
             }
         }
         let mut decision = match active.session.route_key_event(event, &route.context) {
             Ok(decision) => decision,
             Err(failure) => {
-                return HostStep::reply(
-                    connection,
-                    request_id,
-                    error_response(failure.code().as_u32()),
-                );
+                return HostStep::error(connection, request_id, failure.code().as_u32());
             }
         };
 
@@ -1252,11 +890,7 @@ impl EngineHost {
             let cancelled = match active.session.handle(Action::Cancel) {
                 Ok(result) => result,
                 Err(failure) => {
-                    return HostStep::reply(
-                        connection,
-                        request_id,
-                        error_response(failure.code().as_u32()),
-                    );
+                    return HostStep::error(connection, request_id, failure.code().as_u32());
                 }
             };
             let (edit, composition_ended) =
@@ -1317,25 +951,13 @@ impl EngineHost {
         connection: ConnectionId,
         operation: impl FnOnce(&mut Session) -> Result<Arc<Snapshot>, YivacyError>,
     ) -> HostStep {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
-            return HostStep::reply(
-                connection,
-                request_id,
-                error_response(error_code::NO_ACTIVE_SESSION),
-            );
+        let Some(active) = owned_session_mut(&mut self.session, connection) else {
+            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
         let snapshot = match operation(&mut active.session) {
             Ok(snapshot) => snapshot,
             Err(failure) => {
-                return HostStep::reply(
-                    connection,
-                    request_id,
-                    error_response(failure.code().as_u32()),
-                );
+                return HostStep::error(connection, request_id, failure.code().as_u32());
             }
         };
         let (edit, composition_ended) =
@@ -1352,16 +974,8 @@ impl EngineHost {
         anchor: ScreenRect,
         custom_ui: bool,
     ) -> HostStep {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
-            return HostStep::reply(
-                connection,
-                request_id,
-                error_response(error_code::NO_ACTIVE_SESSION),
-            );
+        let Some(active) = owned_session_mut(&mut self.session, connection) else {
+            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
         active.presentation = Some(PresentationState { anchor, custom_ui });
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
@@ -1445,6 +1059,75 @@ impl EngineHost {
         step
     }
 
+    /// Handles the control and learning requests that do not touch the active composition.
+    fn handle_control_request(&self, request: EngineRequest) -> EngineResponse {
+        match request {
+            EngineRequest::Status => EngineResponse::Status(self.status()),
+            EngineRequest::UserDictionaryPage(page) => self
+                .with_learning(|store| {
+                    store.dictionary_page(
+                        page.layer,
+                        page.offset,
+                        page.page_size,
+                        page.sort,
+                        page.search,
+                    )
+                })
+                .map(EngineResponse::UserDictionaryPage)
+                .unwrap_or_else(|response| response),
+            EngineRequest::UserDictionaryDelete(delete) => self
+                .with_learning(|store| {
+                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
+                    store.delete_dictionary_entry(layer, code, text)
+                })
+                .map_or_else(|response| response, |_| EngineResponse::Ack),
+            EngineRequest::UserDictionaryClear { scope } => self
+                .with_learning(|store| store.clear_dictionary(scope))
+                .map_or_else(|response| response, |()| EngineResponse::Ack),
+            EngineRequest::CandidateOverridePage { offset, page_size } => self
+                .with_learning(|store| store.override_page(offset, page_size))
+                .map(EngineResponse::CandidateOverridePage)
+                .unwrap_or_else(|response| response),
+            EngineRequest::CandidateOverrideClear { code, text } => self
+                .with_learning(|store| store.clear_override(code, text))
+                .map_or_else(|response| response, |()| EngineResponse::Ack),
+            EngineRequest::CandidateOverrideClearAll => self
+                .with_learning(LearningStore::clear_all_overrides)
+                .map_or_else(|response| response, |()| EngineResponse::Ack),
+            EngineRequest::UserDataExport { path } => self.export_user_data(&path),
+            EngineRequest::UserDataImport { path } => self.import_user_data(&path),
+            EngineRequest::UserContextBigramPage {
+                offset,
+                page_size,
+                sort,
+                search,
+            } => self
+                .with_learning(|store| store.bigram_page(offset, page_size, sort, search))
+                .map(EngineResponse::UserContextBigramPage)
+                .unwrap_or_else(|response| response),
+            EngineRequest::UserContextBigramDelete {
+                previous_word,
+                next_word,
+            } => self
+                .with_learning(|store| store.delete_bigram(previous_word, next_word))
+                .map_or_else(|response| response, |_| EngineResponse::Ack),
+            EngineRequest::Attach
+            | EngineRequest::Detach
+            | EngineRequest::Cancel
+            | EngineRequest::CommitCandidate { .. }
+            | EngineRequest::RouteKeyEvent(_)
+            | EngineRequest::UpdatePresentation { .. }
+            | EngineRequest::OpenSettings
+            | EngineRequest::UiSelect { .. }
+            | EngineRequest::UiCandidateAction(_)
+            | EngineRequest::UiViewport(_)
+            | EngineRequest::Shutdown { .. }
+            | EngineRequest::Hello { .. } => {
+                unreachable!("handled by the host's session or lifecycle dispatch")
+            }
+        }
+    }
+
     fn with_learning<T>(
         &self,
         operation: impl FnOnce(&LearningStore) -> Result<T, YivacyError>,
@@ -1453,25 +1136,6 @@ impl EngineHost {
             Some(store) => operation(store).map_err(|error| error_response(error.code().as_u32())),
             None => Err(error_response(error_code::INTERNAL)),
         }
-    }
-
-    fn user_dictionary_page(
-        &self,
-        layer: yivacy_ipc::engine::UserDictionaryLayer,
-        offset: u64,
-        page_size: u8,
-        sort: yivacy_ipc::engine::UserDictionarySort,
-        search: String,
-    ) -> EngineResponse {
-        self.with_learning(|store| store.dictionary_page(layer, offset, page_size, sort, search))
-            .map(EngineResponse::UserDictionaryPage)
-            .unwrap_or_else(|response| response)
-    }
-
-    fn candidate_override_page(&self, offset: u64, page_size: u8) -> EngineResponse {
-        self.with_learning(|store| store.override_page(offset, page_size))
-            .map(EngineResponse::CandidateOverridePage)
-            .unwrap_or_else(|response| response)
     }
 
     const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
@@ -1509,8 +1173,11 @@ impl EngineHost {
     }
 }
 
-fn is_composition_ended(snapshot: &Snapshot) -> bool {
-    matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
+fn owned_session_mut(
+    session: &mut Option<ActiveSession>,
+    connection: ConnectionId,
+) -> Option<&mut ActiveSession> {
+    session.as_mut().filter(|active| active.owner == connection)
 }
 
 fn key_decision_response(
@@ -1529,11 +1196,15 @@ fn key_decision_response(
     }
 }
 
-fn open_error(stage: EngineOpenStage, code: ErrorCode) -> HostError {
-    HostError::Open(EngineOpenError {
+fn open_error(stage: EngineOpenStage, code: ErrorCode) -> EngineOpenError {
+    EngineOpenError {
         stage,
         error: YivacyError::new(code),
-    })
+    }
+}
+
+fn error_response(code: u32) -> EngineResponse {
+    EngineResponse::Error { code }
 }
 
 fn open_learning(root: &DataRoot) -> Option<Arc<LearningStore>> {

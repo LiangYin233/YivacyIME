@@ -102,6 +102,7 @@ macro_rules! yivacy_tests {
         }
     };
     (server) => {
+        use crate::host::HostOptions;
         use super::*;
         use std::path::Path;
         yivacy_tests!(temp_dir);

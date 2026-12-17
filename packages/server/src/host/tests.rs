@@ -1,7 +1,9 @@
 macro_rules! yivacy_tests {
     (host) => {
         use super::*;
+        use std::fmt;
         use std::sync::atomic::{AtomicU64, Ordering};
+        use yivacy_ipc::CandidateNav;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
@@ -14,6 +16,134 @@ macro_rules! yivacy_tests {
             UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
             UserDictionarySort,
         };
+
+        impl HostOptions {
+            pub fn new(data_dir: PathBuf) -> Self {
+                Self {
+                    data_dir,
+                    ..Self::default()
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum HostError {
+                DataRoot,
+                DataLayout,
+            Open(EngineOpenError),
+        }
+
+        impl fmt::Display for HostError {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                                Self::DataRoot => write!(f, "the data directory is not usable"),
+                                Self::DataLayout => write!(f, "the data directory layout could not be created"),
+                    Self::Open(open) => write!(f, "{open}"),
+                }
+            }
+        }
+
+        impl std::error::Error for HostError {}
+
+        impl EngineHost {
+            pub fn new(engine: Engine, pack_id: Option<String>, engine_commit: impl Into<String>) -> Self {
+                Self {
+                    engine,
+                    pack_id,
+                    engine_commit: engine_commit.into(),
+                    session: None,
+                    clients: HashMap::new(),
+                    ui_connection: None,
+                    pending_ui_target: None,
+                    needs_dictionary_guide: false,
+                    guide_prompted: false,
+                    key_mappings: Vec::new(),
+                    key_preflight: Vec::new(),
+                    debug_logging: false,
+                    learning: None,
+                    learning_enabled: false,
+                    next_query_id: 1,
+                    next_snapshot_revision: 1,
+                }
+            }
+
+            pub fn with_key_mappings(mut self, mappings: Vec<ConfigKeyMapping>) -> Self {
+                self.key_preflight = mappings
+                    .iter()
+                    .map(ConfigKeyMapping::preflight_rule)
+                    .collect();
+                self.key_mappings = mappings;
+                self
+            }
+
+            pub fn with_debug_logging(mut self, debug_logging: bool) -> Self {
+                self.debug_logging = debug_logging;
+                self
+            }
+
+            pub fn with_dictionary_guide(mut self, needs: bool) -> Self {
+                self.needs_dictionary_guide = needs;
+                self
+            }
+
+            pub fn open(options: HostOptions) -> Result<Self, HostError> {
+                let root = DataRoot::from_path(&options.data_dir).map_err(|_| HostError::DataRoot)?;
+                let transaction = root.transaction();
+                transaction
+                    .ensure_layout()
+                    .map_err(|_| HostError::DataLayout)?;
+                Self::open_with_transaction(options, &transaction).map_err(HostError::Open)
+            }
+
+            /// Synchronously drives one validated request for unit tests.
+            pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
+                let mut step = self.handle_with_step(connection, request);
+                if let Some(index) = step
+                    .replies
+                    .iter()
+                    .position(|(target, _)| target.connection == connection && target.request_id == 1)
+                {
+                    step.replies.swap_remove(index).1
+                } else {
+                    EngineResponse::Ack
+                }
+            }
+
+            pub(crate) fn handle_with_step(
+                &mut self,
+                connection: ConnectionId,
+                request: EngineRequest,
+            ) -> HostStep {
+                let mut step = self.handle_request(1, connection, std::process::id(), request);
+                let mut all_pushes = std::mem::take(&mut step.pushes);
+                let mut all_closes = std::mem::take(&mut step.close_connections);
+                let mut spawn_ui = step.spawn_ui;
+                let shutdown = step.shutdown;
+                loop {
+                    if step.work.is_none() {
+                        step.pushes = all_pushes;
+                        step.close_connections = all_closes;
+                        step.spawn_ui = spawn_ui;
+                        step.shutdown = shutdown;
+                        return step;
+                    }
+                    let work = step.work.take().expect("work checked");
+                    let mut next = self.finish_query(work.owner, work.query_id, work.query.run());
+                    all_pushes.append(&mut next.pushes);
+                    all_closes.append(&mut next.close_connections);
+                    spawn_ui = spawn_ui.or(next.spawn_ui);
+                    next.replies.extend(step.replies);
+                    step = next;
+                }
+            }
+
+            pub(crate) fn learning_store(&self) -> Arc<LearningStore> {
+                self.learning
+                    .clone()
+                    .expect("host opened with learning database")
+            }
+
+        }
 
         fn test_dict() -> MemoryDictionary {
             MemoryDictionary::new([
@@ -268,39 +398,6 @@ macro_rules! yivacy_tests {
                 }] if s.visible && s.anchor.left == 50
             ));
             assert_eq!(host.status().ui_pid, Some(std::process::id()));
-        }
-
-        #[test]
-        fn candidate_projection_matches_candidate_navigation_fixture() {
-            let doc: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/candidate-navigation.json"
-            ))
-            .unwrap();
-            let snapshot: CandidateSnapshot = serde_json::from_value(doc["snapshot"].clone()).unwrap();
-            let initial: CandidateViewport = serde_json::from_value(doc["initial"].clone()).unwrap();
-
-            let mut proj = CandidateProjection {
-                generation: snapshot.generation,
-                candidates: snapshot.candidates.clone().into(),
-                visible: snapshot.visible,
-                selectable: snapshot.selectable,
-                ..Default::default()
-            };
-            assert!(proj.accept_viewport(initial));
-            assert_eq!(proj.selected_id(), snapshot.selected_id);
-
-            for step in doc["steps"].as_array().unwrap() {
-                let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
-                let expected: CandidateViewport =
-                    serde_json::from_value(step["expected"].clone()).unwrap();
-                assert_eq!(proj.project_navigation(intent.nav), Some(intent));
-                let page = usize::from(expected.page_index);
-                assert_eq!(proj.page, page);
-                let expected_id = expected.selected_index.map(|idx| {
-                    snapshot.candidates[(expected.page_starts[page] + idx) as usize].id
-                });
-                assert_eq!(proj.selected_id(), expected_id);
-            }
         }
 
         #[test]
@@ -573,11 +670,23 @@ macro_rules! yivacy_tests {
                 host.handle(2, EngineRequest::Attach),
                 EngineResponse::Update(ref e) if e.end_composition
             ));
+            for request in [
+                EngineRequest::Cancel,
+                EngineRequest::CommitCandidate { candidate_id: 1 },
+                route_text('i'),
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect::default(),
+                    custom_ui: true,
+                },
+            ] {
+                assert_eq!(
+                    host.handle(1, request),
+                    EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
+                );
+            }
             assert!(matches!(
-                host.handle(1, EngineRequest::Cancel),
-                EngineResponse::Error {
-                    code: error_code::NO_ACTIVE_SESSION
-                }
+                host.handle(2, EngineRequest::Cancel),
+                EngineResponse::Update(_)
             ));
 
             let restart_only = host.handle_request(
@@ -1451,6 +1560,42 @@ macro_rules! yivacy_tests {
                     push: UiPush::OpenGuide,
                 }]
             ));
+        }
+    };
+    (projection) => {
+        use super::*;
+
+        #[test]
+        fn candidate_projection_matches_candidate_navigation_fixture() {
+            let doc: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/candidate-navigation.json"
+            ))
+            .unwrap();
+            let snapshot: CandidateSnapshot = serde_json::from_value(doc["snapshot"].clone()).unwrap();
+            let initial: CandidateViewport = serde_json::from_value(doc["initial"].clone()).unwrap();
+
+            let mut proj = CandidateProjection {
+                generation: snapshot.generation,
+                candidates: snapshot.candidates.clone().into(),
+                visible: snapshot.visible,
+                selectable: snapshot.selectable,
+                ..Default::default()
+            };
+            assert!(proj.accept_viewport(initial));
+            assert_eq!(proj.selected_id(), snapshot.selected_id);
+
+            for step in doc["steps"].as_array().unwrap() {
+                let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
+                let expected: CandidateViewport =
+                    serde_json::from_value(step["expected"].clone()).unwrap();
+                assert_eq!(proj.project_navigation(intent.nav), Some(intent));
+                let page = usize::from(expected.page_index);
+                assert_eq!(proj.page, page);
+                let expected_id = expected.selected_index.map(|idx| {
+                    snapshot.candidates[(expected.page_starts[page] + idx) as usize].id
+                });
+                assert_eq!(proj.selected_id(), expected_id);
+            }
         }
     };
     (view) => {

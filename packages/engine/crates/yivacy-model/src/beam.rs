@@ -11,14 +11,15 @@ mod ranking;
 
 use crate::analysis::{
     can_reach_end, edge_order, edge_reading_is_pure_pinyin, is_exact_fuzzy_edge,
-    is_zero_penalty_full_spelling_edge, lookup_edge_entries, reachable_from_start,
-    CandidateMatchKind, SegmentEdge, SegmentationAnalysis,
+    is_zero_penalty_full_spelling_edge, lookup_edge_entries, reachable_from_start, SegmentEdge,
+    SegmentationAnalysis,
 };
-use crate::ranking::RankedEntry;
+use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{
     candidate_attributes, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    DictionaryWeightScale, PathScoringContext, PreparedEntryCache, PreparedEntryMetadata,
+    PathScoringContext, PreparedEntryCache, PreparedEntryMetadata,
 };
+use crate::unigram::DictionaryWeightScale;
 pub use cache::BeamPrefixCache;
 use cache::{
     compute_reusable_horizon, learned_bucket_word_ptrs, octagram_identity, user_context_identity,

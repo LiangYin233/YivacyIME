@@ -1,5 +1,7 @@
 use super::policy::CandidateRole;
-use super::{CandidateMatchKind, CandidateRanker, RankedEntry, SegmentationAnalysis};
+use super::CandidateRanker;
+use crate::analysis::SegmentationAnalysis;
+use crate::entry::{CandidateMatchKind, RankedEntry};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use yivacy_dict::MemoryDictionary;

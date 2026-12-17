@@ -4,7 +4,7 @@ macro_rules! yivacy_tests {
         use super::policy::{promote_exact_ascii_words, CandidateRole};
         use super::*;
         use crate::analysis::SegmentationAnalysis;
-        use crate::recall::candidate_order;
+        use crate::entry::candidate_order;
         use crate::scoring::resolve_initial_octagram_words;
         use crate::tests::{build_gram_bytes, candidate_input, make_dict};
         use yivacy_lm::{encode_unicode, OctagramModel};
@@ -676,8 +676,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn relaxed_junk_sentence_margin_admits_the_composed_candidate() {
-            use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
-            use crate::ranking::{CandidateRanker, RankedEntry};
+            use crate::analysis::SegmentationAnalysis;
+            use crate::entry::{CandidateMatchKind, RankedEntry};
+            use crate::ranking::CandidateRanker;
             use crate::scoring::{BeamModelSettings, BeamScoringContext};
             use crate::tests::{make_dict, TestUserContext};
             use yivacy_types::{Candidate, CandidateSource};
@@ -746,8 +747,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn post_rerank_trim_limits_only_reranked_sentences_and_protects_top_ranks() {
-            use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
-            use crate::ranking::{CandidateRanker, RankedEntry};
+            use crate::analysis::SegmentationAnalysis;
+            use crate::entry::{CandidateMatchKind, RankedEntry};
+            use crate::ranking::CandidateRanker;
             use crate::scoring::{BeamModelSettings, BeamScoringContext};
             use crate::tests::make_dict;
             use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};

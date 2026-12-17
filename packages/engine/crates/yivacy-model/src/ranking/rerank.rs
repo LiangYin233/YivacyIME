@@ -2,11 +2,11 @@
 //!
 //! The reranker only returns an index order; the in-place permutation and the
 //! post-rerank trim stay here so display policy never learns about the model
-//! and the model never learns about [`super::RankedEntry`].
+//! and the model never learns about [`RankedEntry`].
 
 use super::policy::{is_full_ascii_sentence, CandidateRole, SentenceQuota};
-use super::{append_attribute, CandidateRanker, RankedEntry, RERANK_PROTECTED_TOP_RANKS};
-use crate::analysis::CandidateMatchKind;
+use super::{append_attribute, CandidateRanker, RERANK_PROTECTED_TOP_RANKS};
+use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use yivacy_lm::{LinearEosPolicy, NeuralReranker, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};

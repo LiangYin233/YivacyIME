@@ -13,7 +13,8 @@ mod merge;
 mod policy;
 mod rerank;
 
-use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
+use crate::analysis::SegmentationAnalysis;
+use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::recall::PrefixScoreBounds;
 use crate::scoring::{
     score_dictionary_text_with_context, BeamModelSettings, BeamScoringContext, HistorySnapshot,
@@ -45,60 +46,6 @@ const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
 const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
 /// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
 const RERANK_PROTECTED_TOP_RANKS: usize = 3;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RankedEntry {
-    pub(crate) candidate: Candidate,
-    pub(crate) key_id: Option<u32>,
-    pub(crate) match_kind: CandidateMatchKind,
-    pub(crate) lookup_code: Option<String>,
-    pub(crate) token_path: Vec<LearningToken>,
-    pub(crate) uses_penalized_embedded_literal: bool,
-    pub(crate) has_reservable_embedded_ascii: bool,
-    pub(crate) is_prefix_completion: bool,
-}
-
-impl RankedEntry {
-    pub(crate) fn recalled(
-        candidate: Candidate,
-        key_id: Option<u32>,
-        match_kind: CandidateMatchKind,
-    ) -> Self {
-        Self {
-            candidate,
-            key_id,
-            match_kind,
-            lookup_code: None,
-            token_path: Vec::new(),
-            uses_penalized_embedded_literal: false,
-            has_reservable_embedded_ascii: false,
-            is_prefix_completion: false,
-        }
-    }
-
-    pub(crate) fn decoded(
-        candidate: Candidate,
-        match_kind: CandidateMatchKind,
-        token_path: Vec<LearningToken>,
-        uses_penalized_embedded_literal: bool,
-        has_reservable_embedded_ascii: bool,
-    ) -> Self {
-        Self {
-            candidate,
-            key_id: None,
-            match_kind,
-            lookup_code: None,
-            token_path,
-            uses_penalized_embedded_literal,
-            has_reservable_embedded_ascii,
-            is_prefix_completion: false,
-        }
-    }
-
-    fn token_path_opt(&self) -> Option<&[LearningToken]> {
-        (!self.token_path.is_empty()).then_some(self.token_path.as_slice())
-    }
-}
 
 /// Coordinates candidate scoring, supplemental capping, and final merging for one refresh.
 pub(crate) struct CandidateRanker<'a> {

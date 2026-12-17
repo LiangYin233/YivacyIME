@@ -5,10 +5,11 @@
 //! classification used by the quota, layout, and post-rerank trim stages.
 
 use super::{
-    CandidateRanker, RankedEntry, MAX_MIXED_CASE_VARIANTS, MAX_MIXED_TAIL_STEM_VARIANTS,
+    CandidateRanker, MAX_MIXED_CASE_VARIANTS, MAX_MIXED_TAIL_STEM_VARIANTS,
     MAX_RESERVED_FRONT_ASCII_WORDS, MIXED_TAIL_HOMOPHONE_MARGIN_Q16,
     SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS, SINGLE_SYLLABLE_LEADING_EXACT,
 };
+use crate::entry::RankedEntry;
 use crate::scoring::subtract_prefix_penalties;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use yivacy_rules::{decoder_defaults, ranking_defaults};

@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "ferrous-opencc",
  "pinyin",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "ferrous-opencc",
  "serde",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-lm"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "ort",
  "pinyin",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "rustc-hash",
  "yivacy-dict",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "serde",
 ]
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.44.8"
+version = "0.44.9"
 dependencies = [
  "rusqlite",
  "serde",

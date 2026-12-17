@@ -3,11 +3,13 @@
 
 mod analysis;
 mod beam;
+mod entry;
 mod ranking;
 mod recall;
 mod refresh;
 mod scoring;
 mod timings;
+mod unigram;
 
 #[cfg(test)]
 pub(crate) mod tests;

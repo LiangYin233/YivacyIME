@@ -1,6 +1,6 @@
-//! Pinyin segmentation graph construction and candidate match classification.
+//! Pinyin segmentation graph construction.
 
-use crate::scoring::DictionaryWeightScale;
+use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -258,15 +258,6 @@ pub struct SegmentationAnalysis {
     pub(super) correction_graph: Option<PinyinGraph>,
     pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
     correction_match_caches: [Option<yivacy_dict::PinyinGraphMatchCache>; 2],
-}
-
-/// How a candidate covers the current query, independent of display annotations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CandidateMatchKind {
-    FullSpelling,
-    Abbreviation,
-    PrefixCompletion,
-    PartialSelection,
 }
 
 #[derive(Clone, Copy)]

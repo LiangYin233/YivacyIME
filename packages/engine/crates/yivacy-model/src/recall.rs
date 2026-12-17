@@ -1,8 +1,9 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
-use crate::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
-use crate::ranking::RankedEntry;
-use crate::scoring::{subtract_prefix_penalties, DictionaryWeightScale};
+use crate::analysis::{lookup_edge_entries, SegmentationAnalysis};
+use crate::entry::{candidate_order, CandidateMatchKind, RankedEntry};
+use crate::scoring::subtract_prefix_penalties;
+use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
@@ -950,17 +951,6 @@ impl RecallSelection {
         result.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
         result
     }
-}
-
-/// Orders candidates by descending score, then by the shared tie-breakers.
-pub(crate) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
-    right
-        .score_q16
-        .cmp(&left.score_q16)
-        .then_with(|| left.code.chars().count().cmp(&right.code.chars().count()))
-        .then_with(|| left.text.cmp(&right.text))
-        .then_with(|| left.code.cmp(&right.code))
-        .then_with(|| left.attributes.cmp(&right.attributes))
 }
 
 #[cfg(test)]

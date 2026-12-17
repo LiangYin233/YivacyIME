@@ -3,10 +3,10 @@
 //! Merging is pure bookkeeping over already-scored candidates and never applies
 //! display policy; the merged list goes back to [`super::CandidateRanker`].
 
-use super::{append_attribute, code_len_without_separators, RankedEntry};
+use super::{append_attribute, code_len_without_separators};
 #[cfg(test)]
-use crate::analysis::CandidateMatchKind;
-use crate::recall::candidate_order;
+use crate::entry::CandidateMatchKind;
+use crate::entry::{candidate_order, RankedEntry};
 use std::cmp::Ordering;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder_defaults;

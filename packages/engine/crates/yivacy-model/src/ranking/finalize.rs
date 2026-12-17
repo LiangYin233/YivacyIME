@@ -1,6 +1,7 @@
 //! Blocked-candidate pruning, final projection, and learning-path resolution.
 
-use super::{CandidateRanker, RankedEntry};
+use super::CandidateRanker;
+use crate::entry::RankedEntry;
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_rules::CandidateOverrideKind;

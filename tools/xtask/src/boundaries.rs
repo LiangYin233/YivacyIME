@@ -82,7 +82,7 @@ const CORE_ALLOWED: &[&str] = &[
 ];
 
 /// Extension subsystem manifest and its allowed dependencies.
-const EXTENSIONS_MANIFEST: &str = "packages/engine/src/yivacy-extensions/Cargo.toml";
+const EXTENSIONS_MANIFEST: &str = "packages/engine/crates/yivacy-extensions/Cargo.toml";
 const EXTENSIONS_ALLOWED: &[&str] = &[
     "ferrous-opencc",
     "serde",
@@ -96,7 +96,7 @@ const EXTENSIONS_ALLOWED: &[&str] = &[
 ///
 /// `yivacy-lm` reads models that are trained outside this repository. It must
 /// stay below the decoder: no dictionary, pinyin, user or model crate.
-const LM_MANIFEST: &str = "packages/engine/src/yivacy-lm/Cargo.toml";
+const LM_MANIFEST: &str = "packages/engine/crates/yivacy-lm/Cargo.toml";
 const LM_ALLOWED: &[&str] = &[
     "ort",
     "pinyin",

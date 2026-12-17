@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.6"
+version = "0.44.7"
 dependencies = [
  "rustc-hash",
  "yivacy-pinyin",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.6"
+version = "0.44.7"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -4728,7 +4728,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.44.6"
+version = "0.44.7"
 dependencies = [
  "ferrous-opencc",
  "pinyin",
@@ -4742,14 +4742,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.44.6"
+version = "0.44.7"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.6"
+version = "0.44.7"
 dependencies = [
  "serde",
  "yivacy-rules",

@@ -5,9 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lib]
-path = "lib.rs"
-
 [features]
 evaluation-diagnostics = ["yivacy-model/evaluation-diagnostics"]
 default = ["neural-reranker"]
@@ -31,36 +28,36 @@ workspace = true
 [workspace]
 resolver = "2"
 members = [
-    "src/yivacy-types",
-    "src/yivacy-rules",
-    "src/yivacy-user",
-    "src/yivacy-pinyin",
-    "src/yivacy-dict",
-    "src/yivacy-dict/importer",
-    "src/yivacy-extensions",
-    "src/yivacy-lm",
-    "src/yivacy-model",
+    "crates/yivacy-types",
+    "crates/yivacy-rules",
+    "crates/yivacy-user",
+    "crates/yivacy-pinyin",
+    "crates/yivacy-dict",
+    "crates/yivacy-dict/importer",
+    "crates/yivacy-extensions",
+    "crates/yivacy-lm",
+    "crates/yivacy-model",
     "../ffi",
     "../server",
 ]
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.44.6"
+version = "0.44.7"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
-yivacy-types = { path = "src/yivacy-types" }
-yivacy-rules = { path = "src/yivacy-rules" }
-yivacy-pinyin = { path = "src/yivacy-pinyin" }
-yivacy-dict = { path = "src/yivacy-dict" }
-yivacy-rime-import = { path = "src/yivacy-dict/importer", default-features = false }
-yivacy-extensions = { path = "src/yivacy-extensions" }
-yivacy-lm = { path = "src/yivacy-lm", default-features = false }
-yivacy-model = { path = "src/yivacy-model", default-features = false }
-yivacy-user = { path = "src/yivacy-user" }
+yivacy-types = { path = "crates/yivacy-types" }
+yivacy-rules = { path = "crates/yivacy-rules" }
+yivacy-pinyin = { path = "crates/yivacy-pinyin" }
+yivacy-dict = { path = "crates/yivacy-dict" }
+yivacy-rime-import = { path = "crates/yivacy-dict/importer", default-features = false }
+yivacy-extensions = { path = "crates/yivacy-extensions" }
+yivacy-lm = { path = "crates/yivacy-lm", default-features = false }
+yivacy-model = { path = "crates/yivacy-model", default-features = false }
+yivacy-user = { path = "crates/yivacy-user" }
 ferrous-opencc = { version = "=0.4.0", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }

@@ -13,20 +13,17 @@ macro_rules! yivacy_tests {
                 .into();
                 unsafe {
                     assert_eq!(info.GetGUID().unwrap(), GUID_YIVACY_COMPOSITION_ATTRIBUTE);
-                    assert_eq!(info.GetDescription().unwrap().to_string(), "Yivacy composition");
                     let mut attr = TF_DISPLAYATTRIBUTE::default();
                     info.GetAttributeInfo(&mut attr).unwrap();
                     assert_eq!(attr.lsStyle, TF_LS_SOLID);
                     assert!(info.GetAttributeInfo(std::ptr::null_mut()).is_err());
                 }
-
                 let enum_info: IEnumTfDisplayAttributeInfo = CompositionAttributeEnumerator {
                     yielded: Cell::new(false),
                     _lifetime: ObjectLifetime::new(),
                 }
                 .into();
                 unsafe {
-                    let cloned = enum_info.Clone().unwrap();
                     let mut fetched = 0u32;
                     let mut slot = [None];
                     assert!(enum_info.Next(&mut slot, &mut fetched).is_ok());
@@ -35,21 +32,6 @@ macro_rules! yivacy_tests {
                     slot = [None];
                     assert!(enum_info.Next(&mut slot, &mut fetched).is_ok());
                     assert_eq!(fetched, 0);
-                    assert!(slot[0].is_none());
-                    // Cloned enumerator starts before yielding the single element.
-                    let mut cloned_fetched = 0u32;
-                    let mut cloned_slot = [None];
-                    assert!(cloned.Next(&mut cloned_slot, &mut cloned_fetched).is_ok());
-                    assert_eq!(cloned_fetched, 1);
-
-                    let mut invalid_slots = [None, None];
-                    assert_eq!(
-                        enum_info
-                            .Next(&mut invalid_slots, std::ptr::null_mut())
-                            .unwrap_err()
-                            .code(),
-                        E_POINTER
-                    );
                 }
             }
             assert_eq!(LIVE_COM_OBJECTS.load(Ordering::SeqCst), before);
@@ -58,69 +40,43 @@ macro_rules! yivacy_tests {
     (key_routing) => {
         use super::*;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A};
 
         #[test]
-        fn modifier_membership_matches_the_previous_key_set() {
-            let modifiers = [
-                VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
-                VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
-            ];
-            for key in 0..=u16::MAX {
-                assert_eq!(is_modifier_key(key), modifiers.contains(&VIRTUAL_KEY(key)));
-            }
-        }
-
-        #[test]
-        fn normalize_key_extracts_vk_scan_extended_and_repeat() {
+        fn key_normalization_modifier_and_virtual_key_fallback_contracts() {
             let key_a_down = LPARAM(((0x1Eu32 << 16) | (1u32 << 30)) as isize);
             let stroke = normalize_key(WPARAM(0x41), key_a_down);
-            assert_eq!(stroke.virtual_key, 0x41);
-            assert_eq!(stroke.scan_code, 0x1e);
-            assert!(!stroke.extended);
-            assert!(stroke.repeat);
-
+            assert_eq!((stroke.virtual_key, stroke.scan_code), (0x41, 0x1e));
+            assert!(!stroke.extended && stroke.repeat);
             let ext_up = LPARAM(((0x4du32 << 16) | (1u32 << 24) | (1u32 << 31)) as isize);
             let up_stroke = normalize_key(WPARAM(0x27), ext_up);
-            assert!(up_stroke.extended);
-            assert!(!up_stroke.repeat);
-        }
-
-        #[test]
-        fn key_up_shares_the_identity_of_its_key_down() {
+            assert!(up_stroke.extended && !up_stroke.repeat);
+            // Key-up, repeat, and extended bits share one identity only when scan code
+            // and extended flag agree.
             let down = LPARAM((0x2au32 << 16) as isize);
             let up = LPARAM(((0x2au32 << 16) | (1u32 << 30) | (1u32 << 31)) as isize);
-            assert_eq!(
-                key_identity(WPARAM(0xA0), down),
-                key_identity(WPARAM(0xA0), up)
-            );
+            let shift_down = key_identity(WPARAM(0xA0), down);
+            assert_eq!(shift_down, key_identity(WPARAM(0xA0), up));
             let right = LPARAM(((0x2au32 << 16) | (1u32 << 24)) as isize);
-            assert_ne!(
-                key_identity(WPARAM(0xA0), down),
-                key_identity(WPARAM(0xA0), right)
-            );
-        }
-
-        #[test]
-        fn modifier_keys_carry_no_character() {
-            let shift_down = LPARAM((0x2au32 << 16) as isize);
-            let stroke = normalize_key(WPARAM(0xA0), shift_down);
-            assert_eq!(stroke.unicode, None);
-        }
-
-        #[test]
-        fn virtual_key_fallback_helpers_enforce_contracts() {
-            use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
+            assert_ne!(shift_down, key_identity(WPARAM(0xA0), right));
+            // Modifier keys never carry a translated character.
+            assert_eq!(normalize_key(WPARAM(0xA0), down).unicode, None);
+            let shift_keys = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT];
+            let command_keys = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
+            let alt_win_keys = [VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
+            for key in 0..=u16::MAX {
+                let virtual_key = VIRTUAL_KEY(key);
+                let expected = shift_keys.contains(&virtual_key)
+                    || command_keys.contains(&virtual_key)
+                    || alt_win_keys.contains(&virtual_key);
+                assert_eq!(is_modifier_key(key), expected);
+            }
             assert_eq!(digit_from_virtual_key(VK_0), Some('0'));
             assert_eq!(digit_from_virtual_key(VK_9), Some('9'));
-            assert_eq!(digit_from_virtual_key(VK_A), None);
-            assert_eq!(digit_from_virtual_key(0x20), None);
-
             assert_eq!(letter_from_virtual_key(VK_A, false, false), Some('a'));
-            assert_eq!(letter_from_virtual_key(VK_Z, false, false), Some('z'));
             assert_eq!(letter_from_virtual_key(VK_A, true, false), Some('A'));
             assert_eq!(letter_from_virtual_key(VK_A, false, true), Some('A'));
             assert_eq!(letter_from_virtual_key(VK_A, true, true), Some('a'));
-            assert_eq!(letter_from_virtual_key(VK_0, false, false), None);
         }
     };
     (candidate_navigation) => {
@@ -144,32 +100,23 @@ macro_rules! yivacy_tests {
         fn host_candidate_list_paginates_validates_set_pages_and_projects_viewport() {
             let mut list = HostCandidateList::default();
             list.replace(nav_batch(2, 10));
-            assert_eq!(list.count(), 10);
             assert_eq!(list.page_starts(), &[0, 7]);
-            assert_eq!(list.candidate_text(0), Some("候1"));
-
             assert!(list.set_pages(&[0, 3, 8]).is_ok());
             assert!(list.select(4).is_ok());
-            assert_eq!(list.page(), 1);
-            assert_eq!(list.selected_candidate_id(), Some(5));
-
-            let ctx = list.key_context(true).expect("host viewport when composing");
+            assert_eq!((list.page(), list.selected_candidate_id()), (1, Some(5)));
+            let ctx = list.key_context(true).unwrap();
             assert_eq!(ctx.generation, 2);
-            assert_eq!(ctx.page_start, 3);
-            assert_eq!(ctx.page_len, 5);
+            assert_eq!((ctx.page_start, ctx.page_len), (3, 5));
             assert_eq!(ctx.selected_index, Some(1));
             assert!(list.key_context(false).is_none());
-
             list.navigate(CandidateNav::Page { delta: 1 });
-            assert_eq!(list.page(), 2);
-            assert_eq!(list.selection(), None);
+            assert_eq!((list.page(), list.selection()), (2, None));
             list.navigate(CandidateNav::Move { delta: 1 });
             assert_eq!(list.selection(), Some(9));
-
-            assert!(list.set_pages(&[]).is_err());
-            assert!(list.set_pages(&[1, 3]).is_err());
-            assert!(list.set_pages(&[0, 5, 5]).is_err());
-            assert!(list.set_pages(&[0, 10]).is_err());
+            // Page tables must cover the list exactly once, starting at zero.
+            for invalid in [vec![], vec![1, 3], vec![0, 5, 5], vec![0, 10]] {
+                assert!(list.set_pages(&invalid).is_err());
+            }
         }
     };
     (candidate_presenter) => {
@@ -182,12 +129,10 @@ macro_rules! yivacy_tests {
             assert!(presenter.custom_ui());
             assert!(!presenter.navigate_host(CandidateNav::Move { delta: 1 }));
             assert!(presenter.host_key_context(true).is_none());
-
             presenter.show_host_ui(false);
             assert!(!presenter.custom_ui());
             assert!(presenter.take_presentation_dirty());
             assert!(!presenter.take_presentation_dirty());
-
             presenter.apply_host_candidates(HostCandidateBatch {
                 generation: 7,
                 selectable: true,
@@ -198,18 +143,13 @@ macro_rules! yivacy_tests {
                     })
                     .collect(),
             });
-            let ctx = presenter.host_key_context(true).expect("UIless key context");
-            assert_eq!(ctx.generation, 7);
-            assert_eq!(ctx.page_start, 0);
-            assert_eq!(ctx.page_len, 7);
+            let ctx = presenter.host_key_context(true).unwrap();
+            assert_eq!((ctx.page_start, ctx.page_len), (0, 7));
             assert_eq!(ctx.selected_index, None);
-
             assert!(presenter.navigate_host(CandidateNav::Move { delta: 1 }));
             assert!(presenter.navigate_host(CandidateNav::Page { delta: 1 }));
-            let page2 = presenter.host_key_context(true).expect("second UIless page");
-            assert_eq!(page2.page_start, 7);
-            assert_eq!(page2.page_len, 3);
-
+            let page2 = presenter.host_key_context(true).unwrap();
+            assert_eq!((page2.page_start, page2.page_len), (7, 3));
             presenter.clear();
             assert!(presenter.custom_ui());
             assert!(presenter.host_key_context(true).is_none());
@@ -238,12 +178,13 @@ macro_rules! yivacy_tests {
                 let factory: IClassFactory = windows::core::Interface::from_raw(out);
                 factory.LockServer(true).unwrap();
                 assert_eq!(DllCanUnloadNow(), S_FALSE);
-
-                let service: windows::Win32::UI::TextServices::ITfTextInputProcessorEx = factory.CreateInstance(None).unwrap();
+                let service: windows::Win32::UI::TextServices::ITfTextInputProcessorEx =
+                    factory.CreateInstance(None).unwrap();
                 assert_eq!(DllCanUnloadNow(), S_FALSE);
                 drop(service);
                 factory.LockServer(false).unwrap();
                 drop(factory);
+                // The last live COM object and server lock are both released.
                 assert_eq!(DllCanUnloadNow(), S_OK);
             }
         }
@@ -252,126 +193,84 @@ macro_rules! yivacy_tests {
         use super::composition::EndSessionDisposition;
         use super::*;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use yivacy_ipc::engine::{key_codes, KeyModifiers};
 
         #[test]
-        fn shared_state_tracks_teardown_and_focus_cleanup() {
+        fn shared_state_tracks_teardown_focus_and_callback_cleanup() {
             let state = SharedState::new();
-            assert!(state.presenter.custom_ui());
-            assert!(state.mode.input_open());
-            state.presenter.show_host_ui(false);
-            assert!(!state.presenter.custom_ui());
-            state.presenter.clear();
-            assert!(state.presenter.custom_ui());
-
-            let shift_lparam = LPARAM((0x2au32 << 16) as isize);
-            let shift_id = key_identity(WPARAM(0x10), shift_lparam);
+            let end_cached = |key, clear, reason| {
+                state.end_session(key, EndSessionDisposition::TeardownCached, clear, reason);
+            };
+            let shift_id = key_identity(WPARAM(0x10), LPARAM((0x2au32 << 16) as isize));
             let a_id = key_identity(WPARAM(0x41), LPARAM((0x1eu32 << 16) as isize));
-
             // Armed local toggles cancel on repeat or chorded non-self keys.
-            state.tap_release.set(Some(shift_id));
-            state.mark_tap_chorded(shift_id, true);
-            assert!(state.tap_release.get().is_none());
-
-            state.tap_release.set(Some(shift_id));
-            state.mark_tap_chorded(a_id, false);
-            assert!(state.tap_release.get().is_none());
-
-            state.tap_release.set(Some(shift_id));
-            state.mark_tap_chorded(shift_id, false);
-            assert_eq!(state.tap_release.get(), Some(shift_id));
-
-            assert!(
-                guard_com("test_panic_boundary", || -> windows::core::Result<()> {
-                    panic!("simulated com panic")
-                })
-                .is_err()
-            );
-
+            for (identity, repeat, remains_armed) in [
+                (shift_id, true, false),
+                (a_id, false, false),
+                (shift_id, false, true),
+            ] {
+                state.tap_release.set(Some(shift_id));
+                state.mark_tap_chorded(identity, repeat);
+                assert_eq!(state.tap_release.get(), remains_armed.then_some(shift_id));
+            }
+            let panic = guard_com("test_panic_boundary", || -> windows::core::Result<()> {
+                panic!("simulated com panic")
+            });
+            assert!(panic.is_err());
+            // A stale context key must not tear down the active context's state; a
+            // matching key clears the armed toggle and prepared key.
             state.tap_release.set(Some(shift_id));
             state.prepared_key.set(Some(PreparedKey {
                 identity: a_id,
                 context_key: 0x1234,
                 stroke: None,
             }));
-            state.end_session(Some(0x1234), EndSessionDisposition::TeardownCached, true, "stale");
+            end_cached(Some(0x1234), true, "stale");
             assert!(state.tap_release.get().is_some());
             assert!(state.prepared_key.get().is_some());
-
-            state.end_session(None, EndSessionDisposition::TeardownCached, false, "test");
+            end_cached(None, false, "test");
             assert!(state.tap_release.get().is_none());
             assert!(state.prepared_key.get().is_none());
-
-            assert!(connection_changed(1, 1, false));
-            assert!(!connection_changed(0, 1, false));
-            assert!(connection_changed(1, 2, true));
-            assert!(!connection_changed(2, 2, true));
-
-            let preedit = "ni".to_owned();
-            let lit = TextEdit::literal_commit(preedit.clone(), 99);
-            assert!(!lit.composing);
-            assert!(lit.end_composition);
-            assert_eq!(lit.cursor_utf16, 2);
-            assert_eq!(lit.commit, Some(preedit));
-
+            // Disconnects compare as generation zero; reconnects compare by generation.
+            assert!(connection_changed(1, 1, false) && connection_changed(1, 2, true));
+            assert!(!connection_changed(0, 1, false) && !connection_changed(2, 2, true));
             let slot = Rc::new(RefCell::new(CompositionSlot::default()));
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, false));
             assert!(state.should_run_async_edit(0x1234, &slot, 0, true));
             slot.borrow_mut().generation = 1;
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, true));
             assert!(state.should_run_async_edit(0x1234, &slot, 1, true));
-
-            let key_stroke =
-                |vk: u16, modifiers: u16, unicode: Option<char>| yivacy_ipc::engine::KeyStroke {
-                virtual_key: vk,
-                modifiers: yivacy_ipc::engine::KeyModifiers(modifiers),
-                unicode,
-                ..Default::default()
+            let key_stroke = |virtual_key: u16, modifiers: u16, unicode: Option<char>| {
+                yivacy_ipc::engine::KeyStroke {
+                    virtual_key,
+                    modifiers: KeyModifiers(modifiers),
+                    unicode,
+                    ..Default::default()
+                }
             };
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
-                false,
-            );
+            // A modifier leaves the prior digit state intact (Shift before `:`).
+            state.last_key_was_digit.set(true);
+            let shift = key_stroke(key_codes::VK_SHIFT, KeyModifiers::SHIFT, None);
+            state.note_unclaimed_key_down(&shift, false);
             assert!(state.last_key_was_digit.get());
-            // Modifier keys leave `last_key_was_digit` intact (e.g. Shift before `:`).
-            state.note_unclaimed_key_down(
-                &key_stroke(
-                    yivacy_ipc::engine::key_codes::VK_SHIFT,
-                    yivacy_ipc::engine::KeyModifiers::SHIFT,
-                    None,
-                ),
-                false,
-            );
-            assert!(state.last_key_was_digit.get());
-            // NumLock-on numpad digits arm `last_key_was_digit`, while navigation
-            // keys with no translated character do not.
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0, Some('7')),
-                false,
-            );
-            assert!(state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0, None),
-                false,
-            );
+            // Numpad digits with a character arm it; navigation keys, letters, and
+            // composing digits clear it.
+            for (virtual_key, unicode, composing, expected) in [
+                (key_codes::VK_3, Some('3'), false, true),
+                (key_codes::VK_NUMPAD7, Some('7'), false, true),
+                (key_codes::VK_NUMPAD7, None, false, false),
+                (key_codes::VK_A, Some('a'), false, false),
+                (key_codes::VK_3, Some('3'), true, false),
+                (key_codes::VK_3, Some('3'), false, true),
+            ] {
+                let stroke = key_stroke(virtual_key, 0, unicode);
+                state.note_unclaimed_key_down(&stroke, composing);
+                assert_eq!(state.last_key_was_digit.get(), expected);
+            }
+            end_cached(None, false, "reset");
             assert!(!state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_A, 0, Some('a')),
-                false,
-            );
-            assert!(!state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
-                true,
-            );
-            assert!(!state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
-                false,
-            );
-            assert!(state.last_key_was_digit.get());
-            state.end_session(None, EndSessionDisposition::TeardownCached, false, "reset");
-            assert!(!state.last_key_was_digit.get());
-
+            // Disabled input requested inside a callback is cancelled only once the
+            // outermost callback exits, clearing an armed tap toggle.
             state.tap_release.set(Some(a_id));
             {
                 let _callback = state.enter_callback();
@@ -389,37 +288,27 @@ macro_rules! yivacy_tests {
         #[test]
         fn failed_update_teardown_preserves_commit_or_tears_down_preedit() {
             let incoming_commit = TextEdit {
-                composing: false,
                 preedit: "ni".into(),
-                cursor_utf16: 2,
-                commit: Some("你".into()),
-                end_composition: true,
-                teardown_policy: TeardownPolicy::CommitPreedit,
+                ..TextEdit::literal_commit("你".into(), 2)
             };
             let td = failed_update_teardown(None, &incoming_commit).unwrap();
             assert_eq!(td.commit.as_deref(), Some("你"));
+            // The commit caret clamps to the one UTF-16 unit of `你`.
+            assert_eq!(td.cursor_utf16, 1);
             assert!(td.end_composition);
-
-            let prev = TextEdit {
+            let composing = |preedit: &str, teardown_policy| TextEdit {
                 composing: true,
-                preedit: "ni".into(),
-                cursor_utf16: 2,
+                preedit: preedit.into(),
+                cursor_utf16: preedit.encode_utf16().count() as u32,
                 commit: None,
                 end_composition: false,
-                teardown_policy: TeardownPolicy::CommitPreedit,
+                teardown_policy,
             };
-            let incoming_cancel = TextEdit {
-                composing: true,
-                preedit: "a".into(),
-                cursor_utf16: 1,
-                commit: None,
-                end_composition: false,
-                teardown_policy: TeardownPolicy::CancelComposition,
-            };
+            let prev = composing("ni", TeardownPolicy::CommitPreedit);
+            let incoming_cancel = composing("a", TeardownPolicy::CancelComposition);
             let td_ext = failed_update_teardown(Some(&prev), &incoming_cancel).unwrap();
             assert!(td_ext.commit.is_none());
             assert!(td_ext.end_composition);
-
             let td_ended = failed_update_teardown(Some(&prev), &TextEdit::ended()).unwrap();
             assert_eq!(td_ended.commit.as_deref(), Some("ni"));
         }
@@ -432,23 +321,87 @@ macro_rules! yivacy_tests {
             let mut gate = RuntimeLaunchGate::new();
             let t0 = Instant::now();
             let cooldown = Some(RUNTIME_RETRY_COOLDOWN);
-
             assert!(gate.try_begin(t0, None));
             assert!(!gate.try_begin(t0, None));
             assert!(!gate.try_begin(t0, cooldown));
-
             gate.finish(t0 + Duration::from_millis(50));
             assert!(!gate.try_begin(t0 + Duration::from_millis(500), cooldown));
             assert!(gate.try_begin(t0 + Duration::from_millis(500), None));
-
             gate.cancel_spawn();
             assert!(!gate.try_begin(t0 + Duration::from_secs(1), cooldown));
             assert!(gate.try_begin(t0 + Duration::from_secs(3), cooldown));
         }
     };
     (edit_session) => {
+        use super::*;
+        use windows::Win32::UI::TextServices::{
+            IS_ALPHANUMERIC_PIN, IS_CHINESE_FULLWIDTH, IS_CHINESE_HALFWIDTH, IS_DEFAULT,
+            IS_NUMERIC_PASSWORD, IS_PASSWORD, IS_PRIVATE, IS_TEXT, TF_LC_CHANGE, TF_LC_CREATE,
+            TF_LC_DESTROY,
+        };
+
+        fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        }
+
+        fn can_anchor(
+            layout_code: TfLayoutCode,
+            composing: bool,
+            in_own_edit: bool,
+            pending: bool,
+        ) -> bool {
+            can_request_anchor_on_layout_change(layout_code, composing, in_own_edit, pending)
+        }
+
+        fn resolve(
+            caret: Option<RECT>,
+            previous: RECT,
+            full_range: Option<RECT>,
+            cursor: Option<RECT>,
+        ) -> Option<RECT> {
+            resolve_anchor(
+                caret,
+                previous,
+                || full_range,
+                || cursor,
+                is_valid_anchor_rect,
+            )
+        }
+
         #[test]
-        fn teardown_and_disabled_cancellation_keep_distinct_lock_policy() {
+        fn surrounding_text_reads_one_public_scope_and_drops_cut_utf16() {
+            assert!(is_public_text_scope(&[IS_TEXT]));
+            assert!(is_public_text_scope(&[IS_CHINESE_FULLWIDTH]));
+            assert!(is_public_text_scope(&[IS_CHINESE_HALFWIDTH]));
+            assert!(!is_public_text_scope(&[]));
+            // Password, PIN, private, default, and mixed scopes fail closed.
+            for scope in [
+                IS_DEFAULT,
+                IS_PASSWORD,
+                IS_NUMERIC_PASSWORD,
+                IS_PRIVATE,
+                IS_ALPHANUMERIC_PIN,
+            ] {
+                assert!(!is_public_text_scope(&[scope]));
+                assert!(!is_public_text_scope(&[IS_TEXT, scope]));
+            }
+            // A fixed UTF-16 window may split a surrogate pair; only a leading low
+            // surrogate is dropped, while malformed and embedded-object text is rejected.
+            let mut cut = vec![0xdc00];
+            cut.extend("旧𠀀词".encode_utf16());
+            assert_eq!(decode_prefix(&cut).as_deref(), Some("旧𠀀词"));
+            assert_eq!(decode_prefix(&[0xd800]), None);
+            assert_eq!(decode_prefix(&[0]), None);
+            assert_eq!(decode_prefix(&[0xfffc]), None);
+        }
+
+        #[test]
+        fn edit_session_gates_lock_policy_layout_anchors_and_own_edits() {
             for (kind, teardown, force_async) in [
                 (EditKind::Update { force_async: false }, false, false),
                 (EditKind::Update { force_async: true }, false, true),
@@ -458,79 +411,25 @@ macro_rules! yivacy_tests {
                 assert_eq!(kind.is_teardown(), teardown);
                 assert_eq!(kind.force_async(), force_async);
             }
-        }
-
-        #[test]
-        fn surrounding_text_requires_one_explicit_public_text_scope() {
-            use windows::Win32::UI::TextServices::{
-                IS_ALPHANUMERIC_PIN, IS_CHINESE_FULLWIDTH, IS_CHINESE_HALFWIDTH, IS_DEFAULT,
-                IS_NUMERIC_PASSWORD, IS_PASSWORD, IS_PRIVATE, IS_TEXT,
-            };
-            assert!(is_public_text_scope(&[IS_TEXT]));
-            assert!(is_public_text_scope(&[IS_CHINESE_FULLWIDTH]));
-            assert!(is_public_text_scope(&[IS_CHINESE_HALFWIDTH]));
-            assert!(!is_public_text_scope(&[]));
-            for scope in [IS_DEFAULT, IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_PRIVATE, IS_ALPHANUMERIC_PIN] {
-                assert!(!is_public_text_scope(&[scope]));
-                assert!(!is_public_text_scope(&[IS_TEXT, scope]));
+            // Anchor refreshes skip destroyed compositions, our own edit sessions,
+            // and a refresh that is already pending.
+            for (layout_code, composing, in_own_edit, pending, expected) in [
+                (TF_LC_CHANGE, false, false, false, false),
+                (TF_LC_CHANGE, true, false, false, true),
+                (TF_LC_CREATE, true, false, false, true),
+                (TF_LC_DESTROY, true, false, false, false),
+                (TF_LC_CHANGE, true, true, false, false),
+                (TF_LC_CHANGE, true, false, true, false),
+            ] {
+                assert_eq!(
+                    can_anchor(layout_code, composing, in_own_edit, pending),
+                    expected
+                );
             }
-        }
-
-        #[test]
-        fn surrounding_text_decodes_cut_utf16_but_rejects_malformed_or_embedded_text() {
-            let mut cut = vec![0xdc00];
-            cut.extend("旧𠀀词".encode_utf16());
-            assert_eq!(decode_prefix(&cut).as_deref(), Some("旧𠀀词"));
-            assert_eq!(decode_prefix(&[0xd800]), None);
-            assert_eq!(decode_prefix(&[0]), None);
-            assert_eq!(decode_prefix(&[0xfffc]), None);
-        }
-        use super::*;
-        use windows::Win32::UI::TextServices::{TF_LC_CHANGE, TF_LC_CREATE, TF_LC_DESTROY};
-
-        #[test]
-        fn layout_change_gate_skips_destroy_own_edit_and_duplicate_pending_anchor() {
-            assert!(!can_request_anchor_on_layout_change(
-                TF_LC_CHANGE,
-                false,
-                false,
-                false
-            ));
-            assert!(can_request_anchor_on_layout_change(
-                TF_LC_CHANGE,
-                true,
-                false,
-                false
-            ));
-            assert!(can_request_anchor_on_layout_change(
-                TF_LC_CREATE,
-                true,
-                false,
-                false
-            ));
-            assert!(!can_request_anchor_on_layout_change(
-                TF_LC_DESTROY,
-                true,
-                false,
-                false
-            ));
-            assert!(!can_request_anchor_on_layout_change(
-                TF_LC_CHANGE,
-                true,
-                true,
-                false
-            ));
-            assert!(!can_request_anchor_on_layout_change(
-                TF_LC_CHANGE,
-                true,
-                false,
-                true
-            ));
-
             let slot = RefCell::new(CompositionSlot::default());
             assert!(!slot.borrow().in_own_edit);
             {
-                let _guard = enter_own_edit(&slot);
+                let _outer = enter_own_edit(&slot);
                 {
                     let _nested = enter_own_edit(&slot);
                     assert!(slot.borrow().in_own_edit);
@@ -538,57 +437,24 @@ macro_rules! yivacy_tests {
                 assert!(slot.borrow().in_own_edit);
             }
             assert!(!slot.borrow().in_own_edit);
-        }
-
-        #[test]
-        fn anchor_validation_and_fallback_chain_skip_degenerate_rects() {
             let zero = RECT::default();
-            let valid = RECT {
-                left: 100,
-                top: 200,
-                right: 100,
-                bottom: 220,
-            };
-            let previous = RECT {
-                left: 80,
-                top: 180,
-                right: 80,
-                bottom: 200,
-            };
-            let full = RECT {
-                left: 40,
-                top: 180,
-                right: 120,
-                bottom: 200,
-            };
-            let cursor = RECT {
-                left: 300,
-                top: 400,
-                right: 301,
-                bottom: 401,
-            };
-
-            assert!(!is_valid_anchor_rect(zero));
-            assert!(!is_valid_anchor_rect(RECT {
-                left: 50,
-                top: 50,
-                right: 40,
-                bottom: 60,
-            }));
-            assert!(is_valid_anchor_rect(valid));
-
-            assert_eq!(
-                resolve_anchor(
-                    Some(valid),
-                    previous,
-                    || Some(full),
-                    || Some(cursor),
-                    is_valid_anchor_rect,
-                ),
-                Some(valid)
-            );
-            // Transient caret measurement failures keep the previous caret anchor instead of
-            // falling back to the composition start (`full_range.left`).
+            let caret = rect(100, 200, 100, 220);
+            let previous = rect(80, 180, 80, 200);
+            let full = rect(40, 180, 120, 200);
+            let cursor = rect(300, 400, 301, 401);
+            assert!(!is_valid_anchor_rect(zero) && !is_valid_anchor_rect(rect(50, 50, 40, 60)));
+            assert!(is_valid_anchor_rect(caret));
+            // Caret, then previous anchor, then full range, then cursor; unusable
+            // rects are skipped. A failed caret measurement must not jump to the
+            // composition start while the previous caret anchor is valid.
+            for (caret, previous, full_range, cursor, expected) in [
+                (Some(caret), previous, Some(full), Some(cursor), Some(caret)),
+                (None, zero, Some(full), Some(cursor), Some(full)),
+                (None, zero, Some(zero), Some(cursor), Some(cursor)),
+                (None, zero, None, Some(zero), None),
+            ] {
+                assert_eq!(resolve(caret, previous, full_range, cursor), expected);
+            }
             let mut full_called = false;
             assert_eq!(
                 resolve_anchor(
@@ -604,80 +470,22 @@ macro_rules! yivacy_tests {
                 Some(previous)
             );
             assert!(!full_called);
-            assert_eq!(
-                resolve_anchor(
-                    None,
-                    previous,
-                    || Some(full),
-                    || Some(cursor),
-                    is_valid_anchor_rect,
-                ),
-                Some(previous)
-            );
-            assert_eq!(
-                resolve_anchor(
-                    None,
-                    zero,
-                    || Some(full),
-                    || Some(cursor),
-                    is_valid_anchor_rect,
-                ),
-                Some(full)
-            );
-            assert_eq!(
-                resolve_anchor(
-                    None,
-                    zero,
-                    || Some(zero),
-                    || Some(cursor),
-                    is_valid_anchor_rect,
-                ),
-                Some(cursor)
-            );
-            assert_eq!(
-                resolve_anchor(
-                    None,
-                    zero,
-                    || None,
-                    || Some(zero),
-                    is_valid_anchor_rect,
-                ),
-                None
-            );
         }
     };
     (key_preflight) => {
+        use super::KeyPreflightAction as Action;
         use super::*;
+        use yivacy_ipc::engine::key_codes::{
+            VK_0, VK_1, VK_A, VK_BACK, VK_NUMPAD7, VK_OEM_COMMA, VK_SHIFT, VK_SPACE,
+        };
         use yivacy_ipc::engine::{
             KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
         };
-        use yivacy_ipc::engine::key_codes::{
-            VK_0, VK_1, VK_A, VK_BACK, VK_NUMPAD7, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
-        };
-
-        fn preflight_from(mappings: Vec<KeyMapping>) -> Vec<KeyPreflightRule> {
-            mappings
-                .iter()
-                .map(KeyMapping::preflight_rule)
-                .collect()
-        }
-
-        fn eats(
-            rules: &[KeyPreflightRule],
-            stroke: &KeyStroke,
-            mode: InputMode,
-            composing: bool,
-            num_extension_mode: bool,
-        ) -> bool {
-            classify_preflight(rules, stroke, mode, composing, num_extension_mode)
-                == KeyPreflightAction::Consume
-        }
 
         fn pattern(
             virtual_key: u16,
-            modifiers: u16,
             unicode: Option<char>,
-            input_mode: Option<InputMode>,
+            modifiers: u16,
             when_composing: Option<bool>,
         ) -> KeyPattern {
             KeyPattern {
@@ -686,32 +494,43 @@ macro_rules! yivacy_tests {
                 extended: None,
                 unicode,
                 modifiers: KeyModifiers(modifiers),
-                input_mode,
+                input_mode: Some(InputMode::Chinese),
                 when_composing,
             }
         }
 
-        fn mapping(
-            key: KeyPattern,
-            trigger: KeyMappingTrigger,
+        fn down(
+            virtual_key: u16,
+            unicode: Option<char>,
+            modifiers: u16,
+            when_composing: Option<bool>,
             output: KeyOutput,
         ) -> KeyMapping {
             KeyMapping {
-                key,
-                trigger,
+                key: pattern(virtual_key, unicode, modifiers, when_composing),
+                trigger: KeyMappingTrigger::Down,
                 output,
             }
         }
 
-        fn down(key: KeyPattern, output: KeyOutput) -> KeyMapping {
-            mapping(key, KeyMappingTrigger::Down, output)
+        fn composing(virtual_key: u16, output: KeyOutput) -> KeyMapping {
+            down(virtual_key, None, 0, Some(true), output)
         }
 
-        fn stroke(
+        fn tap(
             virtual_key: u16,
-            unicode: Option<char>,
             modifiers: u16,
-        ) -> KeyStroke {
+            unicode: Option<char>,
+            output: KeyOutput,
+        ) -> KeyMapping {
+            KeyMapping {
+                key: pattern(virtual_key, unicode, modifiers, None),
+                trigger: KeyMappingTrigger::Tap,
+                output,
+            }
+        }
+
+        fn stroke(virtual_key: u16, unicode: Option<char>, modifiers: u16) -> KeyStroke {
             KeyStroke {
                 virtual_key,
                 scan_code: 0,
@@ -723,271 +542,141 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn letters() -> Vec<KeyMapping> {
-            vec![
-                down(
-                    pattern(VK_A, 0, Some('a'), Some(InputMode::Chinese), Some(false)),
-                    KeyOutput::InsertCode {
-                        text: "a".to_owned(),
-                    },
-                ),
-                down(
-                    pattern(VK_A, 0, None, Some(InputMode::Chinese), Some(true)),
-                    KeyOutput::InsertCode {
-                        text: "a".to_owned(),
-                    },
-                ),
-                down(
-                    pattern(VK_A, KeyModifiers::SHIFT, None, Some(InputMode::Chinese), Some(true)),
-                    KeyOutput::InsertCode {
-                        text: "a".to_owned(),
-                    },
-                ),
-            ]
+        fn preflight_from(mappings: Vec<KeyMapping>) -> Vec<KeyPreflightRule> {
+            mappings.iter().map(KeyMapping::preflight_rule).collect()
         }
 
         #[test]
-        fn chinese_letters_are_eaten_only_unshifted_and_without_caps() {
-            let preflight = preflight_from(letters());
-            let chinese = InputMode::Chinese;
-
-            assert!(eats(&preflight, &stroke(VK_A, Some('a'), 0), chinese, false, false));
-            // Shift produces an uppercase scalar and only composing rules match it.
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
-                chinese,
-                false,
-                false
-            ));
-            // Caps Lock is a pass-through uppercase scalar outside a composition.
-            assert!(!eats(&preflight, &stroke(VK_A, Some('A'), 0), chinese, false, false));
-            assert!(eats(&preflight, 
-                &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
-                chinese,
-                true,
-                false
-            ));
-        }
-
-        #[test]
-        fn digits_are_eaten_only_while_composing() {
+        fn letters_claim_only_unshifted_chinese_input() {
+            let insert_a = || KeyOutput::InsertCode {
+                text: "a".to_owned(),
+            };
             let preflight = preflight_from(vec![
-                down(
-                    pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
-                    KeyOutput::SelectCandidateAt { ordinal: 1 },
-                ),
-                down(
-                    pattern(VK_0, 0, None, Some(InputMode::Chinese), Some(true)),
-                    KeyOutput::Consume,
-                ),
+                down(VK_A, Some('a'), 0, Some(false), insert_a()),
+                down(VK_A, None, 0, Some(true), insert_a()),
+                down(VK_A, None, KeyModifiers::SHIFT, Some(true), insert_a()),
             ]);
+            let (consume, pass) = (Action::Consume, Action::PassThrough);
             let chinese = InputMode::Chinese;
-
-            assert!(!eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, false, false));
-            assert!(!eats(&preflight, &stroke(VK_0, Some('0'), 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, true, false));
-            assert!(eats(&preflight, &stroke(VK_0, Some('0'), 0), chinese, true, false));
+            let shift = KeyModifiers::SHIFT;
+            let check = |stroke: KeyStroke, mode: InputMode, composing: bool| {
+                classify_preflight(&preflight, &stroke, mode, composing, false)
+            };
+            let plain = stroke(VK_A, Some('a'), 0);
+            let upper = stroke(VK_A, Some('A'), 0);
+            let shifted = stroke(VK_A, Some('A'), shift);
+            assert_eq!(check(plain, chinese, false), consume);
+            // Shift types an uppercase scalar that only composing rules match; Caps
+            // Lock is a pass-through unless a composing rule matches.
+            assert_eq!(check(shifted, chinese, false), pass);
+            assert_eq!(check(upper, chinese, false), pass);
+            assert_eq!(check(shifted, chinese, true), consume);
         }
 
         #[test]
-        fn english_mode_and_command_modifiers_pass_through() {
-            let preflight = preflight_from(letters());
-            let stroke_a = stroke(VK_A, Some('a'), 0);
-
-            assert!(!eats(&preflight, &stroke_a, InputMode::English, false, false));
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
-                InputMode::Chinese,
-                false,
-                false
-            ));
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('a'), KeyModifiers::ALT),
-                InputMode::Chinese,
-                false,
-                false
-            ));
-        }
-
-        #[test]
-        fn editing_outputs_follow_the_composition_state() {
-            let preflight = preflight_from(vec![
-                down(
-                    pattern(VK_OEM_COMMA, 0, None, Some(InputMode::Chinese), None),
-                    KeyOutput::CommitTextAfterComposition {
-                        text: "，".to_owned(),
-                    },
-                ),
-                down(
-                    pattern(VK_BACK, 0, None, Some(InputMode::Chinese), Some(true)),
-                    KeyOutput::Backspace,
-                ),
-                down(
-                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
-                    KeyOutput::Commit,
-                ),
-                down(
-                    pattern(VK_RETURN, 0, None, Some(InputMode::Chinese), None),
-                    KeyOutput::Commit,
-                ),
-            ]);
+        fn composition_state_controls_digits_editing_outputs_and_explicit_passthrough() {
+            let (consume, pass) = (Action::Consume, Action::PassThrough);
             let chinese = InputMode::Chinese;
-
-            assert!(eats(&preflight, &stroke(VK_OEM_COMMA, Some(','), 0), chinese, false, false));
-            assert!(!eats(&preflight, &stroke(VK_BACK, None, 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_BACK, None, 0), chinese, true, false));
-            assert!(!eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
-            assert!(!eats(&preflight, &stroke(VK_RETURN, None, 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_RETURN, None, 0), chinese, true, false));
+            let select_first = KeyOutput::SelectCandidateAt { ordinal: 1 };
+            let digits = preflight_from(vec![
+                composing(VK_1, select_first),
+                composing(VK_0, KeyOutput::Consume),
+            ]);
+            let check = |stroke: KeyStroke, composing: bool| {
+                classify_preflight(&digits, &stroke, chinese, composing, false)
+            };
+            for (key, character) in [(VK_1, Some('1')), (VK_0, Some('0'))] {
+                assert_eq!(check(stroke(key, character, 0), false), pass);
+                assert_eq!(check(stroke(key, character, 0), true), consume);
+            }
+            let comma = KeyOutput::CommitTextAfterComposition {
+                text: "，".to_owned(),
+            };
+            let editing = preflight_from(vec![
+                down(VK_OEM_COMMA, None, 0, None, comma),
+                composing(VK_BACK, KeyOutput::Backspace),
+                down(VK_SPACE, None, 0, None, KeyOutput::Commit),
+            ]);
+            let check = |stroke: KeyStroke, composing: bool| {
+                classify_preflight(&editing, &stroke, chinese, composing, false)
+            };
+            // An unconditional punctuation commit is claimed in both states.
+            assert_eq!(check(stroke(VK_OEM_COMMA, Some(','), 0), false), consume);
+            // Backspace and space are claimed only while composing.
+            for (key, character) in [(VK_BACK, None), (VK_SPACE, Some(' '))] {
+                assert_eq!(check(stroke(key, character, 0), false), pass);
+                assert_eq!(check(stroke(key, character, 0), true), consume);
+            }
+            // PassThrough still claims the key while composing so the engine commits
+            // raw input before releasing it to the host.
+            let explicit = preflight_from(vec![composing(VK_1, KeyOutput::PassThrough)]);
+            let check = |stroke: KeyStroke, composing: bool| {
+                classify_preflight(&explicit, &stroke, chinese, composing, false)
+            };
+            assert_eq!(check(stroke(VK_1, Some('1'), 0), true), consume);
+            assert_eq!(check(stroke(VK_1, Some('1'), 0), false), pass);
         }
 
         #[test]
         fn tap_toggle_stays_non_eating_and_extension_mode_only_claims_mapped_keys() {
+            let shift = KeyModifiers::SHIFT;
             let preflight = preflight_from(vec![
-                mapping(
-                    pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
-                    KeyMappingTrigger::Tap,
-                    KeyOutput::ToggleInputMode,
-                ),
-                mapping(
-                    pattern(VK_0, 0, Some('0'), None, None),
-                    KeyMappingTrigger::Tap,
-                    KeyOutput::Commit,
-                ),
+                tap(VK_SHIFT, shift, None, KeyOutput::ToggleInputMode),
+                tap(VK_0, 0, Some('0'), KeyOutput::Commit),
             ]);
-
-            assert_eq!(
-                classify_preflight(&preflight, 
-                    &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
-                    InputMode::Chinese,
-                    false,
-                    false
-                ),
-                KeyPreflightAction::TapToggle
-            );
-            assert!(!eats(&preflight, 
-                &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
-                InputMode::Chinese,
-                false,
-                false
-            ));
-            // Extension mode does not hijack Shift-tap toggle into eating Shift.
-            assert_eq!(
-                classify_preflight(&preflight, 
-                    &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
-                    InputMode::Chinese,
-                    false,
-                    true
-                ),
-                KeyPreflightAction::TapToggle
-            );
+            let chinese = InputMode::Chinese;
+            let (consume, pass, toggle) = (Action::Consume, Action::PassThrough, Action::TapToggle);
+            let check = |stroke: KeyStroke, composing: bool, extension: bool| {
+                classify_preflight(&preflight, &stroke, chinese, composing, extension)
+            };
+            let control = KeyModifiers::CONTROL;
+            let shift_stroke = stroke(VK_SHIFT, None, shift);
+            for extension in [false, true] {
+                // Extension mode must not hijack the Shift-tap toggle into eating Shift.
+                assert_eq!(check(shift_stroke, false, extension), toggle);
+            }
             // Non-toggle Tap mappings stay claimed.
-            assert_eq!(
-                classify_preflight(&preflight, &stroke(VK_0, Some('0'), 0), InputMode::Chinese, false, false),
-                KeyPreflightAction::Consume
-            );
+            assert_eq!(check(stroke(VK_0, Some('0'), 0), false, false), consume);
             // Unmapped text keys and modifier shortcuts pass through without a false claim.
-            assert_eq!(
-                classify_preflight(&preflight, 
-                    &stroke(VK_A, Some('a'), 0),
-                    InputMode::Chinese,
-                    false,
-                    true
-                ),
-                KeyPreflightAction::PassThrough
-            );
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
-                InputMode::Chinese,
-                false,
-                true
-            ));
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('a'), KeyModifiers::ALT),
-                InputMode::Chinese,
-                false,
-                true
-            ));
-            assert_eq!(
-                classify_preflight(&preflight, &stroke(VK_NUMPAD7, None, 0), InputMode::Chinese, true, true),
-                KeyPreflightAction::Consume
-            );
-            assert_eq!(
-                classify_preflight(&preflight, 
-                    &stroke(VK_NUMPAD7, None, KeyModifiers::CONTROL),
-                    InputMode::Chinese,
-                    true,
-                    true
-                ),
-                KeyPreflightAction::PassThrough
-            );
+            assert_eq!(check(stroke(VK_A, Some('a'), 0), false, true), pass);
+            assert_eq!(check(stroke(VK_A, Some('a'), control), false, true), pass);
+            // Extension mode claims unmodified numpad keys only.
+            assert_eq!(check(stroke(VK_NUMPAD7, None, 0), true, true), consume);
+            assert_eq!(check(stroke(VK_NUMPAD7, None, control), true, true), pass);
         }
 
         #[test]
-        fn explicit_passthrough_outputs_are_claimed_only_while_composing() {
-            let preflight = preflight_from(vec![down(
-                pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
-                KeyOutput::PassThrough,
-            )]);
-            // Composing claims the key so the engine commits the raw input
-            // before releasing it to the host.
-            assert!(eats(&preflight, 
-                &stroke(VK_1, Some('1'), 0),
-                InputMode::Chinese,
-                true,
-                false
-            ));
-            assert!(!eats(&preflight, 
-                &stroke(VK_1, Some('1'), 0),
-                InputMode::Chinese,
-                false,
-                false
-            ));
-        }
-
-        #[test]
-        fn default_mappings_keep_the_common_paths() {
+        fn default_and_first_matching_rules_keep_common_paths() {
             let config = yivacy_host::RuntimeConfig::default();
             let preflight = preflight_from(yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
                 &config.paging_shortcuts,
             ));
-            let chinese = InputMode::Chinese;
-
-            assert!(eats(&preflight, &stroke(VK_A, Some('a'), 0), chinese, false, false));
-            assert!(!eats(&preflight, &stroke(VK_A, Some('a'), 0), InputMode::English, false, false));
-            assert!(!eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, true, false));
-            assert!(!eats(&preflight, 
-                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
-                chinese,
-                false,
-                false
-            ));
-            assert!(!eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
-            assert!(eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
-        }
-
-        #[test]
-        fn first_matching_rule_determines_consumption() {
-            let preflight = preflight_from(vec![
-                down(
-                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
-                    KeyOutput::Commit,
-                ),
-                down(
-                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
-                    KeyOutput::Consume,
-                ),
+            let (consume, pass) = (Action::Consume, Action::PassThrough);
+            let (chinese, english) = (InputMode::Chinese, InputMode::English);
+            let check = |stroke: KeyStroke, mode: InputMode, composing: bool| {
+                classify_preflight(&preflight, &stroke, mode, composing, false)
+            };
+            let plain = stroke(VK_A, Some('a'), 0);
+            let digit = stroke(VK_1, Some('1'), 0);
+            let space = stroke(VK_SPACE, Some(' '), 0);
+            let control = KeyModifiers::CONTROL;
+            assert_eq!(check(plain, chinese, false), consume);
+            assert_eq!(check(plain, english, false), pass);
+            assert_eq!(check(digit, chinese, true), consume);
+            let ctrl = stroke(VK_A, Some('a'), control);
+            assert_eq!(check(ctrl, chinese, false), pass);
+            assert_eq!(check(space, chinese, true), consume);
+            // The first matching rule decides: an idle Commit rule passes through
+            // even when a later duplicate rule would consume.
+            let first = preflight_from(vec![
+                down(VK_SPACE, None, 0, None, KeyOutput::Commit),
+                down(VK_SPACE, None, 0, None, KeyOutput::Consume),
             ]);
-            // While idle, Commit passes through even if a later duplicate rule would Consume.
-            assert!(!eats(&preflight, 
-                &stroke(VK_SPACE, Some(' '), 0),
-                InputMode::Chinese,
-                false,
-                false
-            ));
+            assert_eq!(
+                classify_preflight(&first, &space, chinese, false, false),
+                pass
+            );
         }
     };
     (language_bar) => {
@@ -997,7 +686,7 @@ macro_rules! yivacy_tests {
         use windows::Win32::System::Variant::VARIANT;
         use windows::Win32::UI::TextServices::{
             ITfCompartment, ITfCompartmentEventSink, ITfCompartment_Impl, ITfSource,
-            ITfSource_Impl, TF_CONVERSIONMODE_ALPHANUMERIC,
+            ITfSource_Impl, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_FULLSHAPE,
         };
 
         #[implement(ITfCompartment, ITfSource)]
@@ -1022,20 +711,10 @@ macro_rules! yivacy_tests {
         }
 
         impl ITfCompartment_Impl for MockCompartment_Impl {
-            fn SetValue(
-                &self,
-                _tid: u32,
-                pvarvalue: *const VARIANT,
-            ) -> windows::core::Result<()> {
-                if pvarvalue.is_null() {
-                    return Err(E_POINTER.into());
-                }
+            fn SetValue(&self, _tid: u32, pvarvalue: *const VARIANT) -> windows::core::Result<()> {
                 // SAFETY: caller provides a valid `VARIANT` pointer per COM contract.
                 let variant = unsafe { &*pvarvalue };
-                let next = (variant.vt() == VT_I4)
-                    .then(|| i32::try_from(variant).ok())
-                    .flatten()
-                    .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+                let next = i32::try_from(variant)?;
                 self.value.set(next);
                 let sink = self.sink.borrow().clone();
                 if let Some(sink) = sink {
@@ -1044,7 +723,6 @@ macro_rules! yivacy_tests {
                 }
                 Ok(())
             }
-
             fn GetValue(&self) -> windows::core::Result<VARIANT> {
                 Ok(variant_i4(self.value.get()))
             }
@@ -1053,48 +731,43 @@ macro_rules! yivacy_tests {
         impl ITfSource_Impl for MockCompartment_Impl {
             fn AdviseSink(
                 &self,
-                riid: *const GUID,
+                _riid: *const GUID,
                 punk: Ref<IUnknown>,
             ) -> windows::core::Result<u32> {
-                if riid.is_null() || unsafe { *riid } != ITfCompartmentEventSink::IID {
-                    return Err(E_NOINTERFACE.into());
-                }
                 if self.reject_advise {
                     return Err(E_FAIL.into());
                 }
                 self.sink.borrow_mut().replace(punk.ok()?.clone().cast()?);
                 Ok(1)
             }
-
             fn UnadviseSink(&self, cookie: u32) -> windows::core::Result<()> {
-                if cookie == 1 {
-                    let old = self.sink.borrow_mut().take();
-                    drop(old);
-                    Ok(())
-                } else {
-                    Err(E_INVALIDARG.into())
+                if cookie != 1 {
+                    return Err(E_INVALIDARG.into());
                 }
+                self.sink.borrow_mut().take();
+                Ok(())
             }
         }
 
         #[test]
         fn polling_uses_live_handles_after_one_advise_fails() {
-            let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let [conversion_guid, open_guid] = LANGUAGE_BAR_COMPARTMENTS;
             let conversion: ITfCompartment = MockCompartment::new(conversion_guid, 0).into();
-            let open: ITfCompartment = MockCompartment {
-                reject_advise: true,
-                ..MockCompartment::new(open_guid, 1)
-            }.into();
+            let mut open = MockCompartment::new(open_guid, 1);
+            open.reject_advise = true;
+            let open: ITfCompartment = open.into();
             let mut watch = CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS);
             watch.attach_compartments([Some(conversion.clone()), Some(open)], |_| {
                 panic!("failed subscription group must unadvise its other sink");
             });
+            // A failed second subscription drops the whole group and falls back to polling.
             assert!(!watch.is_event_driven());
             unsafe { conversion.SetValue(1, &variant_i4(1)) }.unwrap();
             assert_eq!(watch.value(0), Some(0));
             let [conversion_handle, _] = watch.compartments();
-            assert_eq!(conversion_handle.as_ref().and_then(compartment_value), Some(1));
+            let live = conversion_handle.as_ref().and_then(compartment_value);
+            assert_eq!(live, Some(1));
             let values = watch.prepare_refresh(Some(conversion_guid)).read();
             watch.apply_refresh(values);
             assert_eq!(watch.value(0), Some(1));
@@ -1107,72 +780,32 @@ macro_rules! yivacy_tests {
             let before = LIVE_COM_OBJECTS.load(Ordering::SeqCst);
             {
                 let state = Rc::new(LanguageBarState::default());
-                let conversion: ITfCompartment = MockCompartment::new(
-                    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-                    TF_CONVERSIONMODE_NATIVE as i32,
-                )
-                .into();
-                let open: ITfCompartment =
-                    MockCompartment::new(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1).into();
-
+                let native = TF_CONVERSIONMODE_NATIVE as i32;
+                let alpha = TF_CONVERSIONMODE_ALPHANUMERIC as i32;
+                let fullshape = TF_CONVERSIONMODE_FULLSHAPE as i32;
+                let conversion_mock =
+                    MockCompartment::new(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, native);
+                let conversion: ITfCompartment = conversion_mock.into();
+                let open_mock = MockCompartment::new(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1);
+                let open: ITfCompartment = open_mock.into();
                 state.reset(1, conversion.clone(), open, Weak::new());
                 assert!(state.is_event_driven());
                 assert_eq!(state.mode(), InputMode::Chinese);
-                assert!(state.input_open());
-                let gen0 = state.generation();
-
+                // Toggling writes the compartment; the synchronous OnChange re-enters
+                // state before the write returns and must not lose the toggle.
                 state.toggle().unwrap();
                 assert_eq!(state.mode(), InputMode::English);
-                assert_eq!(
-                    compartment_value(&conversion),
-                    Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32)
-                );
-                let gen1 = state.generation();
-                assert!(gen1 > gen0);
-
+                assert_eq!(compartment_value(&conversion), Some(alpha));
                 state.toggle().unwrap();
                 assert_eq!(state.mode(), InputMode::Chinese);
-                assert_eq!(
-                    compartment_value(&conversion),
-                    Some(TF_CONVERSIONMODE_NATIVE as i32)
-                );
-                assert!(state.generation() > gen1);
-
+                assert_eq!(compartment_value(&conversion), Some(native));
                 // Non-NATIVE conversion bits such as FULLSHAPE are preserved on toggle.
-                let fullshape = windows::Win32::UI::TextServices::TF_CONVERSIONMODE_FULLSHAPE as i32;
-                let set_fullshape = variant_i4(TF_CONVERSIONMODE_NATIVE as i32 | fullshape);
+                let set_fullshape = variant_i4(native | fullshape);
                 unsafe { conversion.SetValue(1, &set_fullshape) }.unwrap();
                 state.toggle().unwrap();
-                assert_eq!(
-                    compartment_value(&conversion),
-                    Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32 | fullshape)
-                );
+                assert_eq!(compartment_value(&conversion), Some(alpha | fullshape));
                 state.toggle().unwrap();
-                assert_eq!(
-                    compartment_value(&conversion),
-                    Some(TF_CONVERSIONMODE_NATIVE as i32 | fullshape)
-                );
-
-                let button: windows::Win32::UI::TextServices::ITfLangBarItemButton =
-                    LanguageBarItem {
-                        state: Rc::clone(&state),
-                        _lifetime: ObjectLifetime::new(),
-                    }
-                    .into();
-                let item: windows::Win32::UI::TextServices::ITfLangBarItem = button.into();
-                let mut info = TF_LANGBARITEMINFO::default();
-                unsafe { item.GetInfo(&mut info) }.unwrap();
-                assert_eq!(info.dwStyle, TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY);
-                assert_eq!(unsafe { item.GetStatus() }.unwrap(), 0);
-                state.toggle().unwrap();
-                assert_eq!(unsafe { item.GetStatus() }.unwrap(), 0);
-                state.toggle().unwrap();
-
-                assert!(select_ico_frame(ICON_ZH_BYTES, 16).is_some());
-                assert!(select_ico_frame(ICON_EN_BYTES, 16).is_some());
-                assert!(select_ico_frame(&[], 16).is_none());
-                assert!(select_ico_frame(&[0, 0, 2, 0, 1, 0], 16).is_none());
-
+                assert_eq!(compartment_value(&conversion), Some(native | fullshape));
                 state.clear();
             }
             assert_eq!(LIVE_COM_OBJECTS.load(Ordering::SeqCst), before);

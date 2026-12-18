@@ -45,7 +45,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn version_check_passes_for_repo_and_increments_semver_levels() {
+        fn version_check_increments_semver_levels_and_formats_group_release_tags() {
             let root = crate::tests::repo_root();
             let versions = check(&root).expect("workspace versions must stay synchronized");
             assert_eq!(
@@ -61,6 +61,22 @@ macro_rules! yivacy_tests {
                 Version::new(2, 0, 0)
             );
             assert!(increment(&versions.app, "unknown").is_err());
+
+            assert_eq!(
+                Group::Engine.tags(&versions),
+                vec![format!("engine-v{}", versions.engine)]
+            );
+            assert_eq!(
+                Group::App.tags(&versions),
+                vec![format!("app-v{}", versions.app)]
+            );
+            assert_eq!(
+                Group::Both.tags(&versions),
+                vec![
+                    format!("engine-v{}", versions.engine),
+                    format!("app-v{}", versions.app)
+                ]
+            );
         }
     };
 
@@ -106,24 +122,7 @@ macro_rules! yivacy_tests {
         }
     };
 
-    (release) => {
-        use super::*;
-        use semver::Version;
-
-        #[test]
-        fn group_release_tags_format_engine_and_app_independently() {
-            let versions = versions::Versions {
-                engine: Version::new(0, 14, 10),
-                app: Version::new(0, 17, 11),
-            };
-            assert_eq!(Group::Engine.tags(&versions), vec!["engine-v0.14.10"]);
-            assert_eq!(Group::App.tags(&versions), vec!["app-v0.17.11"]);
-            assert_eq!(
-                Group::Both.tags(&versions),
-                vec!["engine-v0.14.10", "app-v0.17.11"]
-            );
-        }
-    };
+    (release) => {};
 
     (package) => {
         use super::*;
@@ -131,7 +130,7 @@ macro_rules! yivacy_tests {
         use semver::Version;
 
         #[test]
-        fn preparing_artifacts_clears_old_outputs_and_keeps_gitignore() {
+        fn package_helpers_clean_old_artifacts_and_record_independent_versions() {
             let root = TempDir::new("package");
             let output = root.0.join(ARTIFACTS_DIR);
             assert_eq!(prepare_artifacts_dir(&root.0).unwrap(), output);
@@ -143,17 +142,13 @@ macro_rules! yivacy_tests {
             fs::write(root.0.join("outside.bin"), b"outside").unwrap();
 
             prepare_artifacts_dir(&root.0).unwrap();
-
             assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
             assert_eq!(
                 fs::read(output.join(".gitignore")).unwrap(),
                 b"*\n!.gitignore\n"
             );
             assert_eq!(fs::read(root.0.join("outside.bin")).unwrap(), b"outside");
-        }
 
-        #[test]
-        fn utc_timestamp_and_manifest_record_independent_versions_and_files() {
             assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
             assert_eq!(utc_timestamp(1_700_000_000_000), "2023-11-14T22:13:20Z");
 

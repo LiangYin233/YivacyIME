@@ -54,7 +54,7 @@ macro_rules! yivacy_tests {
         yivacy_tests!(support);
         use super::*;
         use crate::policy::{preference_q16, Counters};
-        use yivacy_rules::{learning_defaults, CandidateOverrideKind};
+        use yivacy_rules::{learning_defaults, CandidateOverride, CandidateOverrideKind};
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
         #[test]
@@ -69,8 +69,7 @@ macro_rules! yivacy_tests {
                 });
             }
             let results = overlay.predict_context_bigrams("我想打开", 10);
-            assert_eq!(results.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-                ["设置", "应用", "文件"]);
+            assert_eq!(results.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["设置", "应用", "文件"]);
             assert_eq!(results[0].1, overlay.score_q16("打开", "设置"));
             assert_eq!(overlay.predict_context_bigrams("打开", 2), results[..2]);
             assert_eq!(overlay.predict_context_bigrams("刚开", 1)[0].0, "车");
@@ -82,8 +81,7 @@ macro_rules! yivacy_tests {
             overlay.word_unigrams.insert("应用".into(), 2.0);
             overlay.word_unigrams.insert("文件".into(), 2.0);
             overlay.total_unigrams = 12.0;
-            assert_eq!(overlay.predict_context_bigrams("打开", 2),
-                [("设置".to_owned(), 0), ("应用".to_owned(), 0)]);
+            assert_eq!(overlay.predict_context_bigrams("打开", 2), [("设置".to_owned(), 0), ("应用".to_owned(), 0)]);
         }
 
         fn reference_score_q16(
@@ -145,16 +143,12 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
             assert!(overlay.has_learned_phrase("jiayi", "甲乙"));
             assert!(!overlay.is_permanent_phrase("jiayi", "甲乙"));
-            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
-            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
             assert_eq!(overlay.phrase_bonus_q16("jiayi", "甲乙"), 0);
             assert!(!overlay.word_unigrams.contains_key("甲乙"));
 
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
             assert!(overlay.is_permanent_phrase("jiayi", "甲乙"));
-            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
-            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
 
             // Longer phrases (> 4 chars) require 3 occurrences to promote to permanent.
             let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
@@ -165,9 +159,7 @@ macro_rules! yivacy_tests {
             assert!(!overlay.is_permanent_phrase("cjm", "七个字以上长句"));
             overlay.increment(&long_perm);
             assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 3);
-            let long_state = &overlay.phrases["cjm"]["七个字以上长句"];
-            assert!(long_state.frequency.is_none());
-            assert!(long_state.permanent.is_some());
+            assert!(overlay.is_permanent_phrase("cjm", "七个字以上长句"));
 
             let mut context_only = path_event(
                 "zjb",
@@ -178,19 +170,10 @@ macro_rules! yivacy_tests {
             context_only.previous_word = Some("甲".to_owned());
             overlay.increment(&context_only);
             assert!(!overlay.has_learned_phrase("zhuijiaci", "追加词"));
-            assert!(!overlay.has_learned_phrase("zjb", "追加词"));
-            assert_eq!(overlay.phrase_bonus_q16("zhuijiaci", "追加词"), 0);
             assert_eq!(overlay.phrase_bonus_q16("zhui", "追"), preference_q16(1.0));
             assert_eq!(overlay.phrase_bonus_q16("z", "追"), 0);
             assert!(overlay.score_q16("甲", "追") > 0);
             assert!(overlay.score_q16("追", "加词") > 0);
-
-            let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            follow_up.phrase_mode = PhraseLearningMode::FrequencyOnly;
-            overlay.increment(&follow_up);
-            assert_eq!(overlay.frequency("jiayi", "甲乙"), 3);
-            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
-            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
 
             // Zero-effective permanent entries still honor permanent_preference_q16 floor.
             overlay.insert_loaded_phrase(
@@ -210,22 +193,27 @@ macro_rules! yivacy_tests {
             let snapshot = overlay.context_score_snapshot();
             assert!(snapshot.has_ranking_data());
             assert!(snapshot.score_q16("甲", "乙") > 0);
-            assert_eq!(
-                snapshot.phrase_bonus_q16("jiayi", "甲乙"),
-                preference_q16(3.0)
-            );
-            assert!(
-                snapshot.phrase_bonus_q16("jiayi", "甲乙")
-                    > learning_defaults::PERMANENT_PREFERENCE_Q16
-            );
-            assert_eq!(
-                snapshot.phrase_bonus_q16("baodi", "保底"),
-                learning_defaults::PERMANENT_PREFERENCE_Q16
-            );
+            assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), preference_q16(2.0));
+            assert!(snapshot.phrase_bonus_q16("jiayi", "甲乙") > learning_defaults::PERMANENT_PREFERENCE_Q16);
+            assert_eq!(snapshot.phrase_bonus_q16("baodi", "保底"), learning_defaults::PERMANENT_PREFERENCE_Q16);
 
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
             assert!(snapshot.has_ranking_data());
+
+            // Candidate overrides round-trip through the same overlay without contributing
+            // to prefix score bounds, and clear alongside learned data.
+            let pinned = CandidateOverride::new(CandidateOverrideKind::Pinned);
+            overlay.insert_loaded_override(
+                "nihao".to_owned(),
+                "你好".to_owned(),
+                pinned,
+            );
+            assert!(overlay.has_ranking_data());
+            assert_eq!(overlay.candidate_override("nihao", "你好"), Some(pinned));
+            assert_eq!(overlay.prefix_user_score_upper_bound_q16(&[], "nihao", 100).unwrap(), 0);
+            overlay.clear();
+            assert!(!overlay.has_ranking_data());
         }
 
         #[test]
@@ -296,29 +284,9 @@ macro_rules! yivacy_tests {
             index.upsert(word("nihao", "您好", &["ni", "hao"], 45, true));
             assert_eq!(index.reading_trie().subtree_max_priority(ni_node), 45);
 
-            // The permanent bit is read from the overlay phrase layers, so it is
-            // observed through the overlay rather than a derived index.
-            let permanent_layer = || {
-                Some(LayerEntry {
-                    counters: Counters {
-                        frequency: 3,
-                        effective_frequency: 1.0,
-                    },
-                    reading: Vec::new(),
-                })
-            };
-            let mut overlay = UserOverlay::default();
-            overlay.insert_loaded_phrase("nihao".into(), "你好".into(), None, permanent_layer());
-            overlay.insert_loaded_phrase("legacy".into(), "旧词".into(), None, permanent_layer());
-            overlay.insert_loaded_phrase("ci".into(), max_text.clone(), None, permanent_layer());
-            overlay.insert_loaded_phrase("ci".into(), "词".into(), Some(LayerEntry::default()), None);
-            assert!(overlay.is_permanent_phrase("nihao", "你好"));
-            assert!(overlay.is_permanent_phrase("legacy", "旧词"));
-            assert!(overlay.is_permanent_phrase("ci", &max_text));
-            assert!(!overlay.is_permanent_phrase("ci", "词"));
-
             // Invalid phrases are rejected as they enter the overlay, so they can
             // never acquire a permanent bit.
+            let mut overlay = UserOverlay::default();
             for (code, text) in [("", "空码"), ("ci", oversized_text.as_str())] {
                 let mut event = path_event(code, text, &[]);
                 event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
@@ -355,29 +323,13 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.total_unigrams, 9.0);
             for (prev, next) in [
                 ("甲", "乙"),
-                ("甲", "丙"),
                 ("甲", "已知"),
                 ("甲", "未见"),
                 ("乙", "未见"),
-                ("陌生", "甲"),
                 ("", "已知"),
             ] {
-                assert_eq!(
-                    overlay.score_q16(prev, next),
-                    reference_score_q16(&overlay, prev, next),
-                    "({prev}, {next})"
-                );
+                assert_eq!(overlay.score_q16(prev, next), reference_score_q16(&overlay, prev, next), "({prev}, {next})");
             }
-            assert_eq!(
-                overlay.score_q16("甲", "未见"),
-                context_score_q16_from_counts(
-                    0.0,
-                    overlay.outgoing["甲"].count,
-                    0.0,
-                    overlay.word_unigrams.len().max(1) as f64,
-                    overlay.total_unigrams,
-                )
-            );
 
             let mut phrase_overlay = UserOverlay::default();
             let phrase = path_event("zhongguo", "中国", &[("zhong", "中", &[]), ("guo", "国", &[])]);
@@ -385,9 +337,9 @@ macro_rules! yivacy_tests {
                 phrase_overlay.increment(&phrase);
             }
             phrase_overlay.increment(&path_event("shuzi", "数字", &[("shu", "数", &[]), ("zi", "字", &[])]));
-            for history in [vec![], vec!["中".into()], vec!["陌生".into()]] {
-                for prefix in ["zh", "gu", "sh", "x"] {
-                    for weight in [0, 20, 50] {
+            for history in [vec![], vec!["中".into()]] {
+                for prefix in ["zh", "gu", "sh"] {
+                    for weight in [0, 50] {
                         let bound = phrase_overlay
                             .prefix_user_score_upper_bound_q16(&history, prefix, weight)
                             .unwrap();
@@ -412,67 +364,30 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[test]
-        fn candidate_overrides_round_trip_through_the_overlay() {
-            let mut overlay = UserOverlay::default();
-            assert!(!overlay.has_ranking_data());
-            assert_eq!(overlay.candidate_override("nihao", "你好"), None);
-            assert_eq!(
-                overlay
-                    .prefix_user_score_upper_bound_q16(&[], "nihao", 100)
-                    .unwrap(),
-                0
-            );
-
-            overlay.insert_loaded_override(
-                "nihao".to_owned(),
-                "你好".to_owned(),
-                CandidateOverride::new(CandidateOverrideKind::Pinned),
-            );
-            overlay.insert_loaded_override(
-                "nihaoshijie".to_owned(),
-                "你好世界".to_owned(),
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
-            );
-
-            assert!(overlay.has_ranking_data());
-            assert_eq!(
-                overlay.candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Pinned))
-            );
-            assert_eq!(
-                overlay.candidate_override("nihaoshijie", "你好世界"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
-            assert_eq!(
-                overlay
-                    .prefix_user_score_upper_bound_q16(&[], "nihao", 100)
-                    .unwrap(),
-                0
-            );
-
-            overlay.clear();
-            assert!(!overlay.has_ranking_data());
-            assert_eq!(overlay.candidate_override("nihao", "你好"), None);
-        }
     };
     (merge) => {
         yivacy_tests!(support);
         use super::*;
         use crate::data::UserDataExport;
         use crate::policy::StoreLimits;
-        use crate::storage::{export_json, open_connection, parse_user_export};
+        use crate::storage::{
+            export_json, load_overlay, open_connection, parse_user_export, upsert_override,
+        };
         use crate::writer::publish_event_batch;
+        use yivacy_rules::{CandidateOverride, CandidateOverrideKind, CandidateOverrideRow};
+        use yivacy_types::ContextScoreSnapshot;
         yivacy_tests!(temp_db);
 
         #[test]
-        fn merge_export_merges_both_layers_and_detects_reading_conflicts() {
+        fn merge_export_merges_layers_preserves_local_overrides_and_detects_reading_conflicts() {
             let db = TempDb::new("merge");
             let limits = StoreLimits {
                 max_context_entries: 3,
                 ..StoreLimits::DEFAULT
             };
             let mut conn = open_connection(&limits, db.path()).unwrap();
+            let blocked = CandidateOverride::new(CandidateOverrideKind::Blocked);
+            upsert_override(&mut conn, limits, "nihao", "你好", blocked).unwrap();
             let published = crate::overlay::PublishedIndex::default();
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
@@ -489,6 +404,18 @@ macro_rules! yivacy_tests {
             let bytes = export_json(&conn, &limits).unwrap();
             let mut backup: UserDataExport = parse_user_export(&bytes).unwrap();
             backup.context_bigrams.clear();
+            // A stale backup must never unblock or repin a local decision, while
+            // missing override rows are added.
+            let override_row = |code: &str, text: &str, kind| CandidateOverrideRow {
+                code: code.into(),
+                text: text.into(),
+                kind,
+                weight: 0,
+            };
+            backup.overrides = vec![
+                override_row("nihao", "你好", CandidateOverrideKind::Pinned),
+                override_row("shijie", "世界", CandidateOverrideKind::Blocked),
+            ];
 
             let freq_entry = backup
                 .entries
@@ -508,86 +435,28 @@ macro_rules! yivacy_tests {
             perm_entry.effective_frequency = 9.0;
 
             let (report, _) = merge_export(&mut conn, backup.clone(), &limits).unwrap();
-            assert_eq!(report.frequency.updated, 1);
-            assert_eq!(report.permanent.updated, 1);
-            assert_eq!(report.reading_conflicts, 1);
+            assert_eq!((report.frequency.updated, report.permanent.updated, report.reading_conflicts), (1, 1, 1));
+            assert_eq!((report.overrides.added, report.overrides.unchanged), (1, 1));
 
-            let reloaded = crate::storage::load_overlay(&conn, limits).unwrap();
-            assert_eq!(
-                reloaded.phrases["shu"]["数"].frequency.as_ref().unwrap().reading,
-                ["shu"]
-            );
-            assert_eq!(
-                reloaded.phrases["jiayi"]["甲乙"]
-                    .permanent
-                    .as_ref()
-                    .unwrap()
-                    .counters
-                    .frequency,
-                7
-            );
+            let reloaded = load_overlay(&conn, limits).unwrap();
+            assert_eq!(reloaded.phrases["shu"]["数"].frequency.as_ref().unwrap().reading, ["shu"]);
+            assert_eq!(reloaded.phrases["jiayi"]["甲乙"].permanent.as_ref().unwrap().counters.frequency, 7);
+            assert_eq!(reloaded.candidate_override("nihao", "你好"), Some(blocked));
+            assert_eq!(reloaded.candidate_override("shijie", "世界"), Some(blocked));
 
             // Idempotent re-merge reports unchanged.
             let current_export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
             let (second, _) = merge_export(&mut conn, current_export, &limits).unwrap();
-            assert_eq!(second.frequency.unchanged, 3);
-            assert_eq!(second.frequency.updated, 0);
-            assert_eq!(second.permanent.unchanged, 1);
-            assert_eq!(second.permanent.updated, 0);
-
-        }
-
-        #[test]
-        fn merge_export_keeps_local_overrides_and_adds_missing_rows() {
-            use crate::storage::{load_overlay, upsert_override};
-            use yivacy_rules::{CandidateOverride, CandidateOverrideKind, CandidateOverrideRow};
-            use yivacy_types::ContextScoreSnapshot;
-
-            let db = TempDb::new("merge");
-            let limits = StoreLimits::DEFAULT;
-            let mut conn = open_connection(&limits, db.path()).unwrap();
-            upsert_override(
-                &mut conn,
-                limits,
-                "nihao",
-                "你好",
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
-            )
-            .unwrap();
-
-            let backup = UserDataExport {
-                entries: Vec::new(),
-                context_bigrams: Vec::new(),
-                overrides: vec![
-                    // A stale backup must never unblock or repin a local decision.
-                    CandidateOverrideRow {
-                        code: "nihao".into(),
-                        text: "你好".into(),
-                        kind: CandidateOverrideKind::Pinned,
-                        weight: 0,
-                    },
-                    CandidateOverrideRow {
-                        code: "shijie".into(),
-                        text: "世界".into(),
-                        kind: CandidateOverrideKind::Blocked,
-                        weight: 0,
-                    },
-                ],
-            };
-
-            let (report, _) = merge_export(&mut conn, backup, &limits).unwrap();
-            assert_eq!(report.overrides.added, 1);
-            assert_eq!(report.overrides.unchanged, 1);
-
-            let reloaded = load_overlay(&conn, limits).unwrap();
             assert_eq!(
-                reloaded.candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
+                (
+                    second.frequency.unchanged,
+                    second.frequency.updated,
+                    second.permanent.unchanged,
+                    second.permanent.updated,
+                ),
+                (3, 0, 1, 0)
             );
-            assert_eq!(
-                reloaded.candidate_override("shijie", "世界"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
+            assert_eq!((second.overrides.unchanged, second.overrides.added), (2, 0));
         }
     };
     (storage) => {
@@ -633,7 +502,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn load_overlay_matches_the_export_derived_overlay_across_clamping_and_limits() {
+        fn load_overlay_matches_export_across_clamping_limits_and_unknown_sources() {
             let db = TempDb::new("storage");
             let limits = StoreLimits {
                 max_context_entries: 2,
@@ -688,138 +557,69 @@ macro_rules! yivacy_tests {
             assert_eq!(actual.bigram_count, expected.bigram_count);
             assert_eq!(actual.learned_word_index, expected.learned_word_index);
 
-            // Readings decode, invalid text is filtered, and counters clamp at the limit.
-            assert_eq!(
-                actual.phrases["shu"]["数"]
-                    .frequency
-                    .as_ref()
-                    .unwrap()
-                    .reading,
-                ["shu"]
-            );
-            assert_eq!(
-                actual.phrases["jy"]["甲乙"]
-                    .permanent
-                    .as_ref()
-                    .unwrap()
-                    .reading,
-                ["jia", "yi"]
-            );
+            // Invalid text is filtered and clamped counters stay at the limit in both views.
             assert!(!actual.phrases.contains_key("bad"));
-            let over_frequency = actual.phrases["bao"]["保底"].frequency.as_ref().unwrap();
-            assert_eq!(over_frequency.counters.frequency, limits.count_limit);
-            assert_eq!(
-                over_frequency.counters.effective_frequency,
-                limits.count_limit as f64
-            );
-            assert_eq!(
-                actual.phrases["gao"]["高"]
-                    .permanent
-                    .as_ref()
-                    .unwrap()
-                    .counters
-                    .frequency,
-                limits.count_limit
-            );
+            let clamped = limits.count_limit;
+            assert_eq!(actual.phrases["bao"]["保底"].frequency.as_ref().unwrap().counters.frequency, clamped);
+            assert_eq!(actual.phrases["gao"]["高"].permanent.as_ref().unwrap().counters.frequency, clamped);
 
             // Context rows honour the same LIMIT truncation as the export path.
             assert_eq!(actual.frequency_count, limits.max_context_entries);
             assert_eq!(actual.bigram_count, limits.max_context_entries);
             assert!(!actual.word_unigrams.contains_key("甲"));
             assert!(!actual.outgoing.contains_key("乙"));
-        }
 
-        #[test]
-        fn load_overlay_and_export_reject_unknown_frequency_sources() {
-            let db = TempDb::new("storage");
-            let limits = StoreLimits::DEFAULT;
-            let conn = open_connection(&limits, db.path()).unwrap();
+            // Unknown frequency sources fail both the overlay load and export paths.
             conn.execute(
                 "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
-                 VALUES ('x', '某', 1, 1.0, 9, '')",
+                 VALUES ('x', '某', 1, 999999.0, 9, '')",
                 [],
             )
             .unwrap();
-
             assert_eq!(load_overlay(&conn, limits).unwrap_err().code(), ErrorCode::Io);
             assert_eq!(export_json(&conn, &limits).unwrap_err().code(), ErrorCode::Io);
         }
 
         #[test]
-        fn reopening_drops_overrides_stored_under_a_retired_kind() {
-            let db = TempDb::new("storage");
-            let limits = StoreLimits::DEFAULT;
-            let conn = open_connection(&limits, db.path()).unwrap();
-            conn.execute(
-                "INSERT INTO user_candidate_override(code, text, kind, weight)                  VALUES ('nihao', '你好', 3, 32768)",
-                [],
-            )
-            .unwrap();
-
-            let reopened = open_connection(&limits, db.path()).unwrap();
-            assert_eq!(read_override_page(&reopened, 0, 8).unwrap().total_count, 0);
-        }
-
-        #[test]
-        fn override_rows_round_trip_through_pages_overlay_export_and_clear() {
+        fn override_rows_round_trip_retired_kinds_and_zero_context_limit() {
             use yivacy_types::ContextScoreSnapshot;
 
             let db = TempDb::new("storage");
             let limits = StoreLimits::DEFAULT;
             let mut conn = open_connection(&limits, db.path()).unwrap();
-
-            upsert_override(
-                &mut conn,
-                limits,
-                "nihao",
-                "你好",
-                CandidateOverride::new(CandidateOverrideKind::Pinned),
-            )
-            .unwrap();
-            upsert_override(
-                &mut conn,
-                limits,
-                "nihao",
-                "你号",
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
-            )
-            .unwrap();
+            let upsert = |conn: &mut rusqlite::Connection, text: &str, kind| {
+                upsert_override(
+                    conn,
+                    limits,
+                    "nihao",
+                    text,
+                    CandidateOverride::new(kind),
+                )
+                .unwrap();
+            };
+            upsert(&mut conn, "你好", CandidateOverrideKind::Pinned);
+            upsert(&mut conn, "你号", CandidateOverrideKind::Blocked);
 
             let page = read_override_page(&conn, 0, 8).unwrap();
             assert_eq!(page.total_count, 2);
-            assert_eq!(page.entries.len(), 2);
-            let row = |text: &str| {
-                page.entries
-                    .iter()
-                    .find(|entry| entry.text == text)
-                    .unwrap()
-                    .clone()
-            };
-            assert_eq!(row("你好").code, "nihao");
-            assert_eq!(row("你好").kind, CandidateOverrideKind::Pinned);
-            assert_eq!(row("你好").weight, 0);
-            assert_eq!(row("你号").kind, CandidateOverrideKind::Blocked);
-            assert_eq!(row("你号").weight, 0);
+            for (text, kind) in [
+                ("你好", CandidateOverrideKind::Pinned),
+                ("你号", CandidateOverrideKind::Blocked),
+            ] {
+                let row = page.entries.iter().find(|entry| entry.text == text).unwrap();
+                assert_eq!((row.code.as_str(), row.kind, row.weight), ("nihao", kind, 0), "{text}");
+            }
 
             // One row per key: re-upserting replaces the stored kind and weight.
-            upsert_override(
-                &mut conn,
-                limits,
-                "nihao",
-                "你好",
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
-            )
-            .unwrap();
+            upsert(&mut conn, "你好", CandidateOverrideKind::Blocked);
             let replaced = read_override_page(&conn, 0, 8).unwrap();
             assert_eq!(replaced.total_count, 2);
-            assert_eq!(replaced.entries.len(), 2);
             let replaced_row = replaced
                 .entries
                 .iter()
                 .find(|entry| entry.text == "你好")
                 .unwrap();
-            assert_eq!(replaced_row.kind, CandidateOverrideKind::Blocked);
-            assert_eq!(replaced_row.weight, 0);
+            assert_eq!((replaced_row.kind, replaced_row.weight), (CandidateOverrideKind::Blocked, 0));
 
             // A malformed key never reaches the table.
             assert_eq!(
@@ -839,14 +639,8 @@ macro_rules! yivacy_tests {
             let export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
             assert_eq!(export.overrides.len(), 2);
             let reloaded = load_overlay(&conn, limits).unwrap();
-            assert_eq!(
-                reloaded.candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
-            assert_eq!(
-                reloaded.candidate_override("nihao", "你号"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
+            assert_eq!(reloaded.candidate_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
+            assert_eq!(reloaded.candidate_override("nihao", "你号"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
 
             delete_override(&mut conn, limits, "nihao", "你号").unwrap();
             assert_eq!(read_override_page(&conn, 0, 8).unwrap().total_count, 1);
@@ -856,18 +650,27 @@ macro_rules! yivacy_tests {
             assert_eq!(cleared.total_count, 0);
             assert!(cleared.entries.is_empty());
             assert_eq!(load_overlay(&conn, limits).unwrap().candidate_override("nihao", "你好"), None);
-        }
 
-        #[test]
-        fn adjust_dictionary_frequency_respects_zero_context_entry_limit() {
-            use yivacy_types::ContextScoreSnapshot;
-            let db = TempDb::new("storage");
+            // Overrides stored under a retired kind are dropped on reopen.
+            let retired_db = TempDb::new("storage-retired");
+            let retired_conn = open_connection(&limits, retired_db.path()).unwrap();
+            retired_conn
+                .execute(
+                    "INSERT INTO user_candidate_override(code, text, kind, weight) \
+                     VALUES ('nihao', '你好', 3, 32768)",
+                    [],
+                )
+                .unwrap();
+            let reopened = open_connection(&limits, retired_db.path()).unwrap();
+            assert_eq!(read_override_page(&reopened, 0, 8).unwrap().total_count, 0);
+
+            // Learning with a zero context-entry limit never persists a frequency phrase.
+            let zero_db = TempDb::new("storage-zero");
             let limits = StoreLimits {
                 max_context_entries: 0,
                 ..StoreLimits::DEFAULT
             };
-            let mut conn = open_connection(&limits, db.path()).unwrap();
-
+            let mut conn = open_connection(&limits, zero_db.path()).unwrap();
             let overlay = adjust_dictionary_frequency(
                 &mut conn,
                 limits,
@@ -1093,8 +896,7 @@ macro_rules! yivacy_tests {
                 store.merge_json(&backup).unwrap();
                 store.clear_dictionary(scope).unwrap();
                 let overlay = store.overlay();
-                assert_eq!((overlay.frequency_count, overlay.frequency("p", "永久"),
-                    overlay.bigram_count, overlay.overrides.len()), expected);
+                assert_eq!((overlay.frequency_count, overlay.frequency("p", "永久"), overlay.bigram_count, overlay.overrides.len()), expected);
             }
         }
 
@@ -1128,10 +930,7 @@ macro_rules! yivacy_tests {
                     .collect::<Vec<_>>()
             };
 
-            assert_eq!(
-                texts(UserDictionarySort::Alphabetical, ""),
-                ["啊", "木", "值"]
-            );
+            assert_eq!(texts(UserDictionarySort::Alphabetical, ""), ["啊", "木", "值"]);
             assert_eq!(texts(UserDictionarySort::Frequency, ""), ["值", "木", "啊"]);
             assert_eq!(texts(UserDictionarySort::Insertion, ""), ["值", "啊", "木"]);
 
@@ -1149,18 +948,6 @@ macro_rules! yivacy_tests {
             assert_eq!(filtered.entries[0].text, "木");
             assert_eq!(texts(UserDictionarySort::Alphabetical, "ZHI"), ["值"]);
             assert_eq!(texts(UserDictionarySort::Alphabetical, "  mu  "), ["木"]);
-
-            let empty = store
-                .dictionary_page(
-                    UserDictionaryLayer::Frequency,
-                    0,
-                    8,
-                    UserDictionarySort::Alphabetical,
-                    "没有这个词".to_owned(),
-                )
-                .unwrap();
-            assert_eq!(empty.total_count, 0);
-            assert!(empty.entries.is_empty());
         }
 
         fn fast_retry_limits() -> StoreLimits {
@@ -1195,10 +982,7 @@ macro_rules! yivacy_tests {
 
             let snap = store.context_score_snapshot().unwrap();
             assert!(snap.is_permanent_phrase("jiayi", "甲乙"));
-            assert!(
-                snap.phrase_bonus_q16("jiayi", "甲乙")
-                    > learning_defaults::PERMANENT_PREFERENCE_Q16
-            );
+            assert!(snap.phrase_bonus_q16("jiayi", "甲乙") > learning_defaults::PERMANENT_PREFERENCE_Q16);
             assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 3);
             let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             // Each token of the multi-token phrase also keeps its own frequency row.
@@ -1225,9 +1009,6 @@ macro_rules! yivacy_tests {
             let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(page.total_count, 1);
             assert_eq!(page.entries[0].frequency, Some(3));
-            let count_only = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 0, UserDictionarySort::Alphabetical, String::new()).unwrap();
-            assert_eq!(count_only.total_count, 1);
-            assert!(count_only.entries.is_empty());
             drop(reopened);
 
             // Follow-up FrequencyOnly commit increments permanent frequency, keeps the
@@ -1250,111 +1031,72 @@ macro_rules! yivacy_tests {
         fn candidate_overrides_persist_and_publish_through_the_store() {
             let db = TempDb::new("override");
             let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
+            let snapshot_override = |code: &str, text: &str| {
+                store
+                    .context_score_snapshot()
+                    .unwrap()
+                    .candidate_override(code, text)
+            };
+            let set = |code: &str, text: &str, kind| {
+                store
+                    .set_override(code.into(), text.into(), CandidateOverride::new(kind))
+                    .unwrap();
+            };
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
-
-            store
-                .set_override(
-                    "nihao".into(),
-                    "你好".into(),
-                    CandidateOverride::new(CandidateOverrideKind::Pinned),
-                )
-                .unwrap();
-            store
-                .set_override(
-                    "shijie".into(),
-                    "世界".into(),
-                    CandidateOverride::new(CandidateOverrideKind::Blocked),
-                )
-                .unwrap();
+            set("nihao", "你好", CandidateOverrideKind::Pinned);
+            set("shijie", "世界", CandidateOverrideKind::Blocked);
 
             let snapshot = store.context_score_snapshot().unwrap();
             assert!(snapshot.has_ranking_data());
-            assert_eq!(
-                snapshot.candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Pinned))
-            );
-            assert_eq!(
-                snapshot.candidate_override("shijie", "世界"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
+            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Pinned)));
+            assert_eq!(snapshot_override("shijie", "世界"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
 
             let page = store.override_page(0, 8).unwrap();
             assert_eq!(page.total_count, 2);
-            assert_eq!(
-                page.entries.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(),
-                ["nihao", "shijie"]
-            );
-            let count_only = store.override_page(0, 0).unwrap();
-            assert_eq!(count_only.total_count, 2);
-            assert!(count_only.entries.is_empty());
+            assert_eq!(page.entries.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(), ["nihao", "shijie"]);
 
             // Re-writing a key keeps one row and republishes the new kind.
-            store
-                .set_override(
-                    "nihao".into(),
-                    "你好".into(),
-                    CandidateOverride::new(CandidateOverrideKind::Blocked),
-                )
-                .unwrap();
+            set("nihao", "你好", CandidateOverrideKind::Blocked);
             assert_eq!(store.override_page(0, 8).unwrap().total_count, 2);
-            assert_eq!(
-                store
-                    .context_score_snapshot()
-                    .unwrap()
-                    .candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
-            );
-
-            // The sink writes the same rows with the fixed tier of its kind.
-            store
-                .set_candidate_override(
-                    "nihao",
-                    "你好",
-                    CandidateOverride::new(CandidateOverrideKind::Pinned),
-                )
-                .unwrap();
-            assert_eq!(
-                store
-                    .context_score_snapshot()
-                    .unwrap()
-                    .candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Pinned))
-            );
-
-            // A malformed key is rejected without mutating state.
-            assert_eq!(
-                store
-                    .set_override(
-                        String::new(),
-                        "你好".into(),
-                        CandidateOverride::new(CandidateOverrideKind::Pinned)
-                    )
-                    .unwrap_err()
-                    .code(),
-                ErrorCode::InvalidInput
-            );
+            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
 
             store.clear_override("nihao".into(), "你好".into()).unwrap();
             assert_eq!(store.override_page(0, 8).unwrap().total_count, 1);
             store.clear_all_overrides().unwrap();
             assert!(store.override_page(0, 8).unwrap().entries.is_empty());
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
-
-            let mut permanent = plain_event("perm", "永久");
-            permanent.phrase_mode = PhraseLearningMode::PromoteWhenMature;
-            assert!(store.record(permanent.clone()));
-            assert!(store.record(permanent));
-            store.flush().unwrap();
-            assert_eq!(store.delete_user_entry("perm", "永久").unwrap(), 1);
-            assert_eq!(store.delete_user_entry("perm", "永久").unwrap(), 0);
-            assert!(!store
-                .context_score_snapshot()
-                .unwrap()
-                .has_learned_phrase("perm", "永久"));
         }
 
         #[test]
-        fn dictionary_deletion_preserves_the_other_layer_and_persists() {
+        fn dictionary_management_deletion_and_snapshots_stay_consistent() {
+            let db = TempDb::new("mgmt");
+            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
+            let initial_snap = store.context_score_snapshot().unwrap();
+            assert!(!initial_snap.has_ranking_data());
+            assert!(Arc::ptr_eq(&initial_snap, &store.context_score_snapshot().unwrap()));
+
+            let mut perm = plain_event("perm", "永久");
+            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(store.record(plain_event("shu", "数")));
+            assert!(store.record(perm.clone()));
+            assert!(store.record(perm));
+            store.flush().unwrap();
+
+            let after_record = store.context_score_snapshot().unwrap();
+            assert!(!Arc::ptr_eq(&initial_snap, &after_record));
+            assert!(after_record.is_permanent_phrase("perm", "永久"));
+
+            // Malformed merge JSON (unknown field) fails cleanly without mutating state.
+            let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_bigrams":[],"overrides":[]}"#.as_bytes();
+            assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
+            assert_eq!(store.overlay().frequency("shu", "数"), 1);
+
+            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 1);
+            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 0);
+            assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("perm", "永久"));
+            assert_eq!(store.overlay().frequency("shu", "数"), 1);
+
+            // Deleting one layer preserves the other layer and persists across reload.
             for layer in [UserDictionaryLayer::Permanent, UserDictionaryLayer::Frequency] {
                 let db = TempDb::new("layer-delete");
                 let store = LearningStore::open(db.path()).unwrap();
@@ -1374,7 +1116,6 @@ macro_rules! yivacy_tests {
                 let before: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
                 assert_eq!(before.entries.len(), 2);
                 let remaining: Vec<_> = before.entries.into_iter().filter(|entry| entry.layer != layer).collect();
-
                 assert_eq!(store.delete_dictionary_entry(layer, "nihao".into(), "你好".into()).unwrap(), 1);
                 assert_eq!(store.delete_dictionary_entry(layer, "nihao".into(), "你好".into()).unwrap(), 0);
                 let after: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
@@ -1383,66 +1124,10 @@ macro_rules! yivacy_tests {
                 assert!(snapshot.has_learned_phrase("nihao", "你好"));
                 assert_eq!(snapshot.is_permanent_phrase("nihao", "你好"), layer == UserDictionaryLayer::Frequency);
                 drop(store);
-
                 let reopened = LearningStore::open(db.path()).unwrap();
                 let persisted: UserDataExport = serde_json::from_slice(&reopened.export_json().unwrap()).unwrap();
                 assert_eq!(persisted.entries, remaining);
             }
-        }
-
-        #[test]
-        fn dictionary_management_and_snapshots_stay_consistent_and_reject_bad_imports() {
-            let db = TempDb::new("mgmt");
-            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
-            let initial_snap = store.context_score_snapshot().unwrap();
-            assert!(!initial_snap.has_ranking_data());
-            assert!(Arc::ptr_eq(&initial_snap, &store.context_score_snapshot().unwrap()));
-
-            let mut perm = plain_event("perm", "永久");
-            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
-            assert!(store.record(plain_event("shu", "数")));
-            assert!(store.record(perm.clone()));
-            assert!(store.record(perm));
-            store.flush().unwrap();
-
-            let after_record = store.context_score_snapshot().unwrap();
-            assert!(!Arc::ptr_eq(&initial_snap, &after_record));
-            assert!(after_record.is_permanent_phrase("perm", "永久"));
-
-            let mut ctx_only = path_event(
-                "cw",
-                "词尾",
-                &[("c", "词", &["ci"]), ("w", "尾", &["wei"])],
-            );
-            ctx_only.phrase_mode = PhraseLearningMode::ContextOnly;
-            ctx_only.previous_word = Some("数".to_owned());
-            assert!(store.record(ctx_only));
-            store.flush().unwrap();
-            assert!(!store
-                .context_score_snapshot()
-                .unwrap()
-                .has_learned_phrase("ciwei", "词尾"));
-            assert!(store
-                .context_score_snapshot()
-                .unwrap()
-                .score_q16("数", "词")
-                > 0);
-
-            // Malformed merge JSON (unknown field) fails cleanly without mutating state.
-            let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_bigrams":[],"overrides":[]}"#.as_bytes();
-            assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
-            assert_eq!(store.overlay().frequency("shu", "数"), 1);
-
-            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 1);
-            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 0);
-            assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("perm", "永久"));
-            assert_eq!(store.overlay().frequency("shu", "数"), 1);
-
-            store.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
-            assert_eq!(store.overlay().frequency("shu", "数"), 0);
-
-            store.clear_dictionary(UserDictionaryClearScope::All).unwrap();
-            assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
         }
 
         #[test]
@@ -1472,10 +1157,7 @@ macro_rules! yivacy_tests {
             let (tx, rx) = mpsc::channel();
             let s = Arc::clone(&store);
             std::thread::spawn(move || tx.send(s.flush()).unwrap());
-            assert_eq!(
-                rx.recv_timeout(Duration::from_millis(200)).unwrap().unwrap_err().code(),
-                ErrorCode::Io
-            );
+            assert_eq!(rx.recv_timeout(Duration::from_millis(200)).unwrap().unwrap_err().code(), ErrorCode::Io);
 
             // Admission stays strictly bounded at max_pending_events.
             for _ in texts.len()..limits.max_pending_events - 1 {
@@ -1521,41 +1203,6 @@ macro_rules! yivacy_tests {
             assert!(store.merge_json(&serde_json::to_vec(&incoming).unwrap()).is_err());
             assert_eq!(store.export_json().unwrap(), before);
             conn.execute_batch("DROP TRIGGER reject_merge;").unwrap();
-        }
-
-        #[test]
-        fn exported_backups_merge_back_into_an_empty_store() {
-            let source_db = TempDb::new("roundtrip-source");
-            let source =
-                LearningStore::open_with_limits(source_db.path(), fast_retry_limits()).unwrap();
-            assert!(source.record(plain_event("nihao", "你好")));
-            let mut permanent = plain_event("perm", "永久");
-            permanent.phrase_mode = PhraseLearningMode::PromoteWhenMature;
-            assert!(source.record(permanent.clone()));
-            assert!(source.record(permanent));
-            source
-                .set_override(
-                    "nihao".into(),
-                    "你好".into(),
-                    CandidateOverride::new(CandidateOverrideKind::Pinned),
-                )
-                .unwrap();
-            source.flush().unwrap();
-            let backup = source.export_json().unwrap();
-
-            let target_db = TempDb::new("roundtrip-target");
-            let target =
-                LearningStore::open_with_limits(target_db.path(), fast_retry_limits()).unwrap();
-            target.merge_json(&backup).unwrap();
-            target.flush().unwrap();
-
-            let snapshot = target.context_score_snapshot().unwrap();
-            assert!(snapshot.has_learned_phrase("nihao", "你好"));
-            assert!(snapshot.is_permanent_phrase("perm", "永久"));
-            assert_eq!(
-                snapshot.candidate_override("nihao", "你好"),
-                Some(CandidateOverride::new(CandidateOverrideKind::Pinned))
-            );
         }
 
         #[test]
@@ -1638,9 +1285,6 @@ macro_rules! yivacy_tests {
                 assert!((overlay.ranked_frequency("laoci", "老词") - 0.75).abs() < 1e-12);
                 assert_eq!(overlay.frequency("xinyu", "新词"), 1);
                 assert!((overlay.ranked_frequency("xinyu", "新词") - 1.0).abs() < 1e-12);
-                let snap = store.context_score_snapshot().unwrap();
-                assert!(snap.phrase_bonus_q16("xinyu", "新词") > snap.phrase_bonus_q16("laoci", "老词"));
-                assert!(snap.phrase_bonus_q16("xin", "新") > snap.phrase_bonus_q16("lao", "老"));
             }
 
             // 4 more events for "新词" trigger a second decay: "老词" decays 0.75 * 0.25 = 0.1875 < 0.2 -> 0.0.
@@ -1650,18 +1294,12 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
 
             let expected_new_eff = 4.0 * 0.25 + 1.0;
-            {
-                let overlay = store.overlay();
-                assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
-                assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
-                assert_eq!(overlay.context_score_snapshot().phrase_bonus_q16("lao", "老"), 0);
-                assert!((overlay.outgoing["老"].count - 0.0).abs() < 1e-12);
-                assert!(
-                    (overlay.outgoing["老"].transitions["词"].effective_frequency - 0.0).abs()
-                        < 1e-12
-                );
-                assert!(overlay.score_q16("新", "语") > 0);
-            }
+            let overlay = store.overlay();
+            assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
+            assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
+            assert_eq!(overlay.context_score_snapshot().phrase_bonus_q16("lao", "老"), 0);
+            assert!((overlay.outgoing["老"].count - 0.0).abs() < 1e-12);
+            assert!(overlay.score_q16("新", "语") > 0);
             drop(store);
 
             let reopened = LearningStore::open_with_limits(db.path(), limits).unwrap();

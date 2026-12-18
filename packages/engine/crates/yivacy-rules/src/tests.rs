@@ -6,18 +6,13 @@ macro_rules! yivacy_tests {
         #[test]
         fn extension_config_defaults_and_all_opencc_profiles_round_trip() {
             let defaults = ExtensionConfig::default();
-            assert!(defaults.emoji_enabled);
-            assert!(defaults.symbol_enabled);
+            assert!(defaults.emoji_enabled && defaults.symbol_enabled);
             assert_eq!(defaults.opencc_profile, OpenCcProfile::Unchanged);
             let value = serde_json::to_value(defaults).unwrap();
-            assert_eq!(
-                serde_json::from_value::<ExtensionConfig>(value).unwrap(),
-                defaults
-            );
+            assert_eq!(serde_json::from_value::<ExtensionConfig>(value).unwrap(), defaults);
             let legacy = r#"{"emoji_enabled":false,"opencc_profile":"unchanged"}"#;
             let loaded_legacy: ExtensionConfig = serde_json::from_str(legacy).unwrap();
-            assert!(!loaded_legacy.emoji_enabled);
-            assert!(loaded_legacy.symbol_enabled);
+            assert!(!loaded_legacy.emoji_enabled && loaded_legacy.symbol_enabled);
 
             assert_eq!(OpenCcProfile::ALL.len(), 5);
             let mut names = BTreeSet::new();
@@ -32,7 +27,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn generic_and_sided_modifiers_match_only_matching_side_and_extended_bit() {
+        fn key_matching_and_bounds_validate_modifiers_patterns_and_navigation() {
             for (generic, side, scan_code, extended) in [
                 (VK_SHIFT, VK_LSHIFT, SC_LSHIFT, false),
                 (VK_SHIFT, VK_RSHIFT, SC_RSHIFT, false),
@@ -46,25 +41,18 @@ macro_rules! yivacy_tests {
                 assert!(!virtual_key_matches(side, generic, scan_code, !extended));
                 assert!(!virtual_key_matches(side, generic, scan_code ^ 1, extended));
             }
-        }
 
-        #[test]
-        fn modifier_mask_and_candidate_nav_validate_bounds() {
             let all_known = KeyModifiers::SHIFT
                 | KeyModifiers::CONTROL
                 | KeyModifiers::ALT
                 | KeyModifiers::SUPER;
             assert!(KeyModifiers(all_known).is_valid());
             assert!(!KeyModifiers(all_known | 0x10).is_valid());
-
             assert!(CandidateNav::Move { delta: 1 }.is_valid());
             assert!(CandidateNav::Page { delta: -1 }.is_valid());
             assert!(!CandidateNav::Move { delta: 0 }.is_valid());
             assert!(!CandidateNav::Page { delta: 0 }.is_valid());
-        }
 
-        #[test]
-        fn key_pattern_matches_checks_modifiers_unicode_mode_and_composing() {
             let pattern = KeyPattern {
                 virtual_key: VK_A,
                 scan_code: None,
@@ -84,46 +72,31 @@ macro_rules! yivacy_tests {
             assert!(pattern.matches(stroke, InputMode::Chinese, false));
             assert!(!pattern.matches(stroke, InputMode::English, false));
             assert!(!pattern.matches(stroke, InputMode::Chinese, true));
-            assert!(!pattern.matches(
-                KeyStroke {
-                    unicode: Some('A'),
-                    ..stroke
-                },
-                InputMode::Chinese,
-                false
-            ));
+            assert!(!pattern.matches(KeyStroke { unicode: Some('A'),..stroke }, InputMode::Chinese, false));
         }
 
         #[test]
         fn preflight_rule_classifies_tap_toggle_as_non_consuming() {
+            let key = KeyPattern {
+                virtual_key: VK_A,
+                scan_code: None,
+                extended: None,
+                unicode: None,
+                modifiers: KeyModifiers(0),
+                input_mode: None,
+                when_composing: None,
+            };
             let toggle_rule = KeyMapping {
-                key: KeyPattern {
-                    virtual_key: VK_A,
-                    scan_code: None,
-                    extended: None,
-                    unicode: None,
-                    modifiers: KeyModifiers(0),
-                    input_mode: None,
-                    when_composing: None,
-                },
+                key: key.clone(),
                 trigger: KeyMappingTrigger::Tap,
                 output: KeyOutput::ToggleInputMode,
             }
             .preflight_rule();
             assert_eq!(toggle_rule.consume, KeyPreflightConsume::TapToggle);
-            assert!(!toggle_rule.consumes(false));
-            assert!(!toggle_rule.consumes(true));
+            assert!(!toggle_rule.consumes(false) && !toggle_rule.consumes(true));
 
             let custom_tap = KeyMapping {
-                key: KeyPattern {
-                    virtual_key: VK_A,
-                    scan_code: None,
-                    extended: None,
-                    unicode: None,
-                    modifiers: KeyModifiers(0),
-                    input_mode: None,
-                    when_composing: None,
-                },
+                key,
                 trigger: KeyMappingTrigger::Tap,
                 output: KeyOutput::Commit,
             }
@@ -144,14 +117,12 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn defaults_round_trip_and_accept_partial_sections() {
+        fn defaults_round_trip_accept_partial_sections_and_reject_strict_json_violations() {
             let defaults = EngineParameters::default();
             defaults.validate().unwrap();
-            assert!(defaults.octagram.context_enabled);
-            assert!(defaults.reranker.context_enabled);
+            assert!(defaults.octagram.context_enabled && defaults.reranker.context_enabled);
             assert_eq!(defaults.learning.max_auto_learn_chars, 6);
             assert_eq!(parse_engine_parameters_json(b"{}").unwrap(), defaults);
-
             let serialized = serde_json::to_vec(&defaults).unwrap();
             assert_eq!(parse_engine_parameters_json(&serialized).unwrap(), defaults);
 
@@ -164,14 +135,15 @@ macro_rules! yivacy_tests {
                 }"#,
             )
             .unwrap();
-            assert!(!partial.learning.enabled);
-            assert_eq!(partial.learning.max_auto_learn_chars, 6);
+            assert!(!partial.learning.enabled && partial.learning.max_auto_learn_chars == 6);
             assert!(!partial.octagram.context_enabled);
-            assert!(!partial.reranker.enabled);
-            assert!(!partial.reranker.context_enabled);
-            assert_eq!(partial.reranker.min_chars, 6);
-            assert_eq!(partial.reranker.min_code_len, 24);
-            assert_eq!(partial.reranker.max_candidates, 8);
+            assert!(
+                !partial.reranker.enabled
+                    && !partial.reranker.context_enabled
+                    && partial.reranker.min_chars == 6
+                    && partial.reranker.min_code_len == 24
+                    && partial.reranker.max_candidates == 8
+            );
             assert_eq!(partial.pinyin.max_correction_edits, 0);
 
             for max_chars in [0u8, 1, LearningParameters::MAX_AUTO_LEARN_CHARS_LIMIT] {
@@ -179,18 +151,12 @@ macro_rules! yivacy_tests {
                 let parsed = parse_engine_parameters_json(json.as_bytes()).unwrap();
                 assert_eq!(parsed.learning.max_auto_learn_chars, max_chars);
             }
-        }
 
-        #[test]
-        fn strict_json_rejects_unknown_fields_and_trailing_bytes() {
             assert!(parse_engine_parameters_json(br#"{"unknown":1}"#).is_err());
             assert!(parse_engine_parameters_json(br#"{"pinyin":{"unknown":1}}"#).is_err());
             assert!(parse_engine_parameters_json(br#"{"reranker":{"unknown":1}}"#).is_err());
             assert!(parse_engine_parameters_json(b"{} extra").is_err());
-            assert!(
-                parse_engine_parameters_json(br#"{"pinyin":{"max_correction_edits":"wide"}}"#)
-                    .is_err()
-            );
+            assert!(parse_engine_parameters_json(br#"{"pinyin":{"max_correction_edits":"wide"}}"#).is_err());
         }
 
         #[test]

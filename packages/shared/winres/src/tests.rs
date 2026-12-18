@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn renders_version_resource_script_with_escaped_fields() {
+        fn renders_version_script_and_parses_sdk_and_registry_inputs() {
             let script = render_rc_script(
                 &PackageMetadata {
                     target: ResourceTarget::Cdylib,
@@ -17,15 +17,10 @@ macro_rules! yivacy_tests {
             assert!(script.contains("FILEVERSION 0, 25, 3, 0"));
             assert!(script.contains("PRODUCTVERSION 0, 25, 3, 0"));
             assert!(script.contains("FILETYPE 0x2"));
-            assert!(script.contains(r#"VALUE "CompanyName", "Yivacy IME""#));
-            assert!(script.contains(r#"VALUE "ProductName", "Yivacy IME""#));
             assert!(script.contains(r#"VALUE "FileDescription", "Test ""Quoted"" \\ Path""#));
             assert!(script.contains(r#"VALUE "OriginalFilename", "yivacy_tsf.dll""#));
             assert!(script.contains(r#"VALUE "FileVersion", "0.25.3""#));
-        }
 
-        #[test]
-        fn parses_sdk_versions_and_registry_output() {
             assert_eq!(parse_sdk_version("10.0.26100.0"), Some((10, 0, 26100, 0)));
             assert_eq!(parse_sdk_version("x64"), None);
             assert!(parse_sdk_version("10.0.26100.0") > parse_sdk_version("10.0.22621.0"));

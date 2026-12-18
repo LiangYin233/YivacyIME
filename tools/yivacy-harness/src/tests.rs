@@ -51,8 +51,21 @@ macro_rules! yivacy_tests {
             ]))
         }
 
+        fn case(id: &str, code: &str, expected: &str, tag: &str) -> EvaluationCase {
+            EvaluationCase {
+                id: id.into(),
+                code: code.into(),
+                expected: expected.into(),
+                tag: tag.into(),
+                learning_events: Vec::new(),
+                before: Vec::new(),
+                context: String::new(),
+                pair: None,
+            }
+        }
+
         #[test]
-        fn report_serializes_only_build_time_git_metadata() {
+        fn reports_expose_only_build_time_git_metadata_and_preserve_compound_trace() {
             let report = build_evaluation_report(&eval_engine(), vec![], vec![], false, None);
             let json = serde_json::to_value(report).unwrap();
             let revision = option_env!("YIVACY_HARNESS_REVISION");
@@ -65,19 +78,8 @@ macro_rules! yivacy_tests {
                 json.get("git_dirty"),
                 dirty.map(serde_json::Value::from).as_ref()
             );
-        }
-        #[test]
-        fn refresh_trace_preserves_compound_path_and_reading() {
-            let cases = [EvaluationCase {
-                id: "compound".into(),
-                code: "beijingxian".into(),
-                expected: "北京西安".into(),
-                tag: "trace".into(),
-                learning_events: Vec::new(),
-                before: Vec::new(),
-                context: String::new(),
-                pair: None,
-            }];
+
+            let cases = [case("compound", "beijingxian", "北京西安", "trace")];
             let mut trace = Vec::new();
             evaluate_engine_inner(&eval_engine(), &cases, false, Some(&mut trace)).unwrap();
             let refresh: serde_json::Value = serde_json::from_slice(&trace).unwrap();
@@ -97,34 +99,15 @@ macro_rules! yivacy_tests {
         #[test]
         fn per_case_learning_events_affect_only_their_owning_case() {
             let engine = eval_engine();
-            let cases = vec![
-                EvaluationCase {
-                    id: "boosted".into(),
-                    code: "beijing".into(),
-                    expected: "背景".into(),
-                    tag: "learning".into(),
-                    learning_events: vec![EvaluationLearningEvent {
-                        code: "beijing".into(),
-                        text: "背景".into(),
-                        token_path: Vec::new(),
-                        repeat: 3,
-                        changed_default: true,
-                    }],
-                    before: Vec::new(),
-                    context: String::new(),
-                    pair: None,
-                },
-                EvaluationCase {
-                    id: "baseline-clean".into(),
-                    code: "beijing".into(),
-                    expected: "北京".into(),
-                    tag: "base".into(),
-                    learning_events: Vec::new(),
-                    before: Vec::new(),
-                    context: String::new(),
-                    pair: None,
-                },
-            ];
+            let mut boosted = case("boosted", "beijing", "背景", "learning");
+            boosted.learning_events = vec![EvaluationLearningEvent {
+                code: "beijing".into(),
+                text: "背景".into(),
+                token_path: Vec::new(),
+                repeat: 3,
+                changed_default: true,
+            }];
+            let cases = vec![boosted, case("baseline-clean", "beijing", "北京", "base")];
 
             let report = evaluate_engine(&engine, &cases, true).unwrap();
             assert_eq!(report.total, 2);
@@ -162,27 +145,18 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn replay_selects_the_intended_non_default_context() {
-            let engine = eval_engine();
-            let cases = vec![EvaluationCase {
-                id: "seeded".into(),
-                code: "xian".into(),
-                expected: "西安".into(),
-                tag: "context".into(),
-                learning_events: Vec::new(),
-                before: vec![
-                    ReplayStep::Type {
-                        code: "beijing".into(),
-                    },
-                    ReplayStep::Select {
-                        text: "背景".into(),
-                        expected: Some("背景".into()),
-                    },
-                ],
-                context: String::new(),
-                pair: None,
-            }];
+            let mut seeded = case("seeded", "xian", "西安", "context");
+            seeded.before = vec![
+                ReplayStep::Type {
+                    code: "beijing".into(),
+                },
+                ReplayStep::Select {
+                    text: "背景".into(),
+                    expected: Some("背景".into()),
+                },
+            ];
 
-            let report = evaluate_engine(&engine, &cases, true).unwrap();
+            let report = evaluate_engine(&eval_engine(), &[seeded], true).unwrap();
             assert_eq!(report.total, 1);
             let result = &report.results[0];
             assert!(result.replay_passed);

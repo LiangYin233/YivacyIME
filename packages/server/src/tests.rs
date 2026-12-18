@@ -43,8 +43,10 @@ macro_rules! yivacy_tests {
             assert_eq!(parsed.dictionary, Some(PathBuf::from("d.bin")));
             assert_eq!(parsed.log, Some(PathBuf::from("s.log")));
             assert_eq!(parsed.data_dir, Some(PathBuf::from("data")));
-
-            assert!(parse(vec!["--dictionary".into()]).err().unwrap().contains("--dictionary"));
+            assert!(parse(vec!["--dictionary".into()])
+                .err()
+                .unwrap()
+                .contains("--dictionary"));
             assert!(parse(vec!["--help".into()]).err().unwrap().contains("usage:"));
             assert!(parse(vec!["--bogus".into()]).is_err());
 
@@ -79,26 +81,26 @@ macro_rules! yivacy_tests {
             assert!(!loaded.emoji_table.lookup("kaixin").is_empty());
             assert!(!loaded.symbol_table.lookup("jia").is_empty());
 
-            let user_emoji = dir.path().join("emoji.json");
-            std::fs::write(
-                &user_emoji,
-                r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#.as_bytes(),
-            )
-            .unwrap();
-            let user_symbol = dir.path().join("symbol.json");
-            std::fs::write(
-                &user_symbol,
-                r#"[{"codes":["symtest"],"symbol":"§","label":null}]"#.as_bytes(),
-            )
-            .unwrap();
-            let with_override = load_extension_resources(&user_emoji, &user_symbol).unwrap();
-            assert_eq!(with_override.emoji_table.lookup("tagtest")[0].text, "✨");
-            assert_eq!(with_override.symbol_table.lookup("symtest")[0].text, "§");
+            let write = |name: &str, body: &str| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, body).unwrap();
+                path
+            };
+            let user_emoji = write(
+                "emoji.json",
+                r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#,
+            );
+            let user_symbol = write(
+                "symbol.json",
+                r#"[{"codes":["symtest"],"symbol":"§","label":null}]"#,
+            );
+            let overridden = load_extension_resources(&user_emoji, &user_symbol).unwrap();
+            assert_eq!(overridden.emoji_table.lookup("tagtest")[0].text, "✨");
+            assert_eq!(overridden.symbol_table.lookup("symtest")[0].text, "§");
 
-            let bad_emoji = dir.path().join("bad.json");
-            std::fs::write(&bad_emoji, b"{not json").unwrap();
-            assert!(load_extension_resources(&bad_emoji, &missing_symbol).is_err());
-            assert!(load_extension_resources(&missing_emoji, &bad_emoji).is_err());
+            let bad = write("bad.json", "{not json");
+            assert!(load_extension_resources(&bad, &missing_symbol).is_err());
+            assert!(load_extension_resources(&missing_emoji, &bad).is_err());
         }
     };
     (server) => {
@@ -109,100 +111,8 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::{
             decode_engine_response_frame, encode_framed_engine_request_into, ClientRole,
         };
-        use yivacy_ipc::{
-            CandidateItem, CandidateSnapshot, ScreenRect, UiPush, CANDIDATES_PER_TRANSFER_PAGE, FRAME_HEADER_BYTES,
-        };
+        use yivacy_ipc::{ScreenRect, UiPush};
         use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
-
-        fn sample_snapshot(count: usize, visible: bool) -> CandidateSnapshot {
-            CandidateSnapshot {
-                revision: 5,
-                generation: 2,
-                selected_id: Some(1),
-                visible,
-                selectable: true,
-                anchor: ScreenRect {
-                    left: 10,
-                    top: 20,
-                    right: 30,
-                    bottom: 40,
-                },
-                candidates: (1..=count as u32)
-                    .map(|id| CandidateItem {
-                        id,
-                        text: format!("候{id}"),
-                        tags: Vec::new(),
-                        annotation: None,
-                        actionable: true,
-                        pinned: false,
-                    })
-                    .collect(),
-            }
-        }
-
-        fn decode_framed_envelope(bytes: &[u8]) -> ((u64, EngineResponse), usize) {
-            let len = u32::from_be_bytes(bytes[..FRAME_HEADER_BYTES].try_into().unwrap()) as usize;
-            let frame =
-                decode_engine_response_frame(&bytes[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + len])
-                    .unwrap();
-            (frame, FRAME_HEADER_BYTES + len)
-        }
-
-        #[test]
-        fn encode_ui_push_frames_into_streams_snapshot_and_append_for_large_batches() {
-            let total = CANDIDATES_PER_TRANSFER_PAGE * 2 + 2;
-            let mut out = Vec::new();
-            encode_ui_push_frames_into(&UiPush::Snapshot(sample_snapshot(total, true)), &mut out)
-                .unwrap();
-            let (first, used) = decode_framed_envelope(&out);
-            let (last, used2) = decode_framed_envelope(&out[used..]);
-            assert_eq!(used + used2, out.len());
-            assert_eq!(first.0, 0);
-            assert_eq!(last.0, 0);
-            assert!(matches!(
-                first.1,
-                EngineResponse::UiPush(UiPush::Snapshot(ref s))
-                    if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
-            ));
-            assert!(matches!(
-                last.1,
-                EngineResponse::UiPush(UiPush::Append { ref candidates })
-                    if candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
-            ));
-
-            encode_ui_push_frames_into(
-                &UiPush::Snapshot(sample_snapshot(CANDIDATES_PER_TRANSFER_PAGE, true)),
-                &mut out,
-            )
-            .unwrap();
-            let (single, single_used) = decode_framed_envelope(&out);
-            assert_eq!(single_used, out.len());
-            assert_eq!(single.0, 0);
-            assert!(matches!(
-                single.1,
-                EngineResponse::UiPush(UiPush::Snapshot(ref s))
-                    if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
-            ));
-
-            // Unsharded pushes encode byte-for-byte like the owned response.
-            let unsharded = UiPush::Snapshot(sample_snapshot(CANDIDATES_PER_TRANSFER_PAGE, true));
-            let hidden = UiPush::Snapshot(sample_snapshot(total, false));
-            let append = UiPush::Append {
-                candidates: sample_snapshot(total, true).candidates,
-            };
-            for push in [&unsharded, &hidden, &append] {
-                let mut borrowed = Vec::new();
-                encode_ui_push_frames_into(push, &mut borrowed).unwrap();
-                let mut owned = Vec::new();
-                encode_framed_engine_response_into(
-                    0,
-                    &EngineResponse::UiPush(push.clone()),
-                    &mut owned,
-                )
-                .unwrap();
-                assert_eq!(borrowed, owned);
-            }
-        }
 
         #[test]
         fn user_data_round_trips_on_the_control_pipe() {
@@ -211,7 +121,7 @@ macro_rules! yivacy_tests {
 
             let dir = TempDir::new("dictionary-pipe");
             let root = DataRoot::from_path(dir.path().join("root")).unwrap();
-            let host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
+            let host = EngineHost::open(HostOptions::new(root.path().to_owned()));
             let backup = dir.path().join("backup.json");
             std::fs::write(&backup, br#"{"entries":[],"context_bigrams":[{"previous_word":"a","next_word":"b","frequency":2,"effective_frequency":2}]}"#).unwrap();
 
@@ -257,9 +167,7 @@ macro_rules! yivacy_tests {
         fn iocp_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
             use std::sync::atomic::AtomicBool;
             use yivacy_engine::{
-                ConfigKeyMapping as KeyMapping, ConfigKeyMappingTrigger as KeyMappingTrigger,
-                ConfigKeyModifiers as KeyModifiers, ConfigKeyOutput as KeyOutput,
-                ConfigKeyPattern as KeyPattern, KeyEventPhase, LearningEvent, LearningSink,
+                ConfigInputMode as InputMode, KeyEventPhase, LearningEvent, LearningSink,
             };
             use yivacy_ipc::engine::{KeyRouteRequest, KeyRoutingContext, KeyStroke};
 
@@ -275,47 +183,11 @@ macro_rules! yivacy_tests {
                 }
             }
 
-            let mappings = vec![
-                KeyMapping {
-                    key: KeyPattern {
-                        virtual_key: b'N' as u16,
-                        scan_code: None,
-                        extended: None,
-                        unicode: Some('n'),
-                        modifiers: KeyModifiers(0),
-                        input_mode: Some(yivacy_engine::ConfigInputMode::Chinese),
-                        when_composing: None,
-                    },
-                    trigger: KeyMappingTrigger::Down,
-                    output: KeyOutput::InsertCode { text: "n".into() },
-                },
-                KeyMapping {
-                    key: KeyPattern {
-                        virtual_key: b'I' as u16,
-                        scan_code: None,
-                        extended: None,
-                        unicode: Some('i'),
-                        modifiers: KeyModifiers(0),
-                        input_mode: Some(yivacy_engine::ConfigInputMode::Chinese),
-                        when_composing: None,
-                    },
-                    trigger: KeyMappingTrigger::Down,
-                    output: KeyOutput::InsertCode { text: "i".into() },
-                },
-                KeyMapping {
-                    key: KeyPattern {
-                        virtual_key: 0x20,
-                        scan_code: None,
-                        extended: None,
-                        unicode: Some(' '),
-                        modifiers: KeyModifiers(0),
-                        input_mode: None,
-                        when_composing: Some(true),
-                    },
-                    trigger: KeyMappingTrigger::Down,
-                    output: KeyOutput::Commit,
-                },
-            ];
+            let mappings = yivacy_host::key_mappings::build_key_mappings(
+                &yivacy_host::key_mappings::default_toggle_input_shortcuts(),
+                &yivacy_host::key_mappings::default_paging_shortcuts(),
+            );
+            let preflight_len = mappings.len();
             let host_dropped = Arc::new(AtomicBool::new(false));
             let dict = yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
@@ -363,27 +235,15 @@ macro_rules! yivacy_tests {
             };
 
             let mut ui = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
-            send(
-                &mut ui,
-                1,
-                &EngineRequest::Hello {
-                    role: ClientRole::Ui,
-                },
-            );
+            send(&mut ui, 1, &EngineRequest::Hello { role: ClientRole::Ui });
             assert!(matches!(recv(&mut ui), (1, EngineResponse::Hello(_))));
 
             let mut tsf = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
-            send(
-                &mut tsf,
-                1,
-                &EngineRequest::Hello {
-                    role: ClientRole::Tsf,
-                },
-            );
+            send(&mut tsf, 1, &EngineRequest::Hello { role: ClientRole::Tsf });
             assert!(matches!(
                 recv(&mut tsf),
                 (1, EngineResponse::Hello(ref hello))
-                    if !hello.debug_logging && hello.key_preflight.len() == 3
+                    if !hello.debug_logging && hello.key_preflight.len() == preflight_len
             ));
 
             send(&mut tsf, 2, &EngineRequest::Attach);
@@ -415,7 +275,7 @@ macro_rules! yivacy_tests {
                             ..Default::default()
                         },
                         context: KeyRoutingContext {
-                            input_mode: yivacy_engine::ConfigInputMode::Chinese,
+                            input_mode: InputMode::Chinese,
                             ..Default::default()
                         },
                     }),
@@ -426,8 +286,7 @@ macro_rules! yivacy_tests {
                 ));
             }
 
-            let push_env = recv(&mut ui);
-            let (cand_id, rev) = match push_env {
+            let (cand_id, rev) = match recv(&mut ui) {
                 (0, EngineResponse::UiPush(UiPush::Snapshot(s))) => {
                     assert!(s.visible && s.selectable);
                     (s.candidates[0].id, s.revision)
@@ -444,15 +303,13 @@ macro_rules! yivacy_tests {
                     snapshot_revision: rev,
                 },
             );
-            let tsf_push = recv(&mut tsf);
             assert!(matches!(
-                tsf_push,
+                recv(&mut tsf),
                 (0, EngineResponse::PushEdit(ref edit))
                     if edit.commit.as_deref() == Some("你") && edit.end_composition
             ));
-            let ui_hide = recv(&mut ui);
             assert!(matches!(
-                ui_hide,
+                recv(&mut ui),
                 (0, EngineResponse::UiPush(UiPush::State(ref state))) if !state.visible
             ));
 

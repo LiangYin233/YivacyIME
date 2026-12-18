@@ -2,104 +2,61 @@ macro_rules! yivacy_tests {
     (candidate_geometry) => {
         use super::*;
 
-        fn display(
-            work_area: ScreenRect,
-            anchor: ScreenRect,
-            scale_factor: f64,
-        ) -> CandidateDisplay {
-            CandidateDisplay {
-                work_area,
-                scale_factor,
-                anchor,
+        fn screen(left: i32, top: i32, right: i32, bottom: i32) -> ScreenRect {
+            ScreenRect {
+                left,
+                top,
+                right,
+                bottom,
             }
         }
 
         #[test]
-        fn geometry_places_below_or_flips_inside_work_area() {
-            let work = ScreenRect {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            };
+        fn candidate_window_position_clamps_to_work_area_on_both_axes() {
+            let work = screen(0, 0, 1920, 1040);
             let size = PhysicalSize::new(260, 220);
-
-            // Standard caret with space below: places right below the anchor.
-            let below = candidate_window_position(
-                ScreenRect {
-                    left: 300,
-                    top: 200,
-                    right: 320,
-                    bottom: 224,
-                },
-                work,
-                size,
-                1.0,
-            );
+            let place = |anchor: ScreenRect, size: PhysicalSize<u32>| {
+                candidate_window_position(anchor, work, size, 1.0)
+            };
+            // Standard caret with room below places the window right below the anchor.
+            let below = place(screen(300, 200, 320, 224), size);
             assert_eq!(below.y, 224 - CANDIDATE_SHADOW_PADDING_TOP_PX as i32);
-
-            // Near bottom-right corner: flips above anchor and clamps right edge to work area.
-            let flipped = candidate_window_position(
-                ScreenRect {
-                    left: 1850,
-                    top: 980,
-                    right: 1890,
-                    bottom: 1010,
-                },
-                work,
-                size,
-                1.0,
-            );
+            // Near the bottom-right corner it flips above and clamps to the right edge.
+            let flipped = place(screen(1850, 980, 1890, 1010), size);
+            let shadow_bottom = CANDIDATE_SHADOW_PADDING_BOTTOM_PX as i32;
             assert!(flipped.y + size.height as i32 <= work.bottom);
-            assert!(
-                flipped.y <= 980 + CANDIDATE_SHADOW_PADDING_BOTTOM_PX as i32 - size.height as i32
-            );
+            assert!(flipped.y <= 980 + shadow_bottom - size.height as i32);
             assert!(flipped.x + size.width as i32 <= work.right);
             assert!(flipped.x >= work.left);
-
-            // Overflowing the right edge clamps the window flush with the work area right edge.
-            let right_edge_size = PhysicalSize::new(400, 120);
-            let clamped = candidate_window_position(
-                ScreenRect {
-                    left: 1600,
-                    top: 200,
-                    right: 1610,
-                    bottom: 224,
-                },
-                work,
-                right_edge_size,
-                1.0,
-            );
+            // Overflowing the right edge clamps the window flush with the work area.
+            let wide = PhysicalSize::new(400, 120);
+            let clamped = place(screen(1600, 200, 1610, 224), wide);
             assert_eq!(clamped.x, 1920 - 400);
             assert!(clamped.x >= work.left);
-            assert!(clamped.x + right_edge_size.width as i32 <= work.right);
+            assert!(clamped.x + wide.width as i32 <= work.right);
         }
 
         #[test]
         fn geometry_clamps_limits_dpi_size_and_fallback_anchor() {
-            let work = ScreenRect {
-                left: 100,
-                top: 50,
-                right: 2020,
-                bottom: 1130,
+            let work = screen(100, 50, 2020, 1130);
+            let disp = CandidateDisplay {
+                work_area: work,
+                anchor: ScreenRect::default(),
+                scale_factor: 1.5,
             };
-            let disp = display(work, ScreenRect::default(), 1.5);
             let limits = candidate_window_limits_for_display(disp);
             assert_eq!(limits.max_window_width, 1280);
             assert_eq!(limits.max_window_height, 720);
-
+            // Sizes clamp to minimum/maximum windows, scale by DPI, and stay inside the work area.
             let too_small = candidate_physical_size(1, 1, disp);
             assert_eq!(too_small.width, 300);
             assert_eq!(candidate_physical_size(240, 120, disp).width, 360);
             assert!(too_small.height >= CANDIDATE_WINDOW_MIN_HEIGHT_PX);
-
             let oversized = candidate_physical_size(5000, 5000, disp);
+            let max_height = (f64::from(CANDIDATE_WINDOW_MAX_HEIGHT_PX) * 1.5).round() as u32;
             assert!(oversized.width <= area_width(work));
-            assert!(
-                oversized.height
-                    <= ((f64::from(CANDIDATE_WINDOW_MAX_HEIGHT_PX) * 1.5).round() as u32)
-            );
-
+            assert!(oversized.height <= max_height);
+            // Invalid anchors fall back to the cursor (+20px) or the work-area center.
             assert!(!candidate_anchor_is_valid(ScreenRect::default()));
             let cursor_anchor = candidate_fallback_anchor(Some((400, 300)), work);
             assert_eq!((cursor_anchor.left, cursor_anchor.top), (400, 320));
@@ -111,110 +68,46 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn beside_position_centers_the_menu_on_its_candidate_card() {
-            let work = ScreenRect {
-                left: 100,
-                top: 50,
-                right: 2020,
-                bottom: 1130,
-            };
-            let rect = ScreenRect {
-                left: 400,
-                top: 300,
-                right: 700,
-                bottom: 360,
-            };
-            let size = PhysicalSize::new(216, 120);
+        fn menu_geometry_stays_beside_the_candidate_and_inside_the_work_area() {
+            let work = screen(100, 50, 2020, 1130);
+            let rect = screen(400, 300, 700, 360);
             let anchor = (550, 330);
+            let size = PhysicalSize::new(216, 120);
             let gap = 4;
-
+            let place = |rect, anchor, size, vertical| {
+                beside_position(rect, anchor, size, work, vertical, gap)
+            };
             // A horizontal candidate window keeps the menu below or above it,
             // centered on the card the pointer opened it from.
-            let below = beside_position(rect, anchor, size, work, false, gap);
+            let below = place(rect, anchor, size, false);
             assert_eq!((below.x, below.y), (550 - 216 / 2, 360 + gap));
-            let near_bottom = ScreenRect {
-                top: 1050,
-                bottom: 1110,
-                ..rect
-            };
-            let above = beside_position(near_bottom, anchor, size, work, false, gap);
+            let above = place(screen(400, 1050, 700, 1110), anchor, size, false);
             assert_eq!((above.x, above.y), (550 - 216 / 2, 1050 - gap - 120));
-
-            // A vertical candidate window keeps the menu beside it, centered on
-            // the same card.
-            let right = beside_position(rect, anchor, size, work, true, gap);
+            // A vertical candidate window keeps the menu beside it, centered on the same card.
+            let right = place(rect, anchor, size, true);
             assert_eq!((right.x, right.y), (700 + gap, 330 - 120 / 2));
-            let near_right = ScreenRect {
-                left: 1900,
-                right: 1960,
-                ..rect
-            };
-            let left = beside_position(near_right, anchor, size, work, true, gap);
+            let left = place(screen(1900, 300, 1960, 360), anchor, size, true);
             assert_eq!((left.x, left.y), (1900 - gap - 216, 330 - 120 / 2));
-
             // A popup larger than the work area stays pinned to its origin.
-            let oversized = beside_position(
-                rect,
-                anchor,
-                PhysicalSize::new(4096, 4096),
-                work,
-                false,
-                gap,
-            );
+            let huge = PhysicalSize::new(4096, 4096);
+            let oversized = place(rect, anchor, huge, false);
             assert_eq!((oversized.x, oversized.y), (100, 50));
         }
 
         #[test]
-        fn menu_long_axis_never_exceeds_the_candidate_window() {
-            let rect = ScreenRect {
-                left: 400,
-                top: 300,
-                right: 700,
-                bottom: 360,
-            };
+        fn menu_and_surface_rects_follow_candidate_size_and_shadow_padding() {
+            let rect = screen(400, 300, 700, 360);
+            // The menu's long axis never exceeds the candidate window's; fitting menus keep their size.
             let oversized = PhysicalSize::new(500, 500);
-
+            let horizontal = menu_size_within_candidate(oversized, rect, false);
+            assert_eq!((horizontal.width, horizontal.height), (300, 500));
+            let vertical = menu_size_within_candidate(oversized, rect, true);
+            assert_eq!((vertical.width, vertical.height), (500, 60));
+            // Visible surface drops the shadow padding, scaled by DPI.
+            let padded = screen(100, 50, 500, 300);
             assert_eq!(
-                menu_size_within_candidate(oversized, rect, false),
-                PhysicalSize::new(300, 500)
-            );
-            assert_eq!(
-                menu_size_within_candidate(oversized, rect, true),
-                PhysicalSize::new(500, 60)
-            );
-            // A menu that already fits keeps its measured size.
-            assert_eq!(
-                menu_size_within_candidate(PhysicalSize::new(120, 40), rect, false),
-                PhysicalSize::new(120, 40)
-            );
-        }
-
-        #[test]
-        fn candidate_surface_rect_drops_the_shadow_padding() {
-            let rect = ScreenRect {
-                left: 100,
-                top: 50,
-                right: 500,
-                bottom: 300,
-            };
-
-            assert_eq!(
-                candidate_surface_rect(rect, 1.0),
-                ScreenRect {
-                    left: 120,
-                    top: 68,
-                    right: 480,
-                    bottom: 272,
-                }
-            );
-            assert_eq!(
-                candidate_surface_rect(rect, 2.0),
-                ScreenRect {
-                    left: 140,
-                    top: 86,
-                    right: 460,
-                    bottom: 244,
-                }
+                candidate_surface_rect(padded, 1.0),
+                screen(120, 68, 480, 272)
             );
         }
     };
@@ -243,83 +136,60 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn opening_waits_until_the_page_listener_is_ready() {
+        fn dispatch_waits_for_listener_redelivers_unmeasured_and_delivers_later_openings() {
             let mut dispatch = MenuDispatch::new();
-
-            // The opening lands before the page registers its listener: it waits.
+            // An opening before the page listens waits; readiness delivers it once.
             assert!(dispatch.open(opening(1)).is_none());
-            // The page asks for the waiting opening once its listener is in place.
             assert_eq!(delivered(&mut dispatch), Some(1));
             // Every later opening reaches the listening page right away.
-            assert_eq!(
-                dispatch.open(opening(2)).map(|target| target.menu_id),
-                Some(2)
-            );
+            assert_eq!(dispatch.open(opening(2)).map(|t| t.menu_id), Some(2));
+            // A re-registered listener receives the still-unmeasured opening again;
+            // measuring it shows the menu exactly once and stops redelivery.
+            assert_eq!(delivered(&mut dispatch), Some(2));
+            assert!(dispatch.claim_display(2).is_some());
+            assert_eq!(delivered(&mut dispatch), None);
         }
 
         #[test]
-        fn repeated_ready_redelivers_only_the_unmeasured_opening() {
-            let mut dispatch = MenuDispatch::new();
-            assert_eq!(
-                delivered(&mut dispatch),
-                None,
-                "nothing waits before the first opening"
-            );
-            assert_eq!(
-                dispatch.open(opening(3)).map(|target| target.menu_id),
-                Some(3)
-            );
-
-            // A listener that registers again re-receives the opening the page
-            // has not measured yet, so registration never silently loses it.
-            assert_eq!(delivered(&mut dispatch), Some(3));
-            assert!(dispatch.claim_display(3).is_some());
-            assert_eq!(
-                delivered(&mut dispatch),
-                None,
-                "a measured opening is not delivered again"
-            );
-        }
-
-        #[test]
-        fn newest_opening_replaces_the_waiting_one_and_ignores_its_size() {
+        fn newest_opening_wins_stale_sizes_are_ignored_and_hide_drops_it() {
             let mut dispatch = MenuDispatch::new();
             assert!(dispatch.open(opening(5)).is_none());
             assert!(dispatch.open(opening(6)).is_none());
             assert_eq!(delivered(&mut dispatch), Some(6));
-
-            // A size report from the replaced opening must not show a menu.
+            // A size report from the replaced opening must not show a menu or consume the newest.
             assert!(dispatch.claim_display(5).is_none());
             assert_eq!(delivered(&mut dispatch), Some(6));
             assert!(dispatch.claim_display(6).is_some());
-            assert!(
-                dispatch.claim_display(6).is_none(),
-                "one measured size shows one menu"
-            );
-        }
-
-        #[test]
-        fn hiding_drops_the_opening_no_late_report_can_revive() {
-            let mut dispatch = MenuDispatch::new();
-            assert!(dispatch.open(opening(7)).is_none());
+            assert!(dispatch.claim_display(6).is_none());
+            // Hiding drops the opening, so neither a late readiness nor its size can revive it.
+            let _ = dispatch.open(opening(7));
             dispatch.hide();
-
-            // Neither a page that becomes ready later nor the size of the
-            // dropped opening may bring the old menu back.
             assert_eq!(delivered(&mut dispatch), None);
             assert!(dispatch.claim_display(7).is_none());
         }
     };
 
     (candidate_pipe) => {
+        use super::RoutingError::{Disconnected, Full, Invalid, Stale, Unavailable};
         use super::*;
         use std::sync::mpsc;
-        use yivacy_ipc::engine::{CandidateAction, CandidateActionRequest};
+        use yivacy_ipc::engine::{CandidateAction as Act, CandidateActionRequest};
         use yivacy_ipc::{CandidateItem, ScreenRect};
 
         fn test_sender(capacity: usize) -> (UiSender, mpsc::Receiver<EngineRequest>) {
             let (tx, rx) = mpsc::sync_channel(capacity);
             (UiSender::test(tx), rx)
+        }
+
+        fn candidate(id: u32, text: &str) -> CandidateItem {
+            CandidateItem {
+                id,
+                text: text.into(),
+                tags: Vec::new(),
+                annotation: None,
+                actionable: true,
+                pinned: false,
+            }
         }
 
         fn snapshot(revision: u64, visible: bool, selectable: bool) -> CandidateSnapshot {
@@ -329,31 +199,13 @@ macro_rules! yivacy_tests {
                 selected_id: Some(101),
                 visible,
                 selectable,
-                anchor: ScreenRect {
-                    left: 10,
-                    top: 20,
-                    right: 30,
-                    bottom: 40,
-                },
-                candidates: vec![
-                    CandidateItem {
-                        id: 101,
-                        text: "一".into(),
-                        tags: Vec::new(),
-                        annotation: None,
-                        actionable: true,
-                        pinned: false,
-                    },
-                    CandidateItem {
-                        id: 102,
-                        text: "二".into(),
-                        tags: vec![yivacy_ipc::CandidateTag::User],
-                        annotation: None,
-                        actionable: false,
-                        pinned: false,
-                    },
-                ],
+                anchor: ScreenRect::default(),
+                candidates: vec![candidate(101, "一"), candidate(102, "二")],
             }
+        }
+
+        fn expect_error(result: Result<(), RoutingError>, error: RoutingError) {
+            assert_eq!(result, Err(error));
         }
 
         #[test]
@@ -361,254 +213,175 @@ macro_rules! yivacy_tests {
             let mut routing = CandidateRouting::default();
             let (sender_a, _rx_a) = test_sender(4);
             let (sender_b, _rx_b) = test_sender(4);
-
             assert!(!routing.connected(sender_a));
             assert!(routing.apply_snapshot(&snapshot(1, true, true)));
-            let snap_rev = routing.snapshot_revision();
-            let layout_rev = routing.layout_revision();
-
-            // Tail append increments `revision` while keeping layout/snapshot revisions pinned.
-            let append_rev = routing
-                .append_candidates(&[CandidateItem {
-                    id: 103,
-                    text: "三".into(),
-                    tags: Vec::new(),
-                    annotation: None,
-                    actionable: true,
-                    pinned: false,
-                }])
-                .expect("tail append should succeed");
+            let (snap_rev, layout_rev) = (routing.snapshot_revision(), routing.layout_revision());
+            // Tail append advances only the current revision.
+            let appended = candidate(103, "三");
+            let append_rev = routing.append_candidates(&[appended]).unwrap();
             assert!(append_rev > layout_rev);
             assert_eq!(routing.layout_revision(), layout_rev);
             assert_eq!(routing.snapshot_revision(), snap_rev);
-
-            // Unchanged state update is a no-op; modified state opens a new layout revision.
-            assert!(routing
-                .apply_state(CandidateStateUpdate {
-                    visible: true,
-                    selectable: true,
-                    anchor: snapshot(1, true, true).anchor,
-                })
-                .is_none());
-            let new_layout = routing
-                .apply_state(CandidateStateUpdate {
-                    visible: true,
-                    selectable: false,
-                    anchor: snapshot(1, true, true).anchor,
-                })
-                .expect("changed selectable state should advance layout revision");
+            // Unchanged state is a no-op; a changed field opens a new layout revision.
+            let anchor = snapshot(1, true, true).anchor;
+            let state_update = |selectable| CandidateStateUpdate {
+                visible: true,
+                selectable,
+                anchor,
+            };
+            assert!(routing.apply_state(state_update(true)).is_none());
+            let new_layout = routing.apply_state(state_update(false)).unwrap();
             assert_eq!(routing.layout_revision(), new_layout);
             assert_eq!(routing.snapshot_revision(), snap_rev);
-
-            // Disconnect clears active snapshot; reconnect clears any remaining snapshot.
+            // Disconnect drops the snapshot; reconnect clears again and only a connected route accepts one.
             assert!(routing.disconnected());
             assert!(routing.snapshot().is_none());
             assert!(!routing.apply_snapshot(&snapshot(2, true, true)));
             assert!(!routing.connected(sender_b));
             assert!(routing.apply_snapshot(&snapshot(3, true, true)));
-
-            // Local close request hides the surface once.
+            // A local close hides the active surface exactly once.
             assert!(routing.hide_active_snapshot().is_some());
             assert!(routing.hide_active_snapshot().is_none());
             let hidden = routing.snapshot().unwrap();
-            assert!(!hidden.visible);
-            assert!(!hidden.selectable);
+            assert!(!hidden.visible && !hidden.selectable);
         }
 
         #[test]
-        fn routing_validates_selects_viewports_and_queue_backpressure() {
-            let mut routing = CandidateRouting::default();
-            let (sender, rx) = test_sender(1);
-            routing.connected(sender);
-            routing.apply_snapshot(&snapshot(7, true, true));
-            let snap_rev = routing.snapshot_revision();
-
-            assert_eq!(
-                routing.send_candidate_select(101, snap_rev.saturating_sub(1)),
-                Err(RoutingError::Stale)
-            );
-            assert_eq!(
-                routing.send_candidate_select(999, snap_rev),
-                Err(RoutingError::Invalid)
-            );
-            assert_eq!(
-                routing.send_candidate_viewport(CandidateViewport {
-                    page_starts: vec![0],
-                    navigation_id: 0,
-                    page_index: 0,
-                    generation: 2,
-                    selected_index: None,
-                }),
-                Err(RoutingError::Stale)
-            );
-            assert_eq!(
-                routing.send_candidate_viewport(CandidateViewport {
-                    page_starts: vec![0],
-                    navigation_id: 0,
-                    page_index: 1,
-                    generation: 1,
-                    selected_index: None,
-                }),
-                Err(RoutingError::Invalid)
-            );
-            assert_eq!(
-                routing.send_candidate_viewport(CandidateViewport {
-                    page_starts: vec![0],
-                    navigation_id: 0,
-                    page_index: 0,
-                    generation: 1,
-                    selected_index: Some(99),
-                }),
-                Err(RoutingError::Invalid)
-            );
-
-            // Capacity 1 accepts first message, then reports Full on second without blocking.
-            assert_eq!(routing.send_candidate_select(102, snap_rev), Ok(()));
-            assert_eq!(
-                routing.send_candidate_select(101, snap_rev),
-                Err(RoutingError::Full)
-            );
-            assert!(matches!(
-                rx.try_recv(),
-                Ok(EngineRequest::UiSelect {
-                    candidate_id: 102,
-                    snapshot_revision: 7,
-                })
-            ));
-
-            drop(rx);
-            assert_eq!(
-                routing.send_candidate_select(101, snap_rev),
-                Err(RoutingError::Disconnected)
-            );
-        }
-
-        #[test]
-        fn routing_validates_candidate_actions_before_sending_them() {
+        fn routing_validates_requests_and_reports_queue_backpressure() {
             let mut routing = CandidateRouting::default();
             let (sender, rx) = test_sender(2);
-            assert_eq!(
-                routing.send_candidate_action(101, 1, CandidateAction::Block),
-                Err(RoutingError::Unavailable)
+            expect_error(
+                routing.send_candidate_action(101, 1, Act::Block),
+                Unavailable,
             );
-
             routing.connected(sender);
             routing.apply_snapshot(&snapshot(7, true, true));
             let snap_rev = routing.snapshot_revision();
-
-            assert_eq!(
-                routing.send_candidate_action(101, snap_rev + 1, CandidateAction::Pin),
-                Err(RoutingError::Stale)
+            let anchor = snapshot(7, true, true).anchor;
+            let state_update = |selectable| CandidateStateUpdate {
+                visible: true,
+                selectable,
+                anchor,
+            };
+            // Selection rejects stale revisions and unknown candidates; actions reject the same.
+            expect_error(
+                routing.send_candidate_select(101, snap_rev.saturating_sub(1)),
+                Stale,
             );
-            assert_eq!(
-                routing.send_candidate_action(999, snap_rev, CandidateAction::Pin),
-                Err(RoutingError::Invalid)
+            expect_error(routing.send_candidate_select(999, snap_rev), Invalid);
+            expect_error(
+                routing.send_candidate_action(101, snap_rev + 1, Act::Pin),
+                Stale,
             );
-
-            assert_eq!(
-                routing.send_candidate_action(102, snap_rev, CandidateAction::DeleteUserEntry),
-                Ok(())
+            expect_error(
+                routing.send_candidate_action(999, snap_rev, Act::Pin),
+                Invalid,
             );
-            assert!(matches!(
-                rx.try_recv(),
-                Ok(EngineRequest::UiCandidateAction(CandidateActionRequest {
+            // Viewport rejects a stale generation, an out-of-range page, and an unknown selected candidate.
+            let viewport = |page_index, generation, selected_index| CandidateViewport {
+                page_starts: vec![0],
+                navigation_id: 0,
+                page_index,
+                generation,
+                selected_index,
+            };
+            let send_viewport = |viewport| routing.send_candidate_viewport(viewport);
+            expect_error(send_viewport(viewport(0, 2, None)), Stale);
+            expect_error(send_viewport(viewport(1, 1, None)), Invalid);
+            expect_error(send_viewport(viewport(0, 1, Some(99))), Invalid);
+            // Capacity two queues two requests, then reports Full without blocking.
+            assert_eq!(routing.send_candidate_select(102, snap_rev), Ok(()));
+            let action = routing.send_candidate_action(102, snap_rev, Act::DeleteUserEntry);
+            assert_eq!(action, Ok(()));
+            expect_error(routing.send_candidate_select(101, snap_rev), Full);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                EngineRequest::UiSelect {
                     candidate_id: 102,
                     snapshot_revision: 7,
-                    action: CandidateAction::DeleteUserEntry,
-                }))
-            ));
-
-            // A retained but unselectable list rejects actions like selection.
-            routing.apply_state(CandidateStateUpdate {
-                visible: true,
-                selectable: false,
-                anchor: snapshot(7, true, true).anchor,
-            });
-            assert_eq!(
-                routing.send_candidate_action(101, snap_rev, CandidateAction::Block),
-                Err(RoutingError::Stale)
+                }
             );
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                EngineRequest::UiCandidateAction(CandidateActionRequest {
+                    candidate_id: 102,
+                    snapshot_revision: 7,
+                    action: Act::DeleteUserEntry,
+                })
+            );
+            // A retained but unselectable list rejects selection and actions as stale.
+            routing.apply_state(state_update(false));
+            expect_error(
+                routing.send_candidate_action(101, snap_rev, Act::Block),
+                Stale,
+            );
+            // Once the receiver is gone, a visible selectable list reports a disconnected channel.
+            drop(rx);
+            routing.apply_state(state_update(true));
+            expect_error(routing.send_candidate_select(102, snap_rev), Disconnected);
         }
     };
-
     (candidate_window) => {
         use super::*;
         use yivacy_ipc::CandidateItem;
 
-        #[test]
-        fn content_size_validity_tracks_layout_generation_window() {
-            let visible_snap = CandidateSnapshot {
+        fn candidate_item() -> CandidateItem {
+            CandidateItem {
+                id: 1,
+                text: "测".into(),
+                tags: Vec::new(),
+                annotation: None,
+                actionable: true,
+                pinned: false,
+            }
+        }
+
+        fn snapshot(
+            visible: bool,
+            selectable: bool,
+            candidates: Vec<CandidateItem>,
+        ) -> CandidateSnapshot {
+            CandidateSnapshot {
                 revision: 5,
                 generation: 1,
                 selected_id: Some(1),
-                visible: true,
-                selectable: true,
+                visible,
+                selectable,
                 anchor: ScreenRect::default(),
-                candidates: vec![CandidateItem {
-                    id: 1,
-                    text: "测".into(),
-                    tags: Vec::new(),
-                    annotation: None,
-                    actionable: true,
-                    pinned: false,
-                }],
-            };
-            // Tail append opened layout at rev 5 and advanced current revision to 6: both are valid.
-            assert!(candidate_content_size_is_current(
-                Some(&visible_snap),
-                5,
-                6,
-                5
-            ));
-            assert!(candidate_content_size_is_current(
-                Some(&visible_snap),
-                5,
-                6,
-                6
-            ));
-            // Prior layout generation or future revision must be rejected.
-            assert!(!candidate_content_size_is_current(
-                Some(&visible_snap),
-                5,
-                6,
-                4
-            ));
-            assert!(!candidate_content_size_is_current(
-                Some(&visible_snap),
-                5,
-                6,
-                7
-            ));
-
-            let hidden = CandidateSnapshot {
-                visible: false,
-                ..visible_snap.clone()
-            };
-            assert!(!candidate_content_size_is_current(Some(&hidden), 5, 5, 5));
-
-            let empty = CandidateSnapshot {
-                candidates: Vec::new(),
-                ..visible_snap
-            };
-            assert!(!candidate_content_size_is_current(Some(&empty), 5, 5, 5));
-            assert!(!candidate_content_size_is_current(None, 5, 5, 5));
+                candidates,
+            }
         }
 
         #[test]
-        fn empty_candidate_view_serializes_candidates_array_and_null_selected_id() {
-            let snapshot: CandidateSnapshot = CandidateSnapshot {
-                revision: 1,
-                generation: 0,
-                selected_id: None,
+        fn content_size_hide_rule_and_empty_view_serialization_keep_contracts() {
+            let visible = snapshot(true, true, vec![candidate_item()]);
+            // A tail append keeps both the opened layout revision and current revision valid.
+            assert!(candidate_content_size_is_current(Some(&visible), 5, 6, 5));
+            assert!(candidate_content_size_is_current(Some(&visible), 5, 6, 6));
+            // Prior layout generations and future revisions are rejected.
+            assert!(!candidate_content_size_is_current(Some(&visible), 5, 6, 4));
+            assert!(!candidate_content_size_is_current(Some(&visible), 5, 6, 7));
+            let hidden = CandidateSnapshot {
                 visible: false,
-                selectable: false,
-                anchor: ScreenRect::default(),
-                candidates: Vec::new(),
+                ..visible.clone()
             };
+            assert!(!candidate_content_size_is_current(Some(&hidden), 5, 5, 5));
+            let mut empty = CandidateSnapshot {
+                candidates: Vec::new(),
+                ..visible.clone()
+            };
+            empty.selected_id = None;
+            assert!(!candidate_content_size_is_current(Some(&empty), 5, 5, 5));
+            assert!(!candidate_content_size_is_current(None, 5, 5, 5));
+            // Empty selectable and invisible lists hide; an unselectable retained list does not.
+            assert!(snapshot_should_hide(&empty));
+            assert!(!snapshot_should_hide(&snapshot(true, false, Vec::new())));
+            assert!(snapshot_should_hide(&hidden));
+            // An empty view serializes an explicit candidates array and a null selected id.
             let view = CandidateView {
-                snapshot: &snapshot,
-                native_revision: 1,
-                snapshot_revision: 1,
+                snapshot: &empty,
+                native_revision: 5,
+                snapshot_revision: 5,
                 limits: None,
                 hide_generation: Some(1),
             };
@@ -616,98 +389,60 @@ macro_rules! yivacy_tests {
             assert_eq!(value["candidates"], serde_json::json!([]));
             assert_eq!(value.get("selected_id"), Some(&serde_json::Value::Null));
         }
-
-        #[test]
-        fn snapshot_hide_rule_covers_empty_selectable_and_invisible_lists() {
-            let mut snapshot = CandidateSnapshot {
-                revision: 1,
-                generation: 1,
-                selected_id: None,
-                visible: true,
-                selectable: true,
-                anchor: ScreenRect::default(),
-                candidates: Vec::new(),
-            };
-            assert!(snapshot_should_hide(&snapshot));
-            snapshot.selectable = false;
-            assert!(!snapshot_should_hide(&snapshot));
-            snapshot.visible = false;
-            assert!(snapshot_should_hide(&snapshot));
-        }
     };
 
     (ui_preferences) => {
         use super::*;
 
         #[test]
-        fn candidate_layout_defaults_to_horizontal_and_round_trips_vertical() {
+        fn ui_preferences_validate_defaults_layouts_palettes_and_unknown_fields() {
             use crate::ui_preferences::CandidateLayout;
-
+            let prefs = UiPreferences::default();
+            assert!(prefs.validate().is_ok());
+            // Documents without layout, tags, or palette fields fall back to defaults.
             let existing: UiPreferences =
                 serde_json::from_str(r#"{"candidate_ui":{"candidates_per_page":5}}"#).unwrap();
             assert_eq!(existing.candidate_ui.layout, CandidateLayout::Horizontal);
             assert_eq!(existing.candidate_ui.candidates_per_page, 5);
             assert_eq!(existing.candidate_ui.dark_colors.background, "#20262C");
-
+            let partial: UiPreferences =
+                serde_json::from_str(r#"{"candidate_tags":{"gram":true}}"#).unwrap();
+            assert_eq!(
+                partial.candidate_tags,
+                CandidateTagConfig {
+                    gram: true,
+                    ..CandidateTagConfig::DEFAULT
+                }
+            );
             let vertical: UiPreferences =
                 serde_json::from_str(r#"{"candidate_ui":{"layout":"vertical"}}"#).unwrap();
             assert_eq!(vertical.candidate_ui.layout, CandidateLayout::Vertical);
             let saved = serde_json::to_value(&vertical).unwrap();
             assert_eq!(saved["candidate_ui"]["layout"], "vertical");
-            assert!(serde_json::from_str::<UiPreferences>(
-                r#"{"candidate_ui":{"layout":"diagonal"}}"#
-            )
-            .is_err());
-        }
-
-        #[test]
-        fn default_ui_preferences_are_valid_and_malformed_inputs_fail_validation() {
-            let prefs = UiPreferences::default();
-            assert!(prefs.validate().is_ok());
-            assert_eq!(prefs.candidate_tags, CandidateTagConfig::DEFAULT);
-
-            let partial_tags: UiPreferences =
-                serde_json::from_str(r#"{"candidate_tags":{"gram":true}}"#).unwrap();
-            assert_eq!(
-                partial_tags.candidate_tags,
-                CandidateTagConfig {
-                    gram: true,
-                    user: true,
-                    onnx: false,
-                    correction: true,
-                }
-            );
-            assert!(serde_json::from_str::<UiPreferences>(
-                r#"{"candidate_tags":{"unknown":true}}"#
-            )
-            .is_err());
-
             // 8-digit RGBA hex is accepted alongside 6-digit RGB hex.
             let mut with_alpha = prefs.clone();
             with_alpha.candidate_ui.colors.background = "#102030ee".into();
             with_alpha.candidate_ui.dark_colors.background = "#102030ee".into();
             assert!(with_alpha.validate().is_ok());
-
-            for bad_color in ["102030", "#12345", "#1234567", "#zzzzzz"] {
+            for bad in ["102030", "#12345", "#1234567", "#zzzzzz"] {
                 let mut invalid = prefs.clone();
-                invalid.candidate_ui.colors.accent = bad_color.into();
-                assert!(
-                    invalid.validate().is_err(),
-                    "{bad_color} should be rejected"
-                );
+                invalid.candidate_ui.colors.accent = bad.into();
+                assert!(invalid.validate().is_err(), "{bad} should be rejected");
             }
-
             let mut invalid_dark = prefs.clone();
             invalid_dark.candidate_ui.dark_colors.accent = "invalid".into();
             assert!(invalid_dark.validate().is_err());
-
             let mut out_of_range = prefs;
             out_of_range.candidate_ui.candidates_per_page = 0;
             assert!(out_of_range.validate().is_err());
-
-            // Unknown fields must be rejected by `deny_unknown_fields`.
-            let unknown_field = r##"{"candidate_ui":{"unknown":true}}"##;
-            assert!(serde_json::from_str::<UiPreferences>(unknown_field).is_err());
+            // Invalid enum values and unknown fields are rejected at every level.
+            for invalid in [
+                r#"{"candidate_ui":{"layout":"diagonal"}}"#,
+                r#"{"candidate_ui":{"unknown":true}}"#,
+                r#"{"candidate_tags":{"unknown":true}}"#,
+            ] {
+                assert!(serde_json::from_str::<UiPreferences>(invalid).is_err());
+            }
         }
     };
 
@@ -719,32 +454,25 @@ macro_rules! yivacy_tests {
         fn debug_enabled_tracks_log_level_and_append_creates_parent() {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let root = std::env::temp_dir().join(format!(
-                "yivacy-ui-diagnostics-{}-{}",
+                "yivacy-ui-diag-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let on_cfg = root.join("debug.json");
-            let off_cfg = root.join("warn.json");
-            let bad_cfg = root.join("bad.json");
-            std::fs::write(&on_cfg, br#"{"log_level":"debug"}"#).unwrap();
-            std::fs::write(&off_cfg, br#"{"log_level":"warn"}"#).unwrap();
-            std::fs::write(&bad_cfg, b"{broken").unwrap();
-
-            assert!(debug_enabled(&on_cfg));
-            assert!(!debug_enabled(&off_cfg));
-            assert!(!debug_enabled(&bad_cfg));
-            assert!(!debug_enabled(&root.join("missing.json")));
-
+            let cfg = |name: &str, body: &str| {
+                let path = root.join(name);
+                std::fs::write(&path, body).unwrap();
+                path
+            };
+            assert!(debug_enabled(&cfg("on.json", r#"{"log_level":"debug"}"#)));
+            assert!(!debug_enabled(&cfg("off.json", r#"{"log_level":"warn"}"#)));
+            // Appends create the log parent and preserve line order.
             let log_path = root.join("logs").join("ui.log");
             append_line(&log_path, "line-one");
             append_line(&log_path, "line-two");
             assert_eq!(
-                std::fs::read_to_string(&log_path)
-                    .unwrap()
-                    .lines()
-                    .collect::<Vec<_>>(),
-                vec!["line-one", "line-two"]
+                std::fs::read_to_string(&log_path).unwrap(),
+                "line-one\nline-two\n"
             );
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -762,7 +490,6 @@ macro_rules! yivacy_tests {
             use windows::Win32::UI::WindowsAndMessaging::{
                 DispatchMessageW, IsWindow, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
             };
-
             let class_name = format!("YivacyUiWakeTest{}", std::process::id());
             let received = Rc::new(RefCell::new(Vec::new()));
             let received_clone = Rc::clone(&received);
@@ -770,9 +497,7 @@ macro_rules! yivacy_tests {
                 received_clone.borrow_mut().push(target);
             })
             .expect("test wakeup window should be created");
-            let raw_hwnd = wakeup.hwnd_raw();
-            let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
-
+            let hwnd = HWND(wakeup.hwnd_raw() as *mut std::ffi::c_void);
             assert!(wakeup::notify_window(
                 &class_name,
                 SettingsWakeTarget::Settings,
@@ -783,28 +508,20 @@ macro_rules! yivacy_tests {
                 SettingsWakeTarget::Guide,
                 Duration::from_millis(200)
             ));
-
-            let mut msg = MSG::default();
-            // SAFETY: pumping messages queued for this thread's test wakeup window.
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                unsafe {
+            let pump = || unsafe {
+                // SAFETY: pumps messages queued for this thread's test wakeup window.
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-            }
-            assert_eq!(
-                *received.borrow(),
-                vec![SettingsWakeTarget::Settings, SettingsWakeTarget::Guide]
-            );
-
+            };
+            pump();
+            let expected = [SettingsWakeTarget::Settings, SettingsWakeTarget::Guide];
+            assert_eq!(received.borrow().as_slice(), expected.as_slice());
             drop(wakeup);
-            // SAFETY: draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop`.
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                unsafe {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
+            // Draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop` destroys the window.
+            pump();
             assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
         }
     };

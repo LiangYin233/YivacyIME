@@ -75,7 +75,7 @@ macro_rules! yivacy_tests {
             assert!(!ProcessMutex::exists(&mutex_name));
             assert!(ProcessMutex::acquire(&mutex_name).unwrap().is_some());
 
-            // Overlapped named pipe exchange, exclusivity, timeout, PID check, and shutdown.
+            // Overlapped named pipe exchange, first-instance exclusivity, timeout, PID check, and shutdown.
             let pipe_name = unique_name(r"\\.\pipe\YivacyIme.Test.Core");
             let server_ready = std::sync::Arc::new(std::sync::Barrier::new(2));
             let server_ready_bg = std::sync::Arc::clone(&server_ready);
@@ -107,8 +107,7 @@ macro_rules! yivacy_tests {
             let closed = read_frame_timeout(&mut client, Duration::from_secs(1));
             assert!(matches!(closed, Ok(None) | Err(PipeError::Io(_))));
 
-            // Calling read_frame_timeout when no data arrives times out and shuts down the stream;
-            // explicit shutdown() also aborts subsequent reads cleanly.
+            // A timed-out read shuts down the stream; explicit shutdown() aborts later reads too.
             let cancel_pipe = unique_name(r"\\.\pipe\YivacyIme.Test.Shutdown");
             let cli = std::thread::spawn({
                 let cancel_pipe = cancel_pipe.clone();
@@ -118,7 +117,6 @@ macro_rules! yivacy_tests {
             let mut cli_stream = cli.join().unwrap();
             let timed_out = read_frame_timeout(&mut cli_stream, Duration::from_millis(30)).unwrap_err();
             assert!(matches!(timed_out, PipeError::Io(ref e) if e.kind() == std::io::ErrorKind::TimedOut));
-            // Timed-out read closed cli_stream itself.
             let post_timeout = read_frame_timeout(&mut cli_stream, Duration::from_secs(1)).unwrap_err();
             assert!(matches!(post_timeout, PipeError::Io(ref e) if e.kind() == std::io::ErrorKind::ConnectionAborted));
 
@@ -221,7 +219,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn short_write_advances_and_continues_from_the_unwritten_suffix() {
+        fn write_accounting_continues_short_writes_and_bounds_pending_bytes() {
             let mut op = IoOperation::new(OpKind::Write(7));
             op.buf = b"abcdef".to_vec();
             op.write_len = op.buf.len();
@@ -234,10 +232,7 @@ macro_rules! yivacy_tests {
             assert!(op.advance_write(4));
             assert!(op.write_complete());
             assert!(!op.advance_write(0));
-        }
 
-        #[test]
-        fn pending_write_bytes_are_bounded_per_connection() {
             assert_eq!(
                 next_pending_write_bytes(0, MAX_CONNECTION_PENDING_WRITE_BYTES),
                 Some(MAX_CONNECTION_PENDING_WRITE_BYTES)
@@ -266,90 +261,61 @@ macro_rules! yivacy_tests {
         }
 
         #[cfg(windows)]
-        #[test]
-        fn exchange_preserves_deadline_and_rejects_wrong_response_id() {
-            let pipe = unique_pipe("response-id");
-            let server = std::thread::spawn({
-                let pipe = pipe.clone();
-                move || {
-                    let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(3))
-                        .unwrap();
-                    let payload = read_frame_timeout(&mut stream, Duration::from_secs(3))
-                        .unwrap()
-                        .unwrap();
-                    let (id, request) = decode_engine_request_frame(&payload).unwrap();
-                    assert_eq!(id, SINGLE_REQUEST_ID);
-                    assert_eq!(request, EngineRequest::Status);
-                    let mut framed = Vec::new();
-                    encode_framed_engine_response_into(id + 1, &EngineResponse::Ack, &mut framed)
-                        .unwrap();
-                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(3)).unwrap();
-                }
-            });
+        fn read_request(stream: &mut PipeStream) -> (u64, EngineRequest) {
+            let frame = read_frame_timeout(stream, Duration::from_secs(2)).unwrap().unwrap();
+            decode_engine_request_frame(&frame).unwrap()
+        }
 
-            let mut stream = PipeStream::connect(&pipe, Duration::from_secs(3)).unwrap();
-            assert!(matches!(
-                exchange(
-                    &mut stream,
-                    &EngineRequest::Status,
-                    Instant::now() - Duration::from_secs(1),
-                ),
-                Err(ExchangeError::Write(PipeError::Io(error)))
-                    if error.kind() == std::io::ErrorKind::TimedOut
-            ));
-            assert!(matches!(
-                exchange(
-                    &mut stream,
-                    &EngineRequest::Status,
-                    Instant::now() + Duration::from_secs(3),
-                ),
-                Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload))
-            ));
-            server.join().unwrap();
+        #[cfg(windows)]
+        fn reply(stream: &mut PipeStream, request_id: u64, response: EngineResponse) {
+            let mut framed = Vec::new();
+            encode_framed_engine_response_into(request_id, &response, &mut framed).unwrap();
+            write_preframed_timeout(stream, &framed, Duration::from_secs(2)).unwrap();
         }
 
         #[cfg(windows)]
         #[test]
-        fn engine_pipe_exchange_once_probe_and_rejection_paths_work() {
-            let unreachable = unique_pipe("none");
-            assert!(!probe_ready_on(&unreachable, Duration::from_millis(30)));
+        fn engine_pipe_exchange_paths_cover_deadlines_probe_greetings_and_wrong_response_ids() {
+            assert!(!probe_ready_on(&unique_pipe("none"), Duration::from_millis(30)));
 
-            // 1. Happy path: Hello + Status exchange
+            // 1. An expired deadline fails the write; a wrong response id is a decode failure.
+            let pipe = unique_pipe("response-id");
+            let wrong_id = std::thread::spawn({
+                let pipe = pipe.clone();
+                move || {
+                    let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(3)).unwrap();
+                    let (id, request) = read_request(&mut stream);
+                    assert_eq!((id, request), (SINGLE_REQUEST_ID, EngineRequest::Status));
+                    reply(&mut stream, id + 1, EngineResponse::Ack);
+                }
+            });
+            let mut stream = PipeStream::connect(&pipe, Duration::from_secs(3)).unwrap();
+            assert!(matches!(
+                exchange(&mut stream, &EngineRequest::Status, Instant::now() - Duration::from_secs(1)),
+                Err(ExchangeError::Write(PipeError::Io(error)))
+                    if error.kind() == std::io::ErrorKind::TimedOut
+            ));
+            assert!(matches!(
+                exchange(&mut stream, &EngineRequest::Status, Instant::now() + Duration::from_secs(3)),
+                Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload))
+            ));
+            wrong_id.join().unwrap();
+
+            // 2. Happy path: Hello + Status exchange.
             let pipe = unique_pipe("ok");
-            let srv = std::thread::spawn({
+            let happy = std::thread::spawn({
                 let pipe = pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
-                    let (hello_id, hello_req) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
-                    assert!(matches!(
-                        hello_req,
-                        EngineRequest::Hello { role: ClientRole::Control }
-                    ));
-                    let mut framed = Vec::new();
-                    encode_framed_engine_response_into(
-                        hello_id,
-                        &EngineResponse::Hello(EngineHello::default()),
-                        &mut framed,
-                    )
-                    .unwrap();
-                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
-
-                    let (req_id, req) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
+                    let (hello_id, hello) = read_request(&mut stream);
+                    assert!(matches!(hello, EngineRequest::Hello { role: ClientRole::Control }));
+                    reply(&mut stream, hello_id, EngineResponse::Hello(EngineHello::default()));
+                    let (req_id, req) = read_request(&mut stream);
                     assert!(matches!(req, EngineRequest::Status));
-                    framed.clear();
-                    encode_framed_engine_response_into(
+                    reply(
+                        &mut stream,
                         req_id,
-                        &EngineResponse::Status(EngineStatus {
+                        EngineResponse::Status(EngineStatus {
                             engine_version: "0.14.10".into(),
                             engine_commit: "abc".into(),
                             learning_available: true,
@@ -360,13 +326,9 @@ macro_rules! yivacy_tests {
                             session_count: 0,
                             ui_pid: None,
                         }),
-                        &mut framed,
-                    )
-                    .unwrap();
-                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
+                    );
                 }
             });
-
             let resp = exchange_once_on(
                 &pipe,
                 &EngineRequest::Status,
@@ -375,44 +337,32 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(matches!(resp, EngineResponse::Status(s) if s.dictionary_size == 1));
-            srv.join().unwrap();
+            happy.join().unwrap();
 
-            // 2. Rejected greeting and unexpected greeting
-            let bad_pipe = unique_pipe("reject");
-            let srv2 = std::thread::spawn({
-                let bad_pipe = bad_pipe.clone();
+            // 3. Rejected greeting.
+            let pipe = unique_pipe("reject");
+            let rejected = std::thread::spawn({
+                let pipe = pipe.clone();
                 move || {
-                    let mut stream = PipeStream::server_timeout(&bad_pipe, true, Duration::from_secs(2)).unwrap();
-                    let (req_id, _) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
-                    let mut framed = Vec::new();
-                    encode_framed_engine_response_into(
+                    let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
+                    let (req_id, _) = read_request(&mut stream);
+                    reply(
+                        &mut stream,
                         req_id,
-                        &EngineResponse::Error {
+                        EngineResponse::Error {
                             code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
                         },
-                        &mut framed,
-                    )
-                    .unwrap();
-                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
+                    );
                 }
             });
-            let err = connect_on(
-                &bad_pipe,
-                Duration::from_secs(2),
-                Instant::now() + Duration::from_secs(2),
-            )
-            .err()
-            .unwrap();
+            let err = connect_on(&pipe, Duration::from_secs(2), Instant::now() + Duration::from_secs(2))
+                .err()
+                .unwrap();
             assert!(matches!(
                 err,
                 ExchangeError::Rejected(yivacy_ipc::engine::error_code::RESOURCE_LIMIT)
             ));
-            srv2.join().unwrap();
+            rejected.join().unwrap();
         }
     };
 }

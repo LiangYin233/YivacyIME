@@ -9,7 +9,15 @@ macro_rules! yivacy_tests {
         fn open_and_validate_reject_bad_headers_and_invalid_darts_bounds() {
             let mut minimal = vec![0u8; 52];
             minimal[..FORMAT.len()].copy_from_slice(FORMAT);
-            minimal[36..52].copy_from_slice(&[2u32.to_le_bytes(), 4i32.to_le_bytes(), 0u32.to_le_bytes(), 1u32.to_le_bytes()].concat());
+            minimal[36..52].copy_from_slice(
+                &[
+                    2u32.to_le_bytes(),
+                    4i32.to_le_bytes(),
+                    0u32.to_le_bytes(),
+                    1u32.to_le_bytes(),
+                ]
+                .concat(),
+            );
             assert!(validate_octagram_bytes(&minimal).is_ok());
 
             let mut bad_magic = minimal.clone();
@@ -27,11 +35,16 @@ macro_rules! yivacy_tests {
             ] {
                 let mut corrupted = minimal.clone();
                 mutate(&mut corrupted);
-                assert_eq!(
-                    validate_octagram_bytes(&corrupted).unwrap_err().code(),
-                    ErrorCode::CorruptPack
-                );
+                assert_eq!(validate_octagram_bytes(&corrupted).unwrap_err().code(), ErrorCode::CorruptPack);
             }
+
+            // Distinct model instances keep distinct monotonic identities; clones share one.
+            let key = encode_unicode("甲");
+            let first = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 1)])).unwrap();
+            let first_id = first.owner_id();
+            assert_eq!(first_id, first.clone().owner_id());
+            let second = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 2)])).unwrap();
+            assert!(second.owner_id() > first_id);
         }
 
         #[test]
@@ -56,28 +69,17 @@ macro_rules! yivacy_tests {
             let strong_ctx = model.prepare_context_history(&['一', '二']);
             let strong_word = model.prepare_word("三四");
             let strong_score = model.score_prepared_word(&strong_ctx, &strong_word, false);
-            assert!(
-                (strong_score - (2.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
-                    .abs()
-                    < 1e-9
-            );
+            assert!((strong_score - (2.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY)).abs() < 1e-9);
 
             let weak_ctx = model.prepare_context_history(&['甲']);
             let weak_word = model.prepare_word("乙丙");
             let weak_score = model.score_prepared_word(&weak_ctx, &weak_word, false);
-            assert!(
-                (weak_score
-                    - (15.0 + yivacy_rules::octagram_defaults::WEAK_COLLOCATION_PENALTY))
-                    .abs()
-                    < 1e-9
-            );
+            assert!((weak_score - (15.0 + yivacy_rules::octagram_defaults::WEAK_COLLOCATION_PENALTY)).abs() < 1e-9);
 
             let rear_ctx = model.prepare_context_history(&['无', '关']);
             let rear_word = model.prepare_word("尾词");
             let rear_score = model.score_prepared_word(&rear_ctx, &rear_word, true);
-            assert!(
-                (rear_score - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY)).abs() < 1e-9
-            );
+            assert!((rear_score - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY)).abs() < 1e-9);
             assert!(
                 (model.score_prepared_word(&rear_ctx, &rear_word, false)
                     - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
@@ -101,10 +103,8 @@ macro_rules! yivacy_tests {
             long_key.extend_from_slice(&encode_unicode("六"));
             let mut four_rear = encode_unicode("四字成语");
             four_rear.push(b'$');
-            let long_bytes = build_gram_bytes(&[
-                (&long_key, 40_000),
-                (&four_rear, 120_000),
-            ]);
+            let long_bytes =
+                build_gram_bytes(&[(&long_key, 40_000), (&four_rear, 120_000)]);
             let long_model = OctagramModel::from_bytes(long_bytes).unwrap();
             let long_ctx = long_model.prepare_context_history(&['零', '一', '二', '三', '四', '五']);
             let long_word = long_model.prepare_word("六");
@@ -129,20 +129,14 @@ macro_rules! yivacy_tests {
             zhong_guo.extend_from_slice(&encode_unicode("国"));
             let mut guo_rear = encode_unicode("国");
             guo_rear.push(b'$');
-            let bytes = build_gram_bytes(&[
-                (&zhong_guo, 100_000),
-                (&guo_rear, 50_000),
-            ]);
+            let bytes = build_gram_bytes(&[(&zhong_guo, 100_000), (&guo_rear, 50_000)]);
             let model = OctagramModel::from_bytes(bytes).expect("gram fixture should open");
             let word = model.prepare_word("国");
 
             let dead_a = model.prepare_context_history(&['丙', '中']);
             let dead_b = model.prepare_context_history(&['丁', '中']);
             assert_eq!(dead_a.scoring_suffix_key(), dead_b.scoring_suffix_key());
-            assert_eq!(
-                model.score_prepared_word(&dead_a, &word, false),
-                model.score_prepared_word(&dead_b, &word, false)
-            );
+            assert_eq!(model.score_prepared_word(&dead_a, &word, false), model.score_prepared_word(&dead_b, &word, false));
 
             // Entire context `"中"` is live (`first_live_is_full_context = true`), whereas `"丙中"`
             // trims dead leading `'丙'` (`first_live_is_full_context = false`). Keep their keys distinct.
@@ -165,33 +159,16 @@ macro_rules! yivacy_tests {
             let uncached_d = cache.prepare_history_cached(&model, &['乙', '中']);
             assert_eq!(uncached_d.scoring_suffix_key(), dead_a.scoring_suffix_key());
             assert_eq!(cache.contexts.len(), 4);
-            assert_eq!(
-                cache.prepare_history_cached(&model, &['中'])
-                    .scoring_suffix_key(),
-                cached_z.scoring_suffix_key()
-            );
+            assert_eq!(cache.prepare_history_cached(&model, &['中']).scoring_suffix_key(), cached_z.scoring_suffix_key());
 
             // Over 3/4 capacity (4 * 3 / 4 = 3), trim_between_refreshes clears contexts.
             cache.trim_between_refreshes();
             assert!(cache.contexts.is_empty());
-        }
 
-        #[test]
-        fn octagram_owner_id_is_monotonic_and_clone_stable() {
-            let key = encode_unicode("甲");
-            let first = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 1)])).unwrap();
-            let first_id = first.owner_id();
-            assert_eq!(first_id, first.clone().owner_id());
-
-            let second = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 2)])).unwrap();
-            assert!(second.owner_id() > first_id);
-        }
-
-        #[test]
-        fn octagram_cache_trim_does_not_overflow_capacity_math() {
-            let mut cache = OctagramContextCache::new(usize::MAX);
-            cache.trim_between_refreshes();
-            assert!(cache.contexts.is_empty());
+            // Capacity math must not overflow for the largest possible bound.
+            let mut huge = OctagramContextCache::new(usize::MAX);
+            huge.trim_between_refreshes();
+            assert!(huge.contexts.is_empty());
         }
 
         #[test]
@@ -217,11 +194,7 @@ macro_rules! yivacy_tests {
             let women_ctx = model.prepare_context_history(&['我', '们']);
             let xiao_yinger = model.prepare_word("小婴儿");
             let women_score = model.score_prepared_word(&women_ctx, &xiao_yinger, false);
-            assert!(
-                (women_score - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY).abs()
-                    < 1e-9,
-                "got={women_score}"
-            );
+            assert!((women_score - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY).abs() < 1e-9, "got={women_score}");
 
             // 2-char context + 1-char whole word still scores full collocation.
             let quchi_ctx = model.prepare_context_history(&['去', '吃']);
@@ -302,6 +275,12 @@ macro_rules! yivacy_tests {
                     snapshot_calls: AtomicUsize::new(0),
                 }
             }
+
+            fn requested_limit(&self) -> usize {
+                self.snapshot
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.requested_limit.load(Ordering::SeqCst))
+            }
         }
 
         impl LearningSink for FakeLearningSink {
@@ -319,42 +298,18 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn predict_next_without_sources_is_unsupported() {
-            let sources = NextPredictionSources {
+        fn predict_next_sources_handle_missing_unsupported_and_zero_limits() {
+            let predicate = |text: &str, logit: f32| NextPrediction {
+                text: text.to_owned(),
+                logit,
+            };
+            let empty = NextPredictionSources {
                 reranker: None,
                 learning_sink: None,
             };
-            assert_eq!(
-                sources.predict_next("", 0).unwrap_err().code(),
-                ErrorCode::UnsupportedPack
-            );
-            assert_eq!(
-                sources.predict_next("今天天气", 4).unwrap_err().code(),
-                ErrorCode::UnsupportedPack
-            );
-        }
+            assert_eq!(empty.predict_next("", 0).unwrap_err().code(), ErrorCode::UnsupportedPack);
+            assert_eq!(empty.predict_next("今天天气", 4).unwrap_err().code(), ErrorCode::UnsupportedPack);
 
-        #[test]
-        fn predict_next_with_zero_candidates_skips_sources() {
-            let sink = FakeLearningSink::new(Some(vec![("很".to_string(), Q16_SCORE_UNIT)]));
-            let sources = NextPredictionSources {
-                reranker: None,
-                learning_sink: Some(&sink),
-            };
-            assert!(sources.predict_next("今天天气", 0).unwrap().is_empty());
-            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                sink.snapshot
-                    .as_ref()
-                    .unwrap()
-                    .requested_limit
-                    .load(Ordering::SeqCst),
-                0
-            );
-        }
-
-        #[test]
-        fn predict_next_from_learning_sink_only_preserves_order_and_limit() {
             let sink = FakeLearningSink::new(Some(vec![
                 ("很".to_string(), Q16_SCORE_UNIT * 2),
                 ("很好".to_string(), Q16_SCORE_UNIT),
@@ -363,66 +318,43 @@ macro_rules! yivacy_tests {
                 reranker: None,
                 learning_sink: Some(&sink),
             };
+            assert!(sources.predict_next("今天天气", 0).unwrap().is_empty());
+            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.requested_limit(), 0);
+
             assert_eq!(
                 sources.predict_next("今天天气", 2).unwrap(),
                 vec![
-                    NextPrediction {
-                        text: "很".to_string(),
-                        logit: bigram_log_score(Q16_SCORE_UNIT * 2),
-                    },
-                    NextPrediction {
-                        text: "很好".to_string(),
-                        logit: bigram_log_score(Q16_SCORE_UNIT),
-                    },
+                    predicate("很", bigram_log_score(Q16_SCORE_UNIT * 2)),
+                    predicate("很好", bigram_log_score(Q16_SCORE_UNIT)),
                 ]
             );
             assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                sink.snapshot
-                    .as_ref()
-                    .unwrap()
-                    .requested_limit
-                    .load(Ordering::SeqCst),
-                2
-            );
-        }
+            assert_eq!(sink.requested_limit(), 2);
 
-        #[test]
-        fn predict_next_without_snapshot_returns_empty_list() {
-            let sink = FakeLearningSink::new(None);
+            let missing = FakeLearningSink::new(None);
             let sources = NextPredictionSources {
                 reranker: None,
-                learning_sink: Some(&sink),
+                learning_sink: Some(&missing),
             };
             assert!(sources.predict_next("今天天气", 4).unwrap().is_empty());
-            assert_eq!(sink.snapshot_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(missing.snapshot_calls.load(Ordering::SeqCst), 1);
         }
 
         #[test]
-        fn char_predictions_preserve_model_order_and_truncate() {
+        fn predictions_sort_fuse_bigrams_and_truncate() {
+            let p = |text: &str, logit: f32| NextPrediction {
+                text: text.to_owned(),
+                logit,
+            };
             let predictions = vec![
                 CharPrediction { ch: '乙', logit: 1.0 },
                 CharPrediction { ch: '甲', logit: 1.0 },
                 CharPrediction { ch: '丙', logit: 0.5 },
             ];
-            assert_eq!(
-                char_predictions(predictions.clone(), 2),
-                vec![
-                    NextPrediction {
-                        text: "乙".to_string(),
-                        logit: 1.0,
-                    },
-                    NextPrediction {
-                        text: "甲".to_string(),
-                        logit: 1.0,
-                    },
-                ]
-            );
+            assert_eq!(char_predictions(predictions.clone(), 2), vec![p("乙", 1.0), p("甲", 1.0)]);
             assert!(char_predictions(predictions, 0).is_empty());
-        }
 
-        #[test]
-        fn fuse_predictions_uses_first_character_or_floor_as_base() {
             let predictions = vec![
                 CharPrediction { ch: '你', logit: 3.0 },
                 CharPrediction { ch: '我', logit: 1.0 },
@@ -438,69 +370,52 @@ macro_rules! yivacy_tests {
                     8,
                 ),
                 vec![
-                    NextPrediction {
-                        text: "你好".to_string(),
-                        logit: 3.0 + bonus,
-                    },
-                    NextPrediction {
-                        text: "你".to_string(),
-                        logit: 3.0,
-                    },
-                    NextPrediction {
-                        text: "很".to_string(),
-                        logit: 1.0 + bonus,
-                    },
-                    NextPrediction {
-                        text: "我".to_string(),
-                        logit: 1.0,
-                    },
+                    p("你好", 3.0 + bonus),
+                    p("你", 3.0),
+                    p("很", 1.0 + bonus),
+                    p("我", 1.0),
                 ]
             );
-        }
 
-        #[test]
-        fn fuse_predictions_with_empty_character_pool_uses_zero_floor() {
+            // With an empty character pool, learned bigrams use the zero floor.
             assert_eq!(
-                fuse_predictions(
-                    Vec::new(),
-                    vec![("龘好".to_string(), Q16_SCORE_UNIT)],
-                    4,
-                ),
-                vec![NextPrediction {
-                    text: "龘好".to_string(),
-                    logit: PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT),
-                }]
+                fuse_predictions(Vec::new(), vec![("龘好".to_string(), Q16_SCORE_UNIT)], 4),
+                vec![p(
+                    "龘好",
+                    PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT)
+                )]
             );
-        }
 
-        #[test]
-        fn fuse_predictions_keeps_bigram_score_for_duplicate_single_character() {
+            // A learned single character keeps its bigram bonus, and ties sort by text.
             assert_eq!(
                 fuse_predictions(
                     vec![CharPrediction { ch: '好', logit: 1.0 }],
                     vec![("好".to_string(), Q16_SCORE_UNIT)],
                     8,
                 ),
-                vec![NextPrediction {
-                    text: "好".to_string(),
-                    logit: 1.0 + PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT),
-                }]
+                vec![p("好", 1.0 + bonus)]
             );
-        }
-
-        #[test]
-        fn fuse_predictions_breaks_logit_ties_by_text_and_truncates() {
-            let predictions = vec![
-                CharPrediction { ch: '甲', logit: 1.0 },
-                CharPrediction { ch: '乙', logit: 1.0 },
-            ];
-            let bigrams = vec![("乙".to_string(), 0)];
-            let fused = fuse_predictions(predictions.clone(), bigrams.clone(), 8);
+            let tied = fuse_predictions(
+                vec![
+                    CharPrediction { ch: '甲', logit: 1.0 },
+                    CharPrediction { ch: '乙', logit: 1.0 },
+                ],
+                vec![("乙".to_string(), 0)],
+                8,
+            );
+            assert_eq!(tied.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["乙", "甲"]);
             assert_eq!(
-                fused.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
-                vec!["乙", "甲"]
+                fuse_predictions(
+                    vec![
+                        CharPrediction { ch: '甲', logit: 1.0 },
+                        CharPrediction { ch: '乙', logit: 1.0 },
+                    ],
+                    vec![("乙".to_string(), 0)],
+                    1,
+                )
+                .len(),
+                1
             );
-            assert_eq!(fuse_predictions(predictions, bigrams, 1).len(), 1);
         }
     };
 }

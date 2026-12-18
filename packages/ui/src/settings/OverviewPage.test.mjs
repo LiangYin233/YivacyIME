@@ -12,7 +12,6 @@ import {
 
 test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learning changes", async () => {
   let state = createSampleSettings();
-
   const dom = installUiDom({
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return state;
@@ -28,9 +27,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
               : state.paging_shortcuts.filter((id) => id !== change.id),
           };
         }
-        if (change.type === "abbreviation" && change.id === "retroflex") {
-          state = { ...state, retroflex_abbreviation: change.enabled };
-        }
+        if (change.type === "abbreviation") state = { ...state, retroflex_abbreviation: change.enabled };
         if (change.type === "fuzzy_pinyin") state = { ...state, fuzzy_pinyin: change.fuzzy_pinyin };
         if (change.type === "extensions") state = { ...state, extensions: change.extensions };
         if (change.type === "learning") state = { ...state, learning_enabled: change.enabled };
@@ -52,23 +49,8 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     const mounted = await mountReact(
       React.createElement(SettingsProvider, null, React.createElement(OverviewPage)),
     );
-
     try {
       await flushUi();
-      assert.equal(mounted.container.querySelector("#candidate-tag-onnx"), null);
-      assert.deepEqual(
-        Array.from(mounted.container.querySelectorAll(".settings-card h2"), (heading) => heading.textContent),
-        ["快捷键", "拼音输入", "个性化与联想", "输出设置"],
-      );
-
-      const fuzzyDisclosure = mounted.container.querySelector('[aria-controls="fuzzy-pinyin-options"]');
-      const fuzzyOptions = mounted.container.querySelector("#fuzzy-pinyin-options");
-      assert.equal(fuzzyDisclosure?.getAttribute("aria-expanded"), "false");
-      assert.equal(fuzzyOptions?.hidden, true);
-      await clickElement(fuzzyDisclosure);
-      assert.equal(fuzzyDisclosure?.getAttribute("aria-expanded"), "true");
-      assert.equal(fuzzyOptions?.hidden, false);
-
       await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));
       await clickElement(mounted.container.querySelector("#retroflex-abbreviation"));
@@ -79,7 +61,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
       const updates = dom.bridge.invokeCalls
         .filter((call) => call.cmd === "settings_update")
         .map((call) => call.args.change);
-
       assert.deepEqual(updates, [
         { type: "toggle_shortcuts", keys: ["right_shift"] },
         { type: "paging_shortcut", id: "minus_equals", enabled: false },

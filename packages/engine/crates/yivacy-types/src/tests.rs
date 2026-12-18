@@ -60,48 +60,48 @@ fn wire_types_round_trip_and_classify_host_shortcuts() {
 }
 
 #[test]
-fn candidate_text_metrics_match_contract() {
+fn text_metrics_and_learning_keys_match_contract() {
     assert!(yivacy_rules::PINYIN_RULES
         .syllables
         .windows(2)
         .all(|pair| pair[0] < pair[1]));
 
-    assert!(is_single_candidate_char("你"));
-    assert!(is_single_candidate_char("😀"));
-    assert!(!is_single_candidate_char("A"));
-    assert!(!is_single_candidate_char("1"));
-    assert!(!is_single_candidate_char("你好"));
-    assert!(!is_single_candidate_char(""));
+    assert!(is_single_candidate_char("你") && is_single_candidate_char("😀"));
+    assert!(
+        !is_single_candidate_char("A")
+            && !is_single_candidate_char("1")
+            && !is_single_candidate_char("你好")
+            && !is_single_candidate_char("")
+    );
+    for (text, len) in [
+        ("", 0),
+        ("你", 1),
+        ("你好", 2),
+        ("make", 1),
+        ("5G", 1),
+        ("5G手机", 3),
+        ("AD钙奶", 3),
+        ("Bluetooth耳机", 3),
+        ("哆啦A梦", 4),
+        ("Model S", 2),
+    ] {
+        assert_eq!(text_unit_len(text), len, "text={text}");
+    }
 
-    assert_eq!(text_unit_len(""), 0);
-    assert_eq!(text_unit_len("你"), 1);
-    assert_eq!(text_unit_len("你好"), 2);
-    assert_eq!(text_unit_len("make"), 1);
-    assert_eq!(text_unit_len("5G"), 1);
-    assert_eq!(text_unit_len("5G手机"), 3);
-    assert_eq!(text_unit_len("AD钙奶"), 3);
-    assert_eq!(text_unit_len("Bluetooth耳机"), 3);
-    assert_eq!(text_unit_len("哆啦A梦"), 4);
-    assert_eq!(text_unit_len("Model S"), 2);
-}
-
-#[test]
-fn learning_key_derivation_keeps_readings_authoritative_and_falls_back_to_raw_code() {
     let token = |code: &str, text: &str, reading: &[&str]| LearningToken {
         code: code.to_owned(),
         text: text.to_owned(),
         reading: reading.iter().map(|part| (*part).to_owned()).collect(),
     };
-
-    assert!(valid_reading(&["ni".to_owned(), "hao".to_owned()]));
-    assert!(valid_reading(&[]));
-    assert!(!valid_reading(&["ni hao".to_owned()]));
-    assert!(!valid_reading(&[String::new()]));
-    assert!(!valid_reading(&["ni".repeat(33)]));
-
-    assert!(valid_entry_code("nihao"));
-    assert!(!valid_entry_code(""));
-    assert!(!valid_entry_code(&"a".repeat(257)));
+    assert!(valid_reading(&["ni".to_owned(), "hao".to_owned()]) && valid_reading(&[]));
+    assert!(
+        !valid_reading(&["ni hao".to_owned()])
+            && !valid_reading(&[String::new()])
+            && !valid_reading(&["ni".repeat(33)])
+    );
+    assert!(
+        valid_entry_code("nihao") && !valid_entry_code("") && !valid_entry_code(&"a".repeat(257))
+    );
 
     let tokens = [token("ni", "你", &["ni"]), token("hao", "好", &["hao"])];
     let refs: Vec<&LearningToken> = tokens.iter().collect();
@@ -115,7 +115,6 @@ fn learning_key_derivation_keeps_readings_authoritative_and_falls_back_to_raw_co
         learning_phrase_code("nh", &["ni".to_owned(), "hao".to_owned()]),
         "nihao"
     );
-
     // An unusable token path keeps the raw code as the key.
     let empty = [token("ni", "你", &[])];
     let empty_refs: Vec<&LearningToken> = empty.iter().collect();

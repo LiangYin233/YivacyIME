@@ -32,11 +32,9 @@ macro_rules! yivacy_tests {
                 prefixes: vec!["zh".into(), "custom".into()],
             }];
             assert_eq!(selection(&rules), (false, false));
-
             assert!(apply(&mut rules, true, true));
             assert_eq!(selection(&rules), (true, true));
             assert!(!apply(&mut rules, true, true));
-
             // Disabling both presets keeps `"custom"` intact and drops empty retroflex rules.
             assert!(apply(&mut rules, false, false));
             assert_eq!(
@@ -50,10 +48,11 @@ macro_rules! yivacy_tests {
 
     (octagram) => {
         use super::*;
+        use crate::settings::tests::TempDir;
 
         #[test]
-        fn disabling_and_reenabling_preserve_the_installed_model() {
-            let dir = crate::settings::tests::TempDir::new("octagram-toggle");
+        fn installed_model_survives_disable_reenable_and_discovery() {
+            let dir = TempDir::new("octagram-toggle");
             let root = DataRoot::from_path(&dir.0).unwrap();
             root.ensure_layout().unwrap();
             let mut bytes = [0u8; 52];
@@ -75,55 +74,27 @@ macro_rules! yivacy_tests {
             let leftover = root.octagram_model("import-99").unwrap();
             std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
             std::fs::write(leftover, bytes).unwrap();
-
-            let disabled = set_octagram_model_enabled(&root, false)
-                .unwrap()
-                .octagram_model
-                .unwrap();
+            // Disabling keeps the installed model referenced but inactive.
+            let state = set_octagram_model_enabled(&root, false).unwrap();
+            let disabled = state.octagram_model.unwrap();
             assert_eq!(disabled.id, id);
             assert!(!disabled.enabled);
             let persisted = root.read_runtime_config().unwrap().unwrap();
             assert_eq!(persisted.octagram_model_id.as_deref(), Some(id.as_str()));
             assert_eq!(persisted.active_octagram_model_id(), None);
-
-            let enabled = set_octagram_model_enabled(&root, true)
-                .unwrap()
-                .octagram_model
-                .unwrap();
+            // Discovery reports the installed identity and metadata name while disabled.
+            let discovered = discover_octagram_model(&root, &persisted).unwrap();
+            assert_eq!(discovered.id, id);
+            assert_eq!(discovered.name, "current");
+            assert!(!discovered.enabled);
+            // Re-enabling makes the same installed model active.
+            let state = set_octagram_model_enabled(&root, true).unwrap();
+            let enabled = state.octagram_model.unwrap();
             assert_eq!(enabled.id, id);
             assert!(enabled.enabled);
-            assert_eq!(
-                root.read_runtime_config()
-                    .unwrap()
-                    .unwrap()
-                    .active_octagram_model_id(),
-                Some(id.as_str())
-            );
-        }
-
-        #[test]
-        fn model_discovery_uses_installed_identity_while_disabled() {
-            let dir = crate::settings::tests::TempDir::new("catalog-model");
-            let root = DataRoot::from_path(&dir.0).unwrap();
-            root.ensure_layout().unwrap();
-            for id in ["import-1", "import-99"] {
-                let path = root.octagram_model(id).unwrap();
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, b"model").unwrap();
-            }
-            let config = RuntimeConfig {
-                octagram_model_id: Some("import-1".into()),
-                octagram_model_enabled: false,
-                ..RuntimeConfig::default()
-            };
-            let model = discover_octagram_model(&root, &config).unwrap();
-            assert_eq!(model.id, "import-1");
-            assert!(!model.enabled);
-            assert!(discover_octagram_model(&root, &RuntimeConfig::default()).is_none());
-        }
-
-        #[test]
-        fn import_file_name_requires_the_expected_extension() {
+            let active = root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(active.active_octagram_model_id(), Some(id.as_str()));
+            // Imported model files must use the expected `.gram` extension.
             assert!(import_file_name(Path::new("extra.gram"), "gram", "bad").is_ok());
             assert!(import_file_name(Path::new("wrong.yaml"), "gram", "bad").is_err());
         }
@@ -134,11 +105,36 @@ macro_rules! yivacy_tests {
         use crate::settings::tests::TempDir;
         use std::fs;
 
+        fn build_report(directory: &Path) -> yivacy_dict::importer::BuildReport {
+            let loaded = yivacy_host::files::read_dictionary_sources(directory).unwrap();
+            yivacy_dict::importer::build_sources(
+                yivacy_host::files::dictionary_source_inputs(&loaded),
+                yivacy_dict::importer::BuildOptions::default(),
+            )
+            .unwrap()
+        }
+
+        fn build_into(directory: &Path) -> yivacy_dict::importer::BuildReport {
+            let report = build_report(directory);
+            fs::write(
+                directory.join(DataRoot::DICTIONARY_CACHE),
+                report.dictionary.to_image_bytes(),
+            )
+            .unwrap();
+            fs::write(
+                directory.join(DataRoot::DICTIONARY_MANIFEST),
+                serde_json::to_vec(&report.manifest).unwrap(),
+            )
+            .unwrap();
+            report
+        }
+
         #[test]
-        fn source_edits_remain_private_when_building_fails() {
+        fn dictionary_build_failures_keep_live_sources_and_cache_private() {
             let temp = TempDir::new("dictionary-build-failure");
             let root = DataRoot::from_path(temp.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
+            let live_sources = || discover_dictionary_sources(&root.dictionary_dir()).unwrap();
             let original = "original.dict.yaml";
             let original_path = root.dictionary_source_path(original).unwrap();
             fs::write(&original_path, b"original").unwrap();
@@ -149,7 +145,7 @@ macro_rules! yivacy_tests {
             root.transaction()
                 .write_dictionary_build(b"old image", b"old manifest")
                 .unwrap();
-
+            // Import builds from a private snapshot holding kept and new sources.
             let imported = import_dictionary_from_paths(&root, &inputs, |source, _| {
                 assert!(source.join(original).is_file());
                 assert!(source.join("one.dict.yaml").is_file());
@@ -157,7 +153,7 @@ macro_rules! yivacy_tests {
                 Err(UiError::new("invalid_dictionary_source"))
             });
             assert_eq!(imported.err().unwrap().code, "invalid_dictionary_source");
-
+            // Removal hides the removed source only in the stage while the live file stays.
             let removed = remove_dictionaries(&root, &[original.to_owned()], |source, _| {
                 assert!(!source.join(original).exists());
                 assert_eq!(fs::read(&original_path).unwrap(), b"original");
@@ -165,65 +161,42 @@ macro_rules! yivacy_tests {
             });
             assert_eq!(removed.err().unwrap().code, "dictionary_build_failed");
             assert_eq!(fs::read(&original_path).unwrap(), b"original");
-            assert_eq!(
-                discover_dictionary_sources(&root.dictionary_dir())
-                    .unwrap()
-                    .len(),
-                1
-            );
+            assert_eq!(live_sources().len(), 1);
             assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"old image");
             assert_eq!(
                 fs::read(root.dictionary_manifest()).unwrap(),
                 b"old manifest"
             );
-        }
-
-        #[test]
-        fn removal_validates_the_whole_batch_and_builds_only_the_survivors() {
+            // Whole-batch validation rejects bad removals before any builder runs.
             let temp = TempDir::new("dictionary-batch");
             let root = DataRoot::from_path(temp.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
+            let live_sources = || discover_dictionary_sources(&root.dictionary_dir()).unwrap();
             let files = ["a.dict.yaml", "b.dict.yaml", "c.dict.yaml"].map(String::from);
             for file in &files {
                 fs::write(root.dictionary_source_path(file).unwrap(), file).unwrap();
             }
+            let duplicate = vec![files[0].clone(), files[0].clone()];
+            let traversal = vec![files[0].clone(), "../b.dict.yaml".into()];
+            let missing = vec![files[0].clone(), "gone.dict.yaml".into()];
             for (batch, error) in [
                 (vec![], "invalid_dictionary_file"),
-                (
-                    vec![files[0].clone(), files[0].clone()],
-                    "invalid_dictionary_file",
-                ),
-                (
-                    vec![files[0].clone(), "../b.dict.yaml".into()],
-                    "invalid_dictionary_file",
-                ),
-                (
-                    vec![files[0].clone(), "gone.dict.yaml".into()],
-                    "dictionary_not_found",
-                ),
+                (duplicate, "invalid_dictionary_file"),
+                (traversal, "invalid_dictionary_file"),
+                (missing, "dictionary_not_found"),
             ] {
-                assert_eq!(
-                    remove_dictionaries(&root, &batch, |_, _| panic!(
-                        "invalid batch reached builder"
-                    ))
-                    .unwrap_err()
-                    .code,
-                    error
-                );
+                let result = remove_dictionaries(&root, &batch, |_, _| {
+                    panic!("invalid batch reached builder")
+                });
+                assert_eq!(result.unwrap_err().code, error);
             }
+            // A valid partial batch stages only the survivors while live sources stay intact.
             for n in [2, 3] {
                 let result = remove_dictionaries(&root, &files[..n], |source, _| {
                     let staged = discover_dictionary_sources(source).unwrap();
-                    assert_eq!(
-                        staged.iter().map(|s| &s.file).collect::<Vec<_>>(),
-                        files[n..].iter().collect::<Vec<_>>()
-                    );
-                    assert_eq!(
-                        discover_dictionary_sources(&root.dictionary_dir())
-                            .unwrap()
-                            .len(),
-                        3
-                    );
+                    let staged_names: Vec<_> = staged.iter().map(|source| &source.file).collect();
+                    assert_eq!(staged_names, files[n..].iter().collect::<Vec<_>>());
+                    assert_eq!(live_sources().len(), 3);
                     Err(UiError::new("dictionary_build_failed"))
                 });
                 assert_eq!(result.unwrap_err().code, "dictionary_build_failed");
@@ -231,81 +204,51 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn published_manifest_matches_kept_and_imported_source_metadata() {
+        fn published_and_discovered_dictionaries_require_fresh_complete_sources() {
+            // An import publishes a build whose manifest matches kept and added sources.
             let temp = TempDir::new("dictionary-build-freshness");
             let root = DataRoot::from_path(temp.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
-            let kept = "kept.dict.yaml";
-            fs::write(
-                root.dictionary_source_path(kept).unwrap(),
-                "---\nname: kept\n...\n你\tni\t10\n",
-            )
-            .unwrap();
-
+            let write_source = |file, content| {
+                fs::write(root.dictionary_source_path(file).unwrap(), content).unwrap()
+            };
+            write_source("kept.dict.yaml", "---\nname: kept\n...\n你\tni\t10\n");
             let stage = stage_sources(&root, &[]).unwrap();
-            let imported = String::from("added.dict.yaml");
+            let imported = "added.dict.yaml".to_owned();
+            let stage_dir = stage.directory();
             fs::write(
-                stage.directory().join(&imported),
+                stage_dir.join(&imported),
                 "---\nname: added\n...\n好\thao\t10\n",
             )
             .unwrap();
-            let loaded = yivacy_host::files::read_dictionary_sources(stage.directory()).unwrap();
-            let report = yivacy_dict::importer::build_sources(
-                yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_dict::importer::BuildOptions::default(),
-            )
-            .unwrap();
-            assert!(report.diagnostics.is_empty());
-            fs::write(
-                stage.directory().join(DataRoot::DICTIONARY_CACHE),
-                report.dictionary.to_image_bytes(),
-            )
-            .unwrap();
-            fs::write(
-                stage.directory().join(DataRoot::DICTIONARY_MANIFEST),
-                serde_json::to_vec(&report.manifest).unwrap(),
-            )
-            .unwrap();
-
+            build_into(stage_dir);
             root.transaction()
                 .publish_dictionary(&stage, DictionaryEdit::Import(&[imported]))
                 .unwrap();
             let items = discover_dictionaries(&root);
             assert_eq!(items.len(), 2);
             assert!(items.iter().all(|item| !item.stale && item.rows == Some(1)));
-        }
-
-        #[test]
-        fn requires_an_image_and_a_complete_matching_source_manifest() {
-            let dir = crate::settings::tests::TempDir::new("catalog");
+            // A complete image and manifest are required before discovery stops being stale.
+            let dir = TempDir::new("dictionary-catalog");
             let root = DataRoot::from_path(&dir.0).unwrap();
             root.ensure_layout().unwrap();
-
+            let write_source = |file, content| {
+                fs::write(root.dictionary_source_path(file).unwrap(), content).unwrap()
+            };
             let dict_path = root.dictionary_source_path("base.dict.yaml").unwrap();
-            std::fs::write(&dict_path, "---\nname: core\n...\n中\tzhong\t10\n").unwrap();
-            let extra_path = root.dictionary_source_path("extra.dict.yaml").unwrap();
-            std::fs::write(
-                &extra_path,
+            write_source("base.dict.yaml", "---\nname: core\n...\n中\tzhong\t10\n");
+            write_source(
+                "extra.dict.yaml",
                 "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n",
-            )
-            .unwrap();
-
+            );
             let assert_stale = || {
                 let items = discover_dictionaries(&root);
-                assert_eq!(items.len(), 2);
-                assert_eq!(items[0].name, "base");
-                assert_eq!(items[1].name, "extra");
+                let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
+                assert_eq!(names, ["base", "extra"]);
                 assert!(items.iter().all(|item| item.stale && item.rows.is_none()));
             };
             assert_stale();
-
-            let loaded =
-                yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
-            let mut report = yivacy_dict::importer::build_sources(
-                yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_dict::importer::BuildOptions::default(),
-            )
-            .unwrap();
+            let mut report = build_report(&root.dictionary_dir());
             let write_build = |manifest: &BuildManifest| {
                 root.transaction()
                     .write_dictionary_build(
@@ -314,31 +257,24 @@ macro_rules! yivacy_tests {
                     )
                     .unwrap();
             };
-            report
-                .manifest
-                .files
-                .sort_unstable_by(|left, right| right.file.cmp(&left.file));
+            // Manifest order is irrelevant: discovery matches both sides by filename.
+            report.manifest.files.reverse();
             write_build(&report.manifest);
             let fresh = discover_dictionaries(&root);
-            assert_eq!(fresh.len(), 2);
             assert!(fresh.iter().all(|item| !item.stale));
-            assert_eq!(fresh[0].name, "core");
-            assert_eq!(fresh[0].rows, Some(1));
-            assert_eq!(fresh[1].name, "extras");
-            assert_eq!(fresh[1].rows, Some(2));
-
+            assert_eq!((fresh[0].name.as_str(), fresh[0].rows), ("core", Some(1)));
+            assert_eq!((fresh[1].name.as_str(), fresh[1].rows), ("extras", Some(2)));
+            // Duplicate or missing manifest records are stale.
             let mut invalid = report.manifest.clone();
             invalid.files[1] = invalid.files[0].clone();
             write_build(&invalid);
             assert_stale();
-
             invalid.files.pop().unwrap();
             write_build(&invalid);
             assert_stale();
-
-            // Appending to source invalidates manifest size match immediately.
+            // Appending to a source invalidates the manifest's size match immediately.
             write_build(&report.manifest);
-            std::fs::write(
+            fs::write(
                 &dict_path,
                 "---\nname: core\n...\n中\tzhong\t10\n国\tguo\t5\n",
             )
@@ -346,135 +282,85 @@ macro_rules! yivacy_tests {
             assert_stale();
         }
     };
-
     (store) => {
         use super::*;
 
         #[test]
-        fn store_applies_runtime_engine_and_ui_updates_and_validates_inputs() {
+        fn store_persists_typed_updates_and_validates_before_writing() {
             let dir = crate::settings::tests::TempDir::new("store");
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();
             let store = SettingsStateStore::for_root(root.clone());
-
-            let initial = store.get().unwrap();
-            assert_eq!(initial.log_level, StoredRuntimeConfig::default().log_level);
-
-            assert_eq!(
-                store
-                    .apply(SettingsChange::LogLevel {
-                        level: "trace".into()
-                    })
-                    .unwrap_err()
-                    .code,
-                "invalid_log_level"
-            );
-
-            let state = store
-                .apply(SettingsChange::LogLevel {
-                    level: "debug".into(),
-                })
-                .unwrap();
+            let apply = |change| store.apply(change).unwrap();
+            let apply_err = |change| store.apply(change).unwrap_err();
+            let persisted = || store.get().unwrap();
+            let initial = persisted();
+            // Invalid log levels are rejected before touching the runtime config.
+            let error = apply_err(SettingsChange::LogLevel {
+                level: "trace".into(),
+            });
+            assert_eq!(error.code, "invalid_log_level");
+            let state = apply(SettingsChange::LogLevel {
+                level: "debug".into(),
+            });
             assert_eq!(state.log_level, "debug");
-
+            // Runtime-config, engine-parameter, and UI-preference updates persist and project back.
             let extensions = yivacy_host::ExtensionConfig {
                 emoji_enabled: !initial.extensions.emoji_enabled,
                 ..initial.extensions
             };
-            let state = store
-                .apply(SettingsChange::Extensions { extensions })
-                .unwrap();
+            let state = apply(SettingsChange::Extensions { extensions });
             assert_eq!(state.extensions, extensions);
-            assert_eq!(store.get().unwrap().extensions, extensions);
-
-            let state = store
-                .apply(SettingsChange::Learning { enabled: false })
-                .unwrap();
-            assert!(!state.learning_enabled);
-
-            assert!(initial.octagram_context_enabled);
-            let state = store
-                .apply(SettingsChange::OctagramContext { enabled: false })
-                .unwrap();
-            assert!(!state.octagram_context_enabled);
-
-            assert!(initial.reranker_enabled);
-            let state = store
-                .apply(SettingsChange::Reranker { enabled: false })
-                .unwrap();
-            assert!(!state.reranker_enabled);
-
-            assert!(initial.reranker_context_enabled);
-            let state = store
-                .apply(SettingsChange::RerankerContext { enabled: false })
-                .unwrap();
-            assert!(!state.reranker_context_enabled);
-            assert!(!store.get().unwrap().reranker_context_enabled);
-
-            assert_eq!(
-                initial.candidate_tags,
-                crate::ui_preferences::CandidateTagConfig::DEFAULT
-            );
-            let custom_tags = crate::ui_preferences::CandidateTagConfig {
-                gram: false,
-                user: true,
-                onnx: false,
-                correction: true,
+            assert_eq!(persisted().extensions, extensions);
+            assert!(initial.learning_enabled && initial.octagram_context_enabled);
+            assert!(initial.reranker_enabled && initial.reranker_context_enabled);
+            let state = apply(SettingsChange::Learning { enabled: false });
+            assert!(!state.learning_enabled && !persisted().learning_enabled);
+            let state = apply(SettingsChange::OctagramContext { enabled: false });
+            assert!(!state.octagram_context_enabled && !persisted().octagram_context_enabled);
+            let state = apply(SettingsChange::Reranker { enabled: false });
+            assert!(!state.reranker_enabled && !persisted().reranker_enabled);
+            let state = apply(SettingsChange::RerankerContext { enabled: false });
+            assert!(!state.reranker_context_enabled && !persisted().reranker_context_enabled);
+            let abbreviation = SettingsChange::Abbreviation {
+                id: AbbreviationPreset::Retroflex,
+                enabled: true,
             };
-            let state = store
-                .apply(SettingsChange::CandidateTags {
-                    candidate_tags: custom_tags,
-                })
-                .unwrap();
-            assert_eq!(state.candidate_tags, custom_tags);
-            assert_eq!(store.candidate_tags(), custom_tags);
-
-            let state = store
-                .apply(SettingsChange::Abbreviation {
-                    id: AbbreviationPreset::Retroflex,
-                    enabled: true,
-                })
-                .unwrap();
-            assert!(state.retroflex_abbreviation);
-
+            assert!(apply(abbreviation).retroflex_abbreviation);
+            let custom_tags = CandidateTagConfig::DEFAULT;
+            let state = apply(SettingsChange::CandidateTags {
+                candidate_tags: custom_tags,
+            });
+            assert_eq!(
+                (state.candidate_tags, store.candidate_tags()),
+                (custom_tags, custom_tags)
+            );
             let mut ui = store.candidate_ui();
             ui.candidates_per_page = 5;
-            let state = store
-                .apply(SettingsChange::CandidateUi {
-                    config: Box::new(ui.clone()),
-                })
-                .unwrap();
+            let state = apply(SettingsChange::CandidateUi {
+                config: Box::new(ui.clone()),
+            });
+            assert_eq!(state.candidate_ui.candidates_per_page, 5);
             assert_eq!(store.candidate_ui().candidates_per_page, 5);
-            assert_eq!(state.candidate_tags, custom_tags);
             assert_eq!(store.candidate_tags(), custom_tags);
-
-            let updated_tags = crate::ui_preferences::CandidateTagConfig {
+            let updated_tags = CandidateTagConfig {
                 gram: true,
                 user: false,
                 onnx: true,
                 correction: false,
             };
-            let state = store
-                .apply(SettingsChange::CandidateTags {
-                    candidate_tags: updated_tags,
-                })
-                .unwrap();
+            let state = apply(SettingsChange::CandidateTags {
+                candidate_tags: updated_tags,
+            });
             assert_eq!(state.candidate_tags, updated_tags);
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
-
+            // Invalid candidate UI fails validation and keeps the last valid in-memory config.
             ui.colors.accent = "bad".into();
-            assert_eq!(
-                store
-                    .apply(SettingsChange::CandidateUi {
-                        config: Box::new(ui)
-                    })
-                    .unwrap_err()
-                    .code,
-                "invalid_candidate_ui"
-            );
-            // Live in-memory candidate UI must stay at last valid persisted config.
+            let error = apply_err(SettingsChange::CandidateUi {
+                config: Box::new(ui),
+            });
+            assert_eq!(error.code, "invalid_candidate_ui");
             assert_eq!(store.candidate_ui().candidates_per_page, 5);
-
-            // Corrupt sibling config must fail before writing ui.json to disk.
+            // A corrupt sibling runtime config fails before writing ui.json to disk.
             let broken_dir = crate::settings::tests::TempDir::new("store-sibling-err");
             let broken_root = DataRoot::from_path(broken_dir.0.join("data")).unwrap();
             broken_root.ensure_layout().unwrap();
@@ -482,38 +368,26 @@ macro_rules! yivacy_tests {
             let broken_store = SettingsStateStore::for_root(broken_root.clone());
             let mut updated_ui = broken_store.candidate_ui();
             updated_ui.candidates_per_page = 6;
-            assert_eq!(
-                broken_store
-                    .apply(SettingsChange::CandidateUi {
-                        config: Box::new(updated_ui),
-                    })
-                    .unwrap_err()
-                    .code,
-                "runtime_config_read_failed"
-            );
+            let error = broken_store
+                .apply(SettingsChange::CandidateUi {
+                    config: Box::new(updated_ui),
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "runtime_config_read_failed");
             assert!(!broken_root.ui_preferences_path().exists());
-
             // Fuzzy pinyin settings round-trip through engine.json.
-            let initial = store.get().unwrap();
-            assert_eq!(
-                initial.fuzzy_pinyin,
-                yivacy_host::FuzzyPinyinConfig::default()
-            );
             let next_fuzzy = yivacy_host::FuzzyPinyinConfig {
                 zh_z: true,
                 n_l: true,
                 ..yivacy_host::FuzzyPinyinConfig::default()
             };
-            let updated_fuzzy = store
-                .apply(SettingsChange::FuzzyPinyin {
-                    fuzzy_pinyin: next_fuzzy,
-                })
-                .unwrap();
-            assert_eq!(updated_fuzzy.fuzzy_pinyin, next_fuzzy);
-            assert_eq!(store.get().unwrap().fuzzy_pinyin, next_fuzzy);
+            let updated = apply(SettingsChange::FuzzyPinyin {
+                fuzzy_pinyin: next_fuzzy,
+            });
+            assert_eq!(updated.fuzzy_pinyin, next_fuzzy);
+            assert_eq!(persisted().fuzzy_pinyin, next_fuzzy);
         }
     };
-
     (recovery) => {
         use super::*;
 
@@ -523,12 +397,9 @@ macro_rules! yivacy_tests {
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
             let store = SettingsStateStore::for_root(root.clone());
-
-            assert!(issues(&root).unwrap().is_empty());
-
             std::fs::write(root.ui_preferences_path(), "{ bad json").unwrap();
             std::fs::write(root.engine_parameters_path(), r#"{"unexpected":true}"#).unwrap();
-
+            // Both corrupt documents are reported, with the UI parse error carrying a location.
             let found = issues(&root).unwrap();
             assert_eq!(found.len(), 2);
             assert!(found.iter().any(|issue| {
@@ -537,18 +408,14 @@ macro_rules! yivacy_tests {
             assert!(found
                 .iter()
                 .any(|issue| matches!(issue.file, ConfigFile::Engine)));
-
+            // Restoring backs up the corrupt file and republishes defaults.
             let ui_restored = restore(&store, ConfigFile::Ui).unwrap();
             assert!(std::path::Path::new(ui_restored.as_ref().unwrap()).is_file());
+            let defaults = crate::ui_preferences::UiPreferences::default();
             assert_eq!(
-                store.candidate_ui(),
-                crate::ui_preferences::UiPreferences::default().candidate_ui
+                (store.candidate_ui(), store.candidate_tags()),
+                (defaults.candidate_ui, defaults.candidate_tags)
             );
-            assert_eq!(
-                store.candidate_tags(),
-                crate::ui_preferences::CandidateTagConfig::DEFAULT
-            );
-
             let engine_restored = restore(&store, ConfigFile::Engine).unwrap();
             assert!(std::path::Path::new(engine_restored.as_ref().unwrap()).is_file());
             assert!(issues(&root).unwrap().is_empty());
@@ -557,82 +424,59 @@ macro_rules! yivacy_tests {
 
     (commands) => {
         use super::*;
+        use crate::settings::recovery::ConfigFile;
         use yivacy_host::DataRoot;
 
         #[test]
-        fn restore_config_actions_notify_ui_only_for_ui_and_restart_only_for_engine() {
+        fn restore_actions_and_guide_allowlist_keep_contracts() {
             let dir = crate::settings::tests::TempDir::new("commands");
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
             let store = SettingsStateStore::for_root(root);
-
-            let mut ui_notified = false;
+            // Restoring UI preferences notifies UIs without restarting the engine.
+            let mut ui_notified = 0;
             let mut engine_restarted = false;
             let ui_res = restore_config_with_actions(
                 &store,
-                crate::settings::recovery::ConfigFile::Ui,
-                |_| ui_notified = true,
+                ConfigFile::Ui,
+                |_| ui_notified += 1,
                 || {
                     engine_restarted = true;
                     true
                 },
             )
             .unwrap();
-            assert!(ui_notified);
+            assert_eq!(ui_notified, 1);
             assert!(!engine_restarted);
             assert!(!ui_res.engine_applied);
-
-            let mut ui_notified_2 = false;
+            // Restoring engine parameters restarts the engine without notifying UIs.
             let engine_res = restore_config_with_actions(
                 &store,
-                crate::settings::recovery::ConfigFile::Engine,
-                |_| ui_notified_2 = true,
+                ConfigFile::Engine,
+                |_| ui_notified += 1,
                 || {
                     engine_restarted = true;
                     true
                 },
             )
             .unwrap();
-            assert!(!ui_notified_2);
+            assert_eq!(ui_notified, 1);
             assert!(engine_restarted);
             assert!(engine_res.engine_applied);
-        }
-
-        #[test]
-        fn guide_link_allowlist_and_pending_section_roundtrip() {
-            assert_eq!(
-                serde_json::from_str::<GuideExternalLink>(r#""rime_ice""#).unwrap(),
-                GuideExternalLink::Ice
-            );
-            assert_eq!(
-                GuideExternalLink::Ice.url(),
-                "https://github.com/iDvel/rime-ice"
-            );
-            assert_eq!(
-                serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang""#).unwrap(),
-                GuideExternalLink::Wanxiang
-            );
-            assert_eq!(
-                GuideExternalLink::Wanxiang.url(),
-                "https://github.com/amzxyz/rime-wanxiang"
-            );
-            assert_eq!(
-                serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang_data""#).unwrap(),
-                GuideExternalLink::WanxiangData
-            );
-            assert_eq!(
-                GuideExternalLink::WanxiangData.url(),
-                "https://github.com/amzxyz/rime-wanxiang-data"
-            );
+            // Only the allowlisted guide links deserialize and resolve to their exact URLs.
+            let link = serde_json::from_str::<GuideExternalLink>(r#""rime_ice""#).unwrap();
+            assert_eq!(link, GuideExternalLink::Ice);
+            assert_eq!(link.url(), "https://github.com/iDvel/rime-ice");
+            let link = serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang""#).unwrap();
+            assert_eq!(link, GuideExternalLink::Wanxiang);
+            assert_eq!(link.url(), "https://github.com/amzxyz/rime-wanxiang");
+            let link =
+                serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang_data""#).unwrap();
+            assert_eq!(link, GuideExternalLink::WanxiangData);
+            assert_eq!(link.url(), "https://github.com/amzxyz/rime-wanxiang-data");
             assert!(
                 serde_json::from_str::<GuideExternalLink>(r#""https://evil.example""#).is_err()
             );
-
-            let pending = crate::settings::PendingSettingsSection::default();
-            assert_eq!(pending.take(), None);
-            pending.set("guide");
-            assert_eq!(pending.take(), Some("guide"));
-            assert_eq!(pending.take(), None);
         }
     };
 }

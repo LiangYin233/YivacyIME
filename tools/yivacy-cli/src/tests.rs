@@ -33,17 +33,65 @@ impl Drop for TempDir {
 
 macro_rules! yivacy_tests {
     (main) => {
-        #[test]
-        fn rejects_missing_or_unknown_cli_commands_with_usage_code() {
-            use crate::tests::run_args;
+        use super::*;
+        use crate::tests::run_args;
+        use clap::Parser;
+        use std::path::Path;
 
-            assert_eq!(run_args(&[]), 2);
-            assert_eq!(run_args(&["unknown"]), 2);
-            assert_eq!(run_args(&["user", "export"]), 2);
-            assert_eq!(run_args(&["user", "import"]), 2);
-            assert_eq!(run_args(&["user", "parse-dictionary", "input", "output"]), 2);
-            assert_eq!(run_args(&["user", "render-dictionary", "input", "output"]), 2);
-            assert_eq!(run_args(&["benchmark", "--sizes", "bad"]), 2);
+        #[test]
+        fn cli_rejects_invalid_usage_and_parses_lifecycle_commands() {
+            for args in [
+                &[][..],
+                &["unknown"][..],
+                &["user", "export"][..],
+                &["user", "import"][..],
+                &["user", "parse-dictionary", "input", "output"][..],
+                &["user", "render-dictionary", "input", "output"][..],
+                &["benchmark", "--sizes", "bad"][..],
+            ] {
+                assert_eq!(run_args(args), 2, "args: {args:?}");
+            }
+
+            let parse = |args: &[&str]| {
+                Cli::try_parse_from(std::iter::once("yivacy").chain(args.iter().copied()))
+                    .unwrap()
+                    .command
+            };
+            assert!(matches!(
+                parse(&["tsf", "register", "a.dll", "--dll-x86", "b.dll"]),
+                Command::Tsf(TsfCommand::Register {
+                    dll: Some(ref dll),
+                    dll_x86: Some(ref dll_x86),
+                }) if dll == Path::new("a.dll") && dll_x86 == Path::new("b.dll")
+            ));
+            assert!(matches!(
+                parse(&["tsf", "enable"]),
+                Command::Tsf(TsfCommand::Enable)
+            ));
+            assert!(matches!(
+                parse(&["tsf", "disable"]),
+                Command::Tsf(TsfCommand::Disable)
+            ));
+            assert!(matches!(
+                parse(&["tsf", "unregister", "--machine"]),
+                Command::Tsf(TsfCommand::Unregister { machine: true })
+            ));
+            assert!(matches!(
+                parse(&["tsf", "unregister"]),
+                Command::Tsf(TsfCommand::Unregister { machine: false })
+            ));
+            assert!(matches!(
+                parse(&["runtime", "stop", "--root", r"C:\Program Files\YivacyIME"]),
+                Command::Runtime(RuntimeCommand::Stop { .. })
+            ));
+            assert!(matches!(
+                parse(&["runtime", "refresh"]),
+                Command::Runtime(RuntimeCommand::Refresh)
+            ));
+            assert!(matches!(
+                parse(&["runtime", "verify"]),
+                Command::Runtime(RuntimeCommand::Verify { program_dir: None })
+            ));
         }
     };
 
@@ -94,28 +142,24 @@ macro_rules! yivacy_tests {
     (host) => {
         use super::*;
         use crate::tests::TempDir;
-        use clap::Parser;
 
         #[test]
-        fn resolve_tsf_dll_path_prefers_explicit_then_env_then_exe_sibling_and_rejects_missing() {
+        fn resolve_tsf_dll_paths_prefer_explicit_then_env_then_sibling_and_reject_missing() {
             let dir = TempDir::new("host-dll");
             let explicit = dir.0.join("explicit.dll");
             let env_dll = dir.0.join("env.dll");
             let exe_dir = dir.0.join("bin");
             std::fs::create_dir_all(&exe_dir).unwrap();
             let exe = exe_dir.join("yivacy.exe");
-            let sibling_dll = exe_dir.join("yivacy_tsf.dll");
+            let sibling = exe_dir.join("yivacy_tsf.dll");
+            let empty = || Some(std::ffi::OsString::new());
 
             std::fs::write(&explicit, b"dll").unwrap();
             std::fs::write(&env_dll, b"dll").unwrap();
-
             // Missing sibling DLL fails cleanly instead of returning the .exe path.
             assert!(resolve_tsf_dll_path(None, None, Some(&exe)).is_err());
-            assert!(
-                resolve_tsf_dll_path(None, Some(std::ffi::OsString::new()), Some(&exe)).is_err()
-            );
-
-            std::fs::write(&sibling_dll, b"dll").unwrap();
+            assert!(resolve_tsf_dll_path(None, empty(), Some(&exe)).is_err());
+            std::fs::write(&sibling, b"dll").unwrap();
             assert_eq!(
                 resolve_tsf_dll_path(
                     Some(&explicit),
@@ -132,7 +176,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 resolve_tsf_dll_path(None, None, Some(&exe)).unwrap(),
-                sibling_dll
+                sibling
             );
             assert!(
                 resolve_tsf_dll_path(Some(&dir.0.join("missing.dll")), None, Some(&exe)).is_err()
@@ -143,80 +187,31 @@ macro_rules! yivacy_tests {
             let sibling_x86 = exe_dir.join("yivacy_tsf_x86.dll");
             std::fs::write(&explicit_x86, b"dll").unwrap();
             std::fs::write(&env_x86, b"dll").unwrap();
-
-            assert!(resolve_tsf_dll_x86_path(None, None, &sibling_dll).is_err());
-            assert!(
-                resolve_tsf_dll_x86_path(None, Some(std::ffi::OsString::new()), &sibling_dll)
-                    .is_err()
-            );
-
+            assert!(resolve_tsf_dll_x86_path(None, None, &sibling).is_err());
+            assert!(resolve_tsf_dll_x86_path(None, empty(), &sibling).is_err());
             std::fs::write(&sibling_x86, b"dll").unwrap();
             assert_eq!(
                 resolve_tsf_dll_x86_path(
                     Some(&explicit_x86),
                     Some(env_x86.as_os_str().to_owned()),
-                    &sibling_dll
+                    &sibling
                 )
                 .unwrap(),
                 explicit_x86
             );
             assert_eq!(
-                resolve_tsf_dll_x86_path(None, Some(env_x86.as_os_str().to_owned()), &sibling_dll)
+                resolve_tsf_dll_x86_path(None, Some(env_x86.as_os_str().to_owned()), &sibling)
                     .unwrap(),
                 env_x86
             );
             assert_eq!(
-                resolve_tsf_dll_x86_path(None, None, &sibling_dll).unwrap(),
+                resolve_tsf_dll_x86_path(None, None, &sibling).unwrap(),
                 sibling_x86
             );
             assert!(
-                resolve_tsf_dll_x86_path(Some(&dir.0.join("missing-x86.dll")), None, &sibling_dll)
+                resolve_tsf_dll_x86_path(Some(&dir.0.join("missing-x86.dll")), None, &sibling)
                     .is_err()
             );
-        }
-
-        #[test]
-        fn tsf_lifecycle_subcommands_parse() {
-            assert!(matches!(
-                crate::Cli::try_parse_from([
-                    "yivacy",
-                    "tsf",
-                    "register",
-                    "a.dll",
-                    "--dll-x86",
-                    "b.dll",
-                ])
-                .unwrap()
-                .command,
-                crate::Command::Tsf(TsfCommand::Register {
-                    dll: Some(ref dll),
-                    dll_x86: Some(ref dll_x86),
-                }) if dll == Path::new("a.dll") && dll_x86 == Path::new("b.dll")
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "tsf", "enable"])
-                    .unwrap()
-                    .command,
-                crate::Command::Tsf(TsfCommand::Enable)
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "tsf", "disable"])
-                    .unwrap()
-                    .command,
-                crate::Command::Tsf(TsfCommand::Disable)
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "tsf", "unregister", "--machine"])
-                    .unwrap()
-                    .command,
-                crate::Command::Tsf(TsfCommand::Unregister { machine: true })
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "tsf", "unregister"])
-                    .unwrap()
-                    .command,
-                crate::Command::Tsf(TsfCommand::Unregister { machine: false })
-            ));
         }
     };
 
@@ -318,35 +313,10 @@ macro_rules! yivacy_tests {
 
     (runtime) => {
         use super::*;
-        use clap::Parser;
         use std::path::Path;
 
         #[test]
-        fn runtime_commands_parse_and_same_path_normalizes() {
-            assert!(matches!(
-                crate::Cli::try_parse_from([
-                    "yivacy",
-                    "runtime",
-                    "stop",
-                    "--root",
-                    r"C:\Program Files\YivacyIME",
-                ])
-                .unwrap()
-                .command,
-                crate::Command::Runtime(RuntimeCommand::Stop { .. })
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "runtime", "refresh"])
-                    .unwrap()
-                    .command,
-                crate::Command::Runtime(RuntimeCommand::Refresh)
-            ));
-            assert!(matches!(
-                crate::Cli::try_parse_from(["yivacy", "runtime", "verify"])
-                    .unwrap()
-                    .command,
-                crate::Command::Runtime(RuntimeCommand::Verify { program_dir: None })
-            ));
+        fn same_path_normalizes_windows_separators_and_case() {
             if cfg!(windows) {
                 assert!(same_path(
                     Path::new(r"C:\Program Files\YivacyIME\"),
@@ -360,13 +330,11 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn guid_registry_formatting_uses_uppercase_braced_layout() {
-            let formatted = guid_registry_text(&CLSID_YIVACY_IME);
-            assert_eq!(formatted, "{81071AD1-BCF4-4EE4-A598-93CC8954DC01}");
-        }
-
-        #[test]
-        fn parse_reg_sz_rejects_empty_malformed_and_unterminated_values() {
+        fn tsf_registry_helpers_format_clsid_and_parse_terminated_reg_sz() {
+            assert_eq!(
+                guid_registry_text(&CLSID_YIVACY_IME),
+                "{81071AD1-BCF4-4EE4-A598-93CC8954DC01}"
+            );
             assert_eq!(parse_reg_sz(&[b'C' as u16, 0]).unwrap(), &[b'C' as u16]);
             assert_eq!(parse_reg_sz(&[]).unwrap_err().code(), E_INVALIDARG);
             assert_eq!(parse_reg_sz(&[0]).unwrap_err().code(), E_POINTER);

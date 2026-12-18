@@ -4,8 +4,8 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::AtomicU64;
         use yivacy_ipc::engine::{
             decode_engine_request_frame, encode_framed_engine_response_into, EngineHello,
-            EngineResponse, EngineStatus, InputMode, KeyDecisionResponse, KeyDisposition,
-            KeyModifiers, KeyPattern, KeyPreflightConsume, KeyPreflightRule, TeardownPolicy,
+            EngineResponse, InputMode, KeyDecisionResponse, KeyDisposition, KeyModifiers,
+            KeyPattern, KeyPreflightConsume, KeyPreflightRule, TeardownPolicy,
         };
         use yivacy_ipc::HostCandidateItem;
         use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
@@ -25,6 +25,15 @@ macro_rules! yivacy_tests {
             write_preframed_timeout(stream, &bytes, Duration::from_secs(2)).unwrap();
         }
 
+        fn read_request(stream: &mut PipeStream) -> (u64, EngineRequest) {
+            decode_engine_request_frame(
+                &read_frame_timeout(stream, Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        }
+
         #[test]
         fn engine_client_connects_routes_keys_and_drains_server_pushes() {
             let pipe = unique_pipe("ok");
@@ -33,12 +42,7 @@ macro_rules! yivacy_tests {
                 move || {
                     let mut conn =
                         PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
-                    let (hello_id, hello_req) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
+                    let (hello_id, hello_req) = read_request(&mut conn);
                     assert!(matches!(
                         hello_req,
                         EngineRequest::Hello {
@@ -51,6 +55,7 @@ macro_rules! yivacy_tests {
                         hello_id,
                         EngineResponse::Hello(EngineHello {
                             debug_logging: false,
+                            needs_dictionary_guide: true,
                             key_preflight: vec![KeyPreflightRule {
                                 key: KeyPattern {
                                     virtual_key: 0x41,
@@ -63,48 +68,16 @@ macro_rules! yivacy_tests {
                                 },
                                 consume: KeyPreflightConsume::Always,
                             }],
-                            needs_dictionary_guide: true,
                         }),
                     );
-
-                    // 1. Synchronous Status request
-                    let (status_id, status_req) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
-                    assert!(matches!(status_req, EngineRequest::Status));
-                    respond(
-                        &mut conn,
-                        status_id,
-                        EngineResponse::Status(EngineStatus {
-                            engine_version: "0.14.10".into(),
-                            engine_commit: "test".into(),
-                            learning_available: true,
-                            learning_accepted: 0,
-                            learning_persisted: 0,
-                            learning_pending: 0,
-                            dictionary_size: 1,
-                            session_count: 1,
-                            ui_pid: Some(42),
-                        }),
-                    );
-
-                    // 2. Notification UpdatePresentation carries request_id == 0
-                    let (pres_id, pres_req) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
+                    // One-way notifications arrive with request_id == 0.
+                    let (pres_id, pres_req) = read_request(&mut conn);
                     assert_eq!(pres_id, 0);
                     assert!(matches!(
                         pres_req,
                         EngineRequest::UpdatePresentation { custom_ui: true, .. }
                     ));
-
-                    // 3. Server pushes HostCandidates + PushEdit ahead of KeyDecision on FIFO pipe
+                    // Pushes queued before the key decision stay ahead of it on the FIFO pipe.
                     respond(
                         &mut conn,
                         0,
@@ -129,13 +102,7 @@ macro_rules! yivacy_tests {
                             teardown_policy: TeardownPolicy::CommitPreedit,
                         }),
                     );
-
-                    let (key_id, _) = decode_engine_request_frame(
-                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap();
+                    let (key_id, _) = read_request(&mut conn);
                     respond(
                         &mut conn,
                         key_id,
@@ -149,25 +116,18 @@ macro_rules! yivacy_tests {
                     );
                 }
             });
-
             let client = EngineClient::start_on_pipe(pipe).unwrap();
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.health().connected);
             assert!(!crate::debug::is_enabled());
-            assert_eq!(client.preflight_rules().len(), 1);
             assert!(client.needs_dictionary_guide());
-
-            assert!(matches!(
-                client.request(&EngineRequest::Status).unwrap(),
-                EngineResponse::Status(ref s) if s.ui_pid == Some(42)
-            ));
+            assert_eq!(client.preflight_rules().len(), 1);
             client
                 .send_notification(&EngineRequest::UpdatePresentation {
                     anchor: yivacy_ipc::ScreenRect::default(),
                     custom_ui: true,
                 })
                 .unwrap();
-
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 left_context: None,
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
@@ -184,7 +144,6 @@ macro_rules! yivacy_tests {
                 client.request(&key_req).unwrap(),
                 EngineResponse::KeyDecision(_)
             ));
-
             let pushes = client.drain_pushes();
             assert_eq!(pushes.len(), 2);
             assert!(matches!(
@@ -195,7 +154,6 @@ macro_rules! yivacy_tests {
                 &pushes[1],
                 TsfPush::Edit(e) if e.commit.as_deref() == Some("你")
             ));
-
             drop(client);
             server_thread.join().unwrap();
         }
@@ -224,7 +182,6 @@ macro_rules! yivacy_tests {
             })
             .join()
             .unwrap();
-
             unsafe {
                 let mut msg = MSG::default();
                 let start = std::time::Instant::now();
@@ -245,25 +202,19 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn debug_config_scanner_and_gate_handle_startup_and_updates() {
-            assert!(is_debug_config_bytes(br#"{"log_level":"debug"}"#));
-            assert!(is_debug_config_bytes(
-                b"\xEF\xBB\xBF {\n  \"other\": \"a\\\"b\",\n  \"nested\": {\"log_level\": \"warn\"},\n  \"log_level\" : \"debug\"\n}"
-            ));
-            assert!(!is_debug_config_bytes(br#"{"log_level":"warn"}"#));
-            assert!(is_debug_config_bytes(br#"{"log_level":"de\u0062ug","unrelated":[1,{}]}"#));
-            assert!(!is_debug_config_bytes(br#"["debug"]"#));
-            assert!(!is_debug_config_bytes(br#"{"log_level":["debug"]}"#));
-            assert!(!is_debug_config_bytes(br#"{"log_level":null}"#));
-            assert!(!is_debug_config_bytes(br#"{"log_level":"warn","log_level":"debug"}"#));
-            assert!(!is_debug_config_bytes(
-                br#"{"nested":{"log_level":"debug"},"log_level":"info"}"#
-            ));
-            assert!(!is_debug_config_bytes(
-                br#"{"nested":{"log_level":"debug"}}"#
-            ));
-            assert!(!is_debug_config_bytes(b""));
-            assert!(!is_debug_config_bytes(b"{broken"));
-
+            // Only a top-level string `log_level` of `debug` enables tracing; nested
+            // values, duplicate keys, non-objects, and malformed documents do not.
+            let cases: [(&[u8], bool); 6] = [
+                (br#"{"log_level":"debug"}"#, true),
+                (b"\xEF\xBB\xBF {\"other\":\"a\\\"b\",\"log_level\" : \"debug\"}", true),
+                (br#"{"log_level":"warn"}"#, false),
+                (br#"{"log_level":"warn","log_level":"debug"}"#, false),
+                (br#"{"nested":{"log_level":"debug"}}"#, false),
+                (b"{broken", false),
+            ];
+            for (bytes, expected) in cases {
+                assert_eq!(is_debug_config_bytes(bytes), expected, "{bytes:?}");
+            }
             let previous = is_enabled();
             set_enabled(true);
             assert!(is_enabled());

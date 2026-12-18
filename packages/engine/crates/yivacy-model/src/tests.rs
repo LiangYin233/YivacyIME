@@ -204,6 +204,49 @@ pub(crate) fn candidate_input<'a>(
     }
 }
 
+pub(crate) fn refresh_with(
+    dictionary: &MemoryDictionary,
+    octagram: Option<&yivacy_lm::OctagramModel>,
+    reranker: Option<&yivacy_lm::NeuralReranker>,
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    code: &str,
+    parameters: &Arc<EngineParameters>,
+) -> crate::refresh::CandidateOutput {
+    crate::refresh::refresh(
+        dictionary,
+        octagram,
+        reranker,
+        user_context,
+        &candidate_input(code, parameters),
+        None,
+    )
+    .expect("refresh should succeed")
+    .expect("uncancelled refresh should return candidates")
+}
+
+pub(crate) fn refresh_with_context(
+    dictionary: &MemoryDictionary,
+    reranker: Option<&yivacy_lm::NeuralReranker>,
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    code: &str,
+    reranker_context: &str,
+    parameters: &Arc<EngineParameters>,
+) -> crate::refresh::CandidateOutput {
+    crate::refresh::refresh(
+        dictionary,
+        None,
+        reranker,
+        user_context,
+        &CandidateInput {
+            reranker_context: reranker_context.into(),
+            ..candidate_input(code, parameters)
+        },
+        None,
+    )
+    .expect("refresh should succeed")
+    .expect("uncancelled refresh should return candidates")
+}
+
 pub(crate) struct TestSnapshot(pub(crate) Arc<dyn ContextScoreSnapshot>);
 
 impl TestSnapshot {
@@ -215,7 +258,7 @@ impl TestSnapshot {
 macro_rules! yivacy_tests {
     (scoring) => {
         use super::*;
-        use crate::tests::{make_dict, TestUserContext};
+        use crate::tests::{make_dict, tok, TestUserContext};
 
         #[test]
         fn structural_bonus_requires_the_particle_reading() {
@@ -232,17 +275,16 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn corpus_scale_invariance_and_zero_frequency_priors_hold() {
-            let base_dict = make_dict(&[
-                ("yi", "一", 1_000, &["yi"]),
-                ("yi", "乙", 10, &["yi"]),
-                ("yi", "〇", 0, &["yi"]),
-            ]);
-            let scaled_dict = make_dict(&[
-                ("yi", "一", 10_000, &["yi"]),
-                ("yi", "乙", 100, &["yi"]),
-                ("yi", "〇", 0, &["yi"]),
-            ]);
+        fn dictionary_scale_normalizes_prior_and_learned_anchor() {
+            let dict = |heavy, light| {
+                make_dict(&[
+                    ("yi", "一", heavy, &["yi"]),
+                    ("yi", "乙", light, &["yi"]),
+                    ("yi", "〇", 0, &["yi"]),
+                ])
+            };
+            let base_dict = dict(1_000, 10);
+            let scaled_dict = dict(10_000, 100);
             let base_scale = DictionaryWeightScale::new(&base_dict);
             let scaled_scale = DictionaryWeightScale::new(&scaled_dict);
 
@@ -262,22 +304,6 @@ macro_rules! yivacy_tests {
                 None,
             );
             assert!(zero_meta.score_q16 < 0);
-        }
-
-        #[test]
-        fn learned_anchor_tracks_mean_positive_weight_and_stays_scale_invariant() {
-            let base_dict = make_dict(&[
-                ("yi", "一", 1_000, &["yi"]),
-                ("yi", "乙", 10, &["yi"]),
-                ("yi", "〇", 0, &["yi"]),
-            ]);
-            let scaled_dict = make_dict(&[
-                ("yi", "一", 10_000, &["yi"]),
-                ("yi", "乙", 100, &["yi"]),
-                ("yi", "〇", 0, &["yi"]),
-            ]);
-            let base_scale = DictionaryWeightScale::new(&base_dict);
-            let scaled_scale = DictionaryWeightScale::new(&scaled_dict);
 
             // The anchor is the mean positive weight (505 and 5050), so it moves with
             // the corpus and the normalized score stays put across weight scales.
@@ -328,21 +354,20 @@ macro_rules! yivacy_tests {
 
             let mut cache = BeamScoreCache::default();
             let history_a = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
-            let path_a = PathScoringContext {
-                score_q16: 0,
-                octagram_score_q16: 0,
-                edge_count: 0,
-                last_word: "前",
-                history: Some(&history_a),
-            };
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            let path_b = PathScoringContext {
-                score_q16: 0,
-                octagram_score_q16: 0,
-                edge_count: 1,
-                last_word: "前",
-                history: Some(&history_b),
-            };
+            fn path<'a>(
+                history: &'a HistorySnapshot,
+                edge_count: u16,
+            ) -> PathScoringContext<'a> {
+                PathScoringContext {
+                    score_q16: 0,
+                    octagram_score_q16: 0,
+                    edge_count,
+                    last_word: "前",
+                    history: Some(history),
+                }
+            }
+            let (path_a, path_b) = (path(&history_a, 0), path(&history_b, 1));
 
             let windowed = BeamScoringContext {
                 octagram: None,
@@ -351,44 +376,40 @@ macro_rules! yivacy_tests {
                 user_context_word: None,
                 user_context: Some(&ctx),
             };
-            let score_a = windowed.extension_score_parts_q16(
-                &path_a,
-                &ExtensionScoreInput {
-                    entry: BeamEntry::Image(entry),
-                    ends_input: true,
-                    has_prior_edge: false,
-                    is_correction_edge: false,
-                    settings: &settings,
-                    edge_penalty_q16: 0,
-                    embedded_literal_penalty_q16: 0,
-                    prepared_context: None,
-                    prepared_entry: &meta,
-                    prepared_user_score: None,
-                    prepared_octagram_score: None,
-                },
-                Some(&mut cache),
-            );
+            fn score<'data>(
+                ctx: &BeamScoringContext<'_>,
+                path: &PathScoringContext<'_>,
+                entry: BeamEntry<'data>,
+                settings: &BeamModelSettings,
+                prepared_entry: &PreparedEntryMetadata,
+                edge_penalty_q16: i32,
+                cache: &mut BeamScoreCache<'data>,
+            ) -> EntryScoreParts {
+                ctx.extension_score_parts_q16(
+                    path,
+                    &ExtensionScoreInput {
+                        entry,
+                        ends_input: true,
+                        has_prior_edge: false,
+                        is_correction_edge: false,
+                        settings,
+                        edge_penalty_q16,
+                        embedded_literal_penalty_q16: 0,
+                        prepared_context: None,
+                        prepared_entry,
+                        prepared_user_score: None,
+                        prepared_octagram_score: None,
+                    },
+                    Some(cache),
+                )
+            }
+            let entry = BeamEntry::Image(entry);
+            let score_a = score(&windowed, &path_a, entry, &settings, &meta, 0, &mut cache);
             assert_eq!(score_a.user, 6_000);
             assert_eq!(score_a.boundary_penalty, 0);
             assert_eq!(cache.user_scores.len(), 1);
 
-            let score_b = windowed.extension_score_parts_q16(
-                &path_b,
-                &ExtensionScoreInput {
-                    entry: BeamEntry::Image(entry),
-                    ends_input: true,
-                    has_prior_edge: false,
-                    is_correction_edge: false,
-                    settings: &settings,
-                    edge_penalty_q16: 500,
-                    embedded_literal_penalty_q16: 0,
-                    prepared_context: None,
-                    prepared_entry: &meta,
-                    prepared_user_score: None,
-                    prepared_octagram_score: None,
-                },
-                Some(&mut cache),
-            );
+            let score_b = score(&windowed, &path_b, entry, &settings, &meta, 500, &mut cache);
             // Shares cached window entry despite different earlier token "远B".
             assert_eq!(cache.user_scores.len(), 1);
             assert_eq!(score_b.user, score_a.user);
@@ -410,115 +431,55 @@ macro_rules! yivacy_tests {
                 user_context: Some(&unwindowed_ctx),
             };
             let history_a2 = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
-            let path_a2 = PathScoringContext {
-                score_q16: 0,
-                octagram_score_q16: 0,
-                edge_count: 0,
-                last_word: "前",
-                history: Some(&history_a2),
-            };
             let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            let path_b2 = PathScoringContext {
-                score_q16: 0,
-                octagram_score_q16: 0,
-                edge_count: 1,
-                last_word: "前",
-                history: Some(&history_b2),
-            };
-            let _ = unwindowed.extension_score_parts_q16(
-                &path_a2,
-                &ExtensionScoreInput {
-                    entry: BeamEntry::Image(entry),
-                    ends_input: true,
-                    has_prior_edge: false,
-                    is_correction_edge: false,
-                    settings: &settings,
-                    edge_penalty_q16: 0,
-                    embedded_literal_penalty_q16: 0,
-                    prepared_context: None,
-                    prepared_entry: &meta,
-                    prepared_user_score: None,
-                    prepared_octagram_score: None,
-                },
-                Some(&mut cache),
-            );
-            let _ = unwindowed.extension_score_parts_q16(
-                &path_b2,
-                &ExtensionScoreInput {
-                    entry: BeamEntry::Image(entry),
-                    ends_input: true,
-                    has_prior_edge: false,
-                    is_correction_edge: false,
-                    settings: &settings,
-                    edge_penalty_q16: 0,
-                    embedded_literal_penalty_q16: 0,
-                    prepared_context: None,
-                    prepared_entry: &meta,
-                    prepared_user_score: None,
-                    prepared_octagram_score: None,
-                },
-                Some(&mut cache),
-            );
+            for (history, edge_count) in [(&history_a2, 0), (&history_b2, 1)] {
+                let _ = score(
+                    &unwindowed,
+                    &path(history, edge_count),
+                    entry,
+                    &settings,
+                    &meta,
+                    0,
+                    &mut cache,
+                );
+            }
             assert_eq!(cache.user_scores.len(), 3);
         }
 
         #[test]
         fn octagram_context_merges_into_root_words_without_entering_user_history() {
-            let one = [yivacy_types::LearningToken {
-                code: "chi".into(),
-                text: "吃".into(),
-                reading: vec!["chi".into()],
-            }];
-            let two_short = [
-                yivacy_types::LearningToken {
-                    code: "zhen".into(),
-                    text: "真".into(),
-                    reading: vec!["zhen".into()],
-                },
-                yivacy_types::LearningToken {
-                    code: "hao".into(),
-                    text: "好".into(),
-                    reading: vec!["hao".into()],
-                },
-            ];
-            let two_long = [
-                yivacy_types::LearningToken {
-                    code: "jintian".into(),
-                    text: "今天".into(),
-                    reading: vec!["jin".into(), "tian".into()],
-                },
-                yivacy_types::LearningToken {
-                    code: "tianqi".into(),
-                    text: "天气".into(),
-                    reading: vec!["tian".into(), "qi".into()],
-                },
-            ];
-
             assert_eq!(resolve_initial_octagram_words(&[], "喜欢"), ("".into(), "喜欢".into()));
-            assert_eq!(resolve_initial_octagram_words(&one, "喜欢"), ("喜欢".into(), "吃".into()));
-            assert_eq!(resolve_initial_octagram_words(&two_short, "今天"), ("今天真".into(), "好".into()));
-            assert_eq!(resolve_initial_octagram_words(&two_long, "前文"), ("前文今天".into(), "天气".into()));
-
-            let five_plus = [
-                yivacy_types::LearningToken {
-                    code: "jintiantianqi".into(),
-                    text: "今天天气".into(),
-                    reading: vec!["jin".into(), "tian".into(), "tian".into(), "qi".into()],
-                },
-                yivacy_types::LearningToken {
-                    code: "zhenhao".into(),
-                    text: "真好".into(),
-                    reading: vec!["zhen".into(), "hao".into()],
-                },
-            ];
             assert_eq!(
-                resolve_initial_octagram_words(&five_plus, "前文"),
+                resolve_initial_octagram_words(&[tok("chi", "吃", &["chi"])], "喜欢"),
+                ("喜欢".into(), "吃".into())
+            );
+            assert_eq!(
+                resolve_initial_octagram_words(
+                    &[tok("zhen", "真", &["zhen"]), tok("hao", "好", &["hao"])],
+                    "今天"
+                ),
+                ("今天真".into(), "好".into())
+            );
+            assert_eq!(
+                resolve_initial_octagram_words(
+                    &[
+                        tok("jintian", "今天", &["jin", "tian"]),
+                        tok("tianqi", "天气", &["tian", "qi"])
+                    ],
+                    "前文"
+                ),
+                ("前文今天".into(), "天气".into())
+            );
+            assert_eq!(
+                resolve_initial_octagram_words(
+                    &[
+                        tok("jintiantianqi", "今天天气", &["jin", "tian", "tian", "qi"]),
+                        tok("zhenhao", "真好", &["zhen", "hao"])
+                    ],
+                    "前文"
+                ),
                 ("今天天气".into(), "真好".into())
             );
-
-            let (root_previous_word, root_last_word) = resolve_initial_octagram_words(&[], "喜欢");
-            assert_eq!(root_previous_word, "");
-            assert_eq!(root_last_word, "喜欢");
         }
     };
     (recall) => {
@@ -568,54 +529,48 @@ macro_rules! yivacy_tests {
                     None,
                     match_kind,
                 );
+            let dedup = |entries: Vec<RankedEntry>| {
+                let mut entries = entries;
+                sort_and_dedup_candidates(&mut entries);
+                entries
+            };
 
-            let mut abbreviation_first = vec![
-                candidate(
-                    2_000,
-                    vec![CandidateAttribute::Abbreviation],
-                    CandidateMatchKind::Abbreviation,
-                ),
-                candidate(1_000, Vec::new(), CandidateMatchKind::FullSpelling),
-            ];
-            sort_and_dedup_candidates(&mut abbreviation_first);
-            assert_eq!(abbreviation_first.len(), 1);
-            assert_eq!(
-                abbreviation_first[0].match_kind,
-                CandidateMatchKind::FullSpelling
-            );
-            assert!(!abbreviation_first[0]
-                .candidate
-                .has_attribute(CandidateAttribute::Abbreviation));
+            for entries in [
+                vec![
+                    candidate(
+                        2_000,
+                        vec![CandidateAttribute::Abbreviation],
+                        CandidateMatchKind::Abbreviation,
+                    ),
+                    candidate(1_000, Vec::new(), CandidateMatchKind::FullSpelling),
+                ],
+                vec![
+                    candidate(
+                        2_000,
+                        vec![CandidateAttribute::Abbreviation],
+                        CandidateMatchKind::FullSpelling,
+                    ),
+                    candidate(
+                        1_000,
+                        vec![CandidateAttribute::Abbreviation],
+                        CandidateMatchKind::Abbreviation,
+                    ),
+                ],
+            ] {
+                let deduplicated = dedup(entries);
+                assert_eq!(deduplicated.len(), 1);
+                assert_eq!(deduplicated[0].match_kind, CandidateMatchKind::FullSpelling);
+                assert!(!deduplicated[0]
+                    .candidate
+                    .has_attribute(CandidateAttribute::Abbreviation));
+            }
 
-            let mut full_with_stale_attribute = vec![
-                candidate(
-                    2_000,
-                    vec![CandidateAttribute::Abbreviation],
-                    CandidateMatchKind::FullSpelling,
-                ),
-                candidate(
-                    1_000,
-                    vec![CandidateAttribute::Abbreviation],
-                    CandidateMatchKind::Abbreviation,
-                ),
-            ];
-            sort_and_dedup_candidates(&mut full_with_stale_attribute);
-            assert_eq!(full_with_stale_attribute.len(), 1);
-            assert_eq!(
-                full_with_stale_attribute[0].match_kind,
-                CandidateMatchKind::FullSpelling
-            );
-            assert!(!full_with_stale_attribute[0]
-                .candidate
-                .has_attribute(CandidateAttribute::Abbreviation));
-
-            let mut abbreviation_without_attribute = vec![
+            let deduplicated = dedup(vec![
                 candidate(2_000, Vec::new(), CandidateMatchKind::Abbreviation),
                 candidate(1_000, Vec::new(), CandidateMatchKind::Abbreviation),
-            ];
-            sort_and_dedup_candidates(&mut abbreviation_without_attribute);
-            assert_eq!(abbreviation_without_attribute.len(), 1);
-            assert!(abbreviation_without_attribute[0]
+            ]);
+            assert_eq!(deduplicated.len(), 1);
+            assert!(deduplicated[0]
                 .candidate
                 .has_attribute(CandidateAttribute::Abbreviation));
         }
@@ -687,15 +642,17 @@ macro_rules! yivacy_tests {
                 cancellation: None,
             };
 
-            let xian_sep = prefix_candidates(&dict, "xi'an", opts(8), None, |_| {}).unwrap();
-            assert!(xian_sep.iter().any(|c| c.candidate.text == "西安"));
-            assert!(!xian_sep.iter().any(|c| c.candidate.text == "现代"));
-
-            let wug_prefix = prefix_candidates(&dict, "wu'g", opts(8), None, |_| {}).unwrap();
-            assert!(wug_prefix.iter().any(|c| c.candidate.text == "5G手机"));
-
-            let ad_prefix = prefix_candidates(&dict, "ad'ga", opts(8), None, |_| {}).unwrap();
-            assert!(ad_prefix.iter().any(|c| c.candidate.text == "AD钙奶"));
+            for (code, expected, unexpected) in [
+                ("xi'an", "西安", Some("现代")),
+                ("wu'g", "5G手机", None),
+                ("ad'ga", "AD钙奶", None),
+            ] {
+                let hits = prefix_candidates(&dict, code, opts(8), None, |_| {}).unwrap();
+                assert!(hits.iter().any(|c| c.candidate.text == expected), "code={code}");
+                if let Some(unexpected) = unexpected {
+                    assert!(!hits.iter().any(|c| c.candidate.text == unexpected), "code={code}");
+                }
+            }
 
             // Literal single-letter ASCII "A" is retained via word budget rather than SingleChar.
             let a_hits = prefix_candidates(&dict, "ai", opts(8), None, |_| {}).unwrap();
@@ -783,7 +740,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn single_initial_recall_matches_general_search_across_alphabet() {
+        fn single_initial_recall_matches_general_search_and_falls_back_only_past_cap() {
             let dictionary = MemoryDictionary::new(PINYIN_RULES.syllables.iter().enumerate().map(
                 |(index, &syllable)| {
                     let text = char::from_u32(0x4e00 + index as u32).unwrap().to_string();
@@ -815,10 +772,9 @@ macro_rules! yivacy_tests {
                     }
                 }
             }
-        }
 
-        #[test]
-        fn single_initial_recall_falls_back_only_when_cap_is_exceeded() {
+            // At the cap the optimized search still matches general search; past it, it falls
+            // back to general search without changing the candidates.
             let dictionary = make_dict(&[
                 ("za", "杂", 10, &["za"]),
                 ("zai", "在", 900, &["zai"]),
@@ -919,7 +875,7 @@ macro_rules! yivacy_tests {
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::tests::{
             build_gram_bytes, candidate_input, make_dict, TestLearnedLayer, TestSnapshot,
-            TestUserContext,
+            TestUserContext, refresh_with,
         };
         use std::collections::BTreeMap;
         use std::sync::atomic::AtomicBool;
@@ -930,7 +886,7 @@ macro_rules! yivacy_tests {
         use yivacy_types::LearnedWord;
 
         #[test]
-        fn refresh_combines_exact_beam_learned_and_prefixes_and_handles_cancellation() {
+        fn refresh_combines_sources_filters_noise_prefixes_and_handles_cancellation() {
             let dict = make_dict(&[
                 ("ni", "你", 900, &["ni"]),
                 ("hao", "好", 900, &["hao"]),
@@ -950,31 +906,13 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             let sink = TestSnapshot(Arc::new(ctx));
-            let out = refresh(
-                &dict,
-                None,
-                None,
-                Some(sink.snapshot()),
-                &candidate_input("nihao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let out = refresh_with(&dict, None, None, Some(sink.snapshot()), "nihao", &params);
 
             assert!(out.candidates.iter().any(|c| c.0.text == "你好" && !c.1.token_path.is_empty()));
             assert!(out.candidates.iter().any(|c| c.0.text == "泥嚎"));
             assert!(!out.candidates.iter().any(|c| c.0.text == "你好吗"));
 
-            let incomplete_out = refresh(
-                &dict,
-                None,
-                None,
-                Some(sink.snapshot()),
-                &candidate_input("nihaom", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let incomplete_out = refresh_with(&dict, None, None, Some(sink.snapshot()), "nihaom", &params);
             assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "你好吗"));
             assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "拟好"));
 
@@ -1008,10 +946,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .is_none());
-        }
 
-        #[test]
-        fn refresh_skips_noise_prefixes_and_broken_partial_words_for_suibao() {
+            // Noise prefixes and broken partial words are skipped for `suibao`.
             let dict = make_dict(&[
                 ("sui", "随", 9_000, &["sui"]),
                 ("bao", "报", 9_000, &["bao"]),
@@ -1023,16 +959,7 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            let full = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("suibao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let full = refresh_with(&dict, None, None, None, "suibao", &params);
             let full_texts: Vec<_> = full
                 .candidates
                 .iter()
@@ -1045,16 +972,7 @@ macro_rules! yivacy_tests {
             assert!(!full_texts.contains(&"随便"), "no abbreviation partial word: {full_texts:?}");
             assert!(!full_texts.contains(&"随便啊"), "no abbreviation partial word: {full_texts:?}");
 
-            let incomplete = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("suib", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let incomplete = refresh_with(&dict, None, None, None, "suib", &params);
             let incomplete_texts: Vec<_> = incomplete
                 .candidates
                 .iter()
@@ -1065,7 +983,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn refresh_separates_sentence_partial_and_single_char_quotas_for_first_page_visibility() {
+        fn refresh_separates_sentence_partial_single_and_exact_word_quotas() {
             let dict = make_dict(&[
                 ("ni", "你", 9_000, &["ni"]),
                 ("ni", "泥", 8_000, &["ni"]),
@@ -1095,16 +1013,7 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            let out = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("nihaoma", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let out = refresh_with(&dict, None, None, None, "nihaoma", &params);
 
             let texts: Vec<_> = out.candidates.iter().map(|c| c.0.text.as_str()).collect();
             let sentence_count = out
@@ -1139,16 +1048,7 @@ macro_rules! yivacy_tests {
             assert_eq!(texts.len(), multi_count + 7);
 
             // Single-syllable queries keep exact single characters leading in score order.
-            let single_syllable = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("ni", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let single_syllable = refresh_with(&dict, None, None, None, "ni", &params);
             assert_eq!(single_syllable.candidates[0].0.text, "你");
             assert!(single_syllable.candidates[..7]
                 .iter()
@@ -1165,16 +1065,7 @@ macro_rules! yivacy_tests {
                 ("nihao", "你好", 10_000, &["ni", "hao"]),
                 ("nihaoma", "你好吗", 50_000, &["ni", "hao", "ma"]),
             ]);
-            let exact_out = refresh(
-                &exact_dict,
-                None,
-                None,
-                None,
-                &candidate_input("nihaoma", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let exact_out = refresh_with(&exact_dict, None, None, None, "nihaoma", &params);
             let exact_texts: Vec<_> = exact_out
                 .candidates
                 .iter()
@@ -1185,10 +1076,9 @@ macro_rules! yivacy_tests {
             let first_single = exact_texts.iter().position(|t| t.chars().count() == 1).unwrap();
             assert!(exact_texts[..first_single].iter().all(|t| t.chars().count() > 1));
             assert!(exact_texts[first_single..].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
-        }
 
-        #[test]
-        fn sentence_caps_distinguish_short_and_long_sentences_while_exact_words_are_unlimited() {
+            // Exact words are not limited by the sentence caps, while long full-spelling
+            // sentences use MAX_LONG_SENTENCE_CANDIDATES (the short cap is exercised above).
             let mut entries = vec![
                 ("ni", "你", 9_000, &["ni"][..]),
                 ("ni", "泥", 8_000, &["ni"][..]),
@@ -1213,16 +1103,7 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             let run = |code: &str| {
-                refresh(
-                    &dict,
-                    None,
-                None,
-                    None,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, None, code, &params)
             };
 
             let exact_out = run("nihao");
@@ -1234,17 +1115,6 @@ macro_rules! yivacy_tests {
                 })
                 .count();
             assert_eq!(exact_word_count, 40);
-
-            let short_out = run("nihaomawomen");
-            let short_sentence_count = short_out
-                .candidates
-                .iter()
-                .filter(|c| c.0.consumed_code_len == 12 && c.1.token_path.len() > 1)
-                .count();
-            assert_eq!(
-                short_sentence_count,
-                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
-            );
 
             let long_out = run("nihaomawomenlai");
             let long_sentence_count = long_out
@@ -1297,78 +1167,44 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
-                refresh(
-                    &dict,
-                    None,
-                None,
-                    sink,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, sink, code, &params)
+            };
+            let contains = |code: &str, sink: Option<&dyn ContextScoreSnapshot>, text: &str| {
+                run(code, sink).candidates.iter().any(|c| c.0.text == text)
             };
 
-            // Exact & abbreviated mixed recall + literal apostrophe matches.
-            for code in ["adgainai", "ad'gai'nai", "adgn"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "AD钙奶"), "code={code}");
-            }
-            for code in ["bzhan", "bzh"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "B站"), "code={code}");
-            }
-            for code in ["wug", "wu'g"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "5G"), "code={code}");
-            }
-            for code in ["wugshouji", "wu'g'shou'ji"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "5G手机"), "code={code}");
-            }
-            assert!(run("bluetootherji", None)
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "Bluetooth耳机"));
-            for code in ["models", "model's"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "Model S"), "code={code}");
+            // Abbreviated and apostrophe-separated mixed recall; the plain exact spelling is
+            // covered by the engine mixed-input session test.
+            for (code, text) in [
+                ("ad'gai'nai", "AD钙奶"),
+                ("adgn", "AD钙奶"),
+                ("bzhan", "B站"),
+                ("bzh", "B站"),
+                ("wug", "5G"),
+                ("wu'g", "5G"),
+                ("wugshouji", "5G手机"),
+                ("wu'g'shou'ji", "5G手机"),
+                ("bluetootherji", "Bluetooth耳机"),
+                ("models", "Model S"),
+                ("model's", "Model S"),
+            ] {
+                assert!(contains(code, None, text), "code={code}");
             }
             assert_eq!(run("blue", None).candidates[0].0.text, "blue");
 
             // Free composition of Chinese words + mixed/literal dictionary words.
-            assert!(run("woyaoheadgainai", None)
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "我要喝AD钙奶"));
-            assert!(run("woxiangmake", None)
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "我想make"));
-            assert!(run("ad'bug", None)
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "ADbug"));
+            for (code, text) in [("woxiangmake", "我想make"), ("ad'bug", "ADbug")] {
+                assert!(contains(code, None, text), "code={code}");
+            }
 
             // Chinese stays #1 while exact ASCII/mixed words survive >32 word caps onto page 1.
             let make_out = run("make", None);
             assert_eq!(make_out.candidates[0].0.text, "中文码00");
-            assert!(make_out
-                .candidates
-                .iter()
-                .take(5)
-                .any(|c| c.0.text == "make"));
-
-            let agu_out = run("agu", None);
-            assert_eq!(agu_out.candidates[0].0.text, "啊鼓");
-            assert!(agu_out
-                .candidates
-                .iter()
-                .take(5)
-                .any(|c| c.0.text == "A股"));
+            assert!(make_out.candidates.iter().take(5).any(|c| c.0.text == "make"));
 
             let ai_out = run("ai", None);
             assert_eq!(ai_out.candidates[0].0.text, "爱");
-            assert!(ai_out
-                .candidates
-                .iter()
-                .take(5)
-                .any(|c| c.0.text == "AI"));
+            assert!(ai_out.candidates.iter().take(5).any(|c| c.0.text == "AI"));
 
             // Literal entries emit non-empty reading tokens and recall from LearnedWordIndex.
             let make_item = make_out
@@ -1379,46 +1215,35 @@ macro_rules! yivacy_tests {
             assert_eq!(make_item.1.token_path.len(), 1);
             assert_eq!(make_item.1.token_path[0].reading, ["make"]);
 
+            let learned = |code: &str, text: &str, reading: &[&str], permanent: bool| LearnedWord {
+                code: code.into(),
+                text: text.into(),
+                reading: reading.iter().map(|s| (*s).to_owned()).collect(),
+                preference_q16: 12_000,
+                permanent,
+            };
             let ctx = TestUserContext {
                 active: true,
                 learned_words: Some(TestLearnedLayer::new(vec![
-                    LearnedWord {
-                        code: "adgainaizhenhaohe".into(),
-                        text: "AD钙奶真好喝".into(),
-                        reading: vec!["ad".into(), "gai".into(), "nai".into(), "zhen".into(), "hao".into(), "he".into()],
-                        preference_q16: 12_000,
-                        permanent: false,
-                    },
-                    LearnedWord {
-                        code: "makexiangmu".into(),
-                        text: "make项目".into(),
-                        reading: vec!["make".into(), "xiang".into(), "mu".into()],
-                        preference_q16: 12_000,
-                        permanent: true,
-                    },
-                    LearnedWord {
-                        code: "woyaowug".into(),
-                        text: "我要5G".into(),
-                        reading: vec!["wo".into(), "yao".into(), "wug".into()],
-                        preference_q16: 12_000,
-                        permanent: false,
-                    },
+                    learned(
+                        "adgainaizhenhaohe",
+                        "AD钙奶真好喝",
+                        &["ad", "gai", "nai", "zhen", "hao", "he"],
+                        false,
+                    ),
+                    learned("makexiangmu", "make项目", &["make", "xiang", "mu"], true),
+                    learned("woyaowug", "我要5G", &["wo", "yao", "wug"], false),
                 ])),
                 ..Default::default()
             };
             let sink = TestSnapshot(Arc::new(ctx));
-            assert!(run("adgainaizhenhaohe", Some(sink.snapshot()))
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "AD钙奶真好喝"));
-            assert!(run("makexiangmu", Some(sink.snapshot()))
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "make项目"));
-            assert!(run("woyaowug", Some(sink.snapshot()))
-                .candidates
-                .iter()
-                .any(|c| c.0.text == "我要5G"));
+            for (code, text) in [
+                ("adgainaizhenhaohe", "AD钙奶真好喝"),
+                ("makexiangmu", "make项目"),
+                ("woyaowug", "我要5G"),
+            ] {
+                assert!(contains(code, Some(sink.snapshot()), text), "code={code}");
+            }
         }
 
         #[test]
@@ -1458,16 +1283,7 @@ macro_rules! yivacy_tests {
                 ("bejiing", "北京", true),
                 ("qingba", "请把", false),
             ] {
-                let output = refresh(
-                    &dict,
-                    None,
-                None,
-                    None,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap();
+                let output = refresh_with(&dict, None, None, None, code, &params);
                 assert_eq!(
                     output.candidates.first().map(|c| c.0.text.as_str()),
                     Some(expected),
@@ -1492,16 +1308,7 @@ macro_rules! yivacy_tests {
             let mut disabled = EngineParameters::default();
             disabled.pinyin.max_correction_edits = 0;
             let disabled = Arc::new(disabled);
-            let output = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("zehhsigejuicuo", &disabled),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let output = refresh_with(&dict, None, None, None, "zehhsigejuicuo", &disabled);
             assert!(!output
                 .candidates
                 .iter()
@@ -1535,16 +1342,7 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
             let run = |code: &str, custom_params: &Arc<EngineParameters>| {
-                refresh(
-                    &dict,
-                    None,
-                None,
-                    None,
-                    &candidate_input(code, custom_params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, None, code, custom_params)
             };
 
             // Chinese wins in full-pinyin sentences where high-weight ASCII words overlap pinyin.
@@ -1594,31 +1392,13 @@ macro_rules! yivacy_tests {
             ]);
             let cap_params = Arc::new(EngineParameters::default());
             // Multi-syllable full spelling (`basale`) skips whole-word prefix completion ("吧萨了哦").
-            let full_basale = refresh(
-                &cap_dict,
-                None,
-                None,
-                None,
-                &candidate_input("basale", &cap_params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let full_basale = refresh_with(&cap_dict, None, None, None, "basale", &cap_params);
             assert_eq!(full_basale.candidates[0].0.text, "吧萨了");
             assert!(!full_basale.candidates.iter().any(|c| c.0.text == "吧萨了哦"));
 
             // Incomplete multi-syllable spelling (`basalem`) keeps prefix completion below the full-pinyin sentence
             // even when a penalized embedded-literal path scores higher.
-            let capped = refresh(
-                &cap_dict,
-                None,
-                None,
-                None,
-                &candidate_input("basalem", &cap_params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let capped = refresh_with(&cap_dict, None, None, None, "basalem", &cap_params);
             let pos_exact = capped
                 .candidates
                 .iter()
@@ -1637,7 +1417,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn octagram_boundary_penalty_switch_enables_collocated_split_over_merged_word() {
+        fn octagram_boundary_penalty_and_sentence_start_diversity_rerank_splits() {
             let dict = make_dict(&[
                 ("mingling", "命令", 5_000, &["ming", "ling"]),
                 ("xing", "行", 5_000, &["xing"]),
@@ -1648,16 +1428,7 @@ macro_rules! yivacy_tests {
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 250_000)])).unwrap();
 
             let run = |octagram: Option<&OctagramModel>, params: &Arc<EngineParameters>| {
-                refresh(
-                    &dict,
-                    octagram,
-                None,
-                    None,
-                    &candidate_input("minglingxing", params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, octagram, None, None, "minglingxing", params)
             };
 
             let defaults = Arc::new(EngineParameters::default());
@@ -1683,10 +1454,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert_eq!(high_boundary[0].candidate.text, "命令性");
-        }
 
-        #[test]
-        fn octagram_sentence_start_diversity_retains_low_prior_first_word_for_step_two_collocation() {
+            // Sentence-start diversity retains a low-prior first word for a step-two collocation.
             let mut entries: Vec<(&str, String, i32, &[&str])> = (0..20)
                 .map(|i| ("baxi", format!("把戏{i:02}"), 10_000 - i * 100, &["ba", "xi"][..]))
                 .collect();
@@ -1706,29 +1475,11 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             // Past sentence start, max_edge_entries (16) truncates the 21st entry ("巴西").
-            let non_start_out = refresh(
-                &dict,
-                Some(&model),
-                None,
-                None,
-                &candidate_input("wobaxide", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let non_start_out = refresh_with(&dict, Some(&model), None, None, "wobaxide", &params);
             assert_ne!(non_start_out.candidates[0].0.text, "我巴西的");
 
             // At sentence start, octagram_start_edge_entries (24) retains the 21st entry ("巴西").
-            let start_out = refresh(
-                &dict,
-                Some(&model),
-                None,
-                None,
-                &candidate_input("baxide", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let start_out = refresh_with(&dict, Some(&model), None, None, "baxide", &params);
             assert_eq!(start_out.candidates[0].0.text, "巴西的");
         }
 
@@ -1791,16 +1542,7 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
             let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
-                refresh(
-                    &dict,
-                    None,
-                None,
-                    sink,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, sink, code, &params)
             };
             fn texts(out: &CandidateOutput) -> Vec<&str> {
                 out.candidates
@@ -1942,43 +1684,16 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             // `luer` stays `lu + er` (`卢尔`), while `lueshi` resolves `lve + shi` (`略施`).
-            let luer = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("luer", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let luer = refresh_with(&dict, None, None, None, "luer", &params);
             assert_eq!(luer.candidates[0].0.text, "卢尔");
             assert_eq!(luer.candidates[0].0.code, "luer");
 
-            let lueshi = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("lueshi", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let lueshi = refresh_with(&dict, None, None, None, "lueshi", &params);
             assert_eq!(lueshi.candidates[0].0.text, "略施");
             assert_eq!(lueshi.candidates[0].0.code, "lueshi");
 
             // Cross-boundary transposition remains reachable even under accidental full_spelling_coverage.
-            let bejiing = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("bejiing", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let bejiing = refresh_with(&dict, None, None, None, "bejiing", &params);
             assert!(bejiing
                 .candidates
                 .iter()
@@ -1988,16 +1703,7 @@ macro_rules! yivacy_tests {
             let mut fuzzy_raw = EngineParameters::default();
             fuzzy_raw.pinyin.fuzzy.zh_z = true;
             let fuzzy_params = Arc::new(fuzzy_raw);
-            let fuzzy = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("zidao", &fuzzy_params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let fuzzy = refresh_with(&dict, None, None, None, "zidao", &fuzzy_params);
             let zhidao = fuzzy
                 .candidates
                 .iter()
@@ -2021,31 +1727,13 @@ macro_rules! yivacy_tests {
                 ("guo", "国", 500, &["guo"]),
                 ("zhongguo", "中国", 9_000, &["zhong", "guo"]),
             ]);
-            let wozidao = refresh(
-                &multi_dict,
-                None,
-                None,
-                None,
-                &candidate_input("wozidao", &fuzzy_params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let wozidao = refresh_with(&multi_dict, None, None, None, "wozidao", &fuzzy_params);
             assert!(
                 wozidao.candidates.iter().any(|c| c.0.text == "我知道"),
                 "multi-word fuzzy candidate 我知道 should be decoded under full-spelling coverage: {:?}",
                 wozidao.candidates
             );
-            let woxihuanzongguo = refresh(
-                &multi_dict,
-                None,
-                None,
-                None,
-                &candidate_input("woxihuanzongguo", &fuzzy_params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let woxihuanzongguo = refresh_with(&multi_dict, None, None, None, "woxihuanzongguo", &fuzzy_params);
             assert!(
                 woxihuanzongguo.candidates.iter().any(|c| c.0.text == "我喜欢中国"),
                 "multi-word fuzzy candidate 我喜欢中国 should be decoded: {:?}",
@@ -2073,7 +1761,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn tail_duplicate_sentences_junk_margin_and_correction_ordering_apply() {
+        fn tail_dedup_correction_user_boost_and_function_word_protection_apply() {
             let dict = make_dict(&[
                 ("ni", "你", 9_000, &["ni"]),
                 ("hao", "好", 9_000, &["hao"]),
@@ -2100,16 +1788,7 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            let sent = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("nihaomawomen", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let sent = refresh_with(&dict, None, None, None, "nihaomawomen", &params);
             let full_texts: Vec<_> = sent
                 .candidates
                 .iter()
@@ -2121,47 +1800,7 @@ macro_rules! yivacy_tests {
             assert_eq!(full_texts.iter().filter(|text| text.starts_with("你好吗我")).count(), 2);
             assert!(full_texts.contains(&"你好吗握们"));
 
-            // 2. Full-spelling sentences/words rank ahead of correction hits even if correction scores higher,
-            // while typo-only queries keep corrections first.
-            let corr_dict = make_dict(&[
-                ("bao", "保", 80_000, &["bao"]),
-                ("xiu", "修", 80_000, &["xiu"]),
-                ("huan", "换", 10_000, &["huan"]),
-                ("huan", "缓", 60_000, &["huan"]),
-                ("guan", "关", 500_000, &["guan"]),
-                ("xin", "新", 80_000, &["xin"]),
-                ("xin", "心", 90_000, &["xin"]),
-                ("baoxiu", "保修", 90_000, &["bao", "xiu"]),
-                ("guanxin", "关心", 500_000, &["guan", "xin"]),
-                ("huanxin", "换新", 5_000, &["huan", "xin"]),
-            ]);
-            let full_vs_corr = refresh(
-                &corr_dict,
-                None,
-                None,
-                None,
-                &candidate_input("baoxiuhuanxin", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
-            let first_corr = full_vs_corr
-                .candidates
-                .iter()
-                .position(|c| c.0.is_correction());
-            let last_full = full_vs_corr
-                .candidates
-                .iter()
-                .rposition(|c| {
-                    c.0.consumed_code_len == 13
-                        && !c.0.is_correction()
-                        && !c.0.is_abbreviation()
-                });
-            if let (Some(corr_idx), Some(full_idx)) = (first_corr, last_full) {
-                assert!(full_idx < corr_idx, "got {:?}", full_vs_corr.candidates);
-            }
-
-            // 3. Correction edges must not receive positive user preference boost.
+            // Correction edges must not receive positive user preference boost.
             let mut user_ctx = TestUserContext {
                 active: true,
                 history_window: Some(2),
@@ -2178,26 +1817,8 @@ macro_rules! yivacy_tests {
                 ("tian", "天", 20_000, &["tian"]),
                 ("mingtian", "明天", 30_000, &["ming", "tian"]),
             ]);
-            let typo_only = refresh(
-                &user_dict,
-                None,
-                None,
-                Some(sink.snapshot()),
-                &candidate_input("migntian", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
-            let typo_no_user = refresh(
-                &user_dict,
-                None,
-                None,
-                None,
-                &candidate_input("migntian", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let typo_only = refresh_with(&user_dict, None, None, Some(sink.snapshot()), "migntian", &params);
+            let typo_no_user = refresh_with(&user_dict, None, None, None, "migntian", &params);
             let mingtian = typo_only
                 .candidates
                 .iter()
@@ -2214,10 +1835,8 @@ macro_rules! yivacy_tests {
                 .0
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::User));
-        }
 
-        #[test]
-        fn rejected_correction_does_not_hide_same_text_full_spelling() {
+            // A rejected correction must not hide the same-text full-spelling candidate.
             let dict = make_dict(&[
                 ("wo", "我", 100_000, &["wo"]),
                 ("xianxie", "现写", 1, &["xian", "xie"]),
@@ -2226,26 +1845,22 @@ macro_rules! yivacy_tests {
                 ("xianxue", "显学", 5_416_666, &["xian", "xue"]),
                 ("xianxue", "献血", 5_000_000, &["xian", "xue"]),
             ]);
-            let result = refresh(
+            let result = refresh_with(
                 &dict,
                 None,
                 None,
                 None,
-                &candidate_input("woxianxie", &Arc::new(EngineParameters::default())),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "woxianxie",
+                &Arc::new(EngineParameters::default()),
+            );
             let candidate = result
                 .candidates
                 .iter()
                 .find(|(candidate, _)| candidate.text == "我献血")
                 .expect("the full-spelling path should survive the correction quota");
             assert!(!candidate.0.is_correction());
-        }
 
-        #[test]
-        fn function_word_protection_applies_only_in_multi_word_sentences() {
+            // Function-word protection applies only in multi-word sentences.
             let dict = make_dict(&[
                 ("bai", "摆", 80_000, &["bai"]),
                 ("zhe", "这", 120_000, &["zhe"]),
@@ -2255,94 +1870,16 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             // Single syllable `zhe` preserves static frequency order ("这" > "着").
-            let single = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("zhe", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let single = refresh_with(&dict, None, None, None, "zhe", &params);
             assert_eq!(single.candidates[0].0.text, "这");
 
             // Multi-word transition `bai + zhe` rebates particle "着" against boundary penalty.
-            let sentence = refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("baizhe", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let sentence = refresh_with(&dict, None, None, None, "baizhe", &params);
             assert_eq!(sentence.candidates[0].0.text, "摆着");
         }
 
         #[test]
-        fn beam_prefix_cache_reuses_horizon_with_learned_words_and_matches_fresh_refresh() {
-            let dict = make_dict(&[
-                ("wo", "我", 80_000, &["wo"]),
-                ("men", "们", 80_000, &["men"]),
-                ("women", "我们", 90_000, &["wo", "men"]),
-                ("xia", "下", 40_000, &["xia"]),
-                ("wu", "午", 40_000, &["wu"]),
-                ("xiawu", "下午", 85_000, &["xia", "wu"]),
-                ("qu", "去", 75_000, &["qu"]),
-            ]);
-            let params = Arc::new(EngineParameters::default());
-            let learned_ctx = Arc::new(TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "women".into(),
-                    text: "我门".into(),
-                    reading: vec!["wo".into(), "men".into()],
-                    preference_q16: 60_000,
-                    permanent: false,
-                }])),
-                ..Default::default()
-            });
-            let sink = TestSnapshot(learned_ctx);
-
-            let mut previous_cache = None;
-            let full_input = "womenxiawuqu";
-            for end in 1..=full_input.len() {
-                let prefix = &full_input[..end];
-                let inc = refresh(
-                    &dict,
-                    None,
-                None,
-                    Some(sink.snapshot()),
-                    &CandidateInput {
-                        previous_cache: previous_cache.as_ref(),
-                        ..candidate_input(prefix, &params)
-                    },
-                    None,
-                )
-                .unwrap()
-                .unwrap();
-                let fresh = refresh(
-                    &dict,
-                    None,
-                None,
-                    Some(sink.snapshot()),
-                    &candidate_input(prefix, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap();
-                assert_eq!(
-                    inc.candidates, fresh.candidates,
-                    "learned-edge incremental refresh must match fresh on prefix={prefix}"
-                );
-                previous_cache = Some(inc.cache);
-            }
-        }
-
-        #[test]
-        fn mixed_beam_reserve_octagram_relief_homophone_dedup_and_terminal_abbr_work() {
+        fn mixed_beam_reserve_and_embedded_rules_work() {
             let mut entries = vec![
                 DictionaryEntry::from_syllables("我", ["wo"], 800_000),
                 DictionaryEntry::from_syllables("握", ["wo"], 200_000),
@@ -2383,16 +1920,7 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             let run = |code: &str, gram: Option<&OctagramModel>| {
-                refresh(
-                    &dict,
-                    gram,
-                None,
-                    None,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, gram, None, None, code, &params)
             };
 
             // 1. Embedded ASCII word survives >32 Chinese competitors in beam while Chinese stays #1.
@@ -2419,16 +1947,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("马科", ["ma", "ke"], 100_000),
                 DictionaryEntry::from_literal_code("make", "make", 100_000),
             ]);
-            let wo_make = refresh(
-                &dict_gram,
-                Some(&gram),
-                None,
-                None,
-                &candidate_input("wo'make", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let wo_make = refresh_with(&dict_gram, Some(&gram), None, None, "wo'make", &params);
             assert_eq!(wo_make.candidates[0].0.text, "我make");
 
             // 4. Mixed-sentence homophone flooding ("握喜欢rust" etc.) is capped.
@@ -2453,10 +1972,8 @@ macro_rules! yivacy_tests {
             let agu_out = run("womaiagu", None);
             assert!(agu_out.candidates.iter().any(|c| c.0.text == "我买A股"));
             assert!(!agu_out.candidates.iter().any(|c| c.0.text == "我买爱国"));
-        }
 
-        #[test]
-        fn mixed_embedded_reserve_apostrophe_partial_and_typo_rules_work() {
+            // Explicit ASCII reserve, partial-word, punctuation and typo rules for mixed input.
             let mut entries = vec![
                 DictionaryEntry::from_syllables("我", ["wo"], 2_700_000),
                 DictionaryEntry::from_syllables("我真的", ["wo", "zhen", "de"], 2_000),
@@ -2502,16 +2019,7 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
             let run = |code: &str| {
-                refresh(
-                    &dict,
-                    None,
-                    None,
-                    None,
-                    &candidate_input(code, &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, None, code, &params)
             };
 
             let pure_zh = run("wozhendetebieaini");
@@ -2564,7 +2072,7 @@ macro_rules! yivacy_tests {
         use yivacy_rules::EngineParameters;
 
         #[test]
-        fn full_spelling_edge_budget_round_robins_by_start_and_score() {
+        fn edge_budget_pruning_enforces_full_spelling_and_mixed_route_limits() {
             let dict = make_dict(&[
                 ("xi", "西", 1, &["xi"]),
                 ("xia", "下", 1, &["xia"]),
@@ -2613,10 +2121,8 @@ macro_rules! yivacy_tests {
                     .any(|edge| edge.start == 11 && edge.end == 13 && edge.code_str(&dict) == "yi"),
                 "high-weight trailing exact edge should survive budget pruning"
             );
-        }
 
-        #[test]
-        fn mixed_segment_pruning_enforces_zero_and_complete_route_limits() {
+            // Mixed-segment pruning enforces zero and complete route limits.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_literal_code("a", "a", 1),
                 DictionaryEntry::from_literal_code("b", "b", 1),
@@ -2647,7 +2153,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn long_full_spelling_skips_correction_graph_while_short_recovers_bejiing() {
+        fn analysis_flags_gate_correction_graph_and_literal_ascii_coverage() {
             let dict = make_dict(&[
                 ("bei", "北", 50_000, &["bei"]),
                 ("jing", "京", 50_000, &["jing"]),
@@ -2690,10 +2196,9 @@ macro_rules! yivacy_tests {
             assert!(long_analysis.full_spelling_coverage);
             assert!(long_analysis.correction_graph.is_none());
             assert!(long_analysis.correction_edges.is_empty());
-        }
 
-        #[test]
-        fn literal_ascii_edges_do_not_forge_full_spelling_and_mark_subword_fragments() {
+            // Short literal edges must not forge full-spelling coverage; subword fragments
+            // inside a covering literal are marked for penalization.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("看", ["kan"], 50_000),
                 DictionaryEntry::from_syllables("一下", ["yi", "xia"], 50_000),

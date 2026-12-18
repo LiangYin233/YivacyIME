@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { flushUi, installUiDom, loadUiModule } from "./test-support.mjs";
 
-test("subscribeEvent releases a registration that resolves after unsubscribe", async () => {
-  const dom = installUiDom();
+test("subscribeEvent disposes late registrations, gates delivery, and reports setup failures", async () => {
+  let dom = installUiDom();
   try {
-    let resolveRegistration;
-    let disposeCalls = 0;
+    let settleRegistration;
+    let disposals = 0;
     dom.bridge.listen = () => new Promise((resolve) => {
-      resolveRegistration = () => resolve(() => { disposeCalls += 1; });
+      settleRegistration = () => resolve(() => { disposals += 1; });
     });
     const { subscribeEvent } = await loadUiModule("src/ipc.ts");
     let ready = 0;
@@ -17,21 +17,17 @@ test("subscribeEvent releases a registration that resolves after unsubscribe", a
       onReady: () => { ready += 1; },
     });
     unsubscribe();
-    resolveRegistration();
+    settleRegistration();
     await flushUi(2);
-    assert.equal(ready, 0);
-    assert.equal(disposeCalls, 1);
-    assert.deepEqual(seen, []);
+    assert.deepEqual({ ready, disposals, seen }, { ready: 0, disposals: 1, seen: [] });
   } finally {
     await dom.cleanup();
   }
-});
 
-test("subscribeEvent delivers events only while subscribed", async () => {
-  const dom = installUiDom();
+  dom = installUiDom();
   try {
-    let unlistenCalls = 0;
     let handler;
+    let unlistenCalls = 0;
     dom.bridge.listen = (_name, nextHandler) => {
       handler = nextHandler;
       return Promise.resolve(() => { unlistenCalls += 1; });
@@ -43,20 +39,15 @@ test("subscribeEvent delivers events only while subscribed", async () => {
       onReady: () => { ready += 1; },
     });
     await flushUi(2);
-    assert.equal(ready, 1);
     handler({ payload: 1 });
-    assert.deepEqual(seen, [1]);
     unsubscribe();
-    assert.equal(unlistenCalls, 1);
     handler({ payload: 2 });
-    assert.deepEqual(seen, [1], "a queued callback cannot deliver after unsubscribe");
+    assert.deepEqual({ ready, unlistenCalls, seen }, { ready: 1, unlistenCalls: 1, seen: [1] });
   } finally {
     await dom.cleanup();
   }
-});
 
-test("subscribeEvent reports a registration failure through onError", async () => {
-  const dom = installUiDom();
+  dom = installUiDom();
   try {
     const failure = new Error("listen failed");
     dom.bridge.listen = () => Promise.reject(failure);

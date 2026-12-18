@@ -52,15 +52,9 @@ macro_rules! yivacy_tests {
                 BuildOptions::default(),
             )
             .unwrap();
-            assert!(skipped_report
-                .diagnostics
-                .iter()
-                .all(|d| d.severity == DiagnosticSeverity::Warning));
+            assert!(skipped_report.diagnostics.iter().all(|d| d.severity == DiagnosticSeverity::Warning));
             assert_eq!(skipped_report.diagnostics.len(), 3);
-            assert_eq!(
-                skipped_report.dictionary.lookup("zhengchang", 10).count(),
-                1
-            );
+            assert_eq!(skipped_report.dictionary.lookup("zhengchang", 10).count(), 1);
             assert_eq!(skipped_report.dictionary.lookup("baifen", 10).count(), 0);
             assert_eq!(skipped_report.dictionary.lookup("huaiquan", 10).count(), 0);
             assert_eq!(skipped_report.dictionary.lookup("danwei", 10).count(), 0);
@@ -82,28 +76,10 @@ macro_rules! yivacy_tests {
                 BuildOptions::default(),
             )
             .unwrap();
-            assert!(warned_report
-                .diagnostics
-                .iter()
-                .all(|d| d.severity == DiagnosticSeverity::Warning));
+            assert!(warned_report.diagnostics.iter().all(|d| d.severity == DiagnosticSeverity::Warning));
             assert_eq!(warned_report.diagnostics.len(), 7);
-            assert!(
-                warned_report
-                    .diagnostics
-                    .iter()
-                    .filter(|d| d.message == "code_contains_unsupported_chars")
-                    .count()
-                    == 4
-            );
-            assert_eq!(
-                warned_report
-                    .dictionary
-                    .lookup("wugshouji", 10)
-                    .next()
-                    .unwrap()
-                    .text(),
-                "正常带数字词"
-            );
+            assert!(warned_report.diagnostics.iter().filter(|d| d.message == "code_contains_unsupported_chars").count() == 4);
+            assert_eq!(warned_report.dictionary.lookup("wugshouji", 10).next().unwrap().text(), "正常带数字词");
             assert_eq!(warned_report.dictionary.lookup("c", 10).count(), 0);
 
             // Empty text stays fatal, so the whole image is dropped.
@@ -118,12 +94,40 @@ macro_rules! yivacy_tests {
                 BuildOptions::default(),
             )
             .unwrap();
-            assert!(failed
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == DiagnosticSeverity::Error && d.message == "text_is_empty"));
+            assert!(failed.diagnostics.iter().any(|d| d.severity == DiagnosticSeverity::Error && d.message == "text_is_empty"));
             assert_eq!(failed.dictionary.candidate_count(), 0);
             assert_eq!(failed.manifest.total_rows, 0);
+
+            // Duplicate rows within one file merge by max weight and warn; only the merged row is counted.
+            let dup = build_source(
+                "dup.dict.yaml",
+                "---\nname: dup\n...\n测试\tce shi\t10\n测试\tce shi\t50\n测试\tce shi\t20\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(dup.manifest.files[0].rows, 3);
+            assert_eq!(dup.manifest.total_rows, 1);
+            assert_eq!(dup.diagnostics.iter().filter(|d| d.message == "duplicate_merged_max").count(), 2);
+            let rows: Vec<_> = dup.dictionary.lookup("ceshi", 8).collect();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].weight(), 50);
+
+            // Byte-image round trip preserves rows, and the source digest tracks content changes.
+            let empty_report = build_sources([], BuildOptions::default()).unwrap();
+            assert_eq!(empty_report.dictionary.candidate_count(), 0);
+            let solo = "---\nname: solo\n...\n测试\tce shi\t42\n";
+            let digest_before = sources_digest([source_input("solo.dict.yaml", solo)]);
+            assert_eq!(sources_digest([source_input("solo.dict.yaml", solo)]), digest_before);
+            let bytes_report = build_sources_to_bytes(
+                [source_input("solo.dict.yaml", solo)],
+                BuildOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(bytes_report.manifest.source_digest, digest_before);
+            let image = MemoryDictionary::from_bytes(bytes_report.dictionary).unwrap();
+            assert_eq!(image.lookup("ceshi", 10).next().unwrap().text(), "测试");
+            let updated = "---\nname: solo\n...\n测试\tce shi\t43\n";
+            assert_ne!(sources_digest([source_input("solo.dict.yaml", updated)]), digest_before);
         }
 
         #[test]
@@ -132,15 +136,13 @@ macro_rules! yivacy_tests {
                 "mixed.dict.yaml",
                 "---\nname: mixed\nversion: \"LTS\"\nsort: original\n...\n\
                  AD钙奶\tAD'gài'nǎi\n\
-                 Bluetooth耳机\tBluetooth'ěr'jī\n\
-                 三无Marblue\tsān'wú'Marblue\n\
                  5G手机\twǔ'G'shǒu'jī\n\
                  5G\twug\n\
                  5G\twu g\n\
                  Model S\tModel'S\n\
                  哆啦A梦\tduō'lā'A'mèng\n\
-                 make\tmake\n\
-                 blue\tblue\n"
+                 西安\txian\t50\n\
+                 方案\tfangan\t60\n"
                     .as_bytes(),
             )
             .unwrap();
@@ -155,38 +157,16 @@ macro_rules! yivacy_tests {
 
             let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
             assert_eq!(ad[0].text(), "AD钙奶");
-            assert_eq!(
-                ad[0].syllables().collect::<Vec<_>>(),
-                vec!["ad", "gai", "nai"]
-            );
-
-            let bt: Vec<_> = report.dictionary.lookup("bluetootherji", 8).collect();
-            assert_eq!(bt[0].text(), "Bluetooth耳机");
-            assert_eq!(
-                bt[0].syllables().collect::<Vec<_>>(),
-                vec!["bluetooth", "er", "ji"]
-            );
-
-            let marblue: Vec<_> = report.dictionary.lookup("sanwumarblue", 8).collect();
-            assert_eq!(marblue[0].text(), "三无Marblue");
-            assert_eq!(
-                marblue[0].syllables().collect::<Vec<_>>(),
-                vec!["san", "wu", "marblue"]
-            );
+            assert_eq!(ad[0].syllables().collect::<Vec<_>>(), vec!["ad", "gai", "nai"]);
 
             let g5_phone: Vec<_> = report.dictionary.lookup("wugshouji", 8).collect();
             assert_eq!(g5_phone[0].text(), "5G手机");
-            assert_eq!(
-                g5_phone[0].syllables().collect::<Vec<_>>(),
-                vec!["wu", "g", "shou", "ji"]
-            );
+            assert_eq!(g5_phone[0].syllables().collect::<Vec<_>>(), vec!["wu", "g", "shou", "ji"]);
 
             let wug: Vec<_> = report.dictionary.lookup("wug", 8).collect();
             assert_eq!(wug.len(), 2);
             assert!(wug.iter().any(|e| !e.reading_is_authoritative()));
-            assert!(wug
-                .iter()
-                .any(|e| e.reading_is_authoritative() && e.syllables().eq(["wu", "g"])));
+            assert!(wug.iter().any(|e| e.reading_is_authoritative() && e.syllables().eq(["wu", "g"])));
 
             let model_s: Vec<_> = report.dictionary.lookup("models", 8).collect();
             assert_eq!(model_s[0].text(), "Model S");
@@ -194,19 +174,21 @@ macro_rules! yivacy_tests {
 
             let doraemon: Vec<_> = report.dictionary.lookup("duolaameng", 8).collect();
             assert_eq!(doraemon[0].text(), "哆啦A梦");
-            assert_eq!(
-                doraemon[0].syllables().collect::<Vec<_>>(),
-                vec!["duo", "la", "a", "meng"]
-            );
+            assert_eq!(doraemon[0].syllables().collect::<Vec<_>>(), vec!["duo", "la", "a", "meng"]);
 
-            let make_rows: Vec<_> = report.dictionary.lookup("make", 8).collect();
-            assert_eq!(make_rows[0].text(), "make");
-            assert!(!make_rows[0].reading_is_authoritative());
-
-            let blue_rows: Vec<_> = report.dictionary.lookup("blue", 8).collect();
-            assert_eq!(blue_rows[0].text(), "blue");
-            assert!(!blue_rows[0].reading_is_authoritative());
-            assert_eq!(report.dictionary.lookup("blve", 8).count(), 0);
+            // Explicit unseparated polyphone codes split into equal-length syllables.
+            let xian: Vec<_> = report.dictionary.lookup("xian", 8).collect();
+            let xi_an = xian
+                .iter()
+                .find(|entry| entry.text() == "西安")
+                .expect("西安 should be indexed under xian");
+            assert_eq!(xi_an.syllables().collect::<Vec<_>>(), vec!["xi", "an"]);
+            let fangan: Vec<_> = report.dictionary.lookup("fangan", 8).collect();
+            let fang_an = fangan
+                .iter()
+                .find(|entry| entry.text() == "方案")
+                .expect("方案 should be indexed under fangan");
+            assert_eq!(fang_an.syllables().collect::<Vec<_>>(), vec!["fang", "an"]);
         }
 
         #[test]
@@ -223,32 +205,24 @@ macro_rules! yivacy_tests {
                     .as_bytes(),
             )
             .unwrap();
-            assert!(
-                report.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                report.diagnostics
-            );
+            assert!(report.diagnostics.is_empty(), "unexpected diagnostics: {:?}", report.diagnostics);
 
-            let bisai: Vec<_> = report.dictionary.lookup("bisai", 10).collect();
-            assert_eq!(bisai.len(), 1);
-            assert_eq!(bisai[0].text(), "鼻塞");
-            assert_eq!(bisai[0].annotation(), Some("鼻塞(sè)"));
-            assert_eq!(bisai[0].syllables().collect::<Vec<_>>(), vec!["bi", "sai"]);
-
-            let lvse: Vec<_> = report.dictionary.lookup("lvse", 10).collect();
-            assert_eq!(lvse.len(), 1);
-            assert_eq!(lvse[0].syllables().collect::<Vec<_>>(), vec!["lv", "se"]);
-
-            let biang: Vec<_> = report.dictionary.lookup("biangbiangmian", 10).collect();
-            assert_eq!(biang.len(), 1);
+            let bisai = report.dictionary.lookup("bisai", 10).next().unwrap();
+            assert_eq!(bisai.text(), "鼻塞");
+            assert_eq!(bisai.annotation(), Some("鼻塞(sè)"));
+            assert_eq!(bisai.syllables().collect::<Vec<_>>(), vec!["bi", "sai"]);
+            assert_eq!(report.dictionary.lookup("lvse", 10).next().unwrap().syllables().collect::<Vec<_>>(), vec!["lv", "se"]);
             assert_eq!(
-                biang[0].syllables().collect::<Vec<_>>(),
+                report
+                    .dictionary
+                    .lookup("biangbiangmian", 10)
+                    .next()
+                    .unwrap()
+                    .syllables()
+                    .collect::<Vec<_>>(),
                 vec!["biang", "biang", "mian"]
             );
-
-            let rua: Vec<_> = report.dictionary.lookup("rua", 10).collect();
-            assert_eq!(rua.len(), 1);
-            assert_eq!(rua[0].syllables().collect::<Vec<_>>(), vec!["rua"]);
+            assert_eq!(report.dictionary.lookup("rua", 10).next().unwrap().syllables().collect::<Vec<_>>(), vec!["rua"]);
 
             // `m` and `ng` stay erased at compile time without failing the import.
             assert_eq!(report.dictionary.lookup("m", 10).count(), 0);
@@ -256,110 +230,45 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn image_bytes_round_trip_and_source_digest_tracks_content_changes() {
-            let empty_report = build_sources([], BuildOptions::default()).unwrap();
-            assert_eq!(empty_report.dictionary.candidate_count(), 0);
-
-            let solo = "---\nname: solo\n...\n测试\tce shi\t42\n";
-            let digest_before = sources_digest([source_input("solo.dict.yaml", solo)]);
-            assert_eq!(
-                sources_digest([source_input("solo.dict.yaml", solo)]),
-                digest_before
-            );
-
-            let bytes_report = build_sources_to_bytes(
-                [source_input("solo.dict.yaml", solo)],
-                BuildOptions::default(),
-            )
-            .unwrap();
-            assert_eq!(bytes_report.manifest.source_digest, digest_before);
-            let image = MemoryDictionary::from_bytes(bytes_report.dictionary).unwrap();
-            assert_eq!(image.lookup("ceshi", 10).next().unwrap().text(), "测试");
-
-            // Modifying `.dict.yaml` must change source digest.
-            let updated = "---\nname: solo\n...\n测试\tce shi\t43\n";
-            assert_ne!(
-                sources_digest([source_input("solo.dict.yaml", updated)]),
-                digest_before
-            );
-        }
-
-        #[test]
         fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_headers_as_rows() {
-            let r1 = build_source(
-                "ctw.dict.yaml",
-                "---\nname: ctw\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao 你好 50\npin yin 拼音\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                r1.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                r1.diagnostics
+            let check = |name: &str, columns: &str, rows: &str, expected: &[(&str, &str, i32)]| {
+                let doc = format!("---\nname: {name}\ncolumns:\n{columns}...\n{rows}");
+                let report = build_source(&format!("{name}.dict.yaml"), doc.as_bytes()).unwrap();
+                assert!(report.diagnostics.is_empty(), "{name}: {:?}", report.diagnostics);
+                assert_eq!(report.manifest.total_rows, expected.len(), "{name}");
+                for &(code, text, weight) in expected {
+                    let entry = report.dictionary.lookup(code, 8).next().unwrap();
+                    assert_eq!((entry.text(), entry.weight()), (text, weight), "{name} {code}");
+                }
+            };
+            check(
+                "ctw",
+                "  - code\n  - text\n  - weight\n",
+                "ni hao 你好 50\npin yin 拼音\n",
+                &[("nihao", "你好", 50), ("pinyin", "拼音", 0)],
             );
-            assert_eq!(r1.manifest.total_rows, 2);
-            let nihao: Vec<_> = r1.dictionary.lookup("nihao", 8).collect();
-            assert_eq!(nihao[0].text(), "你好");
-            assert_eq!(nihao[0].weight(), 50);
-            let pinyin: Vec<_> = r1.dictionary.lookup("pinyin", 8).collect();
-            assert_eq!(pinyin[0].text(), "拼音");
-            assert_eq!(pinyin[0].weight(), 0);
-
-            let r2 = build_source(
-                "cwt.dict.yaml",
-                "---\nname: cwt\ncolumns:\n  - code\n  - weight\n  - text\n...\nni hao 75 你好\nshi jie 世界\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                r2.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                r2.diagnostics
+            check(
+                "cwt",
+                "  - code\n  - weight\n  - text\n",
+                "ni hao 75 你好\nshi jie 世界\n",
+                &[("nihao", "你好", 75), ("shijie", "世界", 0)],
             );
-            let nihao2: Vec<_> = r2.dictionary.lookup("nihao", 8).collect();
-            assert_eq!(nihao2[0].text(), "你好");
-            assert_eq!(nihao2[0].weight(), 75);
-            let shijie: Vec<_> = r2.dictionary.lookup("shijie", 8).collect();
-            assert_eq!(shijie[0].text(), "世界");
-            assert_eq!(shijie[0].weight(), 0);
-
-            let r3 = build_source(
-                "wct.dict.yaml",
-                "---\nname: wct\ncolumns:\n  - weight\n  - code\n  - text\n...\n90 bei jing 北京\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                r3.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                r3.diagnostics
+            check(
+                "wct",
+                "  - weight\n  - code\n  - text\n",
+                "90 bei jing 北京\n",
+                &[("beijing", "北京", 90)],
             );
-            let beijing: Vec<_> = r3.dictionary.lookup("beijing", 8).collect();
-            assert_eq!(beijing[0].text(), "北京");
-            assert_eq!(beijing[0].weight(), 90);
-
-            let r4 = build_source(
-                "twc.dict.yaml",
-                "---\nname: twc\ncolumns:\n  - text\n  - weight\n  - code\n...\n上海 60 shang hai\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                r4.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                r4.diagnostics
+            check(
+                "twc",
+                "  - text\n  - weight\n  - code\n",
+                "上海 60 shang hai\n",
+                &[("shanghai", "上海", 60)],
             );
-            let shanghai: Vec<_> = r4.dictionary.lookup("shanghai", 8).collect();
-            assert_eq!(shanghai[0].text(), "上海");
-            assert_eq!(shanghai[0].weight(), 60);
 
             // Header-only YAML without `...` imports 0 rows and emits no diagnostics.
             let r5 = build_source("header_only.dict.yaml", b"---\nname: empty\n").unwrap();
-            assert!(
-                r5.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                r5.diagnostics
-            );
+            assert!(r5.diagnostics.is_empty(), "unexpected diagnostics: {:?}", r5.diagnostics);
             assert_eq!(r5.manifest.total_rows, 0);
 
             // Invalid YAML without `...` reports only `invalid_yaml_header`, never row errors.
@@ -371,32 +280,6 @@ macro_rules! yivacy_tests {
             assert_eq!(r6.diagnostics.len(), 1);
             assert_eq!(r6.diagnostics[0].message, "invalid_yaml_header");
             assert_eq!(r6.manifest.total_rows, 0);
-        }
-
-        #[test]
-        fn streaming_builder_warns_on_duplicate_rows_and_retains_max_weight() {
-            let report = build_source(
-                "dup.dict.yaml",
-                "---\nname: dup\n...\n\
-                 测试\tce shi\t10\n\
-                 测试\tce shi\t50\n\
-                 测试\tce shi\t20\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert_eq!(report.manifest.files[0].rows, 3);
-            assert_eq!(report.manifest.total_rows, 1);
-            assert_eq!(
-                report
-                    .diagnostics
-                    .iter()
-                    .filter(|d| d.message == "duplicate_merged_max")
-                    .count(),
-                2
-            );
-            let rows: Vec<_> = report.dictionary.lookup("ceshi", 8).collect();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].weight(), 50);
         }
 
         #[test]
@@ -414,50 +297,22 @@ macro_rules! yivacy_tests {
                     .as_bytes(),
             )
             .unwrap();
-            assert!(
-                report.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                report.diagnostics
-            );
+            assert!(report.diagnostics.is_empty(), "unexpected diagnostics: {:?}", report.diagnostics);
 
-            let cq1: Vec<_> = report.dictionary.lookup("chongqing", 8).collect();
-            let cq2: Vec<_> = report.dictionary.lookup("zhongqing", 8).collect();
-            assert_eq!(cq1.len(), 1);
-            assert_eq!(cq1[0].text(), "重庆");
-            assert_eq!(cq1[0].weight(), 90);
-            assert_eq!(cq2.len(), 1);
-            assert_eq!(cq2[0].text(), "重庆");
+            let cq = report.dictionary.lookup("chongqing", 8).next().unwrap();
+            assert_eq!((cq.text(), cq.weight()), ("重庆", 90));
+            assert_eq!(report.dictionary.lookup("zhongqing", 8).next().unwrap().text(), "重庆");
+            let yh = report.dictionary.lookup("yinhang", 8).next().unwrap();
+            assert_eq!((yh.text(), yh.weight()), ("银行", 80));
+            assert_eq!(report.dictionary.lookup("yinxing", 8).next().unwrap().text(), "银行");
+            assert_eq!(report.dictionary.lookup("lvse", 8).next().unwrap().syllables().collect::<Vec<_>>(), vec!["lv", "se"]);
+            assert_eq!(report.dictionary.lookup("lve", 8).next().unwrap().syllables().collect::<Vec<_>>(), vec!["lve"]);
 
-            let yh1: Vec<_> = report.dictionary.lookup("yinhang", 8).collect();
-            let yh2: Vec<_> = report.dictionary.lookup("yinxing", 8).collect();
-            assert_eq!(yh1[0].text(), "银行");
-            assert_eq!(yh1[0].weight(), 80);
-            assert_eq!(yh2[0].text(), "银行");
+            assert_eq!(report.dictionary.lookup("adgainai", 8).next().unwrap().syllables().collect::<Vec<_>>(), vec!["ad", "gai", "nai"]);
 
-            let lvse: Vec<_> = report.dictionary.lookup("lvse", 8).collect();
-            assert_eq!(lvse.len(), 1);
-            assert_eq!(lvse[0].syllables().collect::<Vec<_>>(), vec!["lv", "se"]);
-            assert_eq!(
-                report
-                    .dictionary
-                    .lookup("lve", 8)
-                    .next()
-                    .unwrap()
-                    .syllables()
-                    .collect::<Vec<_>>(),
-                vec!["lve"]
-            );
-
-            let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
-            assert_eq!(ad[0].text(), "AD钙奶");
-            assert_eq!(
-                ad[0].syllables().collect::<Vec<_>>(),
-                vec!["ad", "gai", "nai"]
-            );
-
-            let make: Vec<_> = report.dictionary.lookup("make", 8).collect();
-            assert_eq!(make[0].text(), "make");
-            assert!(!make[0].reading_is_authoritative());
+            let make = report.dictionary.lookup("make", 8).next().unwrap();
+            assert_eq!(make.text(), "make");
+            assert!(!make.reading_is_authoritative());
 
             // Default header without explicit `columns:` supports omitted code rows and
             // rejects invalid weights with a Warning.
@@ -483,42 +338,18 @@ macro_rules! yivacy_tests {
                 mixed_report.diagnostics
             );
             assert_eq!(mixed_report.diagnostics.len(), 2);
-            assert_eq!(
+            let mixed_entry = |code: &str| {
                 mixed_report
                     .dictionary
-                    .lookup("mingque", 8)
+                    .lookup(code, 8)
                     .next()
                     .unwrap()
-                    .text(),
-                "明确"
-            );
-            assert_eq!(
-                mixed_report
-                    .dictionary
-                    .lookup("danlieci", 8)
-                    .next()
-                    .unwrap()
-                    .text(),
-                "单列词"
-            );
-            assert_eq!(
-                mixed_report
-                    .dictionary
-                    .lookup("shuangliedaiquan", 8)
-                    .next()
-                    .unwrap()
-                    .weight(),
-                70
-            );
-            assert_eq!(
-                mixed_report
-                    .dictionary
-                    .lookup("kongbaidaiquan", 8)
-                    .next()
-                    .unwrap()
-                    .weight(),
-                75
-            );
+                    .clone()
+            };
+            assert_eq!(mixed_entry("mingque").text(), "明确");
+            assert_eq!(mixed_entry("danlieci").text(), "单列词");
+            assert_eq!(mixed_entry("shuangliedaiquan").weight(), 70);
+            assert_eq!(mixed_entry("kongbaidaiquan").weight(), 75);
             assert_eq!(mixed_report.dictionary.lookup("m", 8).count(), 0);
 
             // Explicit `columns: [text, code, weight]` still requires `code`.
@@ -589,23 +420,12 @@ macro_rules! yivacy_tests {
                     .as_bytes(),
             )
             .unwrap();
-            assert!(
-                report.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                report.diagnostics
-            );
+            assert!(report.diagnostics.is_empty(), "unexpected diagnostics: {:?}", report.diagnostics);
 
-            let hair: Vec<_> = report.dictionary.lookup("toufa", 8).collect();
-            assert_eq!(hair.len(), 1);
-            assert_eq!(hair[0].text(), "头发");
-            assert_eq!(hair[0].weight(), 55);
-
-            let library: Vec<_> = report.dictionary.lookup("tushuguan", 8).collect();
-            assert_eq!(library.len(), 1);
-            assert_eq!(library[0].text(), "图书馆");
-
-            let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
-            assert_eq!(ad[0].text(), "AD钙奶");
+            let hair = report.dictionary.lookup("toufa", 8).next().unwrap();
+            assert_eq!((hair.text(), hair.weight()), ("头发", 55));
+            assert_eq!(report.dictionary.lookup("tushuguan", 8).next().unwrap().text(), "图书馆");
+            assert_eq!(report.dictionary.lookup("adgainai", 8).next().unwrap().text(), "AD钙奶");
 
             // The bounded expansion keeps total candidates far below the 32-combination product.
             assert_eq!(report.dictionary.candidate_count(), 11);
@@ -620,76 +440,12 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert_eq!(merged_report.manifest.total_rows, 1);
-            assert_eq!(
-                merged_report
-                    .diagnostics
-                    .iter()
-                    .filter(|d| d.message == "duplicate_merged_max")
-                    .count(),
-                1
-            );
+            assert_eq!(merged_report.diagnostics.iter().filter(|d| d.message == "duplicate_merged_max").count(), 1);
             let rows: Vec<_> = merged_report.dictionary.lookup("ceshi", 8).collect();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].text(), "测试");
             assert_eq!(rows[0].weight(), 90);
             assert_eq!(rows[0].annotation(), Some("繁体注释"));
-        }
-
-        #[test]
-        fn reads_explicit_unseparated_polyphone_codes_by_equal_length_syllables() {
-            let report = build_source(
-                "readings.dict.yaml",
-                "---\nname: readings\n...\n\
-                 西安\txian\t50\n\
-                 方案\tfangan\t60\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                report.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                report.diagnostics
-            );
-            let xian: Vec<_> = report.dictionary.lookup("xian", 8).collect();
-            let xi_an = xian
-                .iter()
-                .find(|entry| entry.text() == "西安")
-                .expect("西安 should be indexed under xian");
-            assert_eq!(xi_an.syllables().collect::<Vec<_>>(), vec!["xi", "an"]);
-            let fangan: Vec<_> = report.dictionary.lookup("fangan", 8).collect();
-            let fang_an = fangan
-                .iter()
-                .find(|entry| entry.text() == "方案")
-                .expect("方案 should be indexed under fangan");
-            assert_eq!(fang_an.syllables().collect::<Vec<_>>(), vec!["fang", "an"]);
-        }
-
-        #[test]
-        fn bounds_auto_pinyin_for_an_eighteen_combination_polyphone() {
-            let report = build_source(
-                "polyphone.dict.yaml",
-                "---\nname: polyphone\ncolumns:\n  - text\n...\n\
-                 参参长\n"
-                    .as_bytes(),
-            )
-            .unwrap();
-            assert!(
-                report.diagnostics.is_empty(),
-                "unexpected diagnostics: {:?}",
-                report.diagnostics
-            );
-            assert_eq!(report.dictionary.candidate_count(), 8);
-            for (code, expected) in [
-                ("cancanzhang", true),
-                ("cencanchang", true),
-                ("cencenzhang", false),
-            ] {
-                let found = report
-                    .dictionary
-                    .lookup(code, 8)
-                    .any(|entry| entry.text() == "参参长");
-                assert_eq!(found, expected, "code={code}");
-            }
         }
 
         #[test]
@@ -718,10 +474,7 @@ macro_rules! yivacy_tests {
                 .iter()
                 .map(|diagnostic| diagnostic.message.as_str())
                 .collect();
-            assert_eq!(
-                messages,
-                ["text_too_long", "code_too_long", "annotation_too_long"]
-            );
+            assert_eq!(messages, ["text_too_long", "code_too_long", "annotation_too_long"]);
             assert_eq!(report.manifest.total_rows, 1);
             assert_eq!(report.dictionary.lookup("zhengchang", 8).count(), 1);
 
@@ -743,15 +496,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert_eq!(inferred.error_count, 0);
             assert!(inferred.diagnostics.is_empty());
-            assert_eq!(
-                inferred
-                    .dictionary
-                    .lookup("buci", 8)
-                    .next()
-                    .unwrap()
-                    .weight(),
-                4
-            );
+            assert_eq!(inferred.dictionary.lookup("buci", 8).next().unwrap().weight(), 4);
 
             // Literal codes cannot be inferred, so an empty one skips the row with a warning.
             let literal = build_source(

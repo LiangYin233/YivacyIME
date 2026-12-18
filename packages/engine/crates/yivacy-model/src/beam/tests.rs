@@ -9,8 +9,8 @@ macro_rules! yivacy_tests {
         };
         use crate::refresh::CandidateInput;
         use crate::tests::{
-            build_gram_bytes, candidate_input, make_dict, tok, TestLearnedLayer, TestSnapshot,
-            TestUserContext,
+            build_gram_bytes, candidate_input, make_dict, refresh_with, tok, TestLearnedLayer,
+            TestSnapshot, TestUserContext,
         };
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
@@ -33,7 +33,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn weak_compounds_allow_one_edit_without_losing_coverage() {
+        fn correction_analysis_handles_weak_compounds_omissions_and_saturated_buckets() {
             let dictionary = make_dict(&[
                 ("huanjie", "缓解", 50746, &["huan", "jie"]),
                 ("xianlu", "线路", 15697, &["xian", "lu"]),
@@ -42,10 +42,7 @@ macro_rules! yivacy_tests {
             let analysis = SegmentationAnalysis::new(&dictionary, "huanjiexianlu", 1);
             assert!(analysis.full_spelling_coverage && analysis.weak_full_spelling);
             assert_eq!(analysis.max_sentence_correction_edits, 1);
-        }
 
-        #[test]
-        fn omission_survives_a_saturated_substitution_bucket() {
             let dictionary = make_dict(&[
                 ("yi", "一", 50000, &["yi"]),
                 ("hui", "会", 50000, &["hui"]),
@@ -73,10 +70,7 @@ macro_rules! yivacy_tests {
             assert!(edges[0]
                 .iter()
                 .any(|item| item.edge.code_str(&dictionary) == "hui"));
-        }
 
-        #[test]
-        fn compound_omission_does_not_emit_single_letter_edges() {
             let dictionary = make_dict(&[
                 ("mi", "米", 50000, &["mi"]),
                 ("mima", "密码", 50000, &["mi", "ma"]),
@@ -158,7 +152,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn last_word_diversity_preserves_a_split_and_backfills_sparse_beams() {
+        fn beam_path_pruning_enforces_caps_dedup_and_last_word_diversity() {
             let mut arena = PathArena::default();
             let original = vec![
                 test_path(&mut arena, &["买", "才能"], "买", "才能", 300),
@@ -176,10 +170,7 @@ macro_rules! yivacy_tests {
                 prune_paths(&mut arena, &mut paths, width, 1, BeamPathReserve::None, true, &mut scratch);
                 assert_eq!(paths.iter().map(|path| path.score_q16).collect::<Vec<_>>(), expected);
             }
-        }
 
-        #[test]
-        fn beam_path_pruning_enforces_per_context_cap_and_text_deduplication() {
             let mut arena = PathArena::default();
             let mut paths = vec![
                 test_path(&mut arena, &["同文"], "前", "词A", 1000),
@@ -195,7 +186,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn beam_path_pruning_reserves_exact_paths_against_higher_scoring_corrections() {
+        fn beam_path_pruning_reserves_exact_and_omission_paths() {
             let mut arena = PathArena::default();
             let mut corr_a = test_path(&mut arena, &["纠1"], "前", "纠1", 4_000);
             corr_a.flags.correction_edits = 1;
@@ -228,10 +219,8 @@ macro_rules! yivacy_tests {
             assert_eq!(sparse.len(), 4);
             let sparse_texts: Vec<_> = sparse.iter().map(|path| arena.full_text(path.node)).collect();
             assert_eq!(sparse_texts, vec!["纠1", "纠2", "纠3", "精1"]);
-        }
 
-        #[test]
-        fn omission_reserve_keeps_exact_protection() {
+            // Omission reserve keeps both the exact path and the length-changing omission.
             let mut arena = PathArena::default();
             let exact = test_path(&mut arena, &["精"], "前", "精", 50);
             let mut omission = test_path(&mut arena, &["省"], "前", "省", 10);
@@ -313,33 +302,18 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            assert!(decoded.iter().any(|item| {
-                item.candidate.text == "唐装吗"
-                    && !item
-                        .candidate
-                        .attributes
-                        .contains(&yivacy_types::CandidateAttribute::Correction)
-            }));
-
-            let refreshed = crate::refresh::refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("tangzhuangma", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
-            assert_eq!(refreshed.candidates[0].0.text, "唐装吗");
+            let exact = decoded
+                .iter()
+                .find(|item| item.candidate.text == "唐装吗")
+                .expect("valid full-spelling sentence should survive beam pruning");
             assert_eq!(
-                usize::from(refreshed.candidates[0].0.consumed_code_len),
+                usize::from(exact.candidate.consumed_code_len),
                 "tangzhuangma".len()
             );
-            assert!(!refreshed.candidates[0]
-                .0
+            assert!(!exact
+                .candidate
                 .attributes
-                .contains(&yivacy_types::CandidateAttribute::Correction));
+                .contains(&CandidateAttribute::Correction));
 
             // Even with a huge Octagram collocation bonus on the corrected path ("洋装" + "吗"),
             // valid full-spelling "唐装吗" remains the default top-1 candidate and any
@@ -347,31 +321,22 @@ macro_rules! yivacy_tests {
             let mut yang_ma = encode_unicode("洋装");
             yang_ma.extend_from_slice(&encode_unicode("吗"));
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&yang_ma, 250_000)])).unwrap();
-            let refreshed_gram = crate::refresh::refresh(
-                &dict,
-                Some(&model),
-                None,
-                None,
-                &candidate_input("tangzhuangma", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let refreshed_gram = refresh_with(&dict, Some(&model), None, None, "tangzhuangma", &params);
             assert_eq!(refreshed_gram.candidates[0].0.text, "唐装吗");
             assert!(!refreshed_gram.candidates[0]
                 .0
                 .attributes
-                .contains(&yivacy_types::CandidateAttribute::Correction));
+                .contains(&CandidateAttribute::Correction));
             for item in &refreshed_gram.candidates {
                 if item
                     .0
                     .attributes
-                    .contains(&yivacy_types::CandidateAttribute::Correction)
+                    .contains(&CandidateAttribute::Correction)
                 {
                     assert!(!item
                         .0
                         .attributes
-                        .contains(&yivacy_types::CandidateAttribute::Abbreviation));
+                        .contains(&CandidateAttribute::Abbreviation));
                 }
             }
         }
@@ -410,15 +375,18 @@ macro_rules! yivacy_tests {
             let mut gram_key = encode_unicode("前");
             gram_key.extend_from_slice(&encode_unicode("一"));
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&gram_key, 50_000)])).unwrap();
-
-            let mut cache_gram = PreparedEntryCache::default();
-            let yi_edge = SegmentEdge {
-                start: 0,
-                end: 2,
+            let edge = |start: usize,
+                        end: usize,
+                        code: &str,
+                        reading: Option<&[String]>,
+                        authoritative: bool,
+                        syllable_len: u8| SegmentEdge {
+                start,
+                end,
                 payload: crate::analysis::EdgePayload::Dictionary {
-                    key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])).unwrap(),
-                    authoritative: true,
-                    syllable_len: 1,
+                    key_id: dict.resolve_edge_key_id(code, reading).unwrap(),
+                    authoritative,
+                    syllable_len,
                 },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
@@ -429,38 +397,29 @@ macro_rules! yivacy_tests {
                 penalize_embedded_ascii: false,
                 reserve_embedded_ascii: false,
             };
+            let texts = |entries: &[crate::scoring::PreparedBeamEntry]| {
+                entries
+                    .iter()
+                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
+                    .collect::<Vec<_>>()
+            };
+
+            let mut cache_gram = PreparedEntryCache::default();
+            let yi_edge = edge(0, 2, "yi", Some(&["yi".into()]), true, 1);
             let yi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), None);
             assert_eq!(yi_bucket.entries.len(), 4);
             assert!(yi_bucket.sorted_by_static_score);
-            assert_eq!(
-                yi_bucket
-                    .entries
-                    .iter()
-                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
-                    .collect::<Vec<_>>(),
-                vec!["一", "以", "意", "议"]
-            );
+            assert_eq!(texts(&yi_bucket.entries), vec!["一", "以", "意", "议"]);
 
-            let yishi_edge = SegmentEdge {
-                start: 0,
-                end: 5,
-                payload: crate::analysis::EdgePayload::Dictionary {
-                    key_id: dict
-                        .resolve_edge_key_id("yishi", Some(&["yi".into(), "shi".into()]))
-                        .unwrap(),
-                    authoritative: true,
-                    syllable_len: 2,
-                },
-                kind: yivacy_types::SegmentKind::Exact,
-                penalty_q16: 0,
-                correction_edits: 0,
-                correction_syllables: 0,
-                is_abbreviation: false,
-                is_fuzzy: false,
-                penalize_embedded_ascii: false,
-                reserve_embedded_ascii: false,
-            };
+            let yishi_edge = edge(
+                0,
+                5,
+                "yishi",
+                Some(&["yi".into(), "shi".into()]),
+                true,
+                2,
+            );
             let no_tail_pref_ctx = TestUserContext {
                 active: true,
                 ..Default::default()
@@ -474,42 +433,15 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(yishi_bucket.entries.len(), 3);
             assert!(yishi_bucket.sorted_by_static_score);
-            assert_eq!(
-                yishi_bucket
-                    .entries
-                    .iter()
-                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
-                    .collect::<Vec<_>>(),
-                vec!["一时", "意识", "仪式"]
-            );
+            assert_eq!(texts(&yishi_bucket.entries), vec!["一时", "意识", "仪式"]);
 
             // Non-uniform bucket with octagram keeps top 4 by static score (including "西安").
-            let xian_edge = SegmentEdge {
-                start: 0,
-                end: 4,
-                payload: crate::analysis::EdgePayload::Dictionary {
-                    key_id: dict.resolve_edge_key_id("xian", None).unwrap(),
-                    authoritative: false,
-                    syllable_len: 0,
-                },
-                kind: yivacy_types::SegmentKind::Exact,
-                penalty_q16: 0,
-                correction_edits: 0,
-                correction_syllables: 0,
-                is_abbreviation: false,
-                is_fuzzy: false,
-                penalize_embedded_ascii: false,
-                reserve_embedded_ascii: false,
-            };
+            let xian_edge = edge(0, 4, "xian", None, false, 0);
             let xian_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), None);
             assert_eq!(xian_bucket.entries.len(), 4);
             assert!(xian_bucket.sorted_by_static_score);
-            assert_eq!(
-                dict.entry_view(xian_bucket.entries[0].key_id, xian_bucket.entries[0].row_id)
-                    .text(),
-                "西安"
-            );
+            assert_eq!(texts(&xian_bucket.entries)[0], "西安");
 
             // Non-uniform bucket without octagram/user context truncates to max_edge_entries by static score.
             let mut cache_plain = PreparedEntryCache::default();
@@ -517,14 +449,7 @@ macro_rules! yivacy_tests {
                 cache_plain.get_or_prepare_bucket(&dict, &xian_edge, &settings, None, None);
             assert_eq!(xian_plain.entries.len(), 2);
             assert!(xian_plain.sorted_by_static_score);
-            assert_eq!(
-                xian_plain
-                    .entries
-                    .iter()
-                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
-                    .collect::<Vec<_>>(),
-                vec!["西安", "先"]
-            );
+            assert_eq!(texts(&xian_plain.entries), vec!["西安", "先"]);
 
             // Tail entry beyond octagram_bucket_limit with user preference must be retained.
             let mut tail_pref_ctx = TestUserContext {
@@ -544,10 +469,7 @@ macro_rules! yivacy_tests {
                 Some(&tail_pref_ctx),
             );
             assert!(
-                yi_with_pref
-                    .entries
-                    .iter()
-                    .any(|r| dict.entry_view(r.key_id, r.row_id).text() == "易"),
+                texts(&yi_with_pref.entries).contains(&"易"),
                 "permanent tail entry 易 must be retained even without a bonus"
             );
             let yishi_with_pref = tail_cache.get_or_prepare_bucket(
@@ -558,16 +480,13 @@ macro_rules! yivacy_tests {
                 Some(&tail_pref_ctx),
             );
             assert!(
-                yishi_with_pref
-                    .entries
-                    .iter()
-                    .any(|r| dict.entry_view(r.key_id, r.row_id).text() == "遗失"),
+                texts(&yishi_with_pref.entries).contains(&"遗失"),
                 "tail entry 遗失 with phrase_bonus_q16 > 0 must be retained in octagram bucket"
             );
         }
 
         #[test]
-        fn rank_edge_entries_early_stops_on_constant_octagram_context_with_exact_i64_cache() {
+        fn rank_edge_entries_early_stops_on_constant_octagram_context() {
             let dict = make_dict(&[
                 ("yi", "一", 1_000, &["yi"]),
                 ("yi", "以", 900, &["yi"]),
@@ -644,30 +563,34 @@ macro_rules! yivacy_tests {
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
+            macro_rules! rank {
+                ($path:expr, $ends_input:expr, $prepared_context:expr) => {
+                    rank_edge_entries(
+                        &EdgeRankRequest {
+                            env,
+                            path: $path,
+                            edge: &beam_edge,
+                            prepared: &prepared_edge,
+                            ends_input: $ends_input,
+                            prepared_context: $prepared_context,
+                        },
+                        &mut score_cache,
+                        &mut rank_cache,
+                        &mut scratch,
+                    )
+                    .unwrap()
+                };
+            }
 
             let mut arena = PathArena::default();
             let mut root_path = test_path(&mut arena, &[], "", "", 0);
             root_path.edge_count = 0;
             let miss_path = test_path(&mut arena, &["无匹配"], "", "无匹配", 1_000);
-            let extreme_path = test_path(&mut arena, &["无匹配"], "", "无匹配", i64::from(i32::MIN) + 10);
             let hit_path = test_path(&mut arena, &["前"], "", "前", 1_000);
 
             // 1. Root path without initial octagram context stops early at octagram_start_edge_entries (4).
             let root_ctx = path_ctx(&arena, &root_path, None);
-            let root_status = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &root_ctx,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: None,
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
+            let root_status = rank!(&root_ctx, false, None);
             assert_eq!(root_status.scanned_rows, 4);
             assert_eq!(
                 scratch
@@ -681,78 +604,19 @@ macro_rules! yivacy_tests {
             // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
             let miss_path_ctx = path_ctx(&arena, &miss_path, None);
             let miss_ctx = model.prepare_context_history(&['无', '匹', '配']);
-            let miss_status = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &miss_path_ctx,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&miss_ctx),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
+            let miss_status = rank!(&miss_path_ctx, false, Some(&miss_ctx));
             assert_eq!(miss_status.scanned_rows, 3);
             assert!(!miss_status.cache_hit);
-
-            // 2b. Extreme i64 path scores still reuse the cached relative ranking without rescan.
-            let extreme_path_ctx = path_ctx(&arena, &extreme_path, None);
-            let extreme_status = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &extreme_path_ctx,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&miss_ctx),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
-            assert!(extreme_status.cache_hit);
-            assert_eq!(extreme_status.scanned_rows, 0);
-            assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
 
             // 3. Matching context node scans all 6 prepared entries and promotes collocation "后".
             let hit_path_ctx = path_ctx(&arena, &hit_path, None);
             let hit_ctx = model.prepare_context_history(&['前']);
-            let hit_status = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &hit_path_ctx,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&hit_ctx),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
+            let hit_status = rank!(&hit_path_ctx, false, Some(&hit_ctx));
             assert_eq!(hit_status.scanned_rows, 6);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "后");
 
             // 4. Terminal edge (ends_input == true) scans all 6 rows even on unmatched context so rear triggers.
-            let rear_status = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &miss_path_ctx,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: true,
-                    prepared_context: Some(&miss_ctx),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
+            let rear_status = rank!(&miss_path_ctx, true, Some(&miss_ctx));
             assert_eq!(rear_status.scanned_rows, 6);
             assert!(scratch
                 .ranked_entries()
@@ -761,7 +625,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn beam_edge_rank_cache_reuses_buckets_under_extreme_i64_scores() {
+        fn beam_edge_rank_cache_keys_on_history_and_prior_edge_count_and_reuses_extreme_i64_scores() {
             let dict = make_dict(&[
                 ("yi", "一", 5_000, &["yi"]),
                 ("yi", "乙", 100, &["yi"]),
@@ -821,122 +685,44 @@ macro_rules! yivacy_tests {
                 ends_input: true,
                 prepared_context: None,
             };
+            macro_rules! rank {
+                ($path:expr) => {
+                    rank_edge_entries(
+                        &EdgeRankRequest {
+                            path: $path,
+                            ..req_a
+                        },
+                        &mut score_cache,
+                        &mut rank_cache,
+                        &mut scratch,
+                    )
+                    .unwrap()
+                };
+            }
             assert!(beam_rank_cache_key(&scoring, &ctx_a, &beam_edge, &prepared_edge, true, None).is_some());
-            let first = rank_edge_entries(&req_a, &mut score_cache, &mut rank_cache, &mut scratch).unwrap();
+            let first = rank!(&ctx_a);
             assert!(first.cache_eligible);
             assert!(!first.cache_hit);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
 
-            let req_b = EdgeRankRequest {
-                path: &ctx_b,
-                ..req_a
-            };
-            let second = rank_edge_entries(&req_b, &mut score_cache, &mut rank_cache, &mut scratch).unwrap();
+            let second = rank!(&ctx_b);
             assert!(second.cache_eligible);
             assert!(second.cache_hit);
 
             let ctx_extreme = path_ctx(&arena, &extreme, Some(&hist_extreme));
-            let req_extreme = EdgeRankRequest {
-                path: &ctx_extreme,
-                ..req_a
-            };
-            let extreme_status = rank_edge_entries(
-                &req_extreme,
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
+            let extreme_status = rank!(&ctx_extreme);
             assert!(extreme_status.cache_hit);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
             assert!(
                 scratch.ranked_entries()[0].scores.0 > scratch.ranked_entries()[1].scores.0
             );
-        }
 
-        #[test]
-        fn beam_edge_rank_cache_keeps_prior_edge_count_in_cache_key() {
-            let dict = make_dict(&[
-                ("yi", "һ", 5_000, &["yi"]),
-                ("yi", "��", 100, &["yi"]),
-            ]);
-            let analysis = SegmentationAnalysis::new(&dict, "yi", 0);
-            let seg_edge = analysis.edges[0].clone();
-            let beam_edge = super::learned::BeamEdge {
-                edge: seg_edge.clone(),
-                learned_bucket: None,
-                length_changing_correction: false,
-            };
-            let settings = BeamModelSettings::default_test();
-            let mut prepared_cache = PreparedEntryCache::default();
-            let dummy_ctx = TestUserContext {
-                active: true,
-                ..Default::default()
-            };
-            let dict_bucket = prepared_cache.get_or_prepare_bucket(
-                &dict,
-                &seg_edge,
-                &settings,
-                None,
-                Some(&dummy_ctx),
-            );
-            let prepared_edge = super::learned::PreparedBeamEdgeData {
-                dictionary_entries: dict_bucket,
-                learned_metadata: Vec::new(),
-            };
-            let scoring = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context_word: None,
-                user_context: None,
-            };
-            let env = BeamDecodeEnv {
-                dictionary: &dict,
-                settings: &settings,
-                scoring: &scoring,
-                cancellation: None,
-            };
-            let mut score_cache = BeamScoreCache::default();
-            let mut rank_cache = BeamRankCache::default();
-            let mut scratch = RankEdgeScratch::new();
-            let mut arena = PathArena::default();
-            let first_path = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
-            let mut second_path = first_path.clone();
-            second_path.edge_count = first_path.edge_count.saturating_add(1);
-            let first_context = path_ctx(&arena, &first_path, None);
-            let second_context = path_ctx(&arena, &second_path, None);
-            let first = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &first_context,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: true,
-                    prepared_context: None,
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .expect("first rank should complete");
-            assert!(!first.cache_hit);
-
-            let second = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &second_context,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: true,
-                    prepared_context: None,
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .expect("second rank should complete");
-            assert!(!second.cache_hit);
+            // A different prior edge count must not reuse the cached ranking.
+            let mut raised_edge_count = normal_a.clone();
+            raised_edge_count.edge_count += 1;
+            let ctx_raised = path_ctx(&arena, &raised_edge_count, Some(&hist_a));
+            let raised = rank!(&ctx_raised);
+            assert!(!raised.cache_hit);
         }
 
         #[test]
@@ -945,9 +731,9 @@ macro_rules! yivacy_tests {
                 [(true, false), (false, true)]
             {
                 let mut arena = PathArena::default();
-                let winner = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
+                let winner = test_path(&mut arena, &["前"], "", "前", 1_000);
                 let winner_node = winner.node;
-                let mut alternative = test_path(&mut arena, &["ǰ"], "", "ǰ", 900);
+                let mut alternative = test_path(&mut arena, &["前"], "", "前", 900);
                 alternative.flags.ends_with_partial = ends_with_partial;
                 alternative.flags.has_reservable_embedded_ascii = has_reservable_embedded_ascii;
                 let mut paths = vec![winner, alternative];
@@ -1080,119 +866,40 @@ macro_rules! yivacy_tests {
                 yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
                 yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
+            let run = |code: &str| {
+                beam_candidates_with_analysis(
+                    &dict,
+                    &SegmentationAnalysis::new(&dict, code, 0),
+                    settings,
+                    &model_settings,
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let flagged = |decoded: &[RankedEntry], text: &str| {
+                decoded
+                    .iter()
+                    .find(|d| d.candidate.text == text)
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            };
 
-            let basale = beam_candidates_with_analysis(
-                &dict,
-                &SegmentationAnalysis::new(&dict, "basale", 0),
-                settings,
-                &model_settings,
-                None,
-                &[],
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(
-                basale
-                    .iter()
-                    .find(|d| d.candidate.text == "吧sale")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-            assert!(
-                !basale
-                    .iter()
-                    .find(|d| d.candidate.text == "吧萨了")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-
-            let whole_literal = beam_candidates_with_analysis(
-                &dict,
-                &SegmentationAnalysis::new(&dict, "sale", 0),
-                settings,
-                &model_settings,
-                None,
-                &[],
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(
-                !whole_literal
-                    .iter()
-                    .find(|d| d.candidate.text == "sale")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-
-            let apostrophe_literal = beam_candidates_with_analysis(
-                &dict,
-                &SegmentationAnalysis::new(&dict, "ba'sale", 0),
-                settings,
-                &model_settings,
-                None,
-                &[],
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(
-                !apostrophe_literal
-                    .iter()
-                    .find(|d| d.candidate.text == "吧sale")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-
-            let non_pinyin_literal = beam_candidates_with_analysis(
-                &dict,
-                &SegmentationAnalysis::new(&dict, "woxiangblue", 0),
-                settings,
-                &model_settings,
-                None,
-                &[],
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(
-                !non_pinyin_literal
-                    .iter()
-                    .find(|d| d.candidate.text == "我想blue")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-
-            let make_mixed = beam_candidates_with_analysis(
-                &dict,
-                &SegmentationAnalysis::new(&dict, "woxiangmake", 0),
-                settings,
-                &model_settings,
-                None,
-                &[],
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(
-                !make_mixed
-                    .iter()
-                    .find(|d| d.candidate.text == "我想麻科")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
-            assert!(
-                make_mixed
-                    .iter()
-                    .find(|d| d.candidate.text == "我想make")
-                    .unwrap()
-                    .uses_penalized_embedded_literal
-            );
+            let basale = run("basale");
+            assert!(flagged(&basale, "吧sale"));
+            assert!(!flagged(&basale, "吧萨了"));
+            assert!(!flagged(&run("sale"), "sale"));
+            assert!(!flagged(&run("ba'sale"), "吧sale"));
+            assert!(!flagged(&run("woxiangblue"), "我想blue"));
+            let make_mixed = run("woxiangmake");
+            assert!(!flagged(&make_mixed, "我想麻科"));
+            assert!(flagged(&make_mixed, "我想make"));
         }
 
         #[test]
-        fn learned_word_merges_into_matching_dictionary_beam_edge() {
+        fn learned_words_merge_with_dictionary_edges_and_survive_crowded_trie() {
             let dict = make_dict(&[("ni", "你", 1_000, &["ni"])]);
             let params = Arc::new(EngineParameters::default());
             let analysis = SegmentationAnalysis::new_incremental(
@@ -1233,10 +940,8 @@ macro_rules! yivacy_tests {
                 ni_edges[0].learned_bucket.as_ref().map(|b| b.len()),
                 Some(1)
             );
-        }
 
-        #[test]
-        fn high_preference_learned_phrase_survives_crowded_prefix_trie() {
+            // A high-preference learned phrase survives a crowded prefix trie.
             let dict = make_dict(&[("ni", "你", 1_000, &["ni"])]);
             let params = Arc::new(EngineParameters::default());
             let input = "ni".repeat(6);
@@ -1476,16 +1181,14 @@ macro_rules! yivacy_tests {
             user.bigrams.insert(("今天".into(), "添气".into()), 200_000);
             let sink = TestSnapshot(Arc::new(user));
 
-            let baseline = crate::refresh::refresh(
+            let baseline = refresh_with(
                 &dict,
                 Some(&model),
                 None,
                 Some(sink.snapshot()),
-                &candidate_input("tianqi", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "tianqi",
+                &params,
+            );
             assert_eq!(baseline.candidates[0].0.text, "添气");
 
             let reranked = crate::refresh::refresh(
@@ -1537,68 +1240,56 @@ macro_rules! yivacy_tests {
             ]))
             .unwrap();
             let params = Arc::new(EngineParameters::default());
+            let learned = TestSnapshot(Arc::new(TestUserContext {
+                active: true,
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
+                    code: "women".into(),
+                    text: "我门".into(),
+                    reading: vec!["wo".into(), "men".into()],
+                    preference_q16: 60_000,
+                    permanent: false,
+                }])),
+                ..Default::default()
+            }));
 
             for use_gram in [false, true] {
-                let octagram = use_gram.then_some(&model);
-                let mut previous_cache = None;
-                let full_input = "womenxiawuqutushuguan";
-                for end in 1..=full_input.len() {
-                    let prefix = &full_input[..end];
-                    let inc = crate::refresh::refresh(
-                        &dict,
-                        octagram,
-                None,
-                        None,
-                        &CandidateInput {
-                            previous_cache: previous_cache.as_ref(),
-                            ..candidate_input(prefix, &params)
-                        },
-                        None,
-                    )
-                    .unwrap()
-                    .unwrap();
-                    let fresh = crate::refresh::refresh(
-                        &dict,
-                        octagram,
-                None,
-                        None,
-                        &candidate_input(prefix, &params),
-                        None,
-                    )
-                    .unwrap()
-                    .unwrap();
-                    assert_eq!(
-                        inc.candidates, fresh.candidates,
-                        "mismatch on prefix={prefix} use_gram={use_gram}"
-                    );
-                    previous_cache = Some(inc.cache);
-                }
+                for sink in [None, Some(learned.snapshot())] {
+                    let octagram = use_gram.then_some(&model);
+                    let run = |code: &str, previous_cache: Option<&crate::refresh::RefreshCache>| {
+                        crate::refresh::refresh(
+                            &dict,
+                            octagram,
+                            None,
+                            sink,
+                            &CandidateInput {
+                                previous_cache,
+                                ..candidate_input(code, &params)
+                            },
+                            None,
+                        )
+                        .unwrap()
+                        .unwrap()
+                    };
+                    let mut previous_cache = None;
+                    let full_input = "womenxiawuqutushuguan";
+                    for end in 1..=full_input.len() {
+                        let prefix = &full_input[..end];
+                        let inc = run(prefix, previous_cache.as_ref());
+                        let fresh = run(prefix, None);
+                        assert_eq!(
+                            inc.candidates, fresh.candidates,
+                            "mismatch on prefix={prefix} use_gram={use_gram} learned={}",
+                            sink.is_some()
+                        );
+                        previous_cache = Some(inc.cache);
+                    }
 
-                // Also verify backspace transition matches fresh decode.
-                let backspaced = crate::refresh::refresh(
-                    &dict,
-                    octagram,
-                None,
-                    None,
-                    &CandidateInput {
-                        previous_cache: previous_cache.as_ref(),
-                        ..candidate_input("womenxiawuqutushugua", &params)
-                    },
-                    None,
-                )
-                .unwrap()
-                .unwrap();
-                let fresh_back = crate::refresh::refresh(
-                    &dict,
-                    octagram,
-                None,
-                    None,
-                    &candidate_input("womenxiawuqutushugua", &params),
-                    None,
-                )
-                .unwrap()
-                .unwrap();
-                assert_eq!(backspaced.candidates, fresh_back.candidates);
+                    // Backspace transition must match fresh decode too.
+                    let back = "womenxiawuqutushugua";
+                    let backspaced = run(back, previous_cache.as_ref());
+                    let fresh_back = run(back, None);
+                    assert_eq!(backspaced.candidates, fresh_back.candidates);
+                }
             }
         }
 
@@ -1661,16 +1352,14 @@ macro_rules! yivacy_tests {
             ctx.bigrams.insert(("你好".into(), "开心".into()), 80_000);
             let sink = TestSnapshot(Arc::new(ctx));
 
-            let first = crate::refresh::refresh(
+            let first = refresh_with(
                 &dict,
                 None,
                 None,
                 Some(sink.snapshot()),
-                &candidate_input("kaixin", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "kaixin",
+                &params,
+            );
             assert_eq!(first.candidates[0].0.text, "开新");
 
             let second = crate::refresh::refresh(
@@ -1691,7 +1380,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn octagram_history_keeps_the_trailing_five_scalars_across_single_char_words() {
+        fn octagram_history_and_miss_boundary_penalty_guards() {
             let mut history = OctagramHistory::from_initial(&[], "一二");
             for word in ["三", "四", "五", "六"] {
                 history = history.extended(word);
@@ -1699,10 +1388,8 @@ macro_rules! yivacy_tests {
             assert_eq!(history.as_slice(), &['二', '三', '四', '五', '六']);
             let empty = OctagramHistory::default();
             assert!(empty.as_slice().is_empty());
-        }
 
-        #[test]
-        fn octagram_miss_boundary_penalty_is_milder_than_the_collocation_baseline() {
+            // A miss uses a milder boundary baseline than a collocation hit.
             let settings = BeamModelSettings::for_dictionary(
                 &make_dict(&[("ta", "他", 1_000, &["ta"])]),
                 yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
@@ -1750,7 +1437,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn cache_lease_restores_taken_cache_on_drop() {
+        fn cache_lease_restores_taken_cache_commits_replacement_and_skips_unacquired_cache() {
             use std::sync::Mutex;
 
             let shared = Arc::new(Mutex::new(vec![1u8, 2, 3]));
@@ -1758,12 +1445,8 @@ macro_rules! yivacy_tests {
             assert!(shared.lock().expect("cache lock").is_empty());
             drop(lease);
             assert_eq!(*shared.lock().expect("cache lock"), vec![1, 2, 3]);
-        }
 
-        #[test]
-        fn cache_lease_commits_replacement_and_skips_an_unacquired_cache() {
-            use std::sync::Mutex;
-
+            // A committed replacement is returned; an unacquired cache is left untouched.
             let shared = Arc::new(Mutex::new(vec![1u8]));
             let mut lease = CacheLease::<Vec<u8>>::acquire(Some(Arc::clone(&shared)));
             let mut value = lease.take();

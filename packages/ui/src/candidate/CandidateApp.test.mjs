@@ -9,6 +9,8 @@ import {
   mountReact,
 } from "../test-support.mjs";
 
+const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
+
 function snapshotPayload(overrides = {}) {
   return {
     native_revision: 1,
@@ -32,251 +34,25 @@ function snapshotPayload(overrides = {}) {
   };
 }
 
-test("CandidateApp measures pages, navigates via intents, appends tail, and gates selection", async () => {
-  const initialTags = Promise.withResolvers();
+async function emit(dom, event, payload) {
+  await act(async () => dom.bridge.emit(event, payload));
+  await flushUi(4);
+}
+
+async function mouse(row, type, init = {}) {
+  const event = new row.ownerDocument.defaultView.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+  await act(async () => row.dispatchEvent(event));
+  await flushUi(2);
+  return event;
+}
+
+async function withApp({ uiConfig = {}, handler, rect, setup } = {}, run) {
   const dom = installUiDom({
-    invokeHandler: async (cmd) => {
+    invokeHandler: async (cmd, args) => {
+      const result = await handler?.(cmd, args);
+      if (result !== undefined) return result;
       if (cmd === "candidate_get_ui_config") {
-        return { ...createDefaultCandidateUi(), candidates_per_page: 2, enter_ms: 0, exit_ms: 10 };
-      }
-      if (cmd === "candidate_get_tags") return initialTags.promise;
-      if (cmd === "candidate_content_size") return true;
-      if (cmd === "candidate_timing_enabled") return false;
-      if (cmd === "get_candidate_snapshot") return null;
-      return undefined;
-    },
-  });
-
-  try {
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
-      if (this.classList?.contains("candidate-row")) {
-        return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
-      }
-      return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
-    };
-
-    const React = await import("react");
-    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
-    const mounted = await mountReact(React.createElement(CandidateApp));
-
-    try {
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload());
-      });
-      await flushUi(4);
-
-      const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
-      const visibleTexts = () =>
-        Array.from(mounted.container.querySelectorAll(`${primarySurface} .candidate-row .text`))
-          .map((el) => el.textContent);
-      assert.deepEqual(visibleTexts(), ["一", "二"]);
-      assert.equal(mounted.container.querySelector(`${primarySurface} .page-indicator`)?.textContent, "1 / 2");
-      assert.equal(
-        mounted.container.querySelector(`${primarySurface} .candidate-row.selected .text`)?.textContent,
-        "一",
-      );
-
-      const viewportCalls = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_viewport");
-      const viewport = viewportCalls().at(-1)?.args.viewport;
-      assert.deepEqual(viewport.page_starts, [0, 2]);
-      assert.equal(viewport.page_index, 0);
-      assert.equal(viewport.selected_index, 0);
-
-      // Move right onto candidate 12, then turn to page 2 (candidate 13).
-      await act(async () => {
-        dom.bridge.emit("candidate-intent", { navigation_id: 1, nav: { move: { delta: 1 } } });
-      });
-      await flushUi(2);
-      assert.equal(
-        mounted.container.querySelector(`${primarySurface} .candidate-row.selected .text`)?.textContent,
-        "二",
-      );
-
-      await act(async () => {
-        dom.bridge.emit("candidate-intent", { navigation_id: 2, nav: { page: { delta: 1 } } });
-      });
-      await flushUi(2);
-      assert.deepEqual(visibleTexts(), ["三"]);
-      assert.equal(mounted.container.querySelector(`${primarySurface} .page-indicator`)?.textContent, "2 / 2");
-
-      // Appending tail candidates extends pages without resetting page 2 highlight.
-      await act(async () => {
-        dom.bridge.emit("candidate-append", {
-          native_revision: 2,
-          candidates: [
-            { id: 14, text: "四", annotation: null },
-            { id: 15, text: "五", annotation: null },
-          ],
-        });
-      });
-      await flushUi(4);
-      assert.deepEqual(visibleTexts(), ["三", "四"]);
-      assert.equal(
-        mounted.container.querySelector(`${primarySurface} .candidate-row.selected .text`)?.textContent,
-        "三",
-      );
-
-      // Candidate rows commit via `mousedown` (with preventDefault) so focus stays in the editor.
-      const pressCandidateRow = async (row) => {
-        await act(async () => {
-          row.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-        });
-        await flushUi(2);
-      };
-      const firstRow = mounted.container.querySelector(`${primarySurface} .candidate-row`);
-      await pressCandidateRow(firstRow);
-      const selects = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_select");
-      assert.equal(selects().length, 1);
-      assert.deepEqual(selects()[0].args, {
-        candidateId: 13,
-        snapshotRevision: 1,
-      });
-
-      // Unselectable retained candidates must ignore row mousedown.
-      await act(async () => {
-        dom.bridge.emit("candidate-state", {
-          native_revision: 3,
-          state: { visible: true, selectable: false, anchor: snapshotPayload().anchor },
-        });
-      });
-      await flushUi(2);
-      await pressCandidateRow(mounted.container.querySelector(`${primarySurface} .candidate-row`));
-      assert.equal(selects().length, 1);
-
-      // Native hide state triggers exit acknowledgment after the exit duration.
-      await act(async () => {
-        dom.bridge.emit("candidate-state", {
-          native_revision: 4,
-          hide_generation: 9,
-          state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
-        });
-      });
-      await act(async () => {
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
-      });
-      await flushUi(2);
-      assert.equal(
-        dom.bridge.invokeCalls.some((c) => c.cmd === "candidate_finish_exit"),
-        true,
-      );
-
-      // Batched hide + identical snapshot must still trigger native content-size sync.
-      const sizeCallsBeforeBatch = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
-      await act(async () => {
-        dom.bridge.emit("candidate-state", {
-          native_revision: 5,
-          hide_generation: 10,
-          state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
-        });
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({ native_revision: 6, generation: 2 }));
-      });
-      await flushUi(4);
-      const sizeCallsAfterBatch = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
-      assert.equal(sizeCallsAfterBatch, sizeCallsBeforeBatch + 1);
-
-      // Clicking page navigation while a shorter snapshot is pending layout must not throw.
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          native_revision: 7,
-          generation: 3,
-          selected_id: 21,
-          candidates: [{ id: 21, text: "甲", annotation: null }],
-        }));
-        const nextBtn = mounted.container.querySelector(`${primarySurface} button[aria-label="下一页"]`);
-        nextBtn?.click();
-      });
-      await flushUi(4);
-      assert.deepEqual(visibleTexts(), ["甲"]);
-      assert.equal(mounted.container.querySelector(`${primarySurface} .page-indicator`)?.textContent, "1 / 1");
-
-      // A hidden empty snapshot closes the surface cleanly and later visible snapshots still render.
-      const sizeCallsBeforeHidden = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          native_revision: 8,
-          snapshot_revision: 8,
-          generation: 0,
-          selected_id: null,
-          visible: false,
-          selectable: false,
-          hide_generation: 11,
-          limits: null,
-          candidates: [],
-        }));
-      });
-      await act(async () => {
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
-      });
-      await flushUi(2);
-      assert.equal(
-        dom.bridge.invokeCalls.some((c) => c.cmd === "candidate_finish_exit" && c.args.generation === 11),
-        true,
-      );
-      assert.equal(mounted.container.querySelector(primarySurface), null);
-
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          native_revision: 9,
-          snapshot_revision: 9,
-          generation: 4,
-          selected_id: 31,
-          candidates: [{ id: 31, text: "乙", annotation: null }],
-        }));
-      });
-      await flushUi(4);
-      assert.deepEqual(visibleTexts(), ["乙"]);
-      const sizeCallsAfterReopen = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
-      assert.equal(sizeCallsAfterReopen, sizeCallsBeforeHidden + 1);
-
-      // UI-layer tag filtering hides disabled provenance/model tags immediately without hiding extensions.
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          native_revision: 10,
-          snapshot_revision: 10,
-          generation: 5,
-          selected_id: 41,
-          candidates: [
-            { id: 41, text: "丁", tags: ["correction", "gram", "onnx", "user"], annotation: "hint" },
-            { id: 42, text: "戊", tags: ["onnx"], annotation: null },
-          ],
-        }));
-      });
-      await flushUi(4);
-      const visibleAnnotations = () =>
-        Array.from(mounted.container.querySelectorAll(`${primarySurface} .candidate-row`))
-          .map((row) => row.querySelector(".annotation")?.textContent ?? null);
-      assert.deepEqual(visibleAnnotations(), ["纠错 · user · hint", null]);
-
-      assert.ok(dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_get_tags"));
-      await act(async () => {
-        dom.bridge.emit("candidate-tags-changed", {
-          gram: false,
-          user: true,
-          onnx: false,
-          correction: false,
-        });
-      });
-      await flushUi(4);
-      assert.deepEqual(visibleAnnotations(), ["user · hint", null]);
-
-      await act(async () => {
-        initialTags.resolve({ gram: true, user: true, onnx: true, correction: true });
-      });
-      await flushUi(4);
-      assert.deepEqual(visibleAnnotations(), ["user · hint", null], "live tags take precedence over the initial read");
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
-});
-
-test("CandidateApp commits the candidate only on a primary-button press", async () => {
-  const dom = installUiDom({
-    invokeHandler: async (cmd) => {
-      if (cmd === "candidate_get_ui_config") {
-        return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
+        return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10, ...uiConfig };
       }
       if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
       if (cmd === "candidate_content_size") return true;
@@ -285,131 +61,181 @@ test("CandidateApp commits the candidate only on a primary-button press", async 
       return undefined;
     },
   });
-
   try {
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+    dom.window.Element.prototype.getBoundingClientRect = rect ?? function mockRect() {
       if (this.classList?.contains("candidate-row")) {
         return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
       }
       return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
     };
-
-    const React = await import("react");
-    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
-    const mounted = await mountReact(React.createElement(CandidateApp));
-
-    try {
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload());
-      });
-      await flushUi(4);
-
-      const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
-      const row = mounted.container.querySelector(`${primarySurface} .candidate-row[data-candidate-id="12"]`);
-      const press = async (type, init) => {
-        const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
-        await act(async () => {
-          row.dispatchEvent(event);
-        });
-        await flushUi(2);
-        return event;
-      };
-      const selects = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_select");
-
-      // A right press, its release, and the context-menu event never commit.
-      const rightDown = await press("mousedown", { button: 2 });
-      await press("mouseup", { button: 2 });
-      await press("contextmenu", { button: 2 });
-      // A middle press and its release never commit either.
-      const middleDown = await press("mousedown", { button: 1 });
-      await press("mouseup", { button: 1 });
-      assert.deepEqual(selects(), []);
-      assert.equal(rightDown.defaultPrevented, true, "the press still keeps the editor focus");
-      assert.equal(middleDown.defaultPrevented, true);
-
-      // The primary press commits the candidate under the pointer.
-      const leftDown = await press("mousedown", { button: 0 });
-      await press("mouseup", { button: 0 });
-      assert.deepEqual(selects().map((call) => call.args), [
-        { candidateId: 12, snapshotRevision: 1 },
-      ]);
-      assert.equal(leftDown.defaultPrevented, true);
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
-});
-
-test("CandidateApp opens the candidate menu after resting the pointer and reports actionability", async () => {
-  const dom = installUiDom({
-    invokeHandler: async (cmd) => {
-      if (cmd === "candidate_get_ui_config") {
-        return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
-      }
-      if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
-      if (cmd === "candidate_content_size") return true;
-      if (cmd === "candidate_timing_enabled") return false;
-      if (cmd === "get_candidate_snapshot") return null;
-      return undefined;
-    },
-  });
-
-  try {
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
-      if (this.classList?.contains("candidate-row")) {
-        return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
-      }
-      return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
-    };
-
+    setup?.(dom);
     const React = await import("react");
     const { CandidateApp, CANDIDATE_MENU_DWELL_MS } = await loadUiModule("src/candidate/CandidateApp.tsx");
     const mounted = await mountReact(React.createElement(CandidateApp));
-
     try {
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          candidates: [
-            { id: 11, text: "一", annotation: null, actionable: true, tags: ["user"] },
-            { id: 12, text: "😊", annotation: null, actionable: false },
-            { id: 13, text: "衣", annotation: null, actionable: true, tags: ["correction"] },
-          ],
-        }));
+      await run({
+        dom,
+        mounted,
+        dwellMs: CANDIDATE_MENU_DWELL_MS,
+        primary: () => mounted.container.querySelector(primarySurface),
       });
-      await flushUi(4);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+}
 
-      const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
-      const rowFor = (id) => mounted.container.querySelector(`${primarySurface} .candidate-row[data-candidate-id="${id}"]`);
-      const hover = async (row) => {
-        await act(async () => {
-          row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true, cancelable: true }));
-        });
-        await flushUi(2);
-      };
-      const leave = async (row) => {
-        await act(async () => {
-          row.dispatchEvent(new dom.window.MouseEvent("mouseout", { bubbles: true, cancelable: true }));
-        });
-        await flushUi(2);
-      };
-      const dwell = () => new Promise((resolve) => setTimeout(resolve, CANDIDATE_MENU_DWELL_MS + 100));
-      const opens = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_menu_open");
+test("CandidateApp measures pages, navigates, appends tail, and commits only when selectable", async () => {
+  await withApp({ uiConfig: { candidates_per_page: 2 } }, async ({ dom, mounted, primary }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload());
+    const visibleTexts = () =>
+      Array.from(primary().querySelectorAll(".candidate-row .text"), (element) => element.textContent);
+    const selectedText = () => primary().querySelector(".candidate-row.selected .text")?.textContent;
+    const viewports = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_viewport");
+    assert.deepEqual(visibleTexts(), ["一", "二"]);
+    assert.equal(primary().querySelector(".page-indicator")?.textContent, "1 / 2");
+    assert.equal(selectedText(), "一");
+    assert.deepEqual(viewports().at(-1)?.args.viewport, {
+      page_starts: [0, 2],
+      page_index: 0,
+      selected_index: 0,
+      generation: 1,
+      navigation_id: 0,
+    });
 
-      // WebView2's own context menu must never replace the candidate menu.
-      const contextMenu = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-      await act(async () => {
-        rowFor(11).dispatchEvent(contextMenu);
+    await emit(dom, "candidate-intent", { navigation_id: 1, nav: { move: { delta: 1 } } });
+    assert.equal(selectedText(), "二");
+    await emit(dom, "candidate-intent", { navigation_id: 2, nav: { page: { delta: 1 } } });
+    assert.deepEqual(visibleTexts(), ["三"]);
+    assert.equal(primary().querySelector(".page-indicator")?.textContent, "2 / 2");
+
+    await emit(dom, "candidate-append", {
+      native_revision: 2,
+      candidates: [
+        { id: 14, text: "四", annotation: null },
+        { id: 15, text: "五", annotation: null },
+      ],
+    });
+    assert.deepEqual(visibleTexts(), ["三", "四"]);
+    assert.equal(selectedText(), "三");
+
+    const selects = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_select");
+    await mouse(primary().querySelector(".candidate-row"), "mousedown", { button: 0 });
+    assert.deepEqual(selects().map((call) => call.args), [{ candidateId: 13, snapshotRevision: 1 }]);
+
+    await emit(dom, "candidate-state", {
+      native_revision: 3,
+      state: { visible: true, selectable: false, anchor: snapshotPayload().anchor },
+    });
+    await mouse(primary().querySelector(".candidate-row"), "mousedown", { button: 0 });
+    assert.equal(selects().length, 1);
+
+    await emit(dom, "candidate-state", {
+      native_revision: 4,
+      hide_generation: 9,
+      state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
+    });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+    await flushUi(2);
+    assert.ok(dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_finish_exit"));
+    assert.equal(mounted.container.querySelector(primarySurface), null);
+
+    // A batched hide plus identical snapshot still syncs the native content size.
+    const sizeCalls = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_content_size").length;
+    let sizeBefore = sizeCalls();
+    await act(async () => {
+      dom.bridge.emit("candidate-state", {
+        native_revision: 5,
+        hide_generation: 10,
+        state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
       });
-      await flushUi(2);
-      assert.equal(contextMenu.defaultPrevented, true);
-      assert.equal(opens().length, 0);
+      dom.bridge.emit("candidate-snapshot", snapshotPayload({ native_revision: 6, generation: 2 }));
+    });
+    await flushUi(4);
+    assert.equal(sizeCalls(), sizeBefore + 1);
 
-      await hover(rowFor(11));
-      await dwell();
-      assert.equal(opens().length, 1);
-      assert.deepEqual(opens()[0].args.target, {
+    // Navigating while a shorter snapshot is pending layout must not throw.
+    await act(async () => {
+      dom.bridge.emit("candidate-snapshot", snapshotPayload({
+        native_revision: 7,
+        generation: 3,
+        selected_id: 21,
+        candidates: [{ id: 21, text: "甲", annotation: null }],
+      }));
+      primary().querySelector('button[aria-label="下一页"]')?.click();
+    });
+    await flushUi(4);
+    assert.deepEqual(visibleTexts(), ["甲"]);
+    assert.equal(primary().querySelector(".page-indicator")?.textContent, "1 / 1");
+
+    // A hidden empty snapshot closes the surface; a later visible snapshot reopens it.
+    sizeBefore = sizeCalls();
+    await emit(dom, "candidate-snapshot", snapshotPayload({
+      native_revision: 8,
+      snapshot_revision: 8,
+      generation: 0,
+      selected_id: null,
+      visible: false,
+      selectable: false,
+      hide_generation: 11,
+      limits: null,
+      candidates: [],
+    }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+    await flushUi(2);
+    assert.ok(dom.bridge.invokeCalls.some((call) =>
+      call.cmd === "candidate_finish_exit" && call.args.generation === 11));
+    assert.equal(primary(), null);
+
+    await emit(dom, "candidate-snapshot", snapshotPayload({
+      native_revision: 9,
+      snapshot_revision: 9,
+      generation: 4,
+      selected_id: 31,
+      candidates: [{ id: 31, text: "乙", annotation: null }],
+    }));
+    assert.deepEqual(visibleTexts(), ["乙"]);
+    assert.equal(sizeCalls(), sizeBefore + 1);
+  });
+});
+
+test("CandidateApp gates pointer commits and opens the action menu only after a valid dwell", async () => {
+  const candidates = [
+    { id: 11, text: "一", annotation: null, actionable: true, tags: ["user"] },
+    { id: 12, text: "二", annotation: null, actionable: true, tags: ["correction"] },
+    { id: 13, text: "三", annotation: null, actionable: false },
+  ];
+  await withApp({}, async ({ dom, primary, dwellMs }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload({ candidates }));
+    const rowFor = (id) => primary().querySelector(`.candidate-row[data-candidate-id="${id}"]`);
+    const selects = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_select");
+
+    const rightDown = await mouse(rowFor(11), "mousedown", { button: 2 });
+    await mouse(rowFor(11), "mouseup", { button: 2 });
+    const contextMenu = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    await act(async () => rowFor(11).dispatchEvent(contextMenu));
+    await flushUi(2);
+    const middleDown = await mouse(rowFor(11), "mousedown", { button: 1 });
+    await mouse(rowFor(11), "mouseup", { button: 1 });
+    assert.equal(selects().length, 0);
+    assert.equal(rightDown.defaultPrevented, true);
+    assert.equal(middleDown.defaultPrevented, true);
+    assert.equal(contextMenu.defaultPrevented, true);
+
+    const leftDown = await mouse(rowFor(12), "mousedown", { button: 0 });
+    await mouse(rowFor(12), "mouseup", { button: 0 });
+    assert.deepEqual(selects().map((call) => call.args), [{ candidateId: 12, snapshotRevision: 1 }]);
+    assert.equal(leftDown.defaultPrevented, true);
+
+    const openings = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_menu_open");
+    const dwell = () => new Promise((resolve) => setTimeout(resolve, dwellMs + 80));
+    await mouse(rowFor(11), "mouseover");
+    await dwell();
+    await flushUi(2);
+    assert.deepEqual(openings().map((call) => call.args.target), [
+      {
         candidate_id: 11,
         text: "一",
         snapshot_revision: 1,
@@ -418,104 +244,47 @@ test("CandidateApp opens the candidate menu after resting the pointer and report
         pinned: false,
         anchor_x: 45,
         anchor_y: 16,
-      });
+      },
+    ]);
 
-      await leave(rowFor(11));
-      await hover(rowFor(12));
-      await dwell();
-      assert.equal(opens().length, 2);
-      assert.equal(opens()[1].args.target.actionable, false);
-      assert.equal(opens()[1].args.target.user_entry, false);
+    await mouse(rowFor(11), "mouseout");
+    await mouse(rowFor(12), "mouseover");
+    await dwell();
+    await flushUi(2);
+    assert.equal(openings().length, 1, "correction candidates never open the menu");
+    await mouse(rowFor(12), "mouseout");
 
-      // A correction candidate must stay untouched.
-      await leave(rowFor(12));
-      await hover(rowFor(13));
-      await dwell();
-      assert.equal(opens().length, 2);
+    await mouse(rowFor(13), "mouseover");
+    await dwell();
+    await flushUi(2);
+    assert.equal(openings().length, 2);
+    assert.equal(openings()[1].args.target.actionable, false);
+    assert.equal(openings()[1].args.target.user_entry, false);
+    await mouse(rowFor(13), "mouseout");
 
-      // Leaving before the dwell elapses keeps the menu closed.
-      await leave(rowFor(12));
-      await hover(rowFor(11));
-      await leave(rowFor(11));
-      await dwell();
-      assert.equal(opens().length, 2);
+    await mouse(rowFor(11), "mouseover");
+    await mouse(rowFor(11), "mouseout");
+    await dwell();
+    await flushUi(2);
+    assert.equal(openings().length, 2, "leaving before the dwell cancels the menu");
 
-      // A retained but unselectable page keeps the menu closed.
-      await act(async () => {
-        dom.bridge.emit("candidate-state", {
-          native_revision: 2,
-          state: { visible: true, selectable: false, anchor: snapshotPayload().anchor },
-        });
-      });
-      await flushUi(2);
-      await hover(rowFor(11));
-      await dwell();
-      assert.equal(opens().length, 2);
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
-});
-
-test("CandidateApp keeps the menu closed while the setting disables it", async () => {
-  const dom = installUiDom({
-    invokeHandler: async (cmd) => {
-      if (cmd === "candidate_get_ui_config") {
-        return {
-          ...createDefaultCandidateUi(),
-          candidates_per_page: 3,
-          enter_ms: 0,
-          exit_ms: 10,
-          candidate_menu_enabled: false,
-        };
-      }
-      if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
-      if (cmd === "candidate_content_size") return true;
-      if (cmd === "candidate_timing_enabled") return false;
-      if (cmd === "get_candidate_snapshot") return null;
-      return undefined;
-    },
+    await emit(dom, "candidate-state", {
+      native_revision: 2,
+      state: { visible: true, selectable: false, anchor: snapshotPayload().anchor },
+    });
+    await mouse(rowFor(11), "mouseover");
+    await dwell();
+    await flushUi(2);
+    assert.equal(openings().length, 2, "unselectable retained pages never open the menu");
   });
 
-  try {
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
-      if (this.classList?.contains("candidate-row")) {
-        return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
-      }
-      return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
-    };
-
-    const React = await import("react");
-    const { CandidateApp, CANDIDATE_MENU_DWELL_MS } = await loadUiModule("src/candidate/CandidateApp.tsx");
-    const mounted = await mountReact(React.createElement(CandidateApp));
-
-    try {
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload());
-      });
-      await flushUi(4);
-
-      const row = mounted.container.querySelector(
-        ".candidate-frame:not(.candidate-stage) > .candidate-surface .candidate-row[data-candidate-id=\"11\"]",
-      );
-      await act(async () => {
-        row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true, cancelable: true }));
-      });
-      await flushUi(2);
-      await new Promise((resolve) => setTimeout(resolve, CANDIDATE_MENU_DWELL_MS + 100));
-
-      assert.equal(
-        dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_menu_open"),
-        false,
-      );
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
+  await withApp({ uiConfig: { candidate_menu_enabled: false } }, async ({ dom, primary, dwellMs }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload());
+    await mouse(primary().querySelector(".candidate-row"), "mouseover");
+    await new Promise((resolve) => setTimeout(resolve, dwellMs + 80));
+    await flushUi(2);
+    assert.equal(dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_menu_open"), false);
+  });
 });
 
 test("CandidateApp starts in the saved layout and keeps the highlight across repagination", async () => {
@@ -523,119 +292,118 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
   const vertical = { ...createDefaultCandidateUi(), layout: "vertical", candidates_per_page: 9 };
   const horizontal = { ...vertical, layout: "horizontal" };
   let delayedResize;
-  const dom = installUiDom({
-    invokeHandler: async (cmd, args) => {
+  await withApp({
+    handler: async (cmd, args) => {
       if (cmd === "candidate_get_ui_config") return savedAppearance.promise;
-      if (cmd === "candidate_content_size") return args.height === 91 && delayedResize ? delayedResize.promise : true;
+      if (cmd === "candidate_content_size") {
+        return args.height === 91 && delayedResize ? delayedResize.promise : true;
+      }
       return undefined;
     },
-  });
-
-  try {
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+    rect: function mockRect() {
       if (this.classList.contains("candidate-row")) return { width: 90, height: 32 };
       const layout = this.firstElementChild?.dataset.layout;
       return { width: 320, height: layout === "vertical" ? 360 : 91 };
+    },
+  }, async ({ dom, mounted, primary }) => {
+    const selected = () => Number(primary()?.querySelector(".candidate-row.selected")?.dataset.candidateId);
+    const sizeCalls = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_content_size");
+    const viewports = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_viewport");
+    const changeLayout = async (config) => {
+      await act(async () => dom.bridge.emit("candidate-ui-changed", config));
+      await flushUi(4);
     };
 
-    const React = await import("react");
-    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
-    const mounted = await mountReact(React.createElement(CandidateApp));
-    try {
-      const primary = () => mounted.container.querySelector(".candidate-frame:not(.candidate-stage) > .candidate-surface");
-      const selected = () => Number(primary()?.querySelector(".candidate-row.selected")?.dataset.candidateId);
-      const sizeCalls = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_content_size");
-      const viewports = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_viewport");
-      const changeLayout = async (config) => {
-        await act(async () => dom.bridge.emit("candidate-ui-changed", config));
-        await flushUi(4);
-      };
+    await emit(dom, "candidate-snapshot", snapshotPayload({
+      limits: { ...snapshotPayload().limits, maxWindowWidth: 400 },
+      selected_id: 18,
+      candidates: Array.from({ length: 9 }, (_, index) => ({ id: 11 + index, text: String(index), annotation: null })),
+    }));
+    assert.equal(primary(), null);
+    assert.equal(sizeCalls().length, 0);
 
-      await act(async () => {
-        dom.bridge.emit("candidate-snapshot", snapshotPayload({
-          limits: { ...snapshotPayload().limits, maxWindowWidth: 400 },
-          selected_id: 18,
-          candidates: Array.from({ length: 9 }, (_, index) => ({ id: 11 + index, text: String(index), annotation: null })),
-        }));
-      });
-      await flushUi(4);
-      assert.equal(primary(), null);
-      assert.equal(sizeCalls().length, 0);
+    await act(async () => savedAppearance.resolve(vertical));
+    await flushUi(4);
+    assert.equal(primary()?.dataset.layout, "vertical");
+    assert.equal(primary()?.style.minWidth, "160px");
+    assert.equal(selected(), 18);
+    assert.deepEqual(viewports().at(-1)?.args.viewport, {
+      page_starts: [0, 8],
+      page_index: 0,
+      selected_index: 7,
+      generation: 1,
+      navigation_id: 0,
+    });
 
-      await act(async () => savedAppearance.resolve(vertical));
-      await flushUi(4);
-      assert.equal(primary()?.dataset.layout, "vertical");
-      assert.equal(primary()?.style.minWidth, "160px");
-      assert.equal(selected(), 18);
-      assert.deepEqual(viewports().at(-1)?.args.viewport, {
-        page_starts: [0, 8], page_index: 0, selected_index: 7, generation: 1, navigation_id: 0,
-      });
+    delayedResize = Promise.withResolvers();
+    await changeLayout(horizontal);
+    assert.equal(primary()?.dataset.layout, "vertical");
+    assert.equal(sizeCalls().at(-1)?.args.height, 91);
+    await changeLayout(vertical);
+    assert.equal(sizeCalls().length, 2);
+    await act(async () => delayedResize.resolve(true));
+    await flushUi(4);
+    assert.equal(sizeCalls().at(-1)?.args.height, 360);
+    assert.equal(sizeCalls().length, 3);
+    assert.equal(viewports().length, 1);
 
-      delayedResize = Promise.withResolvers();
-      await changeLayout(horizontal);
-      assert.equal(primary()?.dataset.layout, "vertical");
-      assert.equal(sizeCalls().at(-1)?.args.height, 91);
-      await changeLayout(vertical);
-      assert.equal(sizeCalls().length, 2, "the latest resize waits for the outstanding native call");
-      await act(async () => delayedResize.resolve(true));
-      await flushUi(4);
-      assert.equal(sizeCalls().at(-1)?.args.height, 360);
-      assert.equal(sizeCalls().length, 3);
-      assert.equal(viewports().length, 1, "the superseded horizontal viewport is never published");
-
-      delayedResize = null;
-      await changeLayout(horizontal);
-      assert.equal(primary()?.dataset.layout, "horizontal");
-      assert.equal(primary()?.style.minWidth, "280px");
-      assert.equal(selected(), 18);
-      assert.deepEqual(viewports().at(-1)?.args.viewport, {
-        page_starts: [0, 2, 4, 6, 8], page_index: 3, selected_index: 1, generation: 1, navigation_id: 0,
-      });
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
+    delayedResize = null;
+    await changeLayout(horizontal);
+    assert.equal(primary()?.dataset.layout, "horizontal");
+    assert.equal(primary()?.style.minWidth, "280px");
+    assert.equal(selected(), 18);
+    assert.deepEqual(viewports().at(-1)?.args.viewport, {
+      page_starts: [0, 2, 4, 6, 8],
+      page_index: 3,
+      selected_index: 1,
+      generation: 1,
+      navigation_id: 0,
+    });
+  });
 });
 
-test("CandidateApp follows system color mode while the candidate window stays open", async () => {
+test("CandidateApp updates tag annotations and system color mode while the window stays open", async () => {
   const appearance = createDefaultCandidateUi();
-  const dom = installUiDom({
-    invokeHandler: async (cmd) => {
-      if (cmd === "candidate_get_ui_config") return appearance;
-      if (cmd === "candidate_content_size") return true;
-      return undefined;
+  const initialTags = Promise.withResolvers();
+  let tags;
+  let media;
+  await withApp({
+    uiConfig: appearance,
+    handler: async (cmd) => (cmd === "candidate_get_tags" ? initialTags.promise : undefined),
+    setup: (dom) => {
+      media = Object.assign(new dom.window.EventTarget(), { matches: false });
+      dom.window.matchMedia = () => media;
     },
+  }, async ({ dom, primary }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload({
+      candidates: [
+        { id: 11, text: "一", tags: ["correction", "gram", "onnx", "user"], annotation: "hint" },
+        { id: 12, text: "二", tags: ["onnx"], annotation: null },
+      ],
+    }));
+    const annotations = () =>
+      Array.from(primary().querySelectorAll(".candidate-row"), (row) => row.querySelector(".annotation")?.textContent ?? null);
+    assert.deepEqual(annotations(), ["纠错 · user · hint", null]);
+
+    tags = { gram: false, user: true, onnx: false, correction: false };
+    await emit(dom, "candidate-tags-changed", tags);
+    assert.deepEqual(annotations(), ["user · hint", null]);
+
+    await act(async () => initialTags.resolve({ gram: true, user: true, onnx: true, correction: true }));
+    await flushUi(4);
+    assert.deepEqual(annotations(), ["user · hint", null], "late initial tags cannot override live updates");
+
+    const color = () => primary().closest(".candidate-frame").style.getPropertyValue("--candidate-bg");
+    assert.equal(color(), appearance.colors.background);
+    await act(async () => {
+      media.matches = true;
+      media.dispatchEvent(new dom.window.Event("change"));
+    });
+    assert.equal(color(), appearance.dark_colors.background);
+    await act(async () => {
+      media.matches = false;
+      media.dispatchEvent(new dom.window.Event("change"));
+    });
+    assert.equal(color(), appearance.colors.background);
   });
-  try {
-    const media = Object.assign(new dom.window.EventTarget(), { matches: false });
-    dom.window.matchMedia = () => media;
-    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
-      return { width: 280, height: 45 };
-    };
-    const React = await import("react");
-    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
-    const mounted = await mountReact(React.createElement(CandidateApp));
-    try {
-      await act(async () => dom.bridge.emit("candidate-snapshot", snapshotPayload()));
-      await flushUi(4);
-      const color = () => mounted.container.querySelector(".candidate-frame:not(.candidate-stage)").style.getPropertyValue("--candidate-bg");
-      assert.equal(color(), appearance.colors.background);
-      await act(async () => {
-        media.matches = true;
-        media.dispatchEvent(new dom.window.Event("change"));
-      });
-      assert.equal(color(), appearance.dark_colors.background);
-      await act(async () => {
-        media.matches = false;
-        media.dispatchEvent(new dom.window.Event("change"));
-      });
-      assert.equal(color(), appearance.colors.background);
-    } finally {
-      await mounted.unmount();
-    }
-  } finally {
-    await dom.cleanup();
-  }
 });

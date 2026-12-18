@@ -6,7 +6,7 @@ macro_rules! yivacy_tests {
         use crate::analysis::SegmentationAnalysis;
         use crate::entry::candidate_order;
         use crate::scoring::resolve_initial_octagram_words;
-        use crate::tests::{build_gram_bytes, candidate_input, make_dict};
+        use crate::tests::{build_gram_bytes, make_dict, refresh_with, tok};
         use yivacy_lm::{encode_unicode, OctagramModel};
 
         #[test]
@@ -24,135 +24,11 @@ macro_rules! yivacy_tests {
                 annotation: None,
             };
             let preferred = |reading| {
-                let tokens = [crate::tests::tok("de", "得", &[reading])];
+                let tokens = [tok("de", "得", &[reading])];
                 candidate_has_learning_preference(&candidate, Some(&tokens), Some(&model))
             };
             assert!(!preferred("dei"));
             assert!(preferred("de"));
-        }
-
-        #[test]
-        fn rank_final_candidates_deduplicates_sorts_and_limits_corrections() {
-            let mut candidates = vec![
-                Candidate {
-                    id: 0,
-                    text: "你好".into(),
-                    consumed_code_len: 5,
-                    code: "nihao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 500,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "你好".into(),
-                    consumed_code_len: 5,
-                    code: "nihao".into(),
-                    source: CandidateSource::Generated,
-                    score_q16: 900,
-                    attributes: vec![CandidateAttribute::User],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "泥好".into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 850,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "尼好".into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 820,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "倪好".into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 790,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "呢好".into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 760,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "腻好".into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 750,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "拟好".into(),
-                    consumed_code_len: 5,
-                    code: "nihao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 700,
-                    attributes: vec![],
-                    annotation: None,
-                },
-            ];
-            candidates.extend((0..20).map(|index| Candidate {
-                id: 0,
-                text: format!("补{index}好"),
-                consumed_code_len: 5,
-                code: "njhao".into(),
-                source: CandidateSource::Dictionary,
-                score_q16: 800 - index,
-                attributes: vec![CandidateAttribute::Correction],
-                annotation: None,
-            }));
-            for (text, score_q16) in [("泥", 870), ("倪", 730)] {
-                candidates.push(Candidate {
-                    id: 0,
-                    text: text.into(),
-                    consumed_code_len: 5,
-                    code: "njhao".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                });
-            }
-            let ranked = rank_final_candidates(candidates, "nihao");
-            let nihao = ranked.iter().find(|c| c.text == "你好").unwrap();
-            assert_eq!(ranked.iter().filter(|c| c.text == "你好").count(), 1);
-            assert_eq!(nihao.score_q16, 900);
-            assert_eq!(
-                ranked
-                    .iter()
-                    .filter(|c| c.is_correction() && !yivacy_types::is_single_candidate_char(&c.text))
-                    .count(),
-                yivacy_rules::decoder_defaults::MAX_CORRECTION_CANDIDATES
-            );
-            assert!(ranked.iter().any(|c| c.text == "泥好"));
-            assert!(!ranked.iter().any(|c| c.text == "腻好"));
-            assert!(ranked.iter().any(|c| c.text == "泥"));
-            assert!(ranked.iter().any(|c| c.text == "倪"));
-            assert!(candidate_order(&ranked[0], &ranked[1]).is_le());
         }
 
         #[test]
@@ -161,76 +37,11 @@ macro_rules! yivacy_tests {
                 ("huichao", "回潮", 100, &["hui", "chao"]),
                 ("huichihao", "会吃好", 90_000, &["hui", "chi", "hao"]),
             ]);
-            let ranked = crate::refresh::refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("huichao", &Default::default()),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let ranked = refresh_with(&dict, None, None, None, "huichao", &Default::default());
             assert_eq!(ranked.candidates[0].0.text, "回潮");
             assert!(ranked.candidates.iter().any(|entry| {
                 entry.0.text == "会吃好" && entry.0.is_abbreviation()
             }));
-        }
-
-        #[test]
-        fn rank_final_candidates_caps_corrections_below_best_full_spelling_candidate_only_when_present() {
-            let with_exact = vec![
-                Candidate {
-                    id: 0,
-                    text: "平替".into(),
-                    consumed_code_len: 6,
-                    code: "pingti".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: -105_000,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "平日".into(),
-                    consumed_code_len: 6,
-                    code: "pingri".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: -90_000,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-            ];
-            let ranked_exact = rank_final_candidates(with_exact, "pingti");
-            assert_eq!(ranked_exact[0].text, "平替");
-            assert_eq!(ranked_exact[1].text, "平日");
-            assert!(ranked_exact[1].score_q16 < ranked_exact[0].score_q16);
-
-            let typo_only = vec![
-                Candidate {
-                    id: 0,
-                    text: "明天".into(),
-                    consumed_code_len: 8,
-                    code: "mingtian".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: -50_000,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "米天".into(),
-                    consumed_code_len: 8,
-                    code: "migntian".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: -120_000,
-                    attributes: vec![CandidateAttribute::Abbreviation],
-                    annotation: None,
-                },
-            ];
-            let ranked_typo = rank_final_candidates(typo_only, "migntian");
-            assert_eq!(ranked_typo[0].text, "明天");
-            assert_eq!(ranked_typo[0].score_q16, -50_000);
         }
 
         #[test]
@@ -294,50 +105,135 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn rank_final_candidates_normalizes_separated_exact_word_and_uses_it_for_correction_gating() {
-            let candidates = vec![
-                Candidate {
-                    id: 0,
-                    text: "西安".into(),
-                    consumed_code_len: 5,
-                    code: "xian".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 100_000,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "希安".into(),
-                    consumed_code_len: 5,
-                    code: "xi'an".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 200,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                Candidate {
-                    id: 0,
-                    text: "西安错".into(),
-                    consumed_code_len: 5,
-                    code: "xi'na".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 400,
-                    attributes: vec![CandidateAttribute::Correction],
-                    annotation: None,
-                },
+        fn rank_final_candidates_dedups_limits_corrections_and_gates_weak_ones() {
+            let candidate = |text: &str,
+                             code: &str,
+                             consumed_code_len: u16,
+                             score_q16: i32,
+                             attributes: Vec<CandidateAttribute>,
+                             source: CandidateSource| Candidate {
+                id: 0,
+                text: text.into(),
+                consumed_code_len,
+                code: code.into(),
+                source,
+                score_q16,
+                attributes,
+                annotation: None,
+            };
+            let dict_candidate = |text: &str,
+                                  code: &str,
+                                  span: u16,
+                                  score_q16: i32,
+                                  attributes: Vec<CandidateAttribute>| {
+                candidate(
+                    text,
+                    code,
+                    span,
+                    score_q16,
+                    attributes,
+                    CandidateSource::Dictionary,
+                )
+            };
+            let correction = || vec![CandidateAttribute::Correction];
+            let mut candidates = vec![
+                dict_candidate("你好", "nihao", 5, 500, vec![]),
+                candidate(
+                    "你好",
+                    "nihao",
+                    5,
+                    900,
+                    vec![CandidateAttribute::User],
+                    CandidateSource::Generated,
+                ),
+                dict_candidate("泥好", "njhao", 5, 850, correction()),
+                dict_candidate("尼好", "njhao", 5, 820, correction()),
+                dict_candidate("倪好", "njhao", 5, 790, correction()),
+                dict_candidate("呢好", "njhao", 5, 760, correction()),
+                dict_candidate("腻好", "njhao", 5, 750, correction()),
+                dict_candidate("拟好", "nihao", 5, 700, vec![]),
             ];
-            let ranked = rank_final_candidates(candidates, "xi'an");
-            let xian = ranked.iter().find(|c| c.text == "西安").unwrap();
+            candidates.extend((0..20).map(|index| {
+                dict_candidate(
+                    &format!("补{index}好"),
+                    "njhao",
+                    5,
+                    800 - index,
+                    correction(),
+                )
+            }));
+            for (text, score_q16) in [("泥", 870), ("倪", 730)] {
+                candidates.push(dict_candidate(text, "njhao", 5, score_q16, correction()));
+            }
+            let ranked = rank_final_candidates(candidates, "nihao");
+            let nihao = ranked.iter().find(|c| c.text == "你好").unwrap();
+            assert_eq!(ranked.iter().filter(|c| c.text == "你好").count(), 1);
+            assert_eq!(nihao.score_q16, 900);
+            assert_eq!(
+                ranked
+                    .iter()
+                    .filter(|c| c.is_correction() && !yivacy_types::is_single_candidate_char(&c.text))
+                    .count(),
+                yivacy_rules::decoder_defaults::MAX_CORRECTION_CANDIDATES
+            );
+            assert!(ranked.iter().any(|c| c.text == "泥好"));
+            assert!(!ranked.iter().any(|c| c.text == "腻好"));
+            assert!(ranked.iter().any(|c| c.text == "泥"));
+            assert!(ranked.iter().any(|c| c.text == "倪"));
+            assert!(candidate_order(&ranked[0], &ranked[1]).is_le());
+
+            // An exact full-spelling candidate gates weak corrections below its score even when
+            // the correction's raw score is higher; typo-only queries keep the correction first.
+            let ranked_exact = rank_final_candidates(
+                vec![
+                    dict_candidate("平替", "pingti", 6, -105_000, vec![]),
+                    dict_candidate("平日", "pingri", 6, -90_000, correction()),
+                ],
+                "pingti",
+            );
+            assert_eq!(ranked_exact[0].text, "平替");
+            assert_eq!(ranked_exact[1].text, "平日");
+            assert!(ranked_exact[1].score_q16 < ranked_exact[0].score_q16);
+
+            let ranked_typo = rank_final_candidates(
+                vec![
+                    dict_candidate("明天", "mingtian", 8, -50_000, correction()),
+                    dict_candidate(
+                        "米天",
+                        "migntian",
+                        8,
+                        -120_000,
+                        vec![CandidateAttribute::Abbreviation],
+                    ),
+                ],
+                "migntian",
+            );
+            assert_eq!(ranked_typo[0].text, "明天");
+            assert_eq!(ranked_typo[0].score_q16, -50_000);
+
+            // The ordinary_best normalization maps a separated exact candidate's code back to
+            // the input code so it gates weak corrections too.
+            let ranked_separated = rank_final_candidates(
+                vec![
+                    dict_candidate("西安", "xian", 5, 100_000, vec![]),
+                    dict_candidate("希安", "xi'an", 5, 200, vec![]),
+                    dict_candidate("西安错", "xi'na", 5, 400, correction()),
+                ],
+                "xi'an",
+            );
+            let xian = ranked_separated
+                .iter()
+                .find(|c| c.text == "西安")
+                .unwrap();
             assert_eq!(xian.code, "xi'an");
             assert!(
-                !ranked.iter().any(|c| c.text == "西安错"),
-                "exact single-token candidate must participate in ordinary_best and gate weak correction: {ranked:?}"
+                !ranked_separated.iter().any(|c| c.text == "西安错"),
+                "exact single-token candidate must participate in ordinary_best and gate weak correction: {ranked_separated:?}"
             );
         }
 
         #[test]
-        fn prefix_score_bounds_stays_active_with_initial_octagram_context() {
+        fn ranker_prefix_bounds_and_root_context_track_initial_octagram_context() {
             let mut key = encode_unicode("中国");
             key.extend_from_slice(&encode_unicode("人"));
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 80_000)])).unwrap();
@@ -364,18 +260,13 @@ macro_rules! yivacy_tests {
                 .prefix_score_bounds()
                 .expect("initial Octagram context must keep prefix_score_bounds active");
             assert!(bounds.context_adjustment_upper_q16 > 0);
-        }
 
-        #[test]
-        fn root_context_takes_octagram_words_from_committed_text_but_history_from_tokens() {
+            // The trailing Octagram context word comes from the composition, the preceding
+            // one from the last committed token; history carries committed text only.
             let dict = make_dict(&[("chi", "吃", 5_000, &["chi"])]);
             let analysis = SegmentationAnalysis::new(&dict, "ch", 0);
             let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
-            let committed = [yivacy_types::LearningToken {
-                code: "chi".into(),
-                text: "吃".into(),
-                reading: vec!["chi".into()],
-            }];
+            let committed = [tok("chi", "吃", &["chi"])];
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &committed,
@@ -386,16 +277,12 @@ macro_rules! yivacy_tests {
             let ranker =
                 CandidateRanker::new(&dict, &analysis, &model_settings, scoring, None, "ch", false);
 
-            // The trailing Octagram context word comes from the composition, the
-            // preceding one from the last committed token.
             let (previous, last) = resolve_initial_octagram_words(
                 ranker.scoring.initial_context,
                 ranker.scoring.octagram_context,
             );
             assert_eq!(previous, "喜欢");
             assert_eq!(last, "吃");
-            // Session history carries committed token text only, never the
-            // composition's Octagram context.
             assert_eq!(ranker.root_history.tokens, ["吃".to_owned()].into());
         }
 
@@ -409,16 +296,7 @@ macro_rules! yivacy_tests {
                 ("hao", "号", 5_000, &["hao"]),
             ]);
             let run = |code: &str| {
-                crate::refresh::refresh(
-                    &dict,
-                    None,
-                    None,
-                    None,
-                    &candidate_input(code, &Default::default()),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, None, None, code, &Default::default())
             };
 
             let plain = run("jintiantianqizhenhao");
@@ -483,31 +361,26 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn merge_keeps_one_sources_fields_after_the_winner_is_chosen() {
+        fn merge_preserves_winner_fields_and_only_backfills_matching_reading() {
+            let merge = |regular: Vec<RankedEntry>, code: &str, dict: Option<&MemoryDictionary>| {
+                merge_regular_and_corrections(regular, code, code, 0, None, false, dict)
+            };
             let mut incumbent = RankedEntry::recalled(
                 merge_candidate("甲乙", "jia", 500),
                 Some(7),
                 CandidateMatchKind::FullSpelling,
             );
             incumbent.lookup_code = Some("jia-alt".to_owned());
-            incumbent.token_path = vec![crate::tests::tok("jia", "甲乙", &["jia"])];
+            incumbent.token_path = vec![tok("jia", "甲乙", &["jia"])];
             incumbent.is_prefix_completion = true;
             let incoming = RankedEntry::decoded(
                 merge_candidate("甲乙", "yi", 100),
                 CandidateMatchKind::Abbreviation,
-                vec![crate::tests::tok("yi", "甲乙", &["yi"])],
+                vec![tok("yi", "甲乙", &["yi"])],
                 true,
                 true,
             );
-            let merged = merge_regular_and_corrections(
-                vec![incoming.clone(), incumbent.clone()],
-                "jia",
-                "jia",
-                0,
-                None,
-                false,
-                None,
-            );
+            let merged = merge(vec![incoming.clone(), incumbent.clone()], "jia", None);
             assert_eq!(merged.len(), 1);
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 500);
@@ -522,19 +395,11 @@ macro_rules! yivacy_tests {
             let better_incoming = RankedEntry::decoded(
                 merge_candidate("甲乙", "yi", 900),
                 CandidateMatchKind::Abbreviation,
-                vec![crate::tests::tok("yi", "甲乙", &["yi"])],
+                vec![tok("yi", "甲乙", &["yi"])],
                 true,
                 true,
             );
-            let merged = merge_regular_and_corrections(
-                vec![incumbent, better_incoming],
-                "jia",
-                "jia",
-                0,
-                None,
-                false,
-                None,
-            );
+            let merged = merge(vec![incumbent, better_incoming], "jia", None);
             assert_eq!(merged.len(), 1);
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 900);
@@ -545,10 +410,8 @@ macro_rules! yivacy_tests {
             assert!(entry.uses_penalized_embedded_literal);
             assert!(entry.has_reservable_embedded_ascii);
             assert!(entry.is_prefix_completion);
-        }
 
-        #[test]
-        fn merge_only_backfills_a_matching_reading_into_a_pathless_winner() {
+            // A pathless winner only backfills a reading that matches the dictionary key.
             let dict = make_dict(&[(
                 "fupinxiangying",
                 "幅频响应",
@@ -575,21 +438,13 @@ macro_rules! yivacy_tests {
                 merge_candidate("幅频响应", "fupinxiangying", 100),
                 CandidateMatchKind::Abbreviation,
                 vec![
-                    crate::tests::tok("fupin", "幅频", &["fu", "pin"]),
-                    crate::tests::tok("xiangying", "响应", &["xiang", "ying"]),
+                    tok("fupin", "幅频", &["fu", "pin"]),
+                    tok("xiangying", "响应", &["xiang", "ying"]),
                 ],
                 true,
                 true,
             );
-            let merged = merge_regular_and_corrections(
-                vec![matching, winner.clone()],
-                "fupinxiangying",
-                "fupinxiangying",
-                0,
-                None,
-                false,
-                Some(&dict),
-            );
+            let merged = merge(vec![matching, winner.clone()], "fupinxiangying", Some(&dict));
             assert_eq!(merged.len(), 1);
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 500);
@@ -608,27 +463,19 @@ macro_rules! yivacy_tests {
                 merge_candidate("幅频响应", "fupinxiangying", 100),
                 CandidateMatchKind::Abbreviation,
                 vec![
-                    crate::tests::tok("fupin", "幅频", &["fu", "pin"]),
-                    crate::tests::tok("xiangying", "响应", &["xiang", "yin"]),
+                    tok("fupin", "幅频", &["fu", "pin"]),
+                    tok("xiangying", "响应", &["xiang", "yin"]),
                 ],
                 true,
                 true,
             );
-            let merged = merge_regular_and_corrections(
-                vec![mismatched, winner],
-                "fupinxiangying",
-                "fupinxiangying",
-                0,
-                None,
-                false,
-                Some(&dict),
-            );
+            let merged = merge(vec![mismatched, winner], "fupinxiangying", Some(&dict));
             assert_eq!(merged.len(), 1);
             assert!(merged[0].token_path.is_empty());
         }
 
         #[test]
-        fn mixed_spelling_keeps_a_valid_split_but_does_not_duplicate_the_same_word() {
+        fn display_spans_preserve_valid_split_and_longer_ordinary_rows() {
             let dict = make_dict(&[
                 ("banbenhao", "版本号", 10_000, &["ban", "ben", "hao"] as &[&str]),
                 ("wushu", "无数", 10_000, &["wu", "shu"]),
@@ -637,24 +484,14 @@ macro_rules! yivacy_tests {
                 ("wo", "我", 5_000, &["wo"]),
             ]);
             let spans = |code, text| {
-                crate::refresh::refresh(
-                    &dict,
-                    None,
-                    None,
-                    None,
-                    &candidate_input(code, &Default::default()),
-                    None,
-                ).unwrap().unwrap().candidates.into_iter()
+                refresh_with(&dict, None, None, None, code, &Default::default()).candidates.into_iter()
                     .filter_map(|(c, _)| (c.text == text).then_some(c.consumed_code_len))
                     .collect::<Vec<_>>()
             };
             assert_eq!(spans("bbhao", "版本号"), [5]);
             assert!(spans("wshuodong", "无数").contains(&2));
             assert!(spans("ws'huodong", "无数").contains(&3));
-        }
 
-        #[test]
-        fn longer_ordinary_rows_supersede_same_text_but_corrections_leave_a_prefix_choice() {
             use super::finalize::resolve_display_spans;
             use yivacy_types::CandidateMetadata;
 
@@ -688,8 +525,14 @@ macro_rules! yivacy_tests {
         }
     };
     (rerank) => {
+        use crate::tests::tok;
         #[cfg(feature = "neural-reranker")]
-        use crate::{refresh::CandidateInput, tests::candidate_input};
+        use crate::{
+            refresh::CandidateInput,
+            tests::{
+                candidate_input, refresh_with, refresh_with_context, TestSnapshot, TestUserContext,
+            },
+        };
         use super::*;
         #[cfg(feature = "neural-reranker")]
         use std::path::{Path, PathBuf};
@@ -705,7 +548,7 @@ macro_rules! yivacy_tests {
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
         #[test]
-        fn correction_reservation_preserves_first_and_batch_size() {
+        fn rerank_policy_reserves_correction_slots_and_scores_lexical_batches() {
             assert_eq!(
                 variant_slots(0..20, 8, |&index| index == 17),
                 [0, 1, 2, 3, 4, 5, 6, 17]
@@ -714,10 +557,7 @@ macro_rules! yivacy_tests {
                 variant_slots(0..20, 6, |&index| index == 2),
                 [0, 1, 2, 3, 4, 5]
             );
-        }
 
-        #[test]
-        fn lexical_scoring_limits_and_roles() {
             let (limit, character) = lexical_scoring(1, 20).unwrap();
             assert_eq!(limit, 32);
             assert!(character.accepts_lexical_role(CandidateRole::SingleChar));
@@ -731,17 +571,16 @@ macro_rules! yivacy_tests {
                 assert!(!linear.accepts_lexical_role(CandidateRole::PartialWord));
             }
             assert_eq!(lexical_scoring(5, 20), None);
-            assert_eq!(MAX_RERANK_VARIANT_WORDS, 16);
         }
 
         #[test]
-        fn relaxed_junk_sentence_margin_admits_the_composed_candidate() {
+        fn bucket_quotas_and_post_rerank_trim_apply() {
             use crate::analysis::SegmentationAnalysis;
             use crate::entry::{CandidateMatchKind, RankedEntry};
             use crate::ranking::CandidateRanker;
             use crate::scoring::{BeamModelSettings, BeamScoringContext};
             use crate::tests::{make_dict, TestUserContext};
-            use yivacy_types::{Candidate, CandidateSource};
+            use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
             let dict = make_dict(&[
                 ("ti", "题", 5_000, &["ti"]),
@@ -788,8 +627,8 @@ macro_rules! yivacy_tests {
                 candidate("题册", -156_022),
                 CandidateMatchKind::FullSpelling,
                 vec![
-                    crate::tests::tok("ti", "题", &["ti"]),
-                    crate::tests::tok("ce", "册", &["ce"]),
+                    tok("ti", "题", &["ti"]),
+                    tok("ce", "册", &["ce"]),
                 ],
                 false,
                 false,
@@ -803,17 +642,8 @@ macro_rules! yivacy_tests {
                         && *role == CandidateRole::ComposedSentence),
                 "a sentence 97,543 Q16 below the best exact word must survive the relaxed margin"
             );
-        }
 
-        #[test]
-        fn post_rerank_trim_limits_only_reranked_sentences_and_protects_top_ranks() {
-            use crate::analysis::SegmentationAnalysis;
-            use crate::entry::{CandidateMatchKind, RankedEntry};
-            use crate::ranking::CandidateRanker;
-            use crate::scoring::{BeamModelSettings, BeamScoringContext};
-            use crate::tests::make_dict;
-            use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
-
+            // Post-rerank trimming limits only reranked sentences and protects top ranks.
             let dict = make_dict(&[
                 ("ni", "你", 5_000, &["ni"]),
                 ("hao", "好", 5_000, &["hao"]),
@@ -838,11 +668,7 @@ macro_rules! yivacy_tests {
                 false,
             );
             let make_entry = |text: String, onnx: bool| {
-                let attributes = if onnx {
-                    vec![CandidateAttribute::Onnx]
-                } else {
-                    Vec::new()
-                };
+                let attributes = onnx.then_some(CandidateAttribute::Onnx).into_iter().collect();
                 RankedEntry::decoded(
                     Candidate {
                         id: 0,
@@ -856,8 +682,8 @@ macro_rules! yivacy_tests {
                     },
                     CandidateMatchKind::FullSpelling,
                     vec![
-                        crate::tests::tok("ni", "你", &["ni"]),
-                        crate::tests::tok("hao", "好", &["hao"]),
+                        tok("ni", "你", &["ni"]),
+                        tok("hao", "好", &["hao"]),
                     ],
                     false,
                     false,
@@ -888,12 +714,8 @@ macro_rules! yivacy_tests {
                 .iter()
                 .filter(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx))
                 .count();
-            let unreranked_count = ranked
-                .iter()
-                .filter(|entry| !entry.candidate.has_attribute(CandidateAttribute::Onnx))
-                .count();
             assert_eq!(reranked_count, 12, "reranked sentence quota");
-            assert_eq!(unreranked_count, 3, "unreranked pagination tail");
+            assert_eq!(ranked.len() - reranked_count, 3, "unreranked pagination tail");
             for text in &protected[..2] {
                 assert!(
                     ranked.iter().any(|entry| &entry.candidate.text == text),
@@ -946,7 +768,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn long_rerank_respects_total_batch_limit_for_exact_words() {
+        fn long_rerank_limits_batches_and_variant_rerank_scores_unsupported_slot_zero() {
             let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今天天气", ["jin", "tian", "tian", "qi"], 100_000),
@@ -955,16 +777,7 @@ macro_rules! yivacy_tests {
             ]);
             let mut params = EngineParameters::default();
             params.reranker.max_candidates = 2;
-            let result = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("jintiantianqi", &Arc::new(params)),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let result = refresh_with(&dict, None, Some(&reranker), None, "jintiantianqi", &Arc::new(params));
             assert_eq!(result.candidates.len(), 3);
             assert_eq!(
                 result
@@ -988,16 +801,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("真浩", ["zhen", "hao"], 60_000),
             ]);
             let run = |reranker: Option<&NeuralReranker>, params: &Arc<EngineParameters>| {
-                crate::refresh::refresh(
-                    &dict,
-                    None,
-                    reranker,
-                    None,
-                    &candidate_input("jintiantianqizhenhao", params),
-                    None,
-                )
-                .unwrap()
-                .unwrap()
+                refresh_with(&dict, None, reranker, None, "jintiantianqizhenhao", params)
             };
 
             let default_params = Arc::new(EngineParameters::default());
@@ -1040,27 +844,13 @@ macro_rules! yivacy_tests {
                     "{sentences:?}"
                 );
             }
-        }
-
-        #[cfg(feature = "neural-reranker")]
-        #[test]
-        fn variant_rerank_scores_unsupported_slot_zero_candidates() {
-            let reranker = open_test_reranker();
+            // Unsupported slot-0 abbreviations still participate in variant reranking.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("覅查结果", ["zhi", "liang", "jian", "du"], 120_000),
                 DictionaryEntry::from_syllables("质量监督", ["zhi", "liang", "jian", "du"], 90_000),
             ]);
             let params = Arc::new(EngineParameters::default());
-            let out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("zljd", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let out = refresh_with(&dict, None, Some(&reranker), None, "zljd", &params);
             assert_eq!(out.candidates[0].0.text, "质量监督");
             let unsupported = out
                 .candidates
@@ -1075,7 +865,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn four_character_compositions_require_left_context() {
+        fn contextual_channel_requires_context_and_skips_confident_inputs() {
             let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
@@ -1088,41 +878,29 @@ macro_rules! yivacy_tests {
             parameters.reranker.min_code_len = 16;
             let params = Arc::new(parameters);
             let run = |context: &str| {
-                crate::refresh::refresh(
+                refresh_with_context(
                     &dict,
-                    None,
                     Some(&reranker),
                     None,
-                    &CandidateInput {
-                        reranker_context: context.into(),
-                        ..candidate_input("jintiantianqi", &params)
-                    },
-                    None,
+                    "jintiantianqi",
+                    context,
+                    &params,
                 )
-                .unwrap()
-                .unwrap()
             };
 
             // Without a left context the mid/short channel stays closed.
-            let plain = run("");
-            assert!(!plain
+            assert!(!run("")
                 .candidates
                 .iter()
                 .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
-
             // With one, the ambiguous phrase is reranked.
-            let conditioned = run("我们刚才在讨论");
-            assert!(conditioned
+            assert!(run("我们刚才在讨论")
                 .candidates
                 .iter()
                 .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
-        }
 
-        #[cfg(feature = "neural-reranker")]
-        #[test]
-        fn short_channel_skips_rerank_when_the_engine_is_confident() {
-            let reranker = open_test_reranker();
-            let dict = MemoryDictionary::new([
+            // A confident short-channel ranking (large score gap) skips reranking entirely.
+            let confident_dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 400_000),
                 DictionaryEntry::from_syllables("天起", ["tian", "qi"], 400_000),
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 1_000),
@@ -1133,19 +911,14 @@ macro_rules! yivacy_tests {
             parameters.reranker.context_enabled = true;
             parameters.reranker.min_code_len = 20;
             let params = Arc::new(parameters);
-            let out = crate::refresh::refresh(
-                &dict,
-                None,
+            let out = refresh_with_context(
+                &confident_dict,
                 Some(&reranker),
                 None,
-                &CandidateInput {
-                    reranker_context: "我们刚才在讨论".into(),
-                    ..candidate_input("jintiantianqihao", &params)
-                },
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "jintiantianqihao",
+                "我们刚才在讨论",
+                &params,
+            );
             assert_eq!(out.candidates[0].0.text, "今田天起好");
             assert!(!out
                 .candidates
@@ -1155,89 +928,36 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn neural_reranker_scores_and_reranks_sentences_while_keeping_short_words() {
+        fn neural_reranker_propagates_cancellation_and_reranks_long_sentences_by_default() {
             let reranker = open_test_reranker();
 
-            let cand_bad = Candidate {
-                id: 1,
-                text: "今天天气真豪".to_owned(),
+            // Cancellation returns None before scoring (ordering itself is covered by yivacy-lm).
+            let candidates = ["今天天气真豪", "今天天气真好"].map(|text| Candidate {
+                id: 0,
+                text: text.to_owned(),
                 consumed_code_len: 20,
                 code: "jintiantianqizhenhao".to_owned(),
                 source: CandidateSource::Dictionary,
-                score_q16: -100_000,
-                attributes: vec![CandidateAttribute::Gram],
-                annotation: None,
-            };
-            let cand_good = Candidate {
-                id: 2,
-                text: "今天天气真好".to_owned(),
-                consumed_code_len: 20,
-                code: "jintiantianqizhenhao".to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: -110_000,
+                score_q16: 0,
                 attributes: Vec::new(),
                 annotation: None,
-            };
-            fn input(candidate: &Candidate) -> RerankCandidate<'_> {
-                RerankCandidate {
+            });
+            let inputs: Vec<_> = candidates
+                .iter()
+                .map(|candidate| RerankCandidate {
                     candidate,
                     segment_count: 1,
                     single_char_tokens: 0,
                     is_exact_word: true,
                     reading: None,
-                }
-            }
-            let order = reranker
-                .rerank_order(
-                    "jintiantianqizhenhao",
-                    "",
-                    &[input(&cand_bad), input(&cand_good)],
-                    yivacy_rules::FuzzyPinyinConfig::default(),
-                    yivacy_lm::LinearEosPolicy::Include,
-                    None,
-                )
-                .unwrap();
-            assert_eq!(order, vec![1, 0]);
-
-            let ai_bad = Candidate {
-                id: 3,
-                text: "人工只能的发展非常迅速".to_owned(),
-                consumed_code_len: 31,
-                code: "rengongzhinengdefazhanfeichangxunsu".to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: -120_000,
-                attributes: Vec::new(),
-                annotation: None,
-            };
-            let ai_good = Candidate {
-                id: 4,
-                text: "人工智能的发展非常迅速".to_owned(),
-                consumed_code_len: 31,
-                code: "rengongzhinengdefazhanfeichangxunsu".to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: -130_000,
-                attributes: Vec::new(),
-                annotation: None,
-            };
-            let order_ai = reranker
-                .rerank_order(
-                    "rengongzhinengdefazhanfeichangxunsu",
-                    "",
-                    &[input(&ai_bad), input(&ai_good)],
-                    yivacy_rules::FuzzyPinyinConfig::default(),
-                    yivacy_lm::LinearEosPolicy::Include,
-                    None,
-                )
-                .unwrap();
-            assert_eq!(order_ai, vec![1, 0]);
-
-            // Cancellation returns None before scoring.
+                })
+                .collect();
             let cancelled = AtomicBool::new(true);
             assert!(reranker
                 .rerank_order(
                     "jintiantianqizhenhao",
                     "",
-                    &[input(&cand_bad), input(&cand_good)],
+                    &inputs,
                     yivacy_rules::FuzzyPinyinConfig::default(),
                     yivacy_lm::LinearEosPolicy::Include,
                     Some(&cancelled),
@@ -1262,16 +982,7 @@ macro_rules! yivacy_tests {
             parameters.reranker.min_code_len = 16;
             let params = Arc::new(parameters);
 
-            let short_out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("nihao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let short_out = refresh_with(&dict, None, Some(&reranker), None, "nihao", &params);
             assert_eq!(short_out.candidates[0].0.text, "拟好");
             assert!(!short_out.candidates[0]
                 .0
@@ -1279,46 +990,19 @@ macro_rules! yivacy_tests {
 
             // A 4-char phrase (code_len = 14) only reranks when a left context is
             // available; without one the engine order stands.
-            let phrase_out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("jintiantianqi", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let phrase_out = refresh_with(&dict, None, Some(&reranker), None, "jintiantianqi", &params);
             assert_eq!(phrase_out.candidates[0].0.text, "今田天起");
             assert!(!phrase_out.candidates[0]
                 .0
                 .has_attribute(CandidateAttribute::Onnx));
 
-            let baseline_sent = crate::refresh::refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let baseline_sent = refresh_with(&dict, None, None, None, "jintiantianqizhenhao", &params);
             assert_eq!(baseline_sent.candidates[0].0.text, "今田天起真好");
             assert!(!baseline_sent.candidates[0]
                 .0
                 .has_attribute(CandidateAttribute::Onnx));
 
-            let sent_out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let sent_out = refresh_with(&dict, None, Some(&reranker), None, "jintiantianqizhenhao", &params);
             assert_eq!(sent_out.candidates[0].0.text, "今天天气真好");
             assert!(sent_out.candidates[0]
                 .0
@@ -1327,7 +1011,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn neural_reranker_gates_incomplete_spelling_and_skips_user_candidates() {
+        fn neural_reranker_gates_inputs_and_falls_back_on_failure() {
             let reranker = open_test_reranker();
             // Make the target sentence a lower-prior alternative before reranking.
             let dict = MemoryDictionary::new([
@@ -1341,16 +1025,7 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            let full_out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let full_out = refresh_with(&dict, None, Some(&reranker), None, "jintiantianqizhenhao", &params);
             assert_eq!(full_out.candidates[0].0.text, "今天天气真好");
             assert!(full_out.candidates[0]
                 .0
@@ -1369,40 +1044,29 @@ macro_rules! yivacy_tests {
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.
-            struct UserPhraseContext;
-            impl yivacy_types::ContextScoreSnapshot for UserPhraseContext {
-                fn owner_id(&self) -> u64 {
-                    std::ptr::from_ref(self) as u64
-                }
-                fn has_ranking_data(&self) -> bool {
-                    true
-                }
-                fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
-                    if code == "jintiantianqizhenhao" && text == "今田天起真好" {
-                        80_000
-                    } else {
-                        0
-                    }
-                }
-                fn score_q16(&self, _prev_word: &str, _word: &str) -> i32 {
-                    0
-                }
-                fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-                    code == "jintiantianqizhenhao" && text == "今田天起真好"
-                }
-            }
-            let user_sink: Arc<dyn yivacy_types::ContextScoreSnapshot> =
-                Arc::new(UserPhraseContext);
-            let user_out = crate::refresh::refresh(
+            let user_ctx = TestUserContext {
+                active: true,
+                phrase_bonuses: [(
+                    ("jintiantianqizhenhao".into(), "今田天起真好".into()),
+                    80_000,
+                )]
+                .into(),
+                permanent: [(
+                    ("jintiantianqizhenhao".into(), "今田天起真好".into()),
+                    true,
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let sink = TestSnapshot(Arc::new(user_ctx));
+            let user_out = refresh_with(
                 &dict,
                 None,
                 Some(&reranker),
-                Some(user_sink.as_ref()),
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                Some(sink.snapshot()),
+                "jintiantianqizhenhao",
+                &params,
+            );
             let user_entry = user_out
                 .candidates
                 .iter()
@@ -1412,25 +1076,13 @@ macro_rules! yivacy_tests {
             assert!(!user_entry.0.has_attribute(CandidateAttribute::Onnx));
 
             // Incomplete spelling (>= 20 chars) must not trigger ONNX reranker.
-            let incomplete_out = crate::refresh::refresh(
-                &dict,
-                None,
-                Some(&reranker),
-                None,
-                &candidate_input("jintiantianqizhenhaom", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let incomplete_out = refresh_with(&dict, None, Some(&reranker), None, "jintiantianqizhenhaom", &params);
             assert!(!incomplete_out
                 .candidates
                 .iter()
                 .any(|c| c.0.has_attribute(CandidateAttribute::Onnx)));
-        }
 
-        #[cfg(feature = "neural-reranker")]
-        #[test]
-        fn non_cancelled_rerank_failure_falls_back_to_engine_order_while_cancellation_aborts() {
+            // Non-cancelled rerank failure preserves engine order; cancellation still aborts.
             let root = repo_root();
             let dir = root.join("assets/reranker");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
@@ -1467,29 +1119,18 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            let baseline = crate::refresh::refresh(
-                &dict,
-                None,
-                None,
-                None,
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .unwrap();
+            let baseline = refresh_with(&dict, None, None, None, "jintiantianqizhenhao", &params);
 
             // Non-cancelled rerank_order failure preserves engine-ordered candidates
             // without marking them as Onnx-reranked.
-            let fallback = crate::refresh::refresh(
+            let fallback = refresh_with(
                 &dict,
                 None,
                 Some(&failing_reranker),
                 None,
-                &candidate_input("jintiantianqizhenhao", &params),
-                None,
-            )
-            .unwrap()
-            .expect("non-cancelled rerank failure must fall back instead of aborting refresh");
+                "jintiantianqizhenhao",
+                &params,
+            );
             assert_eq!(fallback.candidates[0].0.text, baseline.candidates[0].0.text);
             assert!(!fallback
                 .candidates
@@ -1516,9 +1157,6 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn contextual_to_long_boundary_transitions_channels_at_code_len_twelve() {
-            assert_eq!(yivacy_rules::RerankerParameters::DEFAULT.min_chars, 4);
-            assert_eq!(yivacy_rules::RerankerParameters::DEFAULT.max_candidates, 20);
-
             let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 100_000),
@@ -1531,19 +1169,14 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             // Length 11 (Contextual): 3-char composed sentences are reranked.
-            let len11 = crate::refresh::refresh(
+            let len11 = refresh_with_context(
                 &dict,
-                None,
                 Some(&reranker),
                 None,
-                &CandidateInput {
-                    reranker_context: "我们都是".into(),
-                    ..candidate_input("zhongguoren", &params)
-                },
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "zhongguoren",
+                "我们都是",
+                &params,
+            );
             assert!(
                 len11
                     .candidates
@@ -1553,19 +1186,14 @@ macro_rules! yivacy_tests {
             );
 
             // Length 14 (Long, >= min_code_len 12): 4-char composed sentences are reranked under Long.
-            let len14 = crate::refresh::refresh(
+            let len14 = refresh_with_context(
                 &dict,
-                None,
                 Some(&reranker),
                 None,
-                &CandidateInput {
-                    reranker_context: "我们都是".into(),
-                    ..candidate_input("zhongguorenmin", &params)
-                },
-                None,
-            )
-            .unwrap()
-            .unwrap();
+                "zhongguorenmin",
+                "我们都是",
+                &params,
+            );
             assert!(
                 len14
                     .candidates

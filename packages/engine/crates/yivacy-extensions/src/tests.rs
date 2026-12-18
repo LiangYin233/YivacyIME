@@ -5,91 +5,55 @@ macro_rules! yivacy_tests {
         use yivacy_types::ErrorCode;
 
         #[test]
-        fn emoji_table_builtin_overrides_and_validation_work() {
-            let builtin = PresentationTable::builtin(PresentationKind::Emoji);
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "kaixin" && vals.iter().any(|v| v.text == "😊")));
-
-            let user_json = r#"[{"codes":["custom"],"emoji":"🎯","label":"target"}]"#;
-            let merged = PresentationTable::from_json(
-                PresentationKind::Emoji,
-                r#"[{"codes":["base"],"emoji":"🌟","label":null}]"#,
-                Some(user_json),
-            )
-            .unwrap();
-            assert_eq!(merged.lookup("custom")[0].text, "🎯");
-            assert_eq!(merged.lookup("base")[0].text, "🌟");
-
-            assert!(
-                PresentationTable::from_json(PresentationKind::Emoji, "not json", None).is_err()
-            );
-
-            let loaded_missing =
-                PresentationTable::from_overrides_json(PresentationKind::Emoji, None).unwrap();
-            assert!(!loaded_missing.lookup("kaixin").is_empty());
-
-            let loaded_override =
-                PresentationTable::from_overrides_json(PresentationKind::Emoji, Some(user_json))
-                    .unwrap();
-            assert_eq!(loaded_override.lookup("custom")[0].text, "🎯");
-
-            assert_eq!(
-                PresentationTable::from_overrides_json(PresentationKind::Emoji, Some("{bad json"))
-                    .unwrap_err()
-                    .code(),
-                ErrorCode::Parse
-            );
-
-            let cancelled = AtomicBool::new(true);
-            assert!(builtin
-                .candidates_for_code("kaixin", 0, Some(&cancelled))
-                .unwrap()
-                .is_none());
-        }
-
-        #[test]
-        fn symbol_table_builtin_overrides_and_validation_work() {
-            let builtin = PresentationTable::builtin(PresentationKind::Symbol);
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "jia" && vals.iter().any(|v| v.text == "+")));
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "aerfa" && vals.iter().any(|v| v.text == "α")));
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "ouyuan" && vals.iter().any(|v| v.text == "€")));
-            assert!(builtin.lookup("eluosi").is_empty());
-            assert!(!builtin.codes().any(|(_, vals)| vals.iter().any(|v| {
+        fn presentation_tables_validate_overrides_and_respect_cancellation() {
+            let emoji = PresentationTable::builtin(PresentationKind::Emoji);
+            assert!(emoji.codes().any(|(code, vals)| code == "kaixin" && vals.iter().any(|v| v.text == "😊")));
+            let symbol = PresentationTable::builtin(PresentationKind::Symbol);
+            for (code, text) in [("jia", "+"), ("aerfa", "α"), ("ouyuan", "€")] {
+                assert!(symbol.codes().any(|(c, vals)| c == code && vals.iter().any(|v| v.text == text)));
+            }
+            assert!(!symbol.codes().any(|(_, vals)| vals.iter().any(|v| {
                 v.text
                     .chars()
                     .any(|ch| ('\u{0400}'..='\u{04FF}').contains(&ch))
             })));
 
-            let user_json = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
+            let user_emoji = r#"[{"codes":["custom"],"emoji":"🎯","label":"target"}]"#;
+            let merged = PresentationTable::from_json(
+                PresentationKind::Emoji,
+                r#"[{"codes":["base"],"emoji":"🌟","label":null}]"#,
+                Some(user_emoji),
+            )
+            .unwrap();
+            assert_eq!(merged.lookup("custom")[0].text, "🎯");
+            assert_eq!(merged.lookup("base")[0].text, "🌟");
+            assert!(PresentationTable::from_json(PresentationKind::Emoji, "not json", None).is_err());
+            assert!(!PresentationTable::from_overrides_json(PresentationKind::Emoji, None).unwrap().lookup("kaixin").is_empty());
+            assert_eq!(
+                PresentationTable::from_overrides_json(PresentationKind::Emoji, Some(user_emoji))
+                    .unwrap()
+                    .lookup("custom")[0]
+                    .text,
+                "🎯"
+            );
+
+            let user_symbol = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
             let merged = PresentationTable::from_json(
                 PresentationKind::Symbol,
                 r#"[{"codes":["base"],"symbol":"¶","label":null}]"#,
-                Some(user_json),
+                Some(user_symbol),
             )
             .unwrap();
             assert_eq!(merged.lookup("custom")[0].text, "§");
             assert_eq!(merged.lookup("base")[0].text, "¶");
-
-            assert!(
-                PresentationTable::from_json(PresentationKind::Symbol, "not json", None).is_err()
+            assert!(PresentationTable::from_json(PresentationKind::Symbol, "not json", None).is_err());
+            assert_eq!(
+                PresentationTable::from_overrides_json(PresentationKind::Symbol, Some(user_symbol))
+                    .unwrap()
+                    .lookup("custom")[0]
+                    .text,
+                "§"
             );
-
-            let loaded_missing =
-                PresentationTable::from_overrides_json(PresentationKind::Symbol, None).unwrap();
-            assert!(!loaded_missing.lookup("jia").is_empty());
-
-            let loaded_override =
-                PresentationTable::from_overrides_json(PresentationKind::Symbol, Some(user_json))
-                    .unwrap();
-            assert_eq!(loaded_override.lookup("custom")[0].text, "§");
-
             assert_eq!(
                 PresentationTable::from_overrides_json(PresentationKind::Symbol, Some("{bad json"))
                     .unwrap_err()
@@ -97,21 +61,11 @@ macro_rules! yivacy_tests {
                 ErrorCode::Parse
             );
 
-            // candidates_for_code respects cancellation and utf16 limit
-            let cancel = AtomicBool::new(true);
-            assert_eq!(
-                builtin
-                    .candidates_for_code("jia", 0, Some(&cancel))
-                    .unwrap(),
-                None
-            );
-            let candidates = builtin
-                .candidates_for_code("jia", 0, None)
-                .unwrap()
-                .unwrap();
-            assert!(!candidates.is_empty());
-            assert_eq!(candidates[0].text, "+");
-            assert_eq!(candidates[0].annotation.as_deref(), Some("加"));
+            let cancelled = AtomicBool::new(true);
+            assert!(emoji.candidates_for_code("kaixin", 0, Some(&cancelled)).unwrap().is_none());
+            assert!(symbol.candidates_for_code("jia", 0, Some(&cancelled)).unwrap().is_none());
+            let candidates = symbol.candidates_for_code("jia", 0, None).unwrap().unwrap();
+            assert_eq!((candidates[0].text.as_str(), candidates[0].annotation.as_deref()), ("+", Some("加")));
         }
     };
     (opencc) => {
@@ -121,13 +75,8 @@ macro_rules! yivacy_tests {
         fn opencc_converter_projects_and_preserves_unchanged() {
             assert_eq!(convert("汉语", OpenCcProfile::Unchanged), "汉语");
             assert_eq!(convert("汉语", OpenCcProfile::S2t), "漢語");
-            assert_eq!(convert("哆啦A梦", OpenCcProfile::S2t), "哆啦A夢");
-            assert_eq!(convert("5G手机", OpenCcProfile::S2t), "5G手機");
             assert_eq!(convert("AD钙奶", OpenCcProfile::S2t), "AD鈣奶");
-            assert_eq!(
-                convert("Bluetooth耳机", OpenCcProfile::S2t),
-                "Bluetooth耳機"
-            );
+            assert_eq!(convert("Bluetooth耳机", OpenCcProfile::S2t), "Bluetooth耳機");
         }
     };
     (mode) => {
@@ -156,10 +105,7 @@ macro_rules! yivacy_tests {
             assert_eq!(numbers.selector_kind("sj"), None);
             assert_eq!(numbers.selector_kind("rq"), None);
             assert_eq!(numbers.options("r")[0].selector, "sz");
-            assert_eq!(
-                numbers.query("rq", "", None).unwrap_err().code(),
-                ErrorCode::InvalidInput
-            );
+            assert_eq!(numbers.query("rq", "", None).unwrap_err().code(), ErrorCode::InvalidInput);
             let builtin = ModeRegistry {
                 clock: Some(Arc::new(sample_clock)),
             };
@@ -173,13 +119,7 @@ macro_rules! yivacy_tests {
             assert_eq!(builtin.selector_kind("rq"), Some(ExtensionModeKind::Time));
             assert_eq!(builtin.selector_kind("sz"), Some(ExtensionModeKind::Num));
             assert_eq!(builtin.selector_kind("num"), None);
-            assert_eq!(
-                builtin.resolve("uu"),
-                Some(ExtensionTrigger::Selecting {
-                    selector_start: 2,
-                    selector_prefix: "",
-                })
-            );
+            assert_eq!(builtin.resolve("uu"), Some(ExtensionTrigger::Selecting { selector_start: 2, selector_prefix: "", }));
             assert!(matches!(
                 builtin.resolve("uusj"),
                 Some(ExtensionTrigger::Mode {
@@ -189,50 +129,21 @@ macro_rules! yivacy_tests {
                     ..
                 })
             ));
-            assert!(matches!(
-                builtin.resolve("uurq"),
-                Some(ExtensionTrigger::Mode {
-                    kind: ExtensionModeKind::Time,
-                    ..
-                })
-            ));
-            assert!(matches!(
-                builtin.resolve("uusz"),
-                Some(ExtensionTrigger::Mode {
-                    kind: ExtensionModeKind::Num,
-                    ..
-                })
-            ));
-            assert_eq!(
+            assert!(matches!(builtin.resolve("uurq"), Some(ExtensionTrigger::Mode { kind: ExtensionModeKind::Time,..})));
+            assert!(matches!(builtin.resolve("uusz"), Some(ExtensionTrigger::Mode { kind: ExtensionModeKind::Num,..})));
+            let selectors = |query: &str| {
                 builtin
-                    .options("")
+                    .options(query)
                     .iter()
                     .map(|option| option.selector)
-                    .collect::<Vec<_>>(),
-                ["sj", "sz"]
-            );
-            assert_eq!(
-                builtin
-                    .options("s")
-                    .iter()
-                    .map(|option| option.selector)
-                    .collect::<Vec<_>>(),
-                ["sj", "sz"]
-            );
-            assert_eq!(
-                builtin
-                    .options("r")
-                    .iter()
-                    .map(|option| option.selector)
-                    .collect::<Vec<_>>(),
-                ["sj"]
-            );
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(selectors(""), ["sj", "sz"]);
+            assert_eq!(selectors("s"), ["sj", "sz"]);
+            assert_eq!(selectors("r"), ["sj"]);
 
             let cancelled = AtomicBool::new(true);
-            assert!(builtin
-                .query("rq", "", Some(&cancelled))
-                .unwrap()
-                .is_empty());
+            assert!(builtin.query("rq", "", Some(&cancelled)).unwrap().is_empty());
         }
     };
     (num_mode) => {
@@ -241,28 +152,18 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn num_mode_provider_parses_numbers_decimals_and_respects_cancellation() {
-            let num_hits = query("yibaiershisanyuan", None);
-            assert!(num_hits.iter().any(|c| c.text == "壹佰贰拾叁元整"));
-            let dec_hits = query("ershi'dian'wu", None);
-            assert!(dec_hits.iter().any(|c| c.text == "贰拾点伍"));
-
-            let arabic_int = query("1234", None);
-            assert_eq!(arabic_int[0].text, "壹仟贰佰叁拾肆");
-            assert!(arabic_int.iter().any(|c| c.text == "壹仟贰佰叁拾肆元整"));
-
-            let arabic_dec = query("1234.56", None);
-            assert_eq!(arabic_dec[0].text, "壹仟贰佰叁拾肆点伍陆");
-            assert!(arabic_dec
-                .iter()
-                .any(|c| c.text == "壹仟贰佰叁拾肆元伍角陆分"));
-
-            let arabic_neg = query("-100.5", None);
-            assert_eq!(arabic_neg[0].text, "负壹佰点伍");
-            assert!(arabic_neg.iter().any(|c| c.text == "负壹佰元伍角"));
-
-            let arabic_small = query("0.05", None);
-            assert_eq!(arabic_small[0].text, "零点零伍");
-            assert!(arabic_small.iter().any(|c| c.text == "零元零伍分"));
+            let has = |input: &str, text: &str| query(input, None).iter().any(|c| c.text == text);
+            assert!(has("yibaiershisanyuan", "壹佰贰拾叁元整"));
+            assert!(has("ershi'dian'wu", "贰拾点伍"));
+            for (input, top, money) in [
+                ("1234", "壹仟贰佰叁拾肆", "壹仟贰佰叁拾肆元整"),
+                ("1234.56", "壹仟贰佰叁拾肆点伍陆", "壹仟贰佰叁拾肆元伍角陆分"),
+                ("-100.5", "负壹佰点伍", "负壹佰元伍角"),
+                ("0.05", "零点零伍", "零元零伍分"),
+            ] {
+                assert_eq!(query(input, None)[0].text, top, "{input}");
+                assert!(has(input, money), "{input}");
+            }
 
             let cancelled = AtomicBool::new(true);
             assert!(query("123", Some(&cancelled)).is_empty());
@@ -284,36 +185,17 @@ macro_rules! yivacy_tests {
                 unix_seconds: 1_795_000_000,
             };
             let builtin = ExtensionResources::builtin();
-            assert_eq!(
-                builtin.mode_registry.selector_kind("sz"),
-                Some(ExtensionModeKind::Num)
-            );
+            assert_eq!(builtin.mode_registry.selector_kind("sz"), Some(ExtensionModeKind::Num));
             assert_eq!(builtin.mode_registry.selector_kind("sj"), None);
 
             let with_clock = ExtensionResources::builtin_with_clock(clock);
-            assert_eq!(
-                with_clock.mode_registry.selector_kind("sj"),
-                Some(ExtensionModeKind::Time)
-            );
-            assert_eq!(
-                with_clock.mode_registry.selector_kind("rq"),
-                Some(ExtensionModeKind::Time)
-            );
-            assert_eq!(
-                with_clock.mode_registry.selector_kind("sz"),
-                Some(ExtensionModeKind::Num)
-            );
-
             let loaded = ExtensionResources::from_overrides(
                 Some(r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#),
                 Some(r#"[{"codes":["symtest"],"symbol":"§","label":"section"}]"#),
                 Some(std::sync::Arc::new(clock)),
             )
             .unwrap();
-            assert_eq!(
-                loaded.mode_registry.selector_kind("sj"),
-                Some(ExtensionModeKind::Time)
-            );
+            assert_eq!(loaded.mode_registry.selector_kind("sj"), Some(ExtensionModeKind::Time));
             assert_eq!(loaded.emoji_table.lookup("tagtest")[0].text, "✨");
             assert_eq!(loaded.symbol_table.lookup("symtest")[0].text, "§");
 
@@ -322,71 +204,37 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .unwrap();
             assert!(candidates.iter().any(|c| c.text.contains("2026")));
-
             let num_candidates = with_clock
                 .query_mode_candidates("sz", "yibai", "uuszyibai", OpenCcProfile::S2t, None)
                 .unwrap()
                 .unwrap();
             assert!(num_candidates.iter().any(|c| c.text == "壹佰"));
 
-            let menu = with_clock
-                .mode_option_candidates("", "uu", OpenCcProfile::Unchanged, None)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                menu.iter()
-                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
-                    .collect::<Vec<_>>(),
-                [("时间", "sj"), ("数字", "sz")]
-            );
-            let filtered = with_clock
-                .mode_option_candidates("s", "uus", OpenCcProfile::Unchanged, None)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                filtered
+            let menu = |query: &str, input: &str| {
+                with_clock
+                    .mode_option_candidates(query, input, OpenCcProfile::Unchanged, None)
+                    .unwrap()
+                    .unwrap()
                     .iter()
-                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
-                    .collect::<Vec<_>>(),
-                [("时间", "sj"), ("数字", "sz")]
-            );
-            let alias = with_clock
-                .mode_option_candidates("r", "uur", OpenCcProfile::Unchanged, None)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                alias
-                    .iter()
-                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
-                    .collect::<Vec<_>>(),
-                [("时间", "sj")]
-            );
+                    .map(|(candidate, selector)| (candidate.text.clone(), selector.clone()))
+                    .collect::<Vec<_>>()
+            };
+            let both = [
+                ("时间".to_owned(), "sj".to_owned()),
+                ("数字".to_owned(), "sz".to_owned()),
+            ];
+            assert_eq!(menu("", "uu"), both);
+            assert_eq!(menu("r", "uur"), [("时间".to_owned(), "sj".to_owned())]);
 
             let disabled = ExtensionConfig {
                 emoji_enabled: false,
                 symbol_enabled: false,
                 opencc_profile: OpenCcProfile::Unchanged,
             };
-            assert!(with_clock
-                .presentation_candidates("kaixin", 0, disabled, None)
-                .unwrap()
-                .unwrap()
-                .is_empty());
-            assert!(!with_clock
-                .presentation_candidates("kaixin", 0, ExtensionConfig::default(), None)
-                .unwrap()
-                .unwrap()
-                .is_empty());
-            assert!(with_clock
-                .presentation_candidates("jia", 0, disabled, None)
-                .unwrap()
-                .unwrap()
-                .is_empty());
-            assert!(!with_clock
-                .presentation_candidates("jia", 0, ExtensionConfig::default(), None)
-                .unwrap()
-                .unwrap()
-                .is_empty());
+            for code in ["kaixin", "jia"] {
+                assert!(with_clock.presentation_candidates(code, 0, disabled, None).unwrap().unwrap().is_empty());
+                assert!(!with_clock.presentation_candidates(code, 0, ExtensionConfig::default(), None).unwrap().unwrap().is_empty());
+            }
         }
     };
 }

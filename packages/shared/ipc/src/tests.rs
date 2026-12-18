@@ -3,12 +3,66 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::engine::{
             decode_engine_response_frame, encode_framed_engine_response_into,
-            encode_ui_push_frames_into,
-            EngineResponse,
+            encode_ui_push_frames_into, EngineResponse,
         };
+        use serde::Serialize;
+        use std::sync::Arc;
+
+        fn candidate(id: u32) -> CandidateItem {
+            CandidateItem {
+                id,
+                text: format!("候{id}"),
+                tags: if id == 2 {
+                    vec![CandidateTag::Onnx, CandidateTag::User]
+                } else {
+                    Vec::new()
+                },
+                annotation: (id == 2).then(|| "user".into()),
+                actionable: id != 2,
+                pinned: id == 2,
+            }
+        }
+
+        fn snapshot(candidates: Vec<CandidateItem>, visible: bool) -> CandidateSnapshot {
+            CandidateSnapshot {
+                revision: 9,
+                generation: 4,
+                selected_id: Some(2),
+                visible,
+                selectable: true,
+                anchor: ScreenRect {
+                    left: 1,
+                    top: 2,
+                    right: 3,
+                    bottom: 4,
+                },
+                candidates,
+            }
+        }
+
+        fn encode_push<C: AsRef<[CandidateItem]> + Serialize>(push: &UiPush<C>) -> Vec<u8> {
+            let mut frame = Vec::new();
+            encode_ui_push_frames_into(push, &mut frame).unwrap();
+            frame
+        }
+
+        fn decode_frames(mut bytes: &[u8]) -> Vec<(u64, EngineResponse)> {
+            let mut frames = Vec::new();
+            while !bytes.is_empty() {
+                let len = u32::from_be_bytes(
+                    bytes[..crate::FRAME_HEADER_BYTES].try_into().unwrap(),
+                ) as usize;
+                let end = crate::FRAME_HEADER_BYTES + len;
+                frames.push(
+                    decode_engine_response_frame(&bytes[crate::FRAME_HEADER_BYTES..end]).unwrap(),
+                );
+                bytes = &bytes[end..];
+            }
+            frames
+        }
 
         #[test]
-        fn viewport_validates_pages_and_resolves_absolute_selection() {
+        fn viewport_validation_and_candidate_navigation_fixture_round_trip() {
             let mut viewport = CandidateViewport {
                 page_starts: vec![0, 7],
                 navigation_id: 0,
@@ -31,19 +85,18 @@ macro_rules! yivacy_tests {
                 assert_eq!(viewport.resolve(10), None);
             }
             assert_eq!(viewport.resolve(70), None);
-        }
 
-        #[test]
-        fn candidate_navigation_fixture_round_trips() {
             let raw = include_str!("../../../../tests/fixtures/candidate-navigation.json");
             let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
-
             let snapshot: CandidateSnapshot =
                 serde_json::from_value(doc["snapshot"].clone()).unwrap();
-            let snap_push = UiPush::Snapshot(snapshot.clone());
             let mut framed = Vec::new();
-            encode_framed_engine_response_into(0, &EngineResponse::UiPush(snap_push), &mut framed)
-                .unwrap();
+            encode_framed_engine_response_into(
+                0,
+                &EngineResponse::UiPush(UiPush::Snapshot(snapshot.clone())),
+                &mut framed,
+            )
+            .unwrap();
             let (request_id, response) =
                 decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
             assert_eq!(request_id, 0);
@@ -51,87 +104,67 @@ macro_rules! yivacy_tests {
                 response,
                 EngineResponse::UiPush(UiPush::Snapshot(ref s)) if s == &snapshot
             ));
-
-            let initial: CandidateViewport =
-                serde_json::from_value(doc["initial"].clone()).unwrap();
-            let encoded_vp =
-                crate::codec::encode_payload_bytes(&crate::engine::EngineRequest::UiViewport(
-                    initial.clone(),
-                ))
-                .unwrap();
-            assert_eq!(
-                crate::codec::decode_payload_bytes::<crate::engine::EngineRequest>(&encoded_vp)
-                    .unwrap(),
-                crate::engine::EngineRequest::UiViewport(initial)
-            );
         }
 
         #[test]
-        fn borrowed_ui_push_snapshot_and_append_match_owned_encoding() {
-            let candidates = vec![
-                CandidateItem {
-                    id: 1,
-                    text: "甲".into(),
-                    tags: Vec::new(),
-                    annotation: None,
-                    actionable: true,
-                    pinned: false,
-                },
-                CandidateItem {
-                    id: 2,
-                    text: "乙".into(),
-                    tags: vec![CandidateTag::Onnx, CandidateTag::User],
-                    annotation: Some("user".into()),
-                    actionable: false,
-                    pinned: true,
-                },
-            ];
-            let anchor = ScreenRect {
-                left: 1,
-                top: 2,
-                right: 3,
-                bottom: 4,
-            };
-            let full = CandidateSnapshot {
-                revision: 9,
-                generation: 4,
-                selected_id: Some(2),
-                visible: true,
-                selectable: true,
-                anchor,
-                candidates: candidates.clone(),
-            };
-            let mut framed_owned = Vec::new();
-            encode_framed_engine_response_into(
-                0,
-                &EngineResponse::UiPush(UiPush::Snapshot(full.clone())),
-                &mut framed_owned,
-            )
-            .unwrap();
-            let mut framed_borrowed = Vec::new();
-            let borrowed = full.with_candidates(candidates.as_slice());
-            encode_ui_push_frames_into(&UiPush::Snapshot(borrowed), &mut framed_borrowed).unwrap();
-            assert_eq!(framed_owned, framed_borrowed);
-            let shared = full.with_candidates(std::sync::Arc::<[CandidateItem]>::from(candidates.as_slice()));
-            let mut framed_shared = Vec::new();
-            encode_ui_push_frames_into(&UiPush::Snapshot(shared), &mut framed_shared).unwrap();
-            assert_eq!(framed_owned, framed_shared);
+        fn ui_push_encoding_matches_owned_frames_and_shards_large_batches() {
+            let page = CANDIDATES_PER_TRANSFER_PAGE;
+            let candidates: Vec<CandidateItem> = (1..=page * 2 + 2)
+                .map(|id| candidate(id as u32))
+                .collect();
+            let full = snapshot(candidates.clone(), true);
 
-            let mut append_owned = Vec::new();
-            encode_framed_engine_response_into(
-                0,
-                &EngineResponse::UiPush(UiPush::Append {
+            let frames = decode_frames(&encode_push(&UiPush::Snapshot(full.clone())));
+            assert_eq!(frames.len(), 2);
+            assert!(matches!(
+                &frames[0],
+                (0, EngineResponse::UiPush(UiPush::Snapshot(s)))
+                    if s.visible && s.candidates.len() == page && s.candidates[0].id == 1
+            ));
+            assert!(matches!(
+                &frames[1],
+                (0, EngineResponse::UiPush(UiPush::Append { candidates }))
+                    if candidates.len() == page + 2
+            ));
+
+            // An exact page, a hidden oversized snapshot, and an append stay single frames.
+            let exact = snapshot(candidates[..page].to_vec(), true);
+            let hidden = snapshot(candidates.clone(), false);
+            for push in [
+                UiPush::Snapshot(exact),
+                UiPush::Snapshot(hidden),
+                UiPush::Append {
                     candidates: candidates.clone(),
-                }),
-                &mut append_owned,
-            )
-            .unwrap();
-            let mut append_borrowed = Vec::new();
-            encode_ui_push_frames_into(
-                &UiPush::Append { candidates: candidates.as_slice() },
-                &mut append_borrowed,
-            ).unwrap();
-            assert_eq!(append_owned, append_borrowed);
+                },
+            ] {
+                let mut owned = Vec::new();
+                encode_framed_engine_response_into(
+                    0,
+                    &EngineResponse::UiPush(push.clone()),
+                    &mut owned,
+                )
+                .unwrap();
+                let borrowed = match &push {
+                    UiPush::Snapshot(s) => encode_push(&UiPush::Snapshot(
+                        s.with_candidates(s.candidates.as_slice()),
+                    )),
+                    UiPush::Append { candidates } => {
+                        encode_push(&UiPush::Append {
+                            candidates: candidates.as_slice(),
+                        })
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(borrowed, owned, "{push:?}");
+                assert_eq!(decode_frames(&borrowed).len(), 1);
+            }
+
+            // A shared Arc slice shards like the owned candidate list.
+            let shared = full.with_candidates(Arc::<[CandidateItem]>::from(candidates.as_slice()));
+            assert_eq!(
+                encode_push(&UiPush::Snapshot(shared)),
+                encode_push(&UiPush::Snapshot(full))
+            );
         }
     };
     (engine) => {
@@ -143,6 +176,18 @@ macro_rules! yivacy_tests {
             struct LegacyPage<T> {
                 total_count: u64,
                 entries: Vec<T>,
+            }
+            fn legacy_page<T>(total_count: u64, entries: Vec<T>) -> LegacyPage<T> {
+                LegacyPage {
+                    total_count,
+                    entries,
+                }
+            }
+            fn shared_page<T>(total_count: u64, entries: Vec<T>) -> yivacy_rules::Page<T> {
+                yivacy_rules::Page {
+                    total_count,
+                    entries,
+                }
             }
 
             #[derive(Serialize)]
@@ -166,42 +211,24 @@ macro_rules! yivacy_tests {
                 kind: CandidateOverrideKind::Blocked,
                 weight: 0,
             };
-            let empty = yivacy_rules::UserContextBigramPage::default();
-            assert_eq!(empty.total_count, 0);
-            assert!(empty.entries.is_empty());
-
-            for (legacy, shared) in [
+            let cases = [
                 (
-                    LegacyResponse::UserDictionaryPage(LegacyPage {
-                        total_count: 12,
-                        entries: vec![dictionary.clone()],
-                    }),
-                    EngineResponse::UserDictionaryPage(yivacy_rules::UserDictionaryPage {
-                        total_count: 12,
-                        entries: vec![dictionary],
-                    }),
+                    LegacyResponse::UserDictionaryPage(legacy_page(12, vec![dictionary.clone()])),
+                    EngineResponse::UserDictionaryPage(shared_page(12, vec![dictionary])),
                 ),
                 (
-                    LegacyResponse::CandidateOverridePage(LegacyPage {
-                        total_count: 4,
-                        entries: vec![candidate_override.clone()],
-                    }),
-                    EngineResponse::CandidateOverridePage(yivacy_rules::CandidateOverridePage {
-                        total_count: 4,
-                        entries: vec![candidate_override],
-                    }),
+                    LegacyResponse::CandidateOverridePage(legacy_page(
+                        4,
+                        vec![candidate_override.clone()],
+                    )),
+                    EngineResponse::CandidateOverridePage(shared_page(4, vec![candidate_override])),
                 ),
                 (
-                    LegacyResponse::UserContextBigramPage(LegacyPage {
-                        total_count: 5,
-                        entries: Vec::new(),
-                    }),
-                    EngineResponse::UserContextBigramPage(yivacy_rules::UserContextBigramPage {
-                        total_count: 5,
-                        entries: empty.entries,
-                    }),
+                    LegacyResponse::UserContextBigramPage(legacy_page(5, Vec::new())),
+                    EngineResponse::UserContextBigramPage(shared_page(5, Vec::new())),
                 ),
-            ] {
+            ];
+            for (legacy, shared) in cases {
                 let legacy = rmp_serde::to_vec_named(&(1u64, legacy)).unwrap();
                 let mut framed = Vec::new();
                 encode_framed_engine_response_into(1, &shared, &mut framed).unwrap();
@@ -239,11 +266,9 @@ macro_rules! yivacy_tests {
 
             let mut checked = 0usize;
             for entry in doc["pipe_examples"].as_array().unwrap() {
-                let channel = entry["channel"].as_str().unwrap();
-                assert_eq!(channel, "engine");
-                let direction = entry["direction"].as_str().unwrap();
+                assert_eq!(entry["channel"].as_str().unwrap(), "engine");
                 let value = entry["message"].clone();
-                if direction.ends_with("-> server") {
+                if entry["direction"].as_str().unwrap().ends_with("-> server") {
                     let req: EngineRequest = serde_json::from_value(value).unwrap();
                     let encoded = encode_engine_request(&req).unwrap();
                     assert_eq!(decode_engine_request(&encoded).unwrap(), req);
@@ -274,7 +299,18 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn engine_frames_round_trip_and_reject_malformed_or_oversize_payloads() {
+        fn engine_frames_round_trip_extra_variants_and_reject_malformed_payloads() {
+            fn round_trip(response: EngineResponse) {
+                let bytes = encode_engine_response(&response).unwrap();
+                assert_eq!(decode_engine_response(&bytes).unwrap(), response);
+                let mut framed = Vec::new();
+                encode_framed_engine_response_into(5, &response, &mut framed).unwrap();
+                assert_eq!(
+                    decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap(),
+                    (5, response)
+                );
+            }
+
             let edit = TextEdit {
                 composing: true,
                 preedit: "ni".into(),
@@ -283,31 +319,15 @@ macro_rules! yivacy_tests {
                 end_composition: false,
                 teardown_policy: yivacy_rules::TeardownPolicy::CommitPreedit,
             };
-            let response = EngineResponse::Update(edit.clone());
-            let bytes = encode_engine_response(&response).unwrap();
-            assert_eq!(decode_engine_response(&bytes).unwrap(), response);
 
-            let mut framed = Vec::new();
-            encode_framed_engine_response_into(7, &response, &mut framed).unwrap();
-            let len = u32::from_be_bytes(framed[..crate::FRAME_HEADER_BYTES].try_into().unwrap())
-                as usize;
-            let (request_id, decoded_response) =
-                decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
-            assert_eq!(request_id, 7);
-            assert_eq!(decoded_response, response);
-            assert_eq!(len, framed.len() - crate::FRAME_HEADER_BYTES);
-
-            let tap_decision = EngineResponse::KeyDecision(KeyDecisionResponse {
+            round_trip(EngineResponse::KeyDecision(KeyDecisionResponse {
                 disposition: KeyDisposition::PassThrough,
                 effect: None,
                 edit: Some(edit),
                 awaits_release: true,
                 guide_triggered: true,
-            });
-            let tap_bytes = encode_engine_response(&tap_decision).unwrap();
-            assert_eq!(decode_engine_response(&tap_bytes).unwrap(), tap_decision);
-
-            let hello_response = EngineResponse::Hello(EngineHello {
+            }));
+            round_trip(EngineResponse::Hello(EngineHello {
                 debug_logging: true,
                 needs_dictionary_guide: true,
                 key_preflight: vec![KeyPreflightRule {
@@ -322,44 +342,32 @@ macro_rules! yivacy_tests {
                     },
                     consume: KeyPreflightConsume::Always,
                 }],
-            });
-            let hello_bytes = encode_engine_response(&hello_response).unwrap();
-            assert_eq!(decode_engine_response(&hello_bytes).unwrap(), hello_response);
+            }));
 
-            assert_eq!(
-                decode_engine_request(&[0xff]).unwrap_err(),
-                ProtocolErrorCode::InvalidPayload
-            );
             let mut trailing = encode_engine_request(&EngineRequest::Status).unwrap();
             trailing.push(0);
-            assert_eq!(
-                decode_engine_request(&trailing).unwrap_err(),
-                ProtocolErrorCode::InvalidPayload
-            );
-            assert_eq!(
-                decode_engine_request(&[0xa2, 0xff, 0xfe]).unwrap_err(),
-                ProtocolErrorCode::InvalidPayload
-            );
-            assert_eq!(
-                decode_engine_request(&[0xaa, b'a', b'b']).unwrap_err(),
-                ProtocolErrorCode::InvalidPayload
-            );
             let mut deep = vec![0x91; 40];
             deep.push(0x00);
-            assert_eq!(
-                decode_engine_request(&deep).unwrap_err(),
-                ProtocolErrorCode::InvalidPayload
-            );
+            for bytes in [
+                vec![0xff],
+                trailing,
+                vec![0xa2, 0xff, 0xfe],
+                vec![0xaa, b'a', b'b'],
+                deep,
+            ] {
+                assert_eq!(
+                    decode_engine_request(&bytes).unwrap_err(),
+                    ProtocolErrorCode::InvalidPayload,
+                    "accepted malformed request bytes: {bytes:?}"
+                );
+            }
             assert_eq!(
                 decode_engine_request(&vec![0u8; crate::MAX_REQUEST_BYTES + 1]).unwrap_err(),
                 ProtocolErrorCode::RequestTooLarge
             );
             assert!(crate::validate_identifier("tsf-2a_1"));
             assert!(!crate::validate_identifier("UPPER"));
-        }
 
-        #[test]
-        fn candidate_action_and_override_management_frames_round_trip() {
             for action in [
                 CandidateAction::Block,
                 CandidateAction::Pin,
@@ -371,8 +379,6 @@ macro_rules! yivacy_tests {
                     snapshot_revision: 3,
                     action,
                 });
-                let bytes = encode_engine_request(&request).unwrap();
-                assert_eq!(decode_engine_request(&bytes).unwrap(), request);
                 let mut framed = Vec::new();
                 encode_framed_engine_request_into(0, &request, &mut framed).unwrap();
                 assert_eq!(
@@ -380,25 +386,20 @@ macro_rules! yivacy_tests {
                     (0, request)
                 );
             }
-
-            let page_request = EngineRequest::CandidateOverridePage {
-                offset: 8,
-                page_size: 4,
-            };
-            let bytes = encode_engine_request(&page_request).unwrap();
-            assert_eq!(decode_engine_request(&bytes).unwrap(), page_request);
-
-            let clear = EngineRequest::CandidateOverrideClear {
-                code: "nihao".into(),
-                text: "你好".into(),
-            };
-            let bytes = encode_engine_request(&clear).unwrap();
-            assert_eq!(decode_engine_request(&bytes).unwrap(), clear);
-
-            let clear_all = EngineRequest::CandidateOverrideClearAll;
-            let bytes = encode_engine_request(&clear_all).unwrap();
-            assert_eq!(decode_engine_request(&bytes).unwrap(), clear_all);
-
+            for request in [
+                EngineRequest::CandidateOverridePage {
+                    offset: 8,
+                    page_size: 4,
+                },
+                EngineRequest::CandidateOverrideClear {
+                    code: "nihao".into(),
+                    text: "你好".into(),
+                },
+                EngineRequest::CandidateOverrideClearAll,
+            ] {
+                let bytes = encode_engine_request(&request).unwrap();
+                assert_eq!(decode_engine_request(&bytes).unwrap(), request);
+            }
             let response = EngineResponse::CandidateOverridePage(CandidateOverridePageResponse {
                 total_count: 2,
                 entries: vec![

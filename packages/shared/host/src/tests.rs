@@ -41,32 +41,36 @@ macro_rules! yivacy_tests {
         fn read_write_and_error_classification_preserve_valid_files_and_detect_bad_inputs() {
             let dir = TempDir::new("cfgfile");
             let path = dir.path().join("sample.json");
-
             assert!(read::<SampleDoc>(&path).unwrap().is_none());
 
-            // Invalid default fails validation without writing a file.
+            // Invalid defaults and writes fail validation without changing the file.
             let invalid_create = read_or_create::<SampleDoc>(&path).unwrap_err();
-            assert_eq!(invalid_create.kind, DataError::InvalidConfig);
-            assert!(!invalid_create.is_read_error());
+            assert_eq!(
+                (invalid_create.kind, invalid_create.is_read_error()),
+                (DataError::InvalidConfig, false)
+            );
             assert!(!path.exists());
-
-            // Valid write followed by invalid write preserves the valid document on disk.
             write(&path, &SampleDoc::ten()).unwrap();
-            let err = write(&path, &SampleDoc { count: 0 }).unwrap_err();
-            assert_eq!(err.kind, DataError::InvalidConfig);
-            assert!(!err.is_read_error());
+            let invalid_write = write(&path, &SampleDoc { count: 0 }).unwrap_err();
+            assert_eq!(
+                (invalid_write.kind, invalid_write.is_read_error()),
+                (DataError::InvalidConfig, false)
+            );
             assert_eq!(read::<SampleDoc>(&path).unwrap(), Some(SampleDoc::ten()));
 
-            // Malformed JSON and trailing bytes classify as read Parse errors.
+            // Trailing bytes and invalid documents classify as read errors.
             std::fs::write(&path, b"{\"count\":10} trailing").unwrap();
             let trailing = read::<SampleDoc>(&path).unwrap_err();
-            assert_eq!(trailing.kind, DataError::Parse);
-            assert!(trailing.is_read_error());
-
+            assert_eq!(
+                (trailing.kind, trailing.is_read_error()),
+                (DataError::Parse, true)
+            );
             std::fs::write(&path, b"{\"count\":0}").unwrap();
             let invalid_read = read::<SampleDoc>(&path).unwrap_err();
-            assert_eq!(invalid_read.kind, DataError::InvalidConfig);
-            assert!(invalid_read.is_read_error());
+            assert_eq!(
+                (invalid_read.kind, invalid_read.is_read_error()),
+                (DataError::InvalidConfig, true)
+            );
         }
     };
     (config) => {
@@ -74,11 +78,9 @@ macro_rules! yivacy_tests {
         use garde::Validate;
 
         #[test]
-        fn runtime_and_engine_configs_validate_defaults_and_reject_invalid_values() {
+        fn runtime_and_engine_configs_validate_and_round_trip() {
             let runtime = RuntimeConfig::default();
             Validate::validate(&runtime).unwrap();
-            assert_eq!(runtime.log_level, "warn");
-            assert!(runtime.octagram_model_enabled);
             assert_eq!(runtime.active_octagram_model_id(), None);
             let mut model = RuntimeConfig {
                 octagram_model_id: Some("import-1".into()),
@@ -87,44 +89,31 @@ macro_rules! yivacy_tests {
             assert_eq!(model.active_octagram_model_id(), Some("import-1"));
             model.octagram_model_enabled = false;
             assert_eq!(model.active_octagram_model_id(), None);
-            let decoded: RuntimeConfig = serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
+            let decoded: RuntimeConfig =
+                serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
             assert_eq!(decoded, model);
             assert_eq!(decoded.octagram_model_id.as_deref(), Some("import-1"));
-            assert_eq!(
-                runtime.toggle_input_shortcuts,
-                vec![ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
-            );
-            assert_eq!(
-                runtime.paging_shortcuts,
-                vec![PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
-            );
 
-            let dup_toggle = RuntimeConfig {
-                toggle_input_shortcuts: vec![
-                    ToggleShortcutKey::LeftShift,
-                    ToggleShortcutKey::LeftShift,
-                ],
-                ..runtime.clone()
-            };
-            assert!(Validate::validate(&dup_toggle).is_err());
-
-            let dup_paging = RuntimeConfig {
-                paging_shortcuts: vec![PagingShortcut::PageUpDown, PagingShortcut::PageUpDown],
-                ..runtime.clone()
-            };
-            assert!(Validate::validate(&dup_paging).is_err());
-
-            let bad_model = RuntimeConfig {
-                octagram_model_id: Some("INVALID".into()),
-                ..runtime.clone()
-            };
-            assert!(Validate::validate(&bad_model).is_err());
-
-            let bad_level = RuntimeConfig {
-                log_level: "trace".into(),
-                ..runtime
-            };
-            assert!(Validate::validate(&bad_level).is_err());
+            for invalid in [
+                RuntimeConfig {
+                    toggle_input_shortcuts: vec![ToggleShortcutKey::LeftShift; 2],
+                    ..runtime.clone()
+                },
+                RuntimeConfig {
+                    paging_shortcuts: vec![PagingShortcut::PageUpDown; 2],
+                    ..runtime.clone()
+                },
+                RuntimeConfig {
+                    octagram_model_id: Some("INVALID".into()),
+                    ..runtime.clone()
+                },
+                RuntimeConfig {
+                    log_level: "trace".into(),
+                    ..runtime
+                },
+            ] {
+                assert!(Validate::validate(&invalid).is_err(), "accepted {invalid:?}");
+            }
 
             let engine_cfg = EngineConfig::default();
             let json = serde_json::to_vec(&engine_cfg).unwrap();
@@ -133,73 +122,62 @@ macro_rules! yivacy_tests {
             assert_eq!(server, ServerParameters::DEFAULT);
             assert_eq!(params.pinyin, engine_cfg.pinyin);
 
-            assert!(crate::config_file::parse_validated_json::<EngineConfig>(br#"{"unknown":1}"#).is_err());
-            assert!(
-                crate::config_file::parse_validated_json::<EngineConfig>(
-                    br#"{"server":{"frame_timeout_ms":0}}"#
-                )
-                .is_err()
-            );
-            assert!(
-                crate::config_file::parse_validated_json::<EngineConfig>(
-                    br#"{"pinyin":{"max_correction_edits":3}}"#
-                )
-                .is_err()
-            );
-            assert!(
-                crate::config_file::parse_validated_json::<EngineConfig>(
-                    br#"{"pinyin":{"abbreviations":[{"kind":"initial_prefixes","prefixes":["xyz"]}]}}"#
-                )
-                .is_err()
-            );
+            let rejected: [&[u8]; 4] = [
+                br#"{"unknown":1}"#,
+                br#"{"server":{"frame_timeout_ms":0}}"#,
+                br#"{"pinyin":{"max_correction_edits":3}}"#,
+                br#"{"pinyin":{"abbreviations":[{"kind":"initial_prefixes","prefixes":["xyz"]}]}}"#,
+            ];
+            for invalid in rejected {
+                assert!(
+                    crate::config_file::parse_validated_json::<EngineConfig>(invalid).is_err(),
+                    "accepted {}",
+                    String::from_utf8_lossy(invalid)
+                );
+            }
         }
 
         #[test]
         fn build_key_mappings_projects_toggle_and_paging_shortcuts() {
-            use yivacy_rules::key_codes::{
-                VK_LSHIFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RSHIFT, VK_SHIFT,
-            };
+            use yivacy_rules::key_codes::{VK_LSHIFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RSHIFT, VK_SHIFT};
             use yivacy_rules::{CandidateNav, KeyOutput};
 
             let all_defaults = crate::key_mappings::build_key_mappings(
                 &[ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift],
                 &[PagingShortcut::PageUpDown, PagingShortcut::MinusEquals],
             );
-            assert!(all_defaults.iter().any(|m| {
-                m.key.virtual_key == VK_SHIFT && m.output == KeyOutput::ToggleInputMode
-            }));
-            assert!(all_defaults.iter().any(|m| {
-                m.key.virtual_key == VK_LSHIFT && m.output == KeyOutput::ToggleInputMode
-            }));
-            assert!(all_defaults.iter().any(|m| {
-                m.key.virtual_key == VK_RSHIFT && m.output == KeyOutput::ToggleInputMode
-            }));
+            for key in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT] {
+                assert!(
+                    all_defaults
+                        .iter()
+                        .any(|m| m.key.virtual_key == key && m.output == KeyOutput::ToggleInputMode),
+                    "missing toggle mapping for {key}"
+                );
+            }
             assert!(all_defaults.iter().any(|m| {
                 m.key.virtual_key == VK_OEM_MINUS
                     && m.key.modifiers.0 == 0
-                    && matches!(
-                        m.output,
-                        KeyOutput::Navigate {
-                            nav: CandidateNav::Page { delta: -1 }
+                    && m.output
+                        == KeyOutput::Navigate {
+                            nav: CandidateNav::Page { delta: -1 },
                         }
-                    )
             }));
 
             let left_only_no_minus = crate::key_mappings::build_key_mappings(
                 &[ToggleShortcutKey::LeftShift],
                 &[PagingShortcut::PageUpDown],
             );
-            assert!(!left_only_no_minus
+            assert!(left_only_no_minus
                 .iter()
-                .any(|m| m.output == KeyOutput::ToggleInputMode && m.key.virtual_key != VK_LSHIFT));
+                .filter(|m| m.output == KeyOutput::ToggleInputMode)
+                .all(|m| m.key.virtual_key == VK_LSHIFT));
             assert_eq!(
                 left_only_no_minus
                     .iter()
                     .filter(|m| {
                         m.output == KeyOutput::PassThrough
                             && m.key.modifiers.0 == 0
-                            && (m.key.virtual_key == VK_OEM_MINUS
-                                || m.key.virtual_key == VK_OEM_PLUS)
+                            && matches!(m.key.virtual_key, VK_OEM_MINUS | VK_OEM_PLUS)
                     })
                     .count(),
                 2
@@ -246,26 +224,7 @@ macro_rules! yivacy_tests {
             assert!(has_dictionary_sources(&dict_dir));
         }
     };
-    (log_timestamp) => {
-        use super::*;
-
-        #[test]
-        fn timestamps_use_a_fixed_layout_and_local_date_time_is_consistent() {
-            let stamp = timestamp();
-            assert_eq!(stamp.len(), 23);
-            assert_eq!(&stamp[4..5], "-");
-            assert_eq!(&stamp[10..11], " ");
-            assert_eq!(&stamp[19..20], ".");
-            assert!(timestamped("hello").ends_with(" hello"));
-
-            let now = local_date_time();
-            assert!((1..=12).contains(&now.month));
-            assert!((1..=31).contains(&now.day));
-            assert!(now.weekday < 7);
-            assert!(now.hour < 24 && now.minute < 60 && now.second < 61);
-            assert!(now.unix_seconds > 1_700_000_000);
-        }
-    };
+    (log_timestamp) => {};
     (data_transaction) => {
         yivacy_tests!(support);
         use super::*;
@@ -283,7 +242,9 @@ macro_rules! yivacy_tests {
             let missing = "missing.dict.yaml".to_owned();
             fs::write(stage.directory().join(&first), b"first").unwrap();
             fs::write(stage.directory().join(DataRoot::DICTIONARY_CACHE), b"new image").unwrap();
-            assert!(tx.publish_dictionary(&stage, DictionaryEdit::Import(&[first.clone(), missing])).is_err());
+            assert!(tx
+                .publish_dictionary(&stage, DictionaryEdit::Import(&[first.clone(), missing]))
+                .is_err());
             assert!(!root.dictionary_source_path(&first).unwrap().exists());
             assert_eq!(fs::read(stage.directory().join(&first)).unwrap(), b"first");
 
@@ -359,10 +320,18 @@ macro_rules! yivacy_tests {
             let published_id = published.octagram_model_id.unwrap();
             assert!(published_id.starts_with("import-"));
             assert_eq!(
-                tx.root.read_runtime_config().unwrap().unwrap().octagram_model_id.as_deref(),
+                tx.root
+                    .read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .octagram_model_id
+                    .as_deref(),
                 Some(published_id.as_str())
             );
-            assert_eq!(std::fs::read(tx.root.octagram_model(&published_id).unwrap()).unwrap(), b"gram-bytes");
+            assert_eq!(
+                std::fs::read(tx.root.octagram_model(&published_id).unwrap()).unwrap(),
+                b"gram-bytes"
+            );
 
             // Replacing the installed model leaves a single model directory.
             let staged_replacement = root

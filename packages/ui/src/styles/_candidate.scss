@@ -121,7 +121,7 @@
 
 /* The menu owns its window, so the frame padding only holds the shadow. The
    menu sizes to its content regardless of the window's current width. */
-.candidate-menu-frame { padding: 8px; }
+.candidate-menu-frame { padding: contracts.$candidate-menu-frame-padding; }
 .candidate-menu {
   display: flex;
   flex-direction: column;

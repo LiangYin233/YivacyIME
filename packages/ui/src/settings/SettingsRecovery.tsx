@@ -1,20 +1,20 @@
 import { useState } from "react";
 import { invokeSettings } from "../ipc";
 import type { ConfigIssue } from "../types";
+import { usePendingAction } from "./usePendingAction";
 
 export function SettingsRecovery({ message, issues, retry }: { message: string; issues: ConfigIssue[]; retry: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
+  const [busy, run] = usePendingAction();
   const [notice, setNotice] = useState("");
   const restore = async (issue: ConfigIssue) => {
     if (!window.confirm(`将备份 ${issue.name}，并恢复该文件的默认设置。继续吗？`)) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const result = await invokeSettings("settings_restore_config", { file: issue.file }, setNotice);
       if (result) {
         setNotice(`已恢复 ${issue.name}${result.backup_path ? `，备份：${result.backup_path}` : ""}${result.engine_applied || issue.file === "ui" ? "" : "。修复完成后可在设置中重启引擎"}`);
         await retry();
       }
-    } finally { setBusy(false); }
+    });
   };
   return <main className="settings-recovery">
     <h1>恢复设置</h1>

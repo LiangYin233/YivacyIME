@@ -133,8 +133,6 @@
 .status-icon.blue { color: #3f7a80; background: #e4f4f2; }
 .status-item span:not(.status-icon) { display: block; overflow: hidden; color: tokens.$text-muted; font-size: tokens.$text-xs; text-overflow: ellipsis; white-space: nowrap; }
 .status-item strong { display: block; overflow: hidden; margin-top: 3px; color: tokens.$text-primary; font-size: tokens.$text-sm; text-overflow: ellipsis; white-space: nowrap; }
-.text-button { padding: 2px 0; border: 0; color: tokens.$text-accent; background: transparent; font-size: tokens.$text-sm; }
-.text-button:hover { color: #0d5c37; }
 .callout { display: flex; align-items: center; gap: 12px; padding: 14px 17px; background: #f0faf4; border-color: #d5ecdd; }
 .callout-icon { display: grid; place-items: center; width: 23px; height: 23px; flex: 0 0 23px; border: 1px solid #8bcaa3; border-radius: 7px; color: #2b7249; font-size: 12px; }
 .callout strong { color: tokens.$text-accent; font-size: tokens.$text-sm; }
@@ -221,13 +219,17 @@
   p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.6; }
 }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.text-danger {
+.text-danger, .text-button {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 30px; padding: 0 10px; border: 1px solid transparent; border-radius: tokens.$control-radius;
-  color: tokens.$text-danger; background: transparent; font-size: tokens.$text-xs; font-weight: 500; white-space: nowrap;
+  background: transparent; font-size: tokens.$text-xs; font-weight: 500; white-space: nowrap;
   transition: border-color .15s, background .15s, color .15s;
 }
+.text-danger { color: tokens.$text-danger; }
 .text-danger:hover:not(:disabled) { border-color: #efd4cf; color: #803a30; background: #fff5f3; }
+.text-button { color: tokens.$text-accent; }
+.text-button:hover:not(:disabled) { border-color: #cce0d4; color: #0d5c37; background: #f3faf6; }
+.text-button:disabled { cursor: default; opacity: .6; }
 .text-danger:disabled { cursor: default; opacity: .6; }
 .octagram-panel { overflow: hidden; }
 .octagram-list { display: grid; }
@@ -415,7 +417,8 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
   margin: 16px -20px -18px; padding: 12px 20px;
   border-radius: 0 0 tokens.$panel-radius tokens.$panel-radius;
-  border-top: 1px solid tokens.$soft-border; background: rgba(255, 255, 255, .97);
+  border-top: 1px solid tokens.$soft-border; background: rgba(255, 255, 255, .7);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
 }
 .appearance-save-status { color: tokens.$text-muted; font-size: tokens.$text-xs; }
 .appearance-action-buttons { display: flex; flex: 0 0 auto; gap: 8px; }

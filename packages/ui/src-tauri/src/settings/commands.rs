@@ -1,9 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    exchange_candidate_override_page, exchange_user_context_bigram_page, exchange_user_data_import,
-    exchange_user_dictionary_ack, exchange_user_dictionary_page, optional_engine_result,
-    query_engine_status,
+    exchange, exchange_ack, optional_engine_result, query_engine_status, DEFAULT_EXCHANGE_TIMEOUT,
+    USER_DATA_IMPORT_TIMEOUT,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -13,9 +12,10 @@ use serde::Deserialize;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
-    CandidateOverridePageResponse, EngineRequest, EngineStatus, UserContextBigramPageResponse,
-    UserDataMergeReport, UserDictionaryClearScope, UserDictionaryDeleteRequest,
-    UserDictionaryLayer, UserDictionaryPageResponse, UserDictionarySort,
+    CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
+    UserContextBigramPageResponse, UserDataMergeReport, UserDictionaryClearScope,
+    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+    UserDictionaryPageResponse, UserDictionarySort,
 };
 
 #[tauri::command]
@@ -99,7 +99,21 @@ pub(crate) async fn settings_get_user_dictionary_page(
     search: String,
 ) -> Result<Option<UserDictionaryPageResponse>, UiError> {
     optional_engine("user_dictionary_page_task_failed", move || {
-        exchange_user_dictionary_page(layer, offset, page_size, sort, search)
+        exchange(
+            &EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                layer,
+                offset,
+                page_size,
+                sort,
+                search,
+            }),
+            DEFAULT_EXCHANGE_TIMEOUT,
+            "user_dictionary",
+            |response| match response {
+                EngineResponse::UserDictionaryPage(page) => Some(page),
+                _ => None,
+            },
+        )
     })
     .await
 }
@@ -187,7 +201,10 @@ async fn send_user_request(
     request: EngineRequest,
     task_error: &'static str,
 ) -> Result<bool, UiError> {
-    super::run_blocking(task_error, move || exchange_user_dictionary_ack(&request)).await??;
+    super::run_blocking(task_error, move || {
+        exchange_ack(&request, DEFAULT_EXCHANGE_TIMEOUT, "user_dictionary")
+    })
+    .await??;
     Ok(true)
 }
 
@@ -221,7 +238,15 @@ pub(crate) async fn settings_get_candidate_override_page(
     page_size: u8,
 ) -> Result<Option<CandidateOverridePageResponse>, UiError> {
     optional_engine("candidate_override_page_task_failed", move || {
-        exchange_candidate_override_page(offset, page_size)
+        exchange(
+            &EngineRequest::CandidateOverridePage { offset, page_size },
+            DEFAULT_EXCHANGE_TIMEOUT,
+            "candidate_override",
+            |response| match response {
+                EngineResponse::CandidateOverridePage(page) => Some(page),
+                _ => None,
+            },
+        )
     })
     .await
 }
@@ -327,7 +352,15 @@ pub(crate) async fn settings_import_user_data(
     path: String,
 ) -> Result<UserDataMergeReport, UiError> {
     super::run_blocking("user_data_import_task_failed", move || {
-        exchange_user_data_import(path)
+        exchange(
+            &EngineRequest::UserDataImport { path },
+            USER_DATA_IMPORT_TIMEOUT,
+            "user_data_import",
+            |response| match response {
+                EngineResponse::UserDataImported(report) => Some(report),
+                _ => None,
+            },
+        )
     })
     .await?
 }
@@ -340,7 +373,20 @@ pub(crate) async fn settings_get_user_context_bigram_page(
     search: String,
 ) -> Result<Option<UserContextBigramPageResponse>, UiError> {
     optional_engine("user_context_bigram_page_task_failed", move || {
-        exchange_user_context_bigram_page(offset, page_size, sort, search)
+        exchange(
+            &EngineRequest::UserContextBigramPage {
+                offset,
+                page_size,
+                sort,
+                search,
+            },
+            DEFAULT_EXCHANGE_TIMEOUT,
+            "user_context_bigram",
+            |response| match response {
+                EngineResponse::UserContextBigramPage(page) => Some(page),
+                _ => None,
+            },
+        )
     })
     .await
 }

@@ -172,33 +172,64 @@ export function subscribeSettingsNavigate(handler: (section: SettingsSection) =>
 }
 
 /**
- * Subscribes to saved candidate appearance changes. Resolves once the listener
- * is registered, so the caller can read the saved value afterwards without
- * racing a change that lands during registration.
+ * Subscribes to saved candidate appearance changes. `onReady` runs once the
+ * listener is registered, so the caller can read the saved value afterwards
+ * without racing a change that lands during registration.
  */
-export function listenCandidateUiChanged(
+export function subscribeCandidateUiChanged(
   handler: (config: CandidateUiConfig) => void,
-): Promise<() => void> {
-  return listen<CandidateUiConfig>("candidate-ui-changed", (event) => handler(event.payload));
+  options?: SubscribeEventOptions,
+): () => void {
+  return subscribeEvent("candidate-ui-changed", handler, options);
 }
 
-/** Subscribes to saved candidate tag changes. Resolves once registered. */
-export function listenCandidateTagsChanged(
+/** Subscribes to saved candidate tag changes. `onReady` runs once registered. */
+export function subscribeCandidateTagsChanged(
   handler: (tags: CandidateTagConfig) => void,
-): Promise<() => void> {
-  return listen<CandidateTagConfig>("candidate-tags-changed", (event) => handler(event.payload));
+  options?: SubscribeEventOptions,
+): () => void {
+  return subscribeEvent("candidate-tags-changed", handler, options);
 }
 
-function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => void {
-  if (!hasTauri) return () => {};
+export type SubscribeEventOptions = {
+  /** Runs once the native listener is registered, or immediately without a Tauri host. */
+  onReady?: () => void;
+  /** Reports a listener registration failure. Defaults to a debug log. */
+  onError?: (error: unknown) => void;
+};
+
+/**
+ * Subscribes to one Tauri event and returns its synchronous unsubscribe.
+ *
+ * A registration that resolves after unsubscribe is released immediately, and
+ * the handler is never called after unsubscribe.
+ */
+export function subscribeEvent<T>(
+  name: string,
+  handler: (payload: T) => void,
+  { onReady, onError }: SubscribeEventOptions = {},
+): () => void {
+  if (!hasTauri) {
+    onReady?.();
+    return () => {};
+  }
   let unlisten: (() => void) | undefined;
   let disposed = false;
-  void listen<T>(name, (event) => handler(event.payload))
+  void listen<T>(name, (event) => {
+    if (!disposed) handler(event.payload);
+  })
     .then((dispose) => {
       if (disposed) dispose();
-      else unlisten = dispose;
+      else {
+        unlisten = dispose;
+        onReady?.();
+      }
     })
-    .catch((error) => uiDebug(`${name} listener failed: ${String(error)}`));
+    .catch((error) => {
+      if (disposed) return;
+      if (onError) onError(error);
+      else uiDebug(`${name} listener failed: ${String(error)}`);
+    });
   return () => {
     disposed = true;
     unlisten?.();
@@ -250,9 +281,8 @@ export function sendCandidateTimingMark(mark: string, revision: number | undefin
  * The surface waits for a nonempty, measured page before requesting display.
  */
 export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
-  let unlisten: (() => void) | undefined;
-  let disposed = false;
   let receivedSnapshotEvent = false;
+  let disposed = false;
 
   const onMessage = (event: MessageEvent) => {
     if (event.data?.channel === "yivacy-candidate" && event.data.type === "snapshot") {
@@ -261,20 +291,18 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
   };
   window.addEventListener("message", onMessage);
 
-  if (hasTauri) {
-    void listen<CandidateSnapshot>("candidate-snapshot", (event) => {
+  const unsubscribe = subscribeEvent<CandidateSnapshot>(
+    "candidate-snapshot",
+    (snapshot) => {
       receivedSnapshotEvent = true;
-      handler(event.payload);
-    })
-      .then((dispose) => {
-        if (disposed) dispose();
-        else unlisten = dispose;
-        uiDebug("candidate-snapshot listener ready");
-      })
-      .catch((error) => uiDebug(`candidate-snapshot listener failed: ${String(error)}`));
+      handler(snapshot);
+    },
+    { onReady: () => uiDebug("candidate-snapshot listener ready") },
+  );
+  if (hasTauri) {
     void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
       .then((snapshot) => {
-        if (snapshot && !receivedSnapshotEvent) handler(snapshot);
+        if (!disposed && snapshot && !receivedSnapshotEvent) handler(snapshot);
       })
       .catch((error) => uiDebug(`initial snapshot failed: ${String(error)}`));
   }
@@ -282,7 +310,7 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
   return () => {
     disposed = true;
     window.removeEventListener("message", onMessage);
-    unlisten?.();
+    unsubscribe();
   };
 }
 

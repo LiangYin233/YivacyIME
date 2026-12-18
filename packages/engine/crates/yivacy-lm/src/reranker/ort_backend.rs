@@ -30,7 +30,7 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
 }
 
 struct CacheEntry {
-    key: (String, String),
+    key: Arc<(String, String)>,
     score: LmTextScore,
     #[cfg(feature = "evaluation-diagnostics")]
     details: crate::diagnostics::TokenLoss,
@@ -52,7 +52,7 @@ pub(super) struct LmTextScore {
 }
 
 pub(super) struct LmScoreCache {
-    indices: HashMap<(String, String), usize>,
+    indices: HashMap<Arc<(String, String)>, usize>,
     entries: Vec<CacheEntry>,
     lookup: (String, String),
     lru_queue: VecDeque<(usize, u64)>,
@@ -102,18 +102,19 @@ impl LmScoreCache {
         Some(self.entries[index].score)
     }
 
-    pub(super) fn insert(&mut self, key: (String, String), score: LmTextScore) {
+    pub(super) fn insert(&mut self, key: (String, String), score: LmTextScore) -> usize {
         if let Some(&index) = self.indices.get(&key) {
             self.entries[index].score = score;
             self.touch(index);
-            return;
+            return index;
         }
         self.lookup.0.clear();
         self.lookup.1.clear();
         self.lookup.0.reserve(key.0.len());
         self.lookup.1.reserve(key.1.len());
+        let key = Arc::new(key);
         let entry = CacheEntry {
-            key,
+            key: Arc::clone(&key),
             score,
             #[cfg(feature = "evaluation-diagnostics")]
             details: Default::default(),
@@ -129,15 +130,16 @@ impl LmScoreCache {
                     break slot;
                 }
             };
-            self.indices.remove(&self.entries[victim].key);
+            self.indices.remove(self.entries[victim].key.as_ref());
             self.entries[victim] = entry;
             victim
         } else {
             self.entries.push(entry);
             self.entries.len() - 1
         };
-        self.indices.insert(self.entries[index].key.clone(), index);
+        self.indices.insert(key, index);
         self.touch(index);
+        index
     }
 }
 
@@ -313,18 +315,15 @@ impl OrtLmScorer {
         )?;
         if let Some(mut cache) = use_shared_cache.then(lock_cache) {
             for (row, (&text, &score)) in uncached_texts.iter().zip(&computed).enumerate() {
-                #[cfg(not(feature = "evaluation-diagnostics"))]
-                let _ = row;
-                #[cfg(feature = "evaluation-diagnostics")]
-                let key = (left_context.to_owned(), text.to_owned());
-                cache.insert((left_context.to_owned(), text.to_owned()), score);
+                let index = cache.insert((left_context.to_owned(), text.to_owned()), score);
                 #[cfg(feature = "evaluation-diagnostics")]
                 {
-                    let index = cache.indices[&key];
                     let loss = details[row];
                     cache.entries[index].details = loss;
                     loss.record(text, (score.mean_nll, score.sum_nll));
                 }
+                #[cfg(not(feature = "evaluation-diagnostics"))]
+                let _ = (row, index);
             }
         }
         for (index, unique_idx) in uncached_indices {

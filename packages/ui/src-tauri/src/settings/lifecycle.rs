@@ -1,14 +1,16 @@
 //! Engine process startup, restart, and pause.
 
-use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
+use crate::engine_client::{
+    exchange, is_engine_offline, query_engine_status, SHUTDOWN_EXCHANGE_TIMEOUT,
+};
 use crate::error::UiError;
-use crate::settings::catalog::validate_octagram_file;
+use crate::settings::octagram::validate_octagram_file;
 use crate::settings::{default_data_root, ensure_layout};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 use yivacy_host::DataRoot;
-use yivacy_ipc::engine::EngineStatus;
+use yivacy_ipc::engine::{EngineRequest, EngineResponse, EngineStatus};
 
 pub(crate) fn engine_server_path() -> Result<PathBuf, UiError> {
     executable_path(
@@ -59,7 +61,12 @@ fn wait_for_engine_stop(timeout: Duration) -> bool {
 }
 
 fn stop_engine_for_lifecycle() -> Result<(), UiError> {
-    match request_engine_shutdown() {
+    match exchange(
+        &EngineRequest::Shutdown { include_ui: false },
+        SHUTDOWN_EXCHANGE_TIMEOUT,
+        "engine_shutdown",
+        |response| (response == EngineResponse::Shutdown).then_some(()),
+    ) {
         Ok(()) => {}
         Err(error) if error.code == "engine_unavailable" => {}
         Err(error) => return Err(error),

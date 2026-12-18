@@ -8,7 +8,6 @@ use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
 
 pub(crate) mod abbreviations;
-pub(crate) mod catalog;
 pub(crate) mod commands;
 pub(crate) mod dictionaries;
 pub(crate) mod lifecycle;

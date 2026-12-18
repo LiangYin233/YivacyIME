@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ComponentType } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { hasTauri, invokeSettings } from "../ipc";
+import { invokeSettings, subscribeEvent } from "../ipc";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 import PaletteOutlinedIcon from "@mui/icons-material/PaletteOutlined";
 import { AppearancePage } from "./sections/AppearancePage";
@@ -81,7 +80,6 @@ export function SettingsApp() {
     let disposed = false;
     let visible: boolean | undefined;
     let timer: number | undefined;
-    let unlisten: (() => void) | undefined;
     const setVisible = (next: boolean) => {
       if (disposed || next === visible) return;
       visible = next;
@@ -90,20 +88,19 @@ export function SettingsApp() {
       void refreshEngineStatus();
       timer = window.setInterval(() => void refreshEngineStatus(), 5000);
     };
-    const watch = async () => {
-      if (hasTauri) {
-        const stop = await listen<boolean>("settings-visibility", ({ payload }) => setVisible(payload));
-        if (disposed) return stop();
-        unlisten = stop;
-      }
+    const readInitial = async () => {
       // Subscribe first: a show/hide event wins over an older startup snapshot.
       const initial = await invokeSettings("settings_window_visible", undefined, (message) => showToast(message, "error"));
-      if (visible === undefined && initial !== undefined) setVisible(initial);
+      if (!disposed && visible === undefined && initial !== undefined) setVisible(initial);
     };
-    void watch().catch((error) => showToast(String(error), "error"));
+    const reportError = (error: unknown) => showToast(String(error), "error");
+    const unsubscribe = subscribeEvent<boolean>("settings-visibility", setVisible, {
+      onReady: () => { void readInitial().catch(reportError); },
+      onError: reportError,
+    });
     return () => {
       disposed = true;
-      unlisten?.();
+      unsubscribe();
       window.clearInterval(timer);
       discardEngineStatus();
     };

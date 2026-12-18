@@ -11,8 +11,8 @@ mod path;
 mod ranking;
 
 use crate::analysis::{
-    can_reach_end, edge_order, edge_reading_is_pure_pinyin, is_exact_fuzzy_edge,
-    is_zero_penalty_full_spelling_edge, lookup_edge_entries, reachable_from_start, SegmentEdge,
+    can_reach_end, edge_order, is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge,
+    lookup_edge_entries, pure_pinyin_full_spelling_ends, reachable_from_start, SegmentEdge,
     SegmentationAnalysis,
 };
 use crate::entry::RankedEntry;
@@ -32,8 +32,7 @@ use learned::{
 #[cfg(test)]
 use path::{candidate_has_permanent_user_entry, PathFlags};
 use path::{
-    embedded_ascii_reserve_slots, prune_paths, BeamPathReserve, EdgeTokenRef, PartialPath,
-    PathArena, PruneScratch,
+    prune_paths, BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use rustc_hash::FxHashMap as HashMap;
@@ -210,6 +209,70 @@ struct DecodeScratch<'data> {
     rank_scratch: RankEdgeScratch<'data>,
 }
 
+/// Borrows one cached value out of a shared slot and returns it on drop.
+struct CacheLease<T> {
+    shared: Option<Arc<Mutex<T>>>,
+    value: Option<T>,
+    taken: bool,
+}
+
+impl<T: Default> CacheLease<T> {
+    fn acquire(shared: Option<Arc<Mutex<T>>>) -> Self {
+        let (value, taken) = match shared.as_ref().map(|shared| shared.try_lock()) {
+            Some(Ok(mut guard)) => (std::mem::take(&mut *guard), true),
+            _ => (T::default(), false),
+        };
+        Self {
+            shared,
+            value: Some(value),
+            taken,
+        }
+    }
+
+    fn value(&self) -> &T {
+        self.value.as_ref().expect("cache lease holds a value")
+    }
+
+    fn value_mut(&mut self) -> &mut T {
+        self.value.as_mut().expect("cache lease holds a value")
+    }
+
+    fn take(&mut self) -> T {
+        self.value.take().expect("cache lease holds a value")
+    }
+
+    fn put(&mut self, value: T) {
+        debug_assert!(self.value.is_none());
+        self.value = Some(value);
+    }
+
+    fn into_shared(mut self) -> Arc<Mutex<T>> {
+        let value = self.value.take().expect("cache lease holds a value");
+        match self.shared.take() {
+            Some(shared) => {
+                if let Ok(mut guard) = shared.try_lock() {
+                    *guard = value;
+                }
+                shared
+            }
+            None => Arc::new(Mutex::new(value)),
+        }
+    }
+}
+
+impl<T> Drop for CacheLease<T> {
+    fn drop(&mut self) {
+        if !self.taken {
+            return;
+        }
+        if let (Some(shared), Some(value)) = (self.shared.take(), self.value.take()) {
+            if let Ok(mut guard) = shared.try_lock() {
+                *guard = value;
+            }
+        }
+    }
+}
+
 /// Encapsulates shared read-only services and cancellation for one beam decode.
 #[derive(Clone, Copy)]
 pub(super) struct BeamDecodeEnv<'a, 'cache, 'user> {
@@ -355,7 +418,6 @@ impl BeamLattice {
             );
             self.pending_prune[end] = false;
             if target.len() == beam_width {
-                let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
                 let mut embedded_count = 0usize;
                 let mut embedded_floor = None;
                 let mut regular_floor = None;
@@ -367,44 +429,44 @@ impl BeamLattice {
                         regular_floor = Some(item.score_q16);
                     }
                 }
-                self.retained_embedded_ascii_score_floors[end] = (embedded_reserve > 0
-                    && embedded_count >= embedded_reserve)
+                // A filled target covers the reserved embedded slots, so the
+                // pruning quota also describes its retained-score floors.
+                let quota = BeamQuota::new(
+                    beam_width,
+                    reserve,
+                    embedded_count,
+                    0,
+                    0,
+                    target.iter().any(|item| reserve.protects(item)),
+                    target
+                        .iter()
+                        .filter(|item| item.flags.length_changing_correction)
+                        .count(),
+                );
+                self.retained_embedded_ascii_score_floors[end] = (quota.embedded_slots > 0
+                    && embedded_count >= quota.embedded_slots)
                     .then_some(embedded_floor)
                     .flatten();
                 let regular_target_len = target.len().saturating_sub(embedded_count);
-                let effective_beam =
-                    beam_width.saturating_sub(embedded_count.min(embedded_reserve));
-                let (exact_floor, correction_floor) = if regular_target_len < effective_beam {
+                let (exact_floor, correction_floor) = if regular_target_len < quota.effective_beam {
                     (None, None)
                 } else {
                     let (raw_exact_floor, correction_floor) = match reserve {
                         BeamPathReserve::None => (regular_floor, regular_floor),
-                        BeamPathReserve::Correction(reserve) => {
+                        BeamPathReserve::Correction(reserve_slots) => {
                             let (correction_floor, exact_floor) =
-                                class_floors(target, beam_width, reserve, |item| {
+                                class_floors(target, beam_width, reserve_slots, |item| {
                                     item.flags.correction_edits > 0
                                 });
                             (exact_floor, correction_floor)
                         }
-                        BeamPathReserve::Exact(reserve) => {
-                            class_floors(target, beam_width, reserve, |item| {
+                        BeamPathReserve::Exact(reserve_slots) => {
+                            class_floors(target, beam_width, reserve_slots, |item| {
                                 item.flags.correction_edits == 0
                             })
                         }
                         BeamPathReserve::ExactWithOmission(reserve_slots) => {
-                            let omission_cap = if beam_width >= 4 {
-                                (beam_width / 8).max(1)
-                            } else {
-                                0
-                            };
-                            let protected_reserve = reserve_slots.min(effective_beam);
-                            let omission_count = target
-                                .iter()
-                                .filter(|item| item.flags.length_changing_correction)
-                                .count()
-                                .min(omission_cap)
-                                .min(effective_beam.saturating_sub(protected_reserve));
-                            if omission_count == 0 {
+                            if quota.omission_count == 0 {
                                 class_floors(target, beam_width, reserve_slots, |item| {
                                     item.flags.correction_edits == 0
                                 })
@@ -523,30 +585,15 @@ impl BeamLattice {
         let shared_octagram_contexts = previous_beam_cache
             .filter(|prev| prev.octagram_owner_id == octagram_owner_id)
             .map(|prev| Arc::clone(&prev.octagram_contexts));
-        let mut initial_octagram_contexts = shared_octagram_contexts
-            .as_ref()
-            .and_then(|shared| {
-                shared
-                    .try_lock()
-                    .ok()
-                    .map(|mut guard| std::mem::take(&mut *guard))
-            })
-            .filter(|cache| cache.has_capacity())
-            .unwrap_or_else(OctagramContextCache::with_default_limit);
-        initial_octagram_contexts.trim_between_refreshes();
+        let mut octagram_lease = CacheLease::acquire(shared_octagram_contexts);
+        if !octagram_lease.value().has_capacity() {
+            *octagram_lease.value_mut() = OctagramContextCache::with_default_limit();
+        }
+        octagram_lease.value_mut().trim_between_refreshes();
 
-        let shared_prepared_entries =
-            previous_beam_cache.map(|prev| Arc::clone(&prev.prepared_entries));
-        let mut prepared_entries = shared_prepared_entries
-            .as_ref()
-            .and_then(|shared| {
-                shared
-                    .try_lock()
-                    .ok()
-                    .map(|mut guard| std::mem::take(&mut *guard))
-            })
-            .unwrap_or_default();
-        prepared_entries.prepare_for_decode(
+        let mut prepared_lease =
+            CacheLease::acquire(previous_beam_cache.map(|prev| Arc::clone(&prev.prepared_entries)));
+        prepared_lease.value_mut().prepare_for_decode(
             env.dictionary.owner_id(),
             octagram_owner_id,
             user_context_owner_id,
@@ -578,17 +625,19 @@ impl BeamLattice {
         lattice.prune_scratch.octagram_history_diversity = env.scoring.octagram.is_some();
         lattice.prune_scratch.long_sentence_diversity =
             code_len >= decoder_defaults::LONG_SENTENCE_BEAM_MIN_CODE_LEN;
-        let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos, octagram_contexts) =
-            lattice.expand_positions(
-                env,
-                &edges_by_start,
-                &can_reach_end,
-                &mut prepared_entries,
-                prev_slot,
-                horizon,
-                initial_octagram_contexts,
-                timings,
-            )?;
+        let initial_octagram_contexts = octagram_lease.take();
+        let (expanded, octagram_contexts) = lattice.expand_positions(
+            env,
+            &edges_by_start,
+            &can_reach_end,
+            prepared_lease.value_mut(),
+            prev_slot,
+            horizon,
+            initial_octagram_contexts,
+            timings,
+        );
+        octagram_lease.put(octagram_contexts);
+        let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos) = expanded?;
         let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
             lattice.collect_decoded(
                 env.dictionary,
@@ -600,6 +649,7 @@ impl BeamLattice {
         });
         #[cfg(feature = "benchmark-timings")]
         {
+            let prepared_entries = prepared_lease.value();
             timings.prepared_rows = prepared_entries.row_count() as u64;
             timings.prepared_buckets = prepared_entries.bucket_count() as u64;
             timings.bucket_cache_hits = prepared_entries.bucket_cache_hits;
@@ -649,28 +699,10 @@ impl BeamLattice {
         } else {
             [other_slot, Some(snapshot)]
         };
-        let octagram_contexts = match shared_octagram_contexts {
-            Some(shared) => {
-                if let Ok(mut guard) = shared.try_lock() {
-                    *guard = octagram_contexts;
-                }
-                shared
-            }
-            None => Arc::new(Mutex::new(octagram_contexts)),
-        };
-        let prepared_entries = match shared_prepared_entries {
-            Some(shared) => {
-                if let Ok(mut guard) = shared.try_lock() {
-                    *guard = prepared_entries;
-                }
-                shared
-            }
-            None => Arc::new(Mutex::new(prepared_entries)),
-        };
         let cache = BeamPrefixCache {
             octagram_owner_id,
-            octagram_contexts,
-            prepared_entries,
+            octagram_contexts: octagram_lease.into_shared(),
+            prepared_entries: prepared_lease.into_shared(),
             slots,
         };
         yivacy_rules::measure_stage!(timings, cleanup_ns, {
@@ -692,12 +724,10 @@ impl BeamLattice {
         initial_octagram_contexts: OctagramContextCache,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-    ) -> Option<(
-        Vec<Vec<PartialPath>>,
-        Vec<usize>,
-        Vec<usize>,
+    ) -> (
+        Option<(Vec<Vec<PartialPath>>, Vec<usize>, Vec<usize>)>,
         OctagramContextCache,
-    )>
+    )
     where
         'cache: 'data,
         'user: 'data,
@@ -715,82 +745,84 @@ impl BeamLattice {
             rank_scratch: RankEdgeScratch::new(),
         };
 
-        if horizon > 0 {
-            let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
-            self.beams[0].clear();
-            self.pending_prune[0] = false;
-            for position in 0..horizon {
+        let expanded: Option<(Vec<Vec<PartialPath>>, Vec<usize>, Vec<usize>)> = (|| {
+            if horizon > 0 {
+                let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
+                self.beams[0].clear();
+                self.pending_prune[0] = false;
+                for position in 0..horizon {
+                    if is_cancelled(env.cancellation) {
+                        return None;
+                    }
+                    finalized_beams[position] = prev.finalized_beams[position].clone();
+                    arena_len_before_pos[position] = prev.arena_len_before_pos[position];
+                    word_pool_len_before_pos[position] = prev.word_pool_len_before_pos[position];
+                    scratch.rank_cache.begin_position();
+                    let search_edges = &edges_by_start[position];
+                    if finalized_beams[position].is_empty()
+                        || !search_edges.iter().any(|search_edge| {
+                            search_edge.edge.end >= horizon && can_reach_end[search_edge.edge.end]
+                        })
+                    {
+                        continue;
+                    }
+                    self.expand_position_paths(
+                        env,
+                        position,
+                        code_len,
+                        horizon,
+                        can_reach_end,
+                        &finalized_beams[position],
+                        search_edges,
+                        &mut scratch,
+                        timings,
+                    )?;
+                }
+            }
+
+            for (position, search_edges) in edges_by_start.iter().enumerate().skip(horizon) {
                 if is_cancelled(env.cancellation) {
                     return None;
                 }
-                finalized_beams[position] = prev.finalized_beams[position].clone();
-                arena_len_before_pos[position] = prev.arena_len_before_pos[position];
-                word_pool_len_before_pos[position] = prev.word_pool_len_before_pos[position];
+                if self.pending_prune[position] {
+                    yivacy_rules::measure_stage!(timings, expand_prune_ns, {
+                        self.prune_if_pending(position);
+                    });
+                }
+                arena_len_before_pos[position] = self.arena.len();
+                word_pool_len_before_pos[position] = self.arena.word_pool_len();
+                finalized_beams[position] = self.beams[position].clone();
                 scratch.rank_cache.begin_position();
-                let search_edges = &edges_by_start[position];
-                if finalized_beams[position].is_empty()
-                    || !search_edges.iter().any(|search_edge| {
-                        search_edge.edge.end >= horizon && can_reach_end[search_edge.edge.end]
-                    })
-                {
+                let current = std::mem::take(&mut self.beams[position]);
+                if current.is_empty() || !can_reach_end[position] {
                     continue;
                 }
                 self.expand_position_paths(
                     env,
                     position,
                     code_len,
-                    horizon,
+                    0,
                     can_reach_end,
-                    &finalized_beams[position],
+                    &current,
                     search_edges,
                     &mut scratch,
                     timings,
                 )?;
             }
-        }
-
-        for (position, search_edges) in edges_by_start.iter().enumerate().skip(horizon) {
-            if is_cancelled(env.cancellation) {
-                return None;
-            }
-            if self.pending_prune[position] {
+            // Forward edges finish appending before a position is read. The terminal
+            // position needs the same prune before results are collected.
+            if self.pending_prune[code_len] {
                 yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                    self.prune_if_pending(position);
+                    self.prune_if_pending(code_len);
                 });
             }
-            arena_len_before_pos[position] = self.arena.len();
-            word_pool_len_before_pos[position] = self.arena.word_pool_len();
-            finalized_beams[position] = self.beams[position].clone();
-            scratch.rank_cache.begin_position();
-            let current = std::mem::take(&mut self.beams[position]);
-            if current.is_empty() || !can_reach_end[position] {
-                continue;
-            }
-            self.expand_position_paths(
-                env,
-                position,
-                code_len,
-                0,
-                can_reach_end,
-                &current,
-                search_edges,
-                &mut scratch,
-                timings,
-            )?;
-        }
-        // Forward edges finish appending before a position is read. The terminal
-        // position needs the same prune before results are collected.
-        if self.pending_prune[code_len] {
-            yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                self.prune_if_pending(code_len);
-            });
-        }
-        Some((
-            finalized_beams,
-            arena_len_before_pos,
-            word_pool_len_before_pos,
-            scratch.score_cache.into_octagram_contexts(),
-        ))
+            Some((
+                finalized_beams,
+                arena_len_before_pos,
+                word_pool_len_before_pos,
+            ))
+        })();
+        (expanded, scratch.score_cache.into_octagram_contexts())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1039,17 +1071,11 @@ fn build_beam_edges<'user>(
     }
     if max_correction_edits > 0 {
         let weight_scale = DictionaryWeightScale::new(dictionary);
-        let mut full_spelling_ends = vec![Vec::new(); code_len];
-        for (start, ordinary) in edges_by_start.iter().enumerate() {
-            for item in ordinary {
-                let edge = &item.edge;
-                if is_zero_penalty_full_spelling_edge(edge)
-                    && edge_reading_is_pure_pinyin(dictionary, edge)
-                {
-                    full_spelling_ends[start].push(edge.end);
-                }
-            }
-        }
+        let full_spelling_ends = pure_pinyin_full_spelling_ends(
+            dictionary,
+            code_len,
+            edges_by_start.iter().flatten().map(|item| &item.edge),
+        );
         let ordinary_reachable =
             reachable_from_start(code_len, &full_spelling_ends, |end| end, |_| true);
         let full_spelling_can_complete =

@@ -6,14 +6,62 @@
 use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store;
-use crate::settings::SettingsState;
+use crate::settings::{DictionaryItem, SettingsState};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use yivacy_host::files::discover_dictionary_sources;
 use yivacy_host::ui_contracts::MAX_DICTIONARY_SOURCE_BYTES;
-use yivacy_host::{DataRoot, DictionaryEdit, DictionaryPublishError, StagedResource};
+use yivacy_host::{
+    BuildManifest, DataRoot, DictionaryEdit, DictionaryPublishError, StagedResource,
+};
+
+pub(crate) fn discover_dictionaries(root: &DataRoot) -> Vec<DictionaryItem> {
+    let Ok(sources) = discover_dictionary_sources(&root.dictionary_dir()) else {
+        return Vec::new();
+    };
+    let records = manifest_for(root).and_then(|mut manifest| {
+        if sources.len() != manifest.files.len() {
+            return None;
+        }
+        // Source discovery already sorts by filename.
+        manifest
+            .files
+            .sort_unstable_by(|left, right| left.file.cmp(&right.file));
+        sources
+            .iter()
+            .zip(&manifest.files)
+            .all(|(source, record)| {
+                source.file == record.file
+                    && source.bytes == record.bytes
+                    && source.modified_unix_nanos == record.modified_unix_nanos
+            })
+            .then_some(manifest.files)
+    });
+    sources
+        .into_iter()
+        .enumerate()
+        .map(|(index, source_file)| {
+            let source = records.as_ref().map(|records| &records[index]);
+            DictionaryItem {
+                name: source.map_or(source_file.stem, |source| source.name.clone()),
+                rows: source.map(|source| source.rows),
+                stale: source.is_none(),
+                file: source_file.file,
+            }
+        })
+        .collect()
+}
+
+/// The cached build summary, available only alongside a built image.
+fn manifest_for(root: &DataRoot) -> Option<BuildManifest> {
+    if !root.dictionary_cache().is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(root.dictionary_manifest()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 
 pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     root: &DataRoot,

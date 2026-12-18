@@ -6,7 +6,7 @@ use yivacy_pinyin::{ReadingTrie, SyllableTrie};
 use yivacy_rules::EngineParameters;
 use yivacy_types::{
     CandidateOverride, ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer,
-    LearningEvent, LearningSink, LearningToken,
+    LearningToken,
 };
 
 #[derive(Clone, Default)]
@@ -204,15 +204,11 @@ pub(crate) fn candidate_input<'a>(
     }
 }
 
-pub(crate) struct TestLearningSink(pub(crate) Arc<dyn ContextScoreSnapshot>);
+pub(crate) struct TestSnapshot(pub(crate) Arc<dyn ContextScoreSnapshot>);
 
-impl LearningSink for TestLearningSink {
-    fn record(&self, _event: LearningEvent) -> bool {
-        false
-    }
-
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        Some(Arc::clone(&self.0))
+impl TestSnapshot {
+    pub(crate) fn snapshot(&self) -> &dyn ContextScoreSnapshot {
+        self.0.as_ref()
     }
 }
 
@@ -922,7 +918,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::tests::{
-            build_gram_bytes, candidate_input, make_dict, TestLearnedLayer, TestLearningSink,
+            build_gram_bytes, candidate_input, make_dict, TestLearnedLayer, TestSnapshot,
             TestUserContext,
         };
         use std::collections::BTreeMap;
@@ -953,12 +949,12 @@ macro_rules! yivacy_tests {
                 }])),
                 ..Default::default()
             };
-            let sink = TestLearningSink(Arc::new(ctx));
+            let sink = TestSnapshot(Arc::new(ctx));
             let out = refresh(
                 &dict,
                 None,
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &candidate_input("nihao", &params),
                 None,
             )
@@ -973,7 +969,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &candidate_input("nihaom", &params),
                 None,
             )
@@ -1300,7 +1296,7 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
 
-            let run = |code: &str, sink: Option<&dyn LearningSink>| {
+            let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
                 refresh(
                     &dict,
                     None,
@@ -1410,16 +1406,16 @@ macro_rules! yivacy_tests {
                 ])),
                 ..Default::default()
             };
-            let sink = TestLearningSink(Arc::new(ctx));
-            assert!(run("adgainaizhenhaohe", Some(&sink))
+            let sink = TestSnapshot(Arc::new(ctx));
+            assert!(run("adgainaizhenhaohe", Some(sink.snapshot()))
                 .candidates
                 .iter()
                 .any(|c| c.0.text == "AD钙奶真好喝"));
-            assert!(run("makexiangmu", Some(&sink))
+            assert!(run("makexiangmu", Some(sink.snapshot()))
                 .candidates
                 .iter()
                 .any(|c| c.0.text == "make项目"));
-            assert!(run("woyaowug", Some(&sink))
+            assert!(run("woyaowug", Some(sink.snapshot()))
                 .candidates
                 .iter()
                 .any(|c| c.0.text == "我要5G"));
@@ -1794,7 +1790,7 @@ macro_rules! yivacy_tests {
             ];
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
-            let run = |code: &str, sink: Option<&dyn LearningSink>| {
+            let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
                 refresh(
                     &dict,
                     None,
@@ -1841,7 +1837,7 @@ macro_rules! yivacy_tests {
             assert!(!c_texts[..5].contains(&"C"), "got {c_texts:?}");
 
             // Single-vowel `wo` with learned `woshuo -> 我说` still keeps `我` at #1.
-            let learned = TestLearningSink(Arc::new(TestUserContext {
+            let learned = TestSnapshot(Arc::new(TestUserContext {
                 active: true,
                 phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
                 learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
@@ -1853,7 +1849,7 @@ macro_rules! yivacy_tests {
                 }])),
                 ..Default::default()
             }));
-            let wo = run("wo", Some(&learned));
+            let wo = run("wo", Some(learned.snapshot()));
             let wo_texts = texts(&wo);
             assert_eq!(wo_texts[0], "我");
             assert!(wo_texts.contains(&"我说"), "got {wo_texts:?}");
@@ -1920,12 +1916,15 @@ macro_rules! yivacy_tests {
             let bengtai = run("bengtai", None);
             assert_eq!(bengtai.candidates[0].0.text, "崩台");
             assert!(bengtai.candidates.iter().any(|entry| entry.0.text == "本港台"));
-            let preferred = TestLearningSink(Arc::new(TestUserContext {
+            let preferred = TestSnapshot(Arc::new(TestUserContext {
                 active: true,
                 phrase_bonuses: [(("bengangtai".into(), "本港台".into()), 1)].into(),
                 ..Default::default()
             }));
-            assert_eq!(run("bengtai", Some(&preferred)).candidates[0].0.text, "本港台");
+            assert_eq!(
+                run("bengtai", Some(preferred.snapshot())).candidates[0].0.text,
+                "本港台"
+            );
         }
 
         #[test]
@@ -2172,7 +2171,7 @@ macro_rules! yivacy_tests {
             user_ctx
                 .permanent
                 .insert(("mingtian".into(), "明天".into()), true);
-            let sink = TestLearningSink(Arc::new(user_ctx));
+            let sink = TestSnapshot(Arc::new(user_ctx));
             let user_dict = make_dict(&[
                 ("mi", "米", 20_000, &["mi"]),
                 ("g", "g", 1, &["g"]),
@@ -2183,7 +2182,7 @@ macro_rules! yivacy_tests {
                 &user_dict,
                 None,
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &candidate_input("migntian", &params),
                 None,
             )
@@ -2305,7 +2304,7 @@ macro_rules! yivacy_tests {
                 }])),
                 ..Default::default()
             });
-            let sink = TestLearningSink(learned_ctx);
+            let sink = TestSnapshot(learned_ctx);
 
             let mut previous_cache = None;
             let full_input = "womenxiawuqu";
@@ -2315,7 +2314,7 @@ macro_rules! yivacy_tests {
                     &dict,
                     None,
                 None,
-                    Some(&sink),
+                    Some(sink.snapshot()),
                     &CandidateInput {
                         previous_cache: previous_cache.as_ref(),
                         ..candidate_input(prefix, &params)
@@ -2328,7 +2327,7 @@ macro_rules! yivacy_tests {
                     &dict,
                     None,
                 None,
-                    Some(&sink),
+                    Some(sink.snapshot()),
                     &candidate_input(prefix, &params),
                     None,
                 )

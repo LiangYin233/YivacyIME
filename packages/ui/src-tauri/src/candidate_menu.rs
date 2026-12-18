@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize, WebviewWindow};
+use yivacy_host::ui_contracts::MENU_FRAME_PADDING_PX;
 use yivacy_ipc::ScreenRect;
 
 const MENU_WINDOW_LABEL: &str = "candidate-menu";
@@ -28,9 +29,6 @@ const MENU_EVENT: &str = "candidate-menu-open";
 
 /// Visible space kept between the candidate surface and the menu box, in CSS pixels.
 const MENU_GAP_PX: f64 = 6.0;
-
-/// Transparent padding of the menu page frame around the visible box, in CSS pixels.
-const MENU_FRAME_PADDING_PX: f64 = 8.0;
 
 /// The candidate the open menu acts on.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -220,7 +218,7 @@ pub(crate) fn candidate_menu_size(
     let work_area = work_area_for_rect(&window, rect)?;
     // The menu window carries transparent padding, so the surface-relative gap
     // shrinks by that padding to keep the visible boxes `MENU_GAP_PX` apart.
-    let gap = ((MENU_GAP_PX - MENU_FRAME_PADDING_PX) * scale).round() as i32;
+    let gap = ((MENU_GAP_PX - f64::from(MENU_FRAME_PADDING_PX)) * scale).round() as i32;
     apply_popup_geometry(
         &window,
         beside_position(
@@ -475,8 +473,8 @@ mod outside_click {
         if inside {
             return;
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(OUTSIDE_GRACE);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(OUTSIDE_GRACE).await;
             if GENERATION.load(Ordering::Relaxed) == generation {
                 close_menu();
             }

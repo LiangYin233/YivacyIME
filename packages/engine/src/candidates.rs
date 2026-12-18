@@ -404,11 +404,15 @@ impl Engine {
             previous_cache: input.refresh_cache.as_deref(),
             cancellation,
         };
+        let user_context_snapshot = self
+            .learning_sink
+            .as_deref()
+            .and_then(|sink| sink.context_score_snapshot());
         let Some(output) = yivacy_model::refresh(
             self.dictionary.as_ref(),
             self.octagram_model.as_deref(),
             self.reranker_model.as_deref(),
-            self.learning_sink.as_deref(),
+            user_context_snapshot.as_deref(),
             &refresh_input,
             projection,
         )?
@@ -438,16 +442,12 @@ impl Engine {
         )? {
             return Ok(None);
         }
-        let overrides = self
-            .learning_sink
-            .as_deref()
-            .and_then(|sink| sink.context_score_snapshot());
         let Some((mut candidates, learning)) =
             CandidateLearning::finalize_candidates(input.next_candidate_id, pending, cancellation)?
         else {
             return Ok(None);
         };
-        if let Some(snapshot) = overrides.as_deref() {
+        if let Some(snapshot) = user_context_snapshot.as_deref() {
             promote_pinned(snapshot, &mut candidates, &learning);
         }
         Ok(Some(CandidateComputation {

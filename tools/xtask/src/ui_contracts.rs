@@ -28,6 +28,7 @@ fn runtime_contracts_typescript() -> String {
         export const CANDIDATE_SURFACE_MIN_WIDTH_PX = {min_surface_width};\n\
         export const CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX = {min_vertical_surface_width};\n\
         export const CANDIDATE_WINDOW_MAX_HEIGHT_PX = {max_window_height};\n\n\
+        export const CANDIDATE_MENU_FRAME_PADDING_PX = {menu_frame_padding};\n\n\
         export const MIN_CANDIDATES_PER_PAGE = {min_per_page};\n\
         export const MAX_CANDIDATES_PER_PAGE = {max_per_page};\n\
         export const DEFAULT_CANDIDATES_PER_PAGE = {default_per_page};\n\
@@ -51,6 +52,7 @@ fn runtime_contracts_typescript() -> String {
         min_surface_width = ui_contracts::CANDIDATE_SURFACE_MIN_WIDTH_PX,
         min_vertical_surface_width = ui_contracts::CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX,
         max_window_height = ui_contracts::CANDIDATE_WINDOW_MAX_HEIGHT_PX,
+        menu_frame_padding = ui_contracts::MENU_FRAME_PADDING_PX,
         min_per_page = ui_contracts::MIN_CANDIDATES_PER_PAGE,
         max_per_page = ui_contracts::MAX_CANDIDATES_PER_PAGE,
         default_per_page = ui_contracts::DEFAULT_CANDIDATES_PER_PAGE,
@@ -79,7 +81,8 @@ fn candidate_styles_scss() -> String {
         $candidate-page-controls-reserve: {page_controls_reserve}px;\n\
         $candidate-page-controls-height: {page_controls_height}px;\n\
         $candidate-row-gap: {row_gap}px;\n\
-        $candidate-row-height: {row_height}px;\n",
+        $candidate-row-height: {row_height}px;\n\
+        $candidate-menu-frame-padding: {menu_frame_padding}px;\n",
         shadow_top = ui_contracts::CANDIDATE_SHADOW_PADDING_TOP_PX,
         shadow_x = ui_contracts::CANDIDATE_SHADOW_PADDING_X_PX,
         shadow_bottom = ui_contracts::CANDIDATE_SHADOW_PADDING_BOTTOM_PX,
@@ -93,6 +96,7 @@ fn candidate_styles_scss() -> String {
         page_controls_height = ui_contracts::CANDIDATE_PAGE_CONTROLS_HEIGHT_PX,
         row_gap = ui_contracts::CANDIDATE_ROW_GAP_PX,
         row_height = ui_contracts::CANDIDATE_ROW_HEIGHT_PX,
+        menu_frame_padding = ui_contracts::MENU_FRAME_PADDING_PX,
     )
 }
 

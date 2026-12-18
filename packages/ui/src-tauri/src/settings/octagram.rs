@@ -1,14 +1,90 @@
 //! Octagram model import, selection, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::{import_file_name, validate_octagram_file};
+#[cfg(not(test))]
+use crate::settings::lifecycle::engine_server_path;
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store;
-use crate::settings::SettingsState;
+use crate::settings::{OctagramModelItem, SettingsState};
 use std::path::Path;
-use yivacy_host::{ConfigError, DataRoot, OctagramMetadata};
+use yivacy_host::{ConfigError, DataRoot, OctagramMetadata, RuntimeConfig};
 
 const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
+
+pub(crate) fn import_file_name<'a>(
+    path: &'a Path,
+    extension: &str,
+    error: &str,
+) -> Result<&'a str, UiError> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+        })
+        .ok_or_else(|| UiError::new(error))
+}
+
+pub(crate) fn discover_octagram_model(
+    root: &DataRoot,
+    config: &RuntimeConfig,
+) -> Option<OctagramModelItem> {
+    let id = config.octagram_model_id.as_ref()?;
+    let model_path = root.octagram_model(id).ok()?;
+    let bytes = std::fs::metadata(&model_path)
+        .ok()
+        .map_or(0, |metadata| metadata.len());
+    let name = root
+        .octagram_model_metadata(id)
+        .ok()
+        .and_then(|metadata_path| std::fs::read(metadata_path).ok())
+        .and_then(|bytes| serde_json::from_slice::<OctagramMetadata>(&bytes).ok())
+        .map(|metadata| metadata.name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
+    Some(OctagramModelItem {
+        enabled: config.octagram_model_enabled,
+        id: id.clone(),
+        name,
+        bytes,
+    })
+}
+
+#[cfg(not(test))]
+pub(crate) fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
+    let server_path = engine_server_path()?;
+    let output = yivacy_host::process::hidden_command(&server_path)
+        .arg("--validate-octagram")
+        .arg(path)
+        .output()
+        .map_err(|_| UiError::new("octagram_validator_unavailable"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(UiError::new("invalid_octagram_model"))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
+    // Settings tests use a small fixture check so the candidate-window test
+    // binary does not link the engine. Production validation runs in
+    // yivacy-server through the engine facade.
+    let bytes = std::fs::read(path).map_err(|_| UiError::new("invalid_octagram_model"))?;
+    const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+    if bytes.len() == 52
+        && bytes.get(..FORMAT.len()) == Some(FORMAT)
+        && bytes.get(36..40) == Some(&2u32.to_le_bytes())
+        && bytes.get(40..44) == Some(&4i32.to_le_bytes())
+        && bytes.get(44..48) == Some(&0u32.to_le_bytes())
+        && bytes.get(48..52) == Some(&1u32.to_le_bytes())
+    {
+        Ok(())
+    } else {
+        Err(UiError::new("invalid_octagram_model"))
+    }
+}
 
 pub(crate) fn set_octagram_model_enabled(
     root: &DataRoot,

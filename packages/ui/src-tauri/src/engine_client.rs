@@ -2,17 +2,13 @@
 
 use crate::error::UiError;
 use std::time::Duration;
-use yivacy_ipc::engine::{
-    CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
-    UserContextBigramPageResponse, UserDataMergeReport, UserDictionaryLayer,
-    UserDictionaryPageRequest, UserDictionaryPageResponse, UserDictionarySort,
-};
+use yivacy_ipc::engine::{EngineRequest, EngineResponse, EngineStatus};
 use yivacy_winpipe::engine;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
-const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
-const SHUTDOWN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
-const USER_DATA_IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const SHUTDOWN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const USER_DATA_IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn exchange_error(error: engine::ExchangeError) -> UiError {
     UiError::new(match error {
@@ -28,7 +24,7 @@ fn exchange_error(error: engine::ExchangeError) -> UiError {
     })
 }
 
-fn exchange_expect<T>(
+pub(crate) fn exchange<T>(
     request: &EngineRequest,
     exchange_timeout: Duration,
     prefix: &str,
@@ -36,14 +32,6 @@ fn exchange_expect<T>(
 ) -> Result<T, UiError> {
     let response = engine::exchange_once(request, CONNECT_TIMEOUT, exchange_timeout)
         .map_err(exchange_error)?;
-    expect_response(response, prefix, pick)
-}
-
-fn expect_response<T>(
-    response: EngineResponse,
-    prefix: &str,
-    pick: impl FnOnce(EngineResponse) -> Option<T>,
-) -> Result<T, UiError> {
     match response {
         EngineResponse::Error { code } => Err(UiError::new(format!("{prefix}_{code}"))),
         response => {
@@ -52,95 +40,23 @@ fn expect_response<T>(
     }
 }
 
+pub(crate) fn exchange_ack(
+    request: &EngineRequest,
+    exchange_timeout: Duration,
+    prefix: &str,
+) -> Result<(), UiError> {
+    exchange(request, exchange_timeout, prefix, |response| {
+        (response == EngineResponse::Ack).then_some(())
+    })
+}
+
 pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
-    exchange_expect(
+    exchange(
         &EngineRequest::Status,
         DEFAULT_EXCHANGE_TIMEOUT,
         "engine_status",
         |response| match response {
             EngineResponse::Status(status) => Some(status),
-            _ => None,
-        },
-    )
-}
-
-pub(crate) fn exchange_user_dictionary_page(
-    layer: UserDictionaryLayer,
-    offset: u64,
-    page_size: u8,
-    sort: UserDictionarySort,
-    search: String,
-) -> Result<UserDictionaryPageResponse, UiError> {
-    exchange_expect(
-        &EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
-            layer,
-            offset,
-            page_size,
-            sort,
-            search,
-        }),
-        DEFAULT_EXCHANGE_TIMEOUT,
-        "user_dictionary",
-        |response| match response {
-            EngineResponse::UserDictionaryPage(page) => Some(page),
-            _ => None,
-        },
-    )
-}
-
-pub(crate) fn exchange_candidate_override_page(
-    offset: u64,
-    page_size: u8,
-) -> Result<CandidateOverridePageResponse, UiError> {
-    exchange_expect(
-        &EngineRequest::CandidateOverridePage { offset, page_size },
-        DEFAULT_EXCHANGE_TIMEOUT,
-        "candidate_override",
-        |response| match response {
-            EngineResponse::CandidateOverridePage(page) => Some(page),
-            _ => None,
-        },
-    )
-}
-
-pub(crate) fn exchange_user_dictionary_ack(request: &EngineRequest) -> Result<(), UiError> {
-    exchange_expect(
-        request,
-        DEFAULT_EXCHANGE_TIMEOUT,
-        "user_dictionary",
-        |response| (response == EngineResponse::Ack).then_some(()),
-    )
-}
-
-pub(crate) fn exchange_user_context_bigram_page(
-    offset: u64,
-    page_size: u8,
-    sort: UserDictionarySort,
-    search: String,
-) -> Result<UserContextBigramPageResponse, UiError> {
-    exchange_expect(
-        &EngineRequest::UserContextBigramPage {
-            offset,
-            page_size,
-            sort,
-            search,
-        },
-        DEFAULT_EXCHANGE_TIMEOUT,
-        "user_context_bigram",
-        |response| match response {
-            EngineResponse::UserContextBigramPage(page) => Some(page),
-            _ => None,
-        },
-    )
-}
-
-pub(crate) fn exchange_user_data_import(path: String) -> Result<UserDataMergeReport, UiError> {
-    exchange_expect(
-        &EngineRequest::UserDataImport { path },
-        USER_DATA_IMPORT_TIMEOUT,
-        "user_data_import",
-        |response| match response {
-            EngineResponse::UserDataImported(report) => Some(report),
             _ => None,
         },
     )
@@ -159,13 +75,4 @@ pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Op
         Err(error) if is_engine_offline(&error) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-pub(crate) fn request_engine_shutdown() -> Result<(), UiError> {
-    exchange_expect(
-        &EngineRequest::Shutdown { include_ui: false },
-        SHUTDOWN_EXCHANGE_TIMEOUT,
-        "engine_shutdown",
-        |response| (response == EngineResponse::Shutdown).then_some(()),
-    )
 }

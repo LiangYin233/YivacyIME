@@ -9,8 +9,10 @@ use super::BeamLattice;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{candidate_attributes, BeamScoringContext};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder_defaults;
@@ -58,6 +60,7 @@ impl BeamLattice {
                 nodes,
                 branch_limit,
                 deviation_depth: 0,
+                text: Rc::new(OnceCell::new()),
             };
             structural_items.push((item.clone(), path.prefix_words));
             if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
@@ -111,29 +114,16 @@ impl BeamLattice {
             .iter()
             .find_map(|(item, prefix_key)| (item == &best).then_some(*prefix_key))
             .expect("highest-scoring complete path is a structural item");
-        let best_text = self.arena.chain_full_text(&best.nodes);
+        let best_text = best.text(&self.arena).to_owned();
         sink.emit(&best, best_text, edges_by_start, scoring);
         let mut branch_alternatives: Vec<Vec<KBestDecodedItem>> = Vec::new();
         for index in 0..best.branch_limit {
-            let recombined = self.arena.recombined(best.nodes[index]);
-            if recombined.is_empty() {
+            let mut local: Vec<_> = recombined_children(&self.arena, &best, index).collect();
+            if local.is_empty() {
                 continue;
             }
-            let mut local = Vec::with_capacity(recombined.len());
-            for arc in recombined {
-                let mut child_nodes = self.arena.collect_chain(arc.alt_node);
-                let branch_limit = child_nodes.len();
-                child_nodes.extend_from_slice(&best.nodes[index + 1..]);
-                let child = KBestDecodedItem {
-                    score_q16: best.score_q16.saturating_sub(arc.score_gap),
-                    octagram_score_q16: best.octagram_score_q16.saturating_sub(arc.octagram_gap),
-                    flags: best.flags,
-                    nodes: child_nodes,
-                    branch_limit,
-                    deviation_depth: best.deviation_depth.saturating_add(1),
-                };
+            for child in &local {
                 heap.push(child.clone());
-                local.push(child);
             }
             local.sort_by(|left, right| right.cmp(left));
             local.truncate(K_BEST_FORK_ALTERNATIVES_PER_BRANCH);
@@ -162,7 +152,7 @@ impl BeamLattice {
                 let Some(item) = group.get(rank) else {
                     continue;
                 };
-                let text = self.arena.chain_full_text(&item.nodes);
+                let text = item.text(&self.arena).to_owned();
                 if sink.emit(item, text, edges_by_start, scoring) {
                     forks_emitted += 1;
                 }
@@ -182,7 +172,7 @@ impl BeamLattice {
             {
                 break;
             }
-            let text = self.arena.chain_full_text(&item.nodes);
+            let text = item.text(&self.arena).to_owned();
             if !seen_structural_texts.insert(text.clone()) {
                 continue;
             }
@@ -203,7 +193,7 @@ impl BeamLattice {
             {
                 break;
             }
-            let text = self.arena.chain_full_text(&item.nodes);
+            let text = item.text(&self.arena).to_owned();
             if !seen_prefix_texts.insert(text.clone()) {
                 continue;
             }
@@ -219,52 +209,28 @@ impl BeamLattice {
             used_prefixes.push(prefix);
         }
 
-        // Single-deviation paths (depth <= 1) are admitted before deeper
+        // Single-deviation paths fill the shallow quota before deeper
         // combinations. A bounded deep reserve still lets multi-point
-        // recoveries compete after the one-branch alternatives.
-        while sink.candidates.len() < shallow_quota && !sink.is_full() {
-            let Some(item) = heap.pop() else {
-                break;
-            };
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            pops += 1;
-            if pops > max_pops {
-                break;
-            }
-            if item.deviation_depth == 0 {
-                push_recombined_children(&self.arena, &item, &mut heap);
-            } else {
-                push_recombined_children(&self.arena, &item, &mut deep_heap);
-            }
-            let text = self.arena.chain_full_text(&item.nodes);
-            if sink.seen_texts.contains(&text) {
-                continue;
-            }
-            if sink.is_similar_variant(&text) {
-                deferred.push(item);
-                continue;
-            }
-            if sink.emit(&item, text, edges_by_start, scoring) {
-                consecutive_deferred = 0;
-            }
-        }
-        // Once the shallow quota is full, remaining single-deviation paths and
-        // deeper combinations compete purely by score so a low-ranked shallow
-        // recovery is not hidden behind lower-scoring deep descendants.
+        // recoveries compete; once the shallow quota is full, remaining paths
+        // compete purely by score.
         while !sink.is_full() {
-            let take_shallow = match (heap.peek(), deep_heap.peek()) {
-                (Some(shallow), Some(deep)) => shallow >= deep,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            let Some(item) = (if take_shallow {
+            let filling_shallow = sink.candidates.len() < shallow_quota && !heap.is_empty();
+            let item = if filling_shallow {
                 heap.pop()
             } else {
-                deep_heap.pop()
-            }) else {
+                let take_shallow = match (heap.peek(), deep_heap.peek()) {
+                    (Some(shallow), Some(deep)) => shallow >= deep,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                if take_shallow {
+                    heap.pop()
+                } else {
+                    deep_heap.pop()
+                }
+            };
+            let Some(item) = item else {
                 break;
             };
             if is_cancelled(cancellation) {
@@ -279,15 +245,17 @@ impl BeamLattice {
             } else {
                 push_recombined_children(&self.arena, &item, &mut deep_heap);
             }
-            let text = self.arena.chain_full_text(&item.nodes);
+            let text = item.text(&self.arena).to_owned();
             if sink.seen_texts.contains(&text) {
                 continue;
             }
             if sink.is_similar_variant(&text) {
                 deferred.push(item);
-                consecutive_deferred += 1;
-                if consecutive_deferred >= K_BEST_DEFERRED_FLUSH_THRESHOLD {
-                    break;
+                if !filling_shallow {
+                    consecutive_deferred += 1;
+                    if consecutive_deferred >= K_BEST_DEFERRED_FLUSH_THRESHOLD {
+                        break;
+                    }
                 }
                 continue;
             }
@@ -304,7 +272,7 @@ impl BeamLattice {
                 if sink.is_full() {
                     break;
                 }
-                let text = self.arena.chain_full_text(&item.nodes);
+                let text = item.text(&self.arena).to_owned();
                 sink.emit(&item, text, edges_by_start, scoring);
             }
         }
@@ -315,7 +283,7 @@ impl BeamLattice {
             if sink.candidates.len() >= candidate_limit {
                 break;
             }
-            let text = self.arena.chain_full_text(&item.nodes);
+            let text = item.text(&self.arena).to_owned();
             sink.emit(&item, text, edges_by_start, scoring);
         }
         Some(sink.candidates)
@@ -512,33 +480,38 @@ fn trailing_chars(text: &str, limit: usize) -> String {
     chars.into_iter().collect()
 }
 
+fn recombined_children<'a>(
+    arena: &'a PathArena,
+    item: &'a KBestDecodedItem,
+    index: usize,
+) -> impl Iterator<Item = KBestDecodedItem> + 'a {
+    arena.recombined(item.nodes[index]).iter().map(move |arc| {
+        let mut nodes = arena.collect_chain(arc.alt_node);
+        let branch_limit = nodes.len();
+        nodes.extend_from_slice(&item.nodes[index + 1..]);
+        KBestDecodedItem {
+            score_q16: item.score_q16.saturating_sub(arc.score_gap),
+            octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
+            flags: item.flags,
+            nodes,
+            branch_limit,
+            deviation_depth: item.deviation_depth.saturating_add(1),
+            text: Rc::new(OnceCell::new()),
+        }
+    })
+}
+
 fn push_recombined_children(
     arena: &PathArena,
     item: &KBestDecodedItem,
     target: &mut BinaryHeap<KBestDecodedItem>,
 ) {
     for index in 0..item.branch_limit {
-        let recombined = arena.recombined(item.nodes[index]);
-        if recombined.is_empty() {
-            continue;
-        }
-        for arc in recombined {
-            let mut child_nodes = arena.collect_chain(arc.alt_node);
-            let branch_limit = child_nodes.len();
-            child_nodes.extend_from_slice(&item.nodes[index + 1..]);
-            target.push(KBestDecodedItem {
-                score_q16: item.score_q16.saturating_sub(arc.score_gap),
-                octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
-                flags: item.flags,
-                nodes: child_nodes,
-                branch_limit,
-                deviation_depth: item.deviation_depth.saturating_add(1),
-            });
-        }
+        target.extend(recombined_children(arena, item, index));
     }
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone)]
 struct KBestDecodedItem {
     score_q16: i64,
     octagram_score_q16: i64,
@@ -546,7 +519,27 @@ struct KBestDecodedItem {
     nodes: Vec<u32>,
     branch_limit: usize,
     deviation_depth: u8,
+    text: Rc<OnceCell<String>>,
 }
+
+impl KBestDecodedItem {
+    fn text(&self, arena: &PathArena) -> &str {
+        self.text.get_or_init(|| arena.chain_full_text(&self.nodes))
+    }
+}
+
+impl PartialEq for KBestDecodedItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.score_q16 == other.score_q16
+            && self.octagram_score_q16 == other.octagram_score_q16
+            && self.flags == other.flags
+            && self.nodes == other.nodes
+            && self.branch_limit == other.branch_limit
+            && self.deviation_depth == other.deviation_depth
+    }
+}
+
+impl Eq for KBestDecodedItem {}
 
 impl Ord for KBestDecodedItem {
     fn cmp(&self, other: &Self) -> Ordering {

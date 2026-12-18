@@ -25,7 +25,7 @@ use yivacy_lm::{NeuralReranker, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateMetadata, LearningSink, LearningToken, YivacyError,
+    is_cancelled, Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError,
 };
 
 /// Everything one refresh needs from its caller.
@@ -64,7 +64,7 @@ pub fn refresh(
     dictionary: &MemoryDictionary,
     octagram: Option<&OctagramModel>,
     reranker: Option<&NeuralReranker>,
-    learning: Option<&dyn LearningSink>,
+    user_context: Option<&dyn ContextScoreSnapshot>,
     input: &CandidateInput<'_>,
     projection: Option<&dyn Fn(&str) -> String>,
 ) -> Result<Option<CandidateOutput>, YivacyError> {
@@ -102,10 +102,7 @@ pub fn refresh(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let user_context_snapshot = learning.and_then(|sink| sink.context_score_snapshot());
-    let user_context_for_ranking = user_context_snapshot
-        .as_deref()
-        .filter(|snapshot| snapshot.has_ranking_data());
+    let user_context_for_ranking = user_context.filter(|snapshot| snapshot.has_ranking_data());
     let beam_boundary_penalty_units = if octagram.is_some() {
         ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
     } else {

@@ -9,7 +9,7 @@ macro_rules! yivacy_tests {
         };
         use crate::refresh::CandidateInput;
         use crate::tests::{
-            build_gram_bytes, candidate_input, make_dict, tok, TestLearnedLayer, TestLearningSink,
+            build_gram_bytes, candidate_input, make_dict, tok, TestLearnedLayer, TestSnapshot,
             TestUserContext,
         };
         use std::sync::atomic::AtomicBool;
@@ -1474,13 +1474,13 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             user.bigrams.insert(("今天".into(), "添气".into()), 200_000);
-            let sink = TestLearningSink(Arc::new(user));
+            let sink = TestSnapshot(Arc::new(user));
 
             let baseline = crate::refresh::refresh(
                 &dict,
                 Some(&model),
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &candidate_input("tianqi", &params),
                 None,
             )
@@ -1492,7 +1492,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 Some(&model),
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &CandidateInput {
                     octagram_context: "今天",
                     ..candidate_input("tianqi", &params)
@@ -1659,13 +1659,13 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             ctx.bigrams.insert(("你好".into(), "开心".into()), 80_000);
-            let sink = TestLearningSink(Arc::new(ctx));
+            let sink = TestSnapshot(Arc::new(ctx));
 
             let first = crate::refresh::refresh(
                 &dict,
                 None,
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &candidate_input("kaixin", &params),
                 None,
             )
@@ -1677,7 +1677,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
-                Some(&sink),
+                Some(sink.snapshot()),
                 &CandidateInput {
                     user_context_word: Some("你好"),
                     previous_cache: Some(&first.cache),
@@ -1747,6 +1747,37 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(paths.len(), 40);
             assert!(paths.iter().any(|path| arena.full_text(path.node) == "这个菜能用"));
+        }
+
+        #[test]
+        fn cache_lease_restores_taken_cache_on_drop() {
+            use std::sync::Mutex;
+
+            let shared = Arc::new(Mutex::new(vec![1u8, 2, 3]));
+            let lease = CacheLease::<Vec<u8>>::acquire(Some(Arc::clone(&shared)));
+            assert!(shared.lock().expect("cache lock").is_empty());
+            drop(lease);
+            assert_eq!(*shared.lock().expect("cache lock"), vec![1, 2, 3]);
+        }
+
+        #[test]
+        fn cache_lease_commits_replacement_and_skips_an_unacquired_cache() {
+            use std::sync::Mutex;
+
+            let shared = Arc::new(Mutex::new(vec![1u8]));
+            let mut lease = CacheLease::<Vec<u8>>::acquire(Some(Arc::clone(&shared)));
+            let mut value = lease.take();
+            value.push(4);
+            lease.put(value);
+            let restored = lease.into_shared();
+            assert!(Arc::ptr_eq(&shared, &restored));
+            assert_eq!(*shared.lock().expect("cache lock"), vec![1, 4]);
+
+            let guard = shared.lock().expect("cache lock");
+            let lease = CacheLease::<Vec<u8>>::acquire(Some(Arc::clone(&shared)));
+            drop(guard);
+            drop(lease);
+            assert_eq!(*shared.lock().expect("cache lock"), vec![1, 4]);
         }
     };
 }

@@ -267,6 +267,70 @@ impl BeamPathReserve {
     }
 }
 
+/// Slot quotas shared by path pruning and the beam's retained-score floor.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BeamQuota {
+    pub(super) reserve_slots: usize,
+    pub(super) embedded_slots: usize,
+    pub(super) effective_beam: usize,
+    pub(super) omission_count: usize,
+    pub(super) normal_beam: usize,
+    pub(super) unprotected_cap: usize,
+    pub(super) non_omission_cap: usize,
+}
+
+impl BeamQuota {
+    pub(super) fn new(
+        beam_width: usize,
+        reserve: BeamPathReserve,
+        embedded_count: usize,
+        segmentation_reserve: usize,
+        prefix_reserve: usize,
+        has_protected: bool,
+        omission_paths: usize,
+    ) -> Self {
+        let reserve_slots = reserve.slots();
+        let embedded_slots = if embedded_count > 0 {
+            embedded_ascii_reserve_slots(beam_width)
+        } else {
+            0
+        };
+        let effective_beam = beam_width.saturating_sub(embedded_slots);
+        let omission_cap =
+            if matches!(reserve, BeamPathReserve::ExactWithOmission(_)) && beam_width >= 4 {
+                (beam_width / 8).max(1)
+            } else {
+                0
+            };
+        let normal_beam = effective_beam.saturating_sub(segmentation_reserve + prefix_reserve);
+        let protected_reserve = if reserve_slots > 0 && has_protected {
+            reserve_slots.min(normal_beam)
+        } else {
+            0
+        };
+        let omission_count = if omission_cap > 0 {
+            omission_paths
+                .min(omission_cap)
+                .min(normal_beam.saturating_sub(protected_reserve))
+        } else {
+            0
+        };
+        let unprotected_cap = normal_beam
+            .saturating_sub(protected_reserve)
+            .saturating_sub(omission_count);
+        let non_omission_cap = normal_beam.saturating_sub(omission_count);
+        Self {
+            reserve_slots,
+            embedded_slots,
+            effective_beam,
+            omission_count,
+            normal_beam,
+            unprotected_cap,
+            non_omission_cap,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PruneContextKey {
     previous_word_id: u32,
@@ -823,21 +887,6 @@ pub(super) fn prune_paths(
     scratch.segmentation_counts.clear();
     scratch.selected_segments.clear();
     scratch.selected_prefixes.clear();
-    let reserve_slots = reserve.slots();
-    let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
-    let embedded_slots =
-        if embedded_reserve > 0 && paths.iter().any(PartialPath::is_reservable_embedded_ascii) {
-            embedded_reserve
-        } else {
-            0
-        };
-    let effective_beam = beam_width.saturating_sub(embedded_slots);
-    let omission_cap =
-        if matches!(reserve, BeamPathReserve::ExactWithOmission(_)) && beam_width >= 4 {
-            (beam_width / 8).max(1)
-        } else {
-            0
-        };
     let dominant_segmentation = paths.first().map(segmentation_key);
     let dominant_prefix = paths.first().map(|path| path.prefix_words);
     for path in paths.iter() {
@@ -864,28 +913,21 @@ pub(super) fn prune_paths(
     } else {
         0
     };
-    let normal_beam = effective_beam.saturating_sub(segmentation_reserve + prefix_reserve);
-    let has_reserve_protected =
-        reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
-    let protected_reserve = if has_reserve_protected {
-        reserve_slots.min(normal_beam)
-    } else {
-        0
-    };
-    let omission_count = if omission_cap > 0 {
+    let quota = BeamQuota::new(
+        beam_width,
+        reserve,
+        paths
+            .iter()
+            .filter(|path| path.is_reservable_embedded_ascii())
+            .count(),
+        segmentation_reserve,
+        prefix_reserve,
+        paths.iter().any(|path| reserve.protects(path)),
         paths
             .iter()
             .filter(|path| path.flags.length_changing_correction)
-            .count()
-            .min(omission_cap)
-            .min(normal_beam.saturating_sub(protected_reserve))
-    } else {
-        0
-    };
-    let unprotected_cap = normal_beam
-        .saturating_sub(protected_reserve)
-        .saturating_sub(omission_count);
-    let non_omission_cap = normal_beam.saturating_sub(omission_count);
+            .count(),
+    );
     let mut selected_unprotected = 0usize;
     let mut selected_omission = 0usize;
     let mut selected_non_omission = 0usize;
@@ -903,12 +945,12 @@ pub(super) fn prune_paths(
             try_recombine_into_existing(arena, index, path, paths, scratch);
             continue;
         }
-        let takes_embedded_slot = embedded_slots > 0
+        let takes_embedded_slot = quota.embedded_slots > 0
             && path.is_reservable_embedded_ascii()
-            && selected_embedded < embedded_slots;
-        let takes_omission_slot = omission_count > 0
+            && selected_embedded < quota.embedded_slots;
+        let takes_omission_slot = quota.omission_count > 0
             && path.flags.length_changing_correction
-            && selected_omission < omission_count;
+            && selected_omission < quota.omission_count;
         let segmentation = segmentation_key(path);
         let prefix = path.prefix_words;
         let takes_prefix_slot = !takes_embedded_slot
@@ -930,16 +972,17 @@ pub(super) fn prune_paths(
                 .unwrap_or(0)
                 >= 2
             && !scratch.selected_segments.contains(&segmentation);
-        let is_protected = takes_omission_slot || (reserve_slots > 0 && reserve.protects(path));
+        let is_protected =
+            takes_omission_slot || (quota.reserve_slots > 0 && reserve.protects(path));
         let regular_selected = scratch.selected.len().saturating_sub(selected_embedded);
         let exceeds_regular_cap = !takes_embedded_slot
             && !takes_prefix_slot
             && !takes_segmentation_slot
-            && (regular_selected >= normal_beam
-                || (omission_count > 0
+            && (regular_selected >= quota.normal_beam
+                || (quota.omission_count > 0
                     && !takes_omission_slot
-                    && selected_non_omission >= non_omission_cap)
-                || (!is_protected && selected_unprotected >= unprotected_cap));
+                    && selected_non_omission >= quota.non_omission_cap)
+                || (!is_protected && selected_unprotected >= quota.unprotected_cap));
         let repeated = scratch.last_word_limit > 0
             && !takes_embedded_slot
             && !takes_prefix_slot

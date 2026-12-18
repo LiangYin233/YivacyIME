@@ -493,6 +493,26 @@ pub(super) fn edge_reading_is_pure_pinyin(
         .is_some_and(|mut syllables| syllables.all(yivacy_pinyin::is_pinyin_syllable))
 }
 
+/// Groups zero-penalty full-spelling pinyin edges by their input start.
+pub(super) fn pure_pinyin_full_spelling_ends<'a>(
+    dictionary: &MemoryDictionary,
+    input_len: usize,
+    edges: impl IntoIterator<Item = &'a SegmentEdge>,
+) -> Vec<Vec<usize>> {
+    let mut ends_by_start = vec![Vec::new(); input_len];
+    for edge in edges {
+        if edge.start < input_len
+            && edge.end > edge.start
+            && edge.end <= input_len
+            && edge_reading_is_pure_pinyin(dictionary, edge)
+            && is_zero_penalty_full_spelling_edge(edge)
+        {
+            ends_by_start[edge.start].push(edge.end);
+        }
+    }
+    ends_by_start
+}
+
 #[derive(Default)]
 struct PathConfidence {
     confident: bool,
@@ -586,17 +606,7 @@ fn has_zero_penalty_full_spelling_path(
     if input_len == 0 {
         return false;
     }
-    let mut ends_by_start = vec![Vec::new(); input_len];
-    for edge in edges {
-        if edge_reading_is_pure_pinyin(dictionary, edge)
-            && is_zero_penalty_full_spelling_edge(edge)
-            && edge.start < input_len
-            && edge.end > edge.start
-            && edge.end <= input_len
-        {
-            ends_by_start[edge.start].push(edge.end);
-        }
-    }
+    let ends_by_start = pure_pinyin_full_spelling_ends(dictionary, input_len, edges);
     let reachable = reachable_from_start(input_len, &ends_by_start, |end| end, |_| true);
     reachable[input_len]
 }
@@ -637,7 +647,6 @@ fn mark_embedded_literal_edges(
     if input_len == 0 {
         return false;
     }
-    let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
     let mut exact_ends_by_start = vec![Vec::new(); input_len];
     for edge in &*edges {
         if edge.kind == SegmentKind::Exact
@@ -646,13 +655,9 @@ fn mark_embedded_literal_edges(
             && edge.end <= input_len
         {
             exact_ends_by_start[edge.start].push(edge.end);
-            if edge_reading_is_pure_pinyin(dictionary, edge)
-                && is_zero_penalty_full_spelling_edge(edge)
-            {
-                pinyin_ends_by_start[edge.start].push(edge.end);
-            }
         }
     }
+    let pinyin_ends_by_start = pure_pinyin_full_spelling_ends(dictionary, input_len, edges.iter());
     let pinyin_full_spelling_coverage =
         reachable_from_start(input_len, &pinyin_ends_by_start, |end| end, |_| true)[input_len];
     let mut reachable = Vec::new();

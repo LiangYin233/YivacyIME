@@ -5,11 +5,13 @@ import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import type { CommandArgs } from "../../commands";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { TableFooterPager } from "../components/TableFooterPager";
-import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ClearConfirmSection } from "../components/ClearConfirmSection";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { CandidateOverridePanel } from "./CandidateOverridePanel";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
+import { usePendingAction } from "../usePendingAction";
+import { clampPageIndex, pageCountFor } from "../paging";
 import type {
   CandidateOverridePage, UserDictionaryLayer, UserDictionaryPage,
   UserDictionarySort, UserContextBigramPage, UserContextBigramRow, UserDictionaryEntry,
@@ -122,7 +124,7 @@ export function UserPage() {
     if (request !== requestGeneration.current) return;
     setCounts((current) => ({ ...current, [activeTab]: total }));
     if (next.data && offset > 0 && offset >= next.data.total_count) {
-      changeQuery(activeTab, { pageIndex: Math.max(0, Math.ceil(next.data.total_count / pageSize) - 1) });
+      changeQuery(activeTab, { pageIndex: clampPageIndex(query.pageIndex, next.data.total_count) });
     } else {
       setPage(next);
       setRefreshing(false);
@@ -303,14 +305,14 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
   const { showToast } = useSettings();
   const { pageIndex, sort, search: appliedSearch } = query;
   const [search, setSearch] = useState("");
-  const [deleting, setDeleting] = useState(false);
+  const [deleting, runDelete] = usePendingAction();
   const [confirmingClear, setConfirmingClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
+  const [clearing, runClear] = usePendingAction();
   const offline = !loading && !page;
   const tableLabel = layer === "bigram" ? label : `${meta.title}词条`;
   const clearDescription = `仅删除全部${label}${layer === "permanent" ? "" : "记录"}。${meta.unaffected}不受影响。此操作无法撤销。`;
   const filteredTotal = page?.total_count ?? 0;
-  const pageCount = Math.ceil(filteredTotal / MAX_USER_DICTIONARY_PAGE_SIZE);
+  const pageCount = pageCountFor(filteredTotal);
   const { title } = meta;
 
   useEffect(() => {
@@ -324,8 +326,7 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
   if (!active) return null;
 
   const clearLayer = async () => {
-    setClearing(true);
-    try {
+    await runClear(async () => {
       const cleared = await invokeSettings(
         "settings_clear_user_dictionary",
         { scope: layer === "bigram" ? "context_bigram" : layer },
@@ -335,15 +336,12 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
       changeQuery(layer, { pageIndex: 0 }, query);
       setConfirmingClear(false);
       showToast(`${label}已清空`);
-    } finally {
-      setClearing(false);
-    }
+    });
   };
 
   const deleteEntry = async (entry: UserDictionaryEntry | UserContextBigramRow) => {
     if (deleting) return;
-    setDeleting(true);
-    try {
+    await runDelete(async () => {
       const onError = (message: string) => showToast(message, "error");
       let deleted;
       if (layer === "bigram" && "previous_word" in entry) {
@@ -355,12 +353,9 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
       }
       if (!deleted) return;
       const nextTotal = Math.max(0, filteredTotal - 1);
-      const nextMaxPage = Math.max(0, Math.ceil(nextTotal / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
-      changeQuery(layer, { pageIndex: Math.min(pageIndex, nextMaxPage) }, query);
+      changeQuery(layer, { pageIndex: clampPageIndex(pageIndex, nextTotal) }, query);
       showToast(layer === "bigram" ? "上下文搭配已删除" : "词条已删除");
-    } finally {
-      setDeleting(false);
-    }
+    });
   };
 
   const body = loading || !page
@@ -454,31 +449,21 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
         <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>
         <div><strong>数据仅保存在本机</strong><p>词条存储在本机引擎数据库中。未提交的预编辑文本不会进入用户词典或日志。</p></div>
       </section>
-      <section className="user-danger-zone" aria-labelledby={`clear-${layer}-heading`}>
-        <div>
-          <h2 id={`clear-${layer}-heading`}>清空{label}</h2>
-          <p id={`clear-${layer}-description`}>{clearDescription}</p>
-        </div>
-        <button
-          className="danger-button"
-          id={`clear-${layer}`}
-          aria-describedby={`clear-${layer}-description`}
-          disabled={!totalCount || !page || loading || clearing || deleting}
-          onClick={() => setConfirmingClear(true)}
-        >
-          清空{label}
-        </button>
-      </section>
-      {confirmingClear && (
-        <ConfirmDialog
-          titleId={`clear-${layer}-title`}
-          title={`清空${label}（${totalCount?.toLocaleString() ?? 0} 条）？`}
-          description={clearDescription}
-          busy={clearing}
-          onCancel={() => setConfirmingClear(false)}
-          onConfirm={() => void clearLayer()}
-        />
-      )}
+      <ClearConfirmSection
+        headingId={`clear-${layer}-heading`}
+        descriptionId={`clear-${layer}-description`}
+        buttonId={`clear-${layer}`}
+        titleId={`clear-${layer}-title`}
+        label={`清空${label}`}
+        description={clearDescription}
+        confirmTitle={`清空${label}（${totalCount?.toLocaleString() ?? 0} 条）？`}
+        confirmDescription={clearDescription}
+        disabled={!totalCount || !page || loading || clearing || deleting}
+        busy={clearing}
+        confirming={confirmingClear}
+        onConfirmingChange={setConfirmingClear}
+        onConfirm={() => void clearLayer()}
+      />
     </>
   );
 }

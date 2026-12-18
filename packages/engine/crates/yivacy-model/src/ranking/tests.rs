@@ -1369,15 +1369,6 @@ macro_rules! yivacy_tests {
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.
-            struct TestUserSink(Arc<dyn yivacy_types::ContextScoreSnapshot>);
-            impl yivacy_types::LearningSink for TestUserSink {
-                fn record(&self, _event: yivacy_types::LearningEvent) -> bool {
-                    true
-                }
-                fn context_score_snapshot(&self) -> Option<Arc<dyn yivacy_types::ContextScoreSnapshot>> {
-                    Some(Arc::clone(&self.0))
-                }
-            }
             struct UserPhraseContext;
             impl yivacy_types::ContextScoreSnapshot for UserPhraseContext {
                 fn owner_id(&self) -> u64 {
@@ -1400,12 +1391,13 @@ macro_rules! yivacy_tests {
                     code == "jintiantianqizhenhao" && text == "今田天起真好"
                 }
             }
-            let user_sink = TestUserSink(Arc::new(UserPhraseContext));
+            let user_sink: Arc<dyn yivacy_types::ContextScoreSnapshot> =
+                Arc::new(UserPhraseContext);
             let user_out = crate::refresh::refresh(
                 &dict,
                 None,
                 Some(&reranker),
-                Some(&user_sink),
+                Some(user_sink.as_ref()),
                 &candidate_input("jintiantianqizhenhao", &params),
                 None,
             )

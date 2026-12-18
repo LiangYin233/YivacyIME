@@ -75,6 +75,14 @@ export function DictionariesPage() {
           <div className="dictionary-list">
             {dictionaries.map((item) => (
               <label className="dictionary-row" key={item.file}>
+                <span className="dictionary-symbol">{item.name.slice(0, 1)}</span>
+                <span className="dictionary-main">
+                  <strong>{item.name}</strong>
+                  <span>
+                    {item.file} · {item.rows === null ? (item.stale ? "尚未生成" : "条数未知") : `${item.rows.toLocaleString()} 条`}
+                  </span>
+                </span>
+                {item.stale ? <span className="license">需重新生成</span> : null}
                 <input
                   type="checkbox"
                   disabled={busy}
@@ -86,14 +94,6 @@ export function DictionariesPage() {
                     setChecked(next);
                   }}
                 />
-                <span className="dictionary-symbol">{item.name.slice(0, 1)}</span>
-                <span className="dictionary-main">
-                  <strong>{item.name}</strong>
-                  <span>
-                    {item.file} · {item.rows === null ? (item.stale ? "尚未生成" : "条数未知") : `${item.rows.toLocaleString()} 条`}
-                  </span>
-                </span>
-                {item.stale ? <span className="license">需重新生成</span> : null}
               </label>
             ))}
           </div>

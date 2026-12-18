@@ -69,24 +69,33 @@ impl SentenceQuota {
         }
     }
 
+    fn stem(text: &str, ascii: bool) -> Option<(usize, &str)> {
+        (!ascii).then(|| sentence_stem_prefix(text)).flatten()
+    }
+
+    fn has_stem_room(&self, stem: (usize, &str)) -> bool {
+        stem_count(&self.stems, stem) < MAX_SENTENCES_PER_STEM
+    }
+
+    fn push_stem(&mut self, stem: Option<(usize, &str)>) {
+        if let Some((char_count, prefix)) = stem {
+            self.stems.push((char_count, prefix.to_owned()));
+        }
+    }
+
     pub(super) fn accept(
         &mut self,
         text: &str,
         ascii: bool,
         defer_stem_dedup: bool,
     ) -> Result<(), &'static str> {
-        let stem = if ascii {
-            None
-        } else {
-            sentence_stem_prefix(text)
-        };
+        let stem = Self::stem(text, ascii);
         if let Some(stem) = stem {
-            let count = stem_count(&self.stems, stem);
             // Tail variants enter the rerank batch without consuming another stem slot.
-            if defer_stem_dedup && count > 0 {
+            if defer_stem_dedup && stem_count(&self.stems, stem) > 0 {
                 return Ok(());
             }
-            if count >= MAX_SENTENCES_PER_STEM {
+            if !self.has_stem_room(stem) {
                 return Err("stem_dedup");
             }
         }
@@ -98,9 +107,7 @@ impl SentenceQuota {
             return Ok(());
         }
         self.remaining -= 1;
-        if let Some((count, prefix)) = stem {
-            self.stems.push((count, prefix.to_owned()));
-        }
+        self.push_stem(stem);
         Ok(())
     }
 
@@ -110,20 +117,11 @@ impl SentenceQuota {
         text: &str,
         ascii: bool,
     ) -> Result<(), &'static str> {
-        let stem = if ascii {
-            None
-        } else {
-            sentence_stem_prefix(text)
-        };
-        let Some((char_count, prefix)) = stem else {
-            return Ok(());
-        };
-        let stem = (char_count, prefix);
-        let count = stem_count(&self.stems, stem);
-        if count >= MAX_SENTENCES_PER_STEM {
+        let stem = Self::stem(text, ascii);
+        if stem.is_some_and(|stem| !self.has_stem_room(stem)) {
             return Err("stem_dedup");
         }
-        self.stems.push((char_count, prefix.to_owned()));
+        self.push_stem(stem);
         Ok(())
     }
 }

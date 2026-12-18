@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import { invokeSettings } from "../../ipc";
 import { TableFooterPager } from "../components/TableFooterPager";
-import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ClearConfirmSection } from "../components/ClearConfirmSection";
 import { useSettings } from "../store";
+import { usePendingAction } from "../usePendingAction";
+import { clampPageIndex, pageCountFor } from "../paging";
 import type { CandidateOverrideKind, CandidateOverridePage } from "../../types";
 
 const KIND_LABELS: Record<CandidateOverrideKind, string> = {
@@ -24,36 +25,33 @@ type CandidateOverridePanelProps = {
 export function CandidateOverridePanel({ active, page, pageIndex, loading, onPageChange }: CandidateOverridePanelProps) {
   const { settings, update, showToast } = useSettings();
   const [confirmingClear, setConfirmingClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const [clearingEntry, setClearingEntry] = useState(false);
+  const [clearing, runClear] = usePendingAction();
+  const [clearingEntry, runClearEntry] = usePendingAction();
   if (!active) return null;
   const menuEnabled = settings.candidate_ui.candidate_menu_enabled;
 
   const totalCount = page?.total_count ?? 0;
-  const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
+  const pageCount = pageCountFor(totalCount);
+  const clearDescription = "删除全部屏蔽与置顶规则；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。";
+  const confirmDescription = `将删除全部 ${totalCount} 条候选干预（屏蔽与置顶规则）；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。`;
 
   const clearOverride = async (code: string, text: string) => {
     if (clearingEntry || clearing) return;
-    setClearingEntry(true);
-    try {
+    await runClearEntry(async () => {
       const cleared = await invokeSettings(
         "settings_clear_candidate_override",
         { code, text },
         (message) => showToast(message, "error"),
       );
       if (!cleared) return;
-      const nextMaxPage = Math.max(0, Math.ceil(Math.max(0, totalCount - 1) / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
-      onPageChange(Math.min(pageIndex, nextMaxPage), true);
+      onPageChange(clampPageIndex(pageIndex, Math.max(0, totalCount - 1)), true);
       showToast("已解除");
-    } finally {
-      setClearingEntry(false);
-    }
+    });
   };
 
   const clearAll = async () => {
     if (clearing) return;
-    setClearing(true);
-    try {
+    await runClear(async () => {
       const cleared = await invokeSettings(
         "settings_clear_all_candidate_overrides",
         undefined,
@@ -63,9 +61,7 @@ export function CandidateOverridePanel({ active, page, pageIndex, loading, onPag
       onPageChange(0, true);
       setConfirmingClear(false);
       showToast("候选干预已清空");
-    } finally {
-      setClearing(false);
-    }
+    });
   };
 
   const body = loading
@@ -144,32 +140,21 @@ export function CandidateOverridePanel({ active, page, pageIndex, loading, onPag
         <div><strong>干预作用于候选</strong><p>在候选窗口中把指针停在某个候选上约半秒即可打开操作菜单，可屏蔽、置顶、增减次数或删除用户词；这里列出全部已保存的干预项。</p></div>
       </section>
 
-      <section className="user-danger-zone" aria-labelledby="overrides-clear-heading">
-        <div>
-          <h2 id="overrides-clear-heading">清空候选干预</h2>
-          <p id="overrides-clear-description">删除全部屏蔽与置顶规则；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。</p>
-        </div>
-        <button
-          className="danger-button"
-          id="overrides-clear"
-          aria-describedby="overrides-clear-description"
-          disabled={loading || !page || totalCount === 0 || clearing || clearingEntry}
-          onClick={() => setConfirmingClear(true)}
-        >
-          清空候选干预
-        </button>
-      </section>
-
-      {confirmingClear ? (
-        <ConfirmDialog
-          titleId="clear-overrides-title"
-          title="清空全部候选干预？"
-          description={`将删除全部 ${totalCount} 条候选干预（屏蔽与置顶规则）；永久词条、智能调频与上下文搭配不受影响。此操作无法撤销。`}
-          busy={clearing}
-          onCancel={() => setConfirmingClear(false)}
-          onConfirm={() => void clearAll()}
-        />
-      ) : null}
+      <ClearConfirmSection
+        headingId="overrides-clear-heading"
+        descriptionId="overrides-clear-description"
+        buttonId="overrides-clear"
+        titleId="clear-overrides-title"
+        label="清空候选干预"
+        description={clearDescription}
+        confirmTitle="清空全部候选干预？"
+        confirmDescription={confirmDescription}
+        disabled={loading || !page || totalCount === 0 || clearing || clearingEntry}
+        busy={clearing}
+        confirming={confirmingClear}
+        onConfirmingChange={setConfirmingClear}
+        onConfirm={() => void clearAll()}
+      />
     </>
   );
 }

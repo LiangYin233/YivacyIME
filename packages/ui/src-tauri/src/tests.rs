@@ -616,6 +616,24 @@ macro_rules! yivacy_tests {
             assert_eq!(value["candidates"], serde_json::json!([]));
             assert_eq!(value.get("selected_id"), Some(&serde_json::Value::Null));
         }
+
+        #[test]
+        fn snapshot_hide_rule_covers_empty_selectable_and_invisible_lists() {
+            let mut snapshot = CandidateSnapshot {
+                revision: 1,
+                generation: 1,
+                selected_id: None,
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                candidates: Vec::new(),
+            };
+            assert!(snapshot_should_hide(&snapshot));
+            snapshot.selectable = false;
+            assert!(!snapshot_should_hide(&snapshot));
+            snapshot.visible = false;
+            assert!(snapshot_should_hide(&snapshot));
+        }
     };
 
     (ui_preferences) => {

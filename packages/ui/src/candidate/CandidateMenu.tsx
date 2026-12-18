@@ -1,15 +1,20 @@
 import { useSuppressContextMenu } from "./useSuppressContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { candidateAction, hasTauri, reportCandidateMenuReady, reportCandidateMenuSize } from "../ipc";
+import {
+  candidateAction,
+  reportCandidateMenuReady,
+  reportCandidateMenuSize,
+  subscribeEvent,
+} from "../ipc";
+import { CANDIDATE_MENU_FRAME_PADDING_PX } from "../runtimeContracts";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "./appearance";
 import { useCandidateAppearance, useSystemColorMode } from "./useCandidateAppearance";
 import type { CandidateActionKind, CandidateMenuTarget } from "../types";
 
 const MENU_EVENT = "candidate-menu-open";
 
-/** Transparent padding of `.candidate-menu-frame` on both sides, in pixels. */
-const FRAME_PADDING_PX = 16;
+/** Transparent padding of `.candidate-menu-frame` across both opposite sides, in pixels. */
+const FRAME_PADDING_PX = CANDIDATE_MENU_FRAME_PADDING_PX * 2;
 
 type MenuItem = { action: CandidateActionKind; label: string; pinned?: boolean };
 
@@ -61,29 +66,12 @@ export function CandidateMenu() {
 
   useSuppressContextMenu();
 
-  useEffect(() => {
-    if (!hasTauri) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<CandidateMenuTarget>(MENU_EVENT, (event) => {
-      if (!disposed) setTarget(event.payload);
-    })
-      .then((dispose) => {
-        if (disposed) {
-          dispose();
-          return;
-        }
-        unlisten = dispose;
-        reportCandidateMenuReady();
-      })
-      .catch(() => {
-        /* the window stays hidden without a target */
-      });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
+  useEffect(() => subscribeEvent<CandidateMenuTarget>(MENU_EVENT, setTarget, {
+    onReady: reportCandidateMenuReady,
+    onError: () => {
+      /* the window stays hidden without a target */
+    },
+  }), []);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;

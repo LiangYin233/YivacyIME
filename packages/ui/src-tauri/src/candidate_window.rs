@@ -78,13 +78,7 @@ pub(crate) fn current_display_limits(
         .ok()
         .and_then(|routing| routing.snapshot().map(|snapshot| snapshot.anchor))
         .unwrap_or_default();
-    let limits = candidate_display(window, anchor)
-        .ok()
-        .map(candidate_window_limits_for_display)?;
-    if let Ok(mut last_limits) = state.display_limits.lock() {
-        *last_limits = Some(limits);
-    }
-    Some(limits)
+    inline_limits(window, state, anchor)
 }
 
 #[tauri::command]
@@ -102,12 +96,12 @@ pub(crate) fn get_candidate_snapshot(
         };
         (snapshot, routing.revision(), routing.snapshot_revision())
     };
-    let limits = if snapshot.visible && !(snapshot.selectable && snapshot.candidates.is_empty()) {
+    let limits = if snapshot_should_hide(&snapshot) {
+        None
+    } else {
         candidate_window(&app)
             .ok()
             .and_then(|window| inline_limits(&window, &state, snapshot.anchor))
-    } else {
-        None
     };
     Ok(Some(CandidateView {
         snapshot,
@@ -257,6 +251,10 @@ fn inline_limits(
     Some(limits)
 }
 
+fn snapshot_should_hide(snapshot: &CandidateSnapshot) -> bool {
+    !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty())
+}
+
 fn candidate_visibility_options(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -347,10 +345,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 UiPush::State(state) => {
                     let state_update = current.routing.lock().ok().and_then(|mut routing| {
                         let native_revision = routing.apply_state(state)?;
-                        let empty_selectable = routing.snapshot().is_some_and(|snapshot| {
-                            snapshot.selectable && snapshot.candidates.is_empty()
-                        });
-                        Some((native_revision, !state.visible || empty_selectable))
+                        let should_hide =
+                            !state.visible || routing.snapshot().is_some_and(snapshot_should_hide);
+                        Some((native_revision, should_hide))
                     });
                     if let Some((native_revision, should_hide)) = state_update {
                         crate::candidate_menu::hide(&target);
@@ -545,7 +542,7 @@ fn render_candidate_snapshot(
     crate::candidate_menu::hide(app);
     let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
-    let should_hide = !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty());
+    let should_hide = snapshot_should_hide(snapshot);
     let (limits, hide_generation) =
         candidate_visibility_options(app, &window, state, should_hide, snapshot.anchor);
     let emit_result = window.emit(

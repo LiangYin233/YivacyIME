@@ -48,105 +48,6 @@ macro_rules! yivacy_tests {
         }
     };
 
-    (catalog) => {
-        use super::*;
-
-        #[test]
-        fn model_discovery_uses_installed_identity_while_disabled() {
-            let dir = crate::settings::tests::TempDir::new("catalog-model");
-            let root = DataRoot::from_path(&dir.0).unwrap();
-            root.ensure_layout().unwrap();
-            for id in ["import-1", "import-99"] {
-                let path = root.octagram_model(id).unwrap();
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, b"model").unwrap();
-            }
-            let config = RuntimeConfig {
-                octagram_model_id: Some("import-1".into()),
-                octagram_model_enabled: false,
-                ..RuntimeConfig::default()
-            };
-            let model = discover_octagram_model(&root, &config).unwrap();
-            assert_eq!(model.id, "import-1");
-            assert!(!model.enabled);
-            assert!(discover_octagram_model(&root, &RuntimeConfig::default()).is_none());
-        }
-
-        #[test]
-        fn requires_an_image_and_a_complete_matching_source_manifest() {
-            let dir = crate::settings::tests::TempDir::new("catalog");
-            let root = DataRoot::from_path(&dir.0).unwrap();
-            root.ensure_layout().unwrap();
-
-            assert!(import_file_name(Path::new("extra.gram"), "gram", "bad").is_ok());
-            assert!(import_file_name(Path::new("wrong.yaml"), "gram", "bad").is_err());
-
-            let dict_path = root.dictionary_source_path("base.dict.yaml").unwrap();
-            std::fs::write(&dict_path, "---\nname: core\n...\n中\tzhong\t10\n").unwrap();
-            let extra_path = root.dictionary_source_path("extra.dict.yaml").unwrap();
-            std::fs::write(
-                &extra_path,
-                "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n",
-            )
-            .unwrap();
-
-            let assert_stale = || {
-                let items = discover_dictionaries(&root);
-                assert_eq!(items.len(), 2);
-                assert_eq!(items[0].name, "base");
-                assert_eq!(items[1].name, "extra");
-                assert!(items.iter().all(|item| item.stale && item.rows.is_none()));
-            };
-            assert_stale();
-
-            let loaded =
-                yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
-            let mut report = yivacy_dict::importer::build_sources(
-                yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_dict::importer::BuildOptions::default(),
-            )
-            .unwrap();
-            let write_build = |manifest: &BuildManifest| {
-                root.transaction()
-                    .write_dictionary_build(
-                        report.dictionary.to_image_bytes(),
-                        &serde_json::to_vec(manifest).unwrap(),
-                    )
-                    .unwrap();
-            };
-            report
-                .manifest
-                .files
-                .sort_unstable_by(|left, right| right.file.cmp(&left.file));
-            write_build(&report.manifest);
-            let fresh = discover_dictionaries(&root);
-            assert_eq!(fresh.len(), 2);
-            assert!(fresh.iter().all(|item| !item.stale));
-            assert_eq!(fresh[0].name, "core");
-            assert_eq!(fresh[0].rows, Some(1));
-            assert_eq!(fresh[1].name, "extras");
-            assert_eq!(fresh[1].rows, Some(2));
-
-            let mut invalid = report.manifest.clone();
-            invalid.files[1] = invalid.files[0].clone();
-            write_build(&invalid);
-            assert_stale();
-
-            invalid.files.pop().unwrap();
-            write_build(&invalid);
-            assert_stale();
-
-            // Appending to source invalidates manifest size match immediately.
-            write_build(&report.manifest);
-            std::fs::write(
-                &dict_path,
-                "---\nname: core\n...\n中\tzhong\t10\n国\tguo\t5\n",
-            )
-            .unwrap();
-            assert_stale();
-        }
-    };
-
     (octagram) => {
         use super::*;
 
@@ -199,11 +100,37 @@ macro_rules! yivacy_tests {
                 Some(id.as_str())
             );
         }
+
+        #[test]
+        fn model_discovery_uses_installed_identity_while_disabled() {
+            let dir = crate::settings::tests::TempDir::new("catalog-model");
+            let root = DataRoot::from_path(&dir.0).unwrap();
+            root.ensure_layout().unwrap();
+            for id in ["import-1", "import-99"] {
+                let path = root.octagram_model(id).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"model").unwrap();
+            }
+            let config = RuntimeConfig {
+                octagram_model_id: Some("import-1".into()),
+                octagram_model_enabled: false,
+                ..RuntimeConfig::default()
+            };
+            let model = discover_octagram_model(&root, &config).unwrap();
+            assert_eq!(model.id, "import-1");
+            assert!(!model.enabled);
+            assert!(discover_octagram_model(&root, &RuntimeConfig::default()).is_none());
+        }
+
+        #[test]
+        fn import_file_name_requires_the_expected_extension() {
+            assert!(import_file_name(Path::new("extra.gram"), "gram", "bad").is_ok());
+            assert!(import_file_name(Path::new("wrong.yaml"), "gram", "bad").is_err());
+        }
     };
 
     (dictionaries) => {
         use super::*;
-        use crate::settings::catalog::discover_dictionaries;
         use crate::settings::tests::TempDir;
         use std::fs;
 
@@ -346,6 +273,77 @@ macro_rules! yivacy_tests {
             let items = discover_dictionaries(&root);
             assert_eq!(items.len(), 2);
             assert!(items.iter().all(|item| !item.stale && item.rows == Some(1)));
+        }
+
+        #[test]
+        fn requires_an_image_and_a_complete_matching_source_manifest() {
+            let dir = crate::settings::tests::TempDir::new("catalog");
+            let root = DataRoot::from_path(&dir.0).unwrap();
+            root.ensure_layout().unwrap();
+
+            let dict_path = root.dictionary_source_path("base.dict.yaml").unwrap();
+            std::fs::write(&dict_path, "---\nname: core\n...\n中\tzhong\t10\n").unwrap();
+            let extra_path = root.dictionary_source_path("extra.dict.yaml").unwrap();
+            std::fs::write(
+                &extra_path,
+                "---\nname: extras\n...\n世\tshi\t10\n界\tjie\t10\n",
+            )
+            .unwrap();
+
+            let assert_stale = || {
+                let items = discover_dictionaries(&root);
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].name, "base");
+                assert_eq!(items[1].name, "extra");
+                assert!(items.iter().all(|item| item.stale && item.rows.is_none()));
+            };
+            assert_stale();
+
+            let loaded =
+                yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
+            let mut report = yivacy_dict::importer::build_sources(
+                yivacy_host::files::dictionary_source_inputs(&loaded),
+                yivacy_dict::importer::BuildOptions::default(),
+            )
+            .unwrap();
+            let write_build = |manifest: &BuildManifest| {
+                root.transaction()
+                    .write_dictionary_build(
+                        report.dictionary.to_image_bytes(),
+                        &serde_json::to_vec(manifest).unwrap(),
+                    )
+                    .unwrap();
+            };
+            report
+                .manifest
+                .files
+                .sort_unstable_by(|left, right| right.file.cmp(&left.file));
+            write_build(&report.manifest);
+            let fresh = discover_dictionaries(&root);
+            assert_eq!(fresh.len(), 2);
+            assert!(fresh.iter().all(|item| !item.stale));
+            assert_eq!(fresh[0].name, "core");
+            assert_eq!(fresh[0].rows, Some(1));
+            assert_eq!(fresh[1].name, "extras");
+            assert_eq!(fresh[1].rows, Some(2));
+
+            let mut invalid = report.manifest.clone();
+            invalid.files[1] = invalid.files[0].clone();
+            write_build(&invalid);
+            assert_stale();
+
+            invalid.files.pop().unwrap();
+            write_build(&invalid);
+            assert_stale();
+
+            // Appending to source invalidates manifest size match immediately.
+            write_build(&report.manifest);
+            std::fs::write(
+                &dict_path,
+                "---\nname: core\n...\n中\tzhong\t10\n国\tguo\t5\n",
+            )
+            .unwrap();
+            assert_stale();
         }
     };
 

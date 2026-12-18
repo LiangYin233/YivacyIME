@@ -86,7 +86,14 @@ const defaultSettings: SettingsState = {
   },
   data_dir: previewDataDirectory,
   log_level: "warn",
-  dictionaries: [],
+  dictionaries: [
+    { file: "abbrev.dict.yaml", name: "abbrev", rows: 34124, stale: false },
+    { file: "cuoyin.dict.yaml", name: "cuoyin", rows: 198, stale: false },
+    { file: "diming.dict.yaml", name: "diming", rows: 89475, stale: false },
+    { file: "duoyin.dict.yaml", name: "duoyin", rows: 4445, stale: false },
+    { file: "en.dict.yaml", name: "wanxiang_english", rows: 72728, stale: false },
+    { file: "jichu.dict.yaml", name: "jichu", rows: 1555343, stale: true },
+  ],
   octagram_model: PREVIEW_OCTAGRAM_MODEL,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   paging_shortcuts: ["page_up_down", "minus_equals"],
@@ -117,7 +124,9 @@ function loadPreviewSettings(): SettingsState {
         fuzzy_pinyin: { ...defaults.fuzzy_pinyin, ...storedSettings.fuzzy_pinyin },
       };
       merged.data_dir = previewDataDirectory;
-      merged.dictionaries = merged.dictionaries.filter((item) => item.file.endsWith(".dict.yaml"));
+      merged.dictionaries = storedSettings.dictionaries?.length
+        ? merged.dictionaries.filter((item) => item.file.endsWith(".dict.yaml"))
+        : defaults.dictionaries;
       if (merged.octagram_model === undefined) {
         merged.octagram_model = structuredClone(PREVIEW_OCTAGRAM_MODEL);
       }

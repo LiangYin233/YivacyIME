@@ -3,7 +3,7 @@
 use super::input::InputBuffer;
 use super::{
     collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
-    CompositionMode, PartialSelection, Session,
+    CommittedContext, CompositionMode, PartialSelection, Session,
 };
 use crate::candidates::{
     default_commit_candidate, first_selectable_candidate, take_candidate_id, CandidateLearning,
@@ -365,8 +365,18 @@ impl Session {
         self.selection_history.clear();
         self.mode = CompositionMode::Normal;
         self.input_changed();
-        self.record_committed_gram_context(prepared.commit.source, &prepared.gram_text, suffix);
-        self.record_committed_reranker_context(prepared.commit.source, &prepared.gram_text, suffix);
+        self.record_committed_context(
+            CommittedContext::Gram,
+            prepared.commit.source,
+            &prepared.gram_text,
+            suffix,
+        );
+        self.record_committed_context(
+            CommittedContext::Reranker,
+            prepared.commit.source,
+            &prepared.gram_text,
+            suffix,
+        );
         self.last_committed_learning_word = if suffix.is_empty() {
             prepared.last_learning_word
         } else {

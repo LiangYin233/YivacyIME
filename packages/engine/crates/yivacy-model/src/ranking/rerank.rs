@@ -8,8 +8,9 @@ use super::policy::{is_full_ascii_sentence, CandidateRole, SentenceQuota};
 use super::{append_attribute, CandidateRanker, RERANK_PROTECTED_TOP_RANKS};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
+use crate::DictionaryReranker;
 use std::sync::atomic::AtomicBool;
-use yivacy_lm::{LinearEosPolicy, NeuralReranker, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
+use yivacy_lm::{LinearEosPolicy, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
 use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
@@ -21,7 +22,7 @@ const MAX_RERANK_VARIANT_WORDS: usize = 16;
 /// The reranker handle plus the parameters and left context for this refresh.
 #[derive(Clone, Copy)]
 pub(crate) struct RerankerBinding<'a> {
-    pub(crate) model: &'a NeuralReranker,
+    pub(crate) model: &'a DictionaryReranker,
     pub(crate) params: RerankerParameters,
     pub(crate) context: yivacy_lm::TextScoringContext<&'a str>,
 }
@@ -39,6 +40,7 @@ pub(super) enum RerankChannel {
 enum RerankScoring {
     Variant,
     Linear,
+    Lexical,
     NextCharacter,
 }
 
@@ -62,7 +64,7 @@ fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, R
         1 => Some((MAX_RERANK_CHARACTERS, RerankScoring::NextCharacter)),
         2..=MAX_RERANK_WORD_CHARS => Some((
             MAX_RERANK_LEXICAL_WORDS.min(max_candidates),
-            RerankScoring::Linear,
+            RerankScoring::Lexical,
         )),
         _ => None,
     }
@@ -74,7 +76,7 @@ impl RerankScoring {
             (self, role),
             (Self::NextCharacter, CandidateRole::SingleChar)
                 | (
-                    Self::Linear,
+                    Self::Lexical,
                     CandidateRole::ExactWord | CandidateRole::ComposedSentence
                 )
         )
@@ -119,7 +121,25 @@ impl<'a> CandidateRanker<'a> {
         if scoring == RerankScoring::NextCharacter {
             let characters: Vec<_> = indices
                 .iter()
-                .map(|&index| &entries[index].candidate)
+                .map(|&index| {
+                    let entry = &entries[index];
+                    let reading = entry
+                        .key_id
+                        .map(|key| self.dictionary.key_code(key))
+                        .or_else(|| {
+                            entry
+                                .token_path
+                                .first()?
+                                .reading
+                                .first()
+                                .map(String::as_str)
+                        })
+                        .unwrap_or(self.analysis.code());
+                    (
+                        &entry.candidate,
+                        binding.model.rare_reading(&entry.candidate.text, reading),
+                    )
+                })
                 .collect();
             return binding
                 .model
@@ -173,8 +193,10 @@ impl<'a> CandidateRanker<'a> {
                 &selected,
                 cancellation,
             ),
-            RerankScoring::Linear => {
-                let eos_policy = if channel == RerankChannel::Contextual {
+            RerankScoring::Linear | RerankScoring::Lexical => {
+                let eos_policy = if scoring == RerankScoring::Lexical {
+                    LinearEosPolicy::ContextualLexical
+                } else if channel == RerankChannel::Contextual {
                     LinearEosPolicy::Exclude
                 } else {
                     LinearEosPolicy::Include

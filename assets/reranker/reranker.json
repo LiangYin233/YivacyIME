@@ -2,6 +2,9 @@
   "version": 1,
   "arch": "linear",
   "top_k": 20,
+  "char_prior_weight": 0.15,
+  "lexical_exact_word_overturn_min_delta": 1.60,
+  "char_rare_reading_share_threshold": 0.05,
   "feature_names": [
     "neg_engine_rank",
     "engine_rank_norm",

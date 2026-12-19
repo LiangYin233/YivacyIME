@@ -59,7 +59,7 @@ impl CandidateRanker<'_> {
                 RerankChannel::Contextual if scoring == RerankScoring::NextCharacter => {
                     "ContextualChar"
                 }
-                RerankChannel::Contextual if self.lexical_batch(binding, ranked).is_some() => {
+                RerankChannel::Contextual if scoring == RerankScoring::Lexical => {
                     "ContextualLexical"
                 }
                 RerankChannel::Contextual => "ContextualShort",

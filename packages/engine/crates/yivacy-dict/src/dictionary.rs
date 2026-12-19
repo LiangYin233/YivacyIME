@@ -418,6 +418,42 @@ impl MemoryDictionary {
         self.backing.as_ref().as_ref()
     }
 
+    /// All single Han rows in image order, including zero-weight rows. Inspect the
+    /// compact offset table first, so word strings never need to be decoded or paged in.
+    pub fn single_han_rows(&self) -> impl Iterator<Item = (char, &str, i32)> + '_ {
+        let offsets = self
+            .layout
+            .section_bytes(self.bytes(), section::ROW_TEXT_OFFSETS);
+        let mut previous = 0;
+        let mut key = 0;
+        let mut end = 0;
+        offsets
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(move |(i, bytes)| {
+                let next = u32::from_le_bytes(bytes.try_into().ok()?);
+                let start = std::mem::replace(&mut previous, next);
+                if i == 0 || next.checked_sub(start) != Some(3) {
+                    return None;
+                }
+                let row = i - 1;
+                let ch = self.row_text(row).chars().next()?;
+                if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                    return None;
+                }
+                if row >= end {
+                    key += partition_point(self.key_count() - key, |j| {
+                        self.key_rows((key + j) as u32).end <= row
+                    });
+                    if key >= self.key_count() {
+                        return None;
+                    }
+                    end = self.key_rows(key as u32).end;
+                }
+                Some((ch, self.key_code(key as u32), self.row_weight(row)))
+            })
+    }
+
     pub fn row_text(&self, row_id: usize) -> &str {
         if row_id >= self.layout.candidate_count {
             return "";

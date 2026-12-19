@@ -1142,7 +1142,7 @@ macro_rules! yivacy_tests {
             let aborted = crate::refresh::refresh(
                 &dict,
                 None,
-                Some(&failing_reranker),
+                Some(&crate::DictionaryReranker::new(Arc::new(failing_reranker), &dict)),
                 None,
                 &CandidateInput {
                     cancellation: Some(&cancelled),

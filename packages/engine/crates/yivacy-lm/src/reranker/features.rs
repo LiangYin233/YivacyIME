@@ -42,8 +42,28 @@ pub(crate) const EXPECTED_FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "eos_nll",
 ];
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default)]
+pub(super) struct ContextualPolicy {
+    pub char_prior_weight: f32,
+    pub lexical_exact_word_overturn_min_delta: f32,
+    pub char_rare_reading_share_threshold: f64,
+}
+
+impl Default for ContextualPolicy {
+    fn default() -> Self {
+        Self {
+            char_prior_weight: 0.35,
+            lexical_exact_word_overturn_min_delta: 0.0,
+            char_rare_reading_share_threshold: 0.0,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct RawLinearWeights {
+    #[serde(flatten)]
+    contextual: ContextualPolicy,
     version: u32,
     arch: String,
     feature_names: Vec<String>,
@@ -56,6 +76,7 @@ struct RawLinearWeights {
 /// Validated linear reranker weights and feature scaler.
 #[derive(Clone, Debug)]
 pub(crate) struct LinearRerankerWeights {
+    pub(super) contextual: ContextualPolicy,
     weights: [f32; FEATURE_COUNT],
     bias: f32,
     mean: [f32; FEATURE_COUNT],
@@ -81,10 +102,21 @@ impl LinearRerankerWeights {
         let weights = to_fixed_array(&raw.weights)?;
         let mean = to_fixed_array(&raw.mean)?;
         let std = to_fixed_array(&raw.std)?;
-        if !raw.bias.is_finite() || std.iter().any(|value| *value <= 0.0) {
+        if !(0.0..=1.0).contains(&raw.contextual.char_rare_reading_share_threshold)
+            || !raw.contextual.char_prior_weight.is_finite()
+            || raw.contextual.char_prior_weight < 0.0
+            || !raw
+                .contextual
+                .lexical_exact_word_overturn_min_delta
+                .is_finite()
+            || raw.contextual.lexical_exact_word_overturn_min_delta < 0.0
+            || !raw.bias.is_finite()
+            || std.iter().any(|value| *value <= 0.0)
+        {
             return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
         Ok(Self {
+            contextual: raw.contextual,
             weights,
             bias: raw.bias,
             mean,
@@ -333,7 +365,7 @@ pub(crate) fn build_feature_rows(
             .iter()
             .map(|score| (f64::from(score.mean_nll), f64::from(score.sum_nll)))
             .unzip(),
-        LinearEosPolicy::Exclude => lm_scores
+        LinearEosPolicy::Exclude | LinearEosPolicy::ContextualLexical => lm_scores
             .iter()
             .map(|score| {
                 (

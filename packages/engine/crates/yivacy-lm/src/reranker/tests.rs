@@ -149,8 +149,43 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn contextual_policy_defaults_and_char_formula() {
+            let shipped = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../assets/reranker/reranker.json")).unwrap();
+            let current = LinearRerankerWeights::from_bytes(&shipped).unwrap().contextual;
+            assert_eq!((current.char_prior_weight, current.lexical_exact_word_overturn_min_delta, current.char_rare_reading_share_threshold), (0.15, 1.60, 0.05));
+            let mut json: serde_json::Value = serde_json::from_slice(&shipped).unwrap();
+            for key in ["char_prior_weight", "lexical_exact_word_overturn_min_delta", "char_rare_reading_share_threshold"] {
+                json.as_object_mut().unwrap().remove(key);
+            }
+            let old = LinearRerankerWeights::from_bytes(&serde_json::to_vec(&json).unwrap()).unwrap().contextual;
+            assert_eq!((old.char_prior_weight, old.lexical_exact_word_overturn_min_delta, old.char_rare_reading_share_threshold), (0.35, 0.0, 0.0));
+            let alpha = current.char_prior_weight;
+            assert_close(character_score(alpha, 4096, 1.0, None), 1.0 + alpha * std::f32::consts::LN_2, 1e-6, "R1");
+            for (q, base, effective) in [(4096, -4096, -4096), (-8192, -4096, -8192)] {
+                assert_close(character_score(alpha, q, 1.0, Some((0.01, base))), character_score(alpha, effective, (1.0 + 0.01_f64.ln()) as f32, None), 1e-6, "P2");
+            }
+            assert_close(character_score(alpha, 0, 0.0, Some((0.0, 0))), 1e-6_f32.ln(), 1e-6, "log floor");
+        }
+
+        #[test]
+        fn lexical_guard_moves_only_the_incumbent_and_only_for_a_role_change() {
+            for (delta, roles, margin, expected) in [
+                (1.59, [true, false, false], 1.6, [0, 2, 1]),
+                (1.60, [true, false, false], 1.6, [0, 2, 1]),
+                (1.61, [true, false, false], 1.6, [2, 1, 0]),
+                (0.50, [false, true, false], 1.6, [2, 1, 0]),
+                (0.50, [true, false, true], 1.6, [2, 1, 0]),
+                (0.50, [true, false, false], 0.0, [2, 1, 0]),
+            ] {
+                let mut order = [2, 1, 0];
+                protect_lexical_word(&mut order, &[0.0, 0.3, delta], |i| roles[i], margin);
+                assert_eq!(order, expected);
+            }
+        }
+
+        #[test]
         fn variant_score_caps_engine_prior_and_protects_exact_candidates() {
-            assert!((character_score(4096, -1.0) + 0.757_398_5).abs() < 1e-6);
+            assert!((character_score(0.35, 4096, -1.0, None) + 0.757_398_5).abs() < 1e-6);
             let neural = variant_score(4.0, -100.0, false, false);
             let clamped = -4.0 - VARIANT_BASE_DELTA_WEIGHT * 9.0_f32.ln();
             assert_close(neural, clamped, 1e-6, "clamped variant score");

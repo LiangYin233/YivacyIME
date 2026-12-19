@@ -212,10 +212,12 @@ pub(crate) fn refresh_with(
     code: &str,
     parameters: &Arc<EngineParameters>,
 ) -> crate::refresh::CandidateOutput {
+    let reranker =
+        reranker.map(|r| crate::DictionaryReranker::new(Arc::new(r.clone()), dictionary));
     crate::refresh::refresh(
         dictionary,
         octagram,
-        reranker,
+        reranker.as_ref(),
         user_context,
         &candidate_input(code, parameters),
         None,
@@ -232,10 +234,12 @@ pub(crate) fn refresh_with_context(
     reranker_context: &str,
     parameters: &Arc<EngineParameters>,
 ) -> crate::refresh::CandidateOutput {
+    let reranker =
+        reranker.map(|r| crate::DictionaryReranker::new(Arc::new(r.clone()), dictionary));
     crate::refresh::refresh(
         dictionary,
         None,
-        reranker,
+        reranker.as_ref(),
         user_context,
         &CandidateInput {
             reranker_context: reranker_context.into(),

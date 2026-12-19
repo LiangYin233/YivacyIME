@@ -18,10 +18,11 @@ use crate::recall::{
 };
 use crate::scoring::{BeamModelSettings, BeamScoringContext};
 use crate::timings::CandidateStageTimings;
+use crate::DictionaryReranker;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::{NeuralReranker, OctagramModel, TextScoringContext};
+use yivacy_lm::{OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{
@@ -63,7 +64,7 @@ pub struct CandidateOutput {
 pub fn refresh(
     dictionary: &MemoryDictionary,
     octagram: Option<&OctagramModel>,
-    reranker: Option<&NeuralReranker>,
+    reranker: Option<&DictionaryReranker>,
     user_context: Option<&dyn ContextScoreSnapshot>,
     input: &CandidateInput<'_>,
     projection: Option<&dyn Fn(&str) -> String>,

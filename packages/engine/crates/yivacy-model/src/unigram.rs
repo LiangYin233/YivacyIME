@@ -47,7 +47,7 @@ impl DictionaryWeightScale {
         }
     }
 
-    fn score_for_mass(self, mass: f64) -> i32 {
+    pub(super) fn score_for_mass(self, mass: f64) -> i32 {
         ((mass / self.total_mass).log2() * f64::from(ranking_defaults::Q16_SCORE_UNIT)).round()
             as i32
     }

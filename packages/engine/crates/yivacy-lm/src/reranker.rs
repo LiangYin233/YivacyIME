@@ -47,6 +47,8 @@ pub enum LinearEosPolicy {
     Include,
     /// Score candidate tokens only, ignoring the trailing EOS prediction.
     Exclude,
+    /// Exclude EOS and apply the pack's word-role guard to the lexical batch.
+    ContextualLexical,
 }
 
 #[cfg(feature = "neural-reranker")]
@@ -96,9 +98,37 @@ fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
 }
 
 #[cfg(feature = "neural-reranker")]
-fn character_score(score_q16: i32, logit: f32) -> f32 {
-    const ALPHA: f32 = 0.35;
-    ALPHA * (score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2) + logit
+fn character_score(
+    alpha: f32,
+    mut score_q16: i32,
+    mut logit: f32,
+    rare: Option<(f64, i32)>,
+) -> f32 {
+    if let Some((share, base)) = rare {
+        score_q16 = score_q16.min(base);
+        logit = (f64::from(logit) + share.max(1e-6).ln()) as f32;
+    }
+    alpha * (score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2) + logit
+}
+
+#[cfg(feature = "neural-reranker")]
+fn protect_lexical_word(
+    order: &mut [usize],
+    scores: &[f32],
+    exact: impl Fn(usize) -> bool,
+    margin: f32,
+) {
+    let Some(&winner) = order.first() else { return };
+    if margin > 0.0
+        && winner != 0
+        && exact(0)
+        && !exact(winner)
+        && scores[winner] - scores[0] <= margin
+    {
+        if let Some(slot) = order.iter().position(|&i| i == 0) {
+            order[..=slot].rotate_right(1);
+        }
+    }
 }
 
 /// One predicted next character. `logit` is the unnormalized model score at the
@@ -186,6 +216,17 @@ impl NeuralReranker {
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("rerank_score", &linear_scores);
         apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
+        if eos_policy == LinearEosPolicy::ContextualLexical {
+            protect_lexical_word(
+                &mut order,
+                &linear_scores,
+                |i| candidates[i].is_exact_word,
+                self.inner
+                    .weights
+                    .contextual
+                    .lexical_exact_word_overturn_min_delta,
+            );
+        }
         Some(order)
     }
 
@@ -227,7 +268,7 @@ impl NeuralReranker {
                 &lm_tuples,
                 match eos_policy {
                     LinearEosPolicy::Include => "include",
-                    LinearEosPolicy::Exclude => "exclude",
+                    LinearEosPolicy::Exclude | LinearEosPolicy::ContextualLexical => "exclude",
                 },
             );
         }
@@ -323,6 +364,14 @@ impl NeuralReranker {
             .all(|ch| is_unified_cjk(ch) && self.inner.scorer.knows_char(ch))
     }
 
+    /// Share cutoff for the dictionary index; zero avoids building it for legacy packs.
+    pub fn rare_reading_threshold(&self) -> f64 {
+        self.inner
+            .weights
+            .contextual
+            .char_rare_reading_share_threshold
+    }
+
     /// Ranks single-character candidates using one prediction after the shared left context.
     ///
     /// Candidates must each consist of one vocabulary character. Returns `None`
@@ -330,10 +379,12 @@ impl NeuralReranker {
     pub fn rerank_characters(
         &self,
         left_context: &str,
-        candidates: &[&Candidate],
+        candidates: &[(&Candidate, Option<(f64, i32)>)],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
-        let texts = candidates.iter().map(|candidate| candidate.text.as_str());
+        let texts = candidates
+            .iter()
+            .map(|(candidate, _)| candidate.text.as_str());
         let logits = self
             .inner
             .scorer
@@ -343,7 +394,14 @@ impl NeuralReranker {
         let scores: Vec<f32> = candidates
             .iter()
             .zip(logits)
-            .map(|(candidate, logit)| character_score(candidate.score_q16, logit))
+            .map(|((candidate, rare), logit)| {
+                character_score(
+                    self.inner.weights.contextual.char_prior_weight,
+                    candidate.score_q16,
+                    logit,
+                    *rare,
+                )
+            })
             .collect();
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("rerank_score", &scores);
@@ -443,6 +501,10 @@ impl NeuralReranker {
         Some((0..candidates.len()).collect())
     }
 
+    pub fn rare_reading_threshold(&self) -> f64 {
+        0.0
+    }
+
     /// Always returns `false` when compiled without `neural-reranker`.
     #[must_use]
     pub fn supports_lexical_text(&self, _text: &str) -> bool {
@@ -453,7 +515,7 @@ impl NeuralReranker {
     pub fn rerank_characters(
         &self,
         _left_context: &str,
-        candidates: &[&Candidate],
+        candidates: &[(&Candidate, Option<(f64, i32)>)],
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())

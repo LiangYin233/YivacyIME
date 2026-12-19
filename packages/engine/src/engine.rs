@@ -103,7 +103,7 @@ pub struct Engine {
     pub(super) dictionary: Arc<MemoryDictionary>,
     pub(super) parameters: Arc<EngineParameters>,
     pub(super) octagram_model: Option<Arc<OctagramModel>>,
-    pub(super) reranker_model: Option<Arc<NeuralReranker>>,
+    pub(super) reranker_model: Option<Arc<yivacy_model::DictionaryReranker>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) extension_resources: Arc<ExtensionResources>,
     pub(super) extension_config: ExtensionConfig,
@@ -180,7 +180,12 @@ impl Engine {
                     stage: EngineOpenStage::Reranker,
                     error,
                 })?
-                .map(Arc::new)
+                .map(|model| {
+                    Arc::new(yivacy_model::DictionaryReranker::new(
+                        Arc::new(model),
+                        &dictionary,
+                    ))
+                })
         } else {
             None
         };
@@ -243,7 +248,10 @@ impl Engine {
     /// Attaches an immutable neural reranker used to rerank eligible multi-character candidates.
     #[must_use]
     pub fn with_reranker_model(mut self, model: Arc<NeuralReranker>) -> Self {
-        self.reranker_model = Some(model);
+        self.reranker_model = Some(Arc::new(yivacy_model::DictionaryReranker::new(
+            model,
+            &self.dictionary,
+        )));
         self
     }
 
@@ -268,7 +276,7 @@ impl Engine {
         max_candidates: usize,
     ) -> Result<Vec<NextPrediction>, YivacyError> {
         yivacy_lm::NextPredictionSources {
-            reranker: self.reranker_model.as_deref(),
+            reranker: self.reranker_model.as_deref().map(|model| &**model),
             learning_sink: self.learning_sink.as_deref(),
         }
         .predict_next(left_context, max_candidates)

@@ -248,9 +248,9 @@ pub mod decoder_defaults {
     pub const MAX_BEAM_CORRECTION_CANDIDATES: usize = 4;
     pub const LONG_SENTENCE_MIN_SYLLABLES: usize = 6;
     /// Reranked composed sentences kept for long queries before the pagination tail.
-    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 12;
+    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 4;
     /// Default composed-sentence cap when a short query has no rerank channel.
-    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 12;
+    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 5;
     /// Composed sentences exposed to the Variant and Contextual rerank channels.
     pub const RERANK_SHORT_SENTENCE_CANDIDATES: usize = MAX_BEAM_CANDIDATES;
     /// Leading composed sentences Variant and Contextual reranking may reorder;

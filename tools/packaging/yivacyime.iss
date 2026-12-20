@@ -63,15 +63,6 @@ Type: files; Name: "{app}\yivacy.exe"
 [Icons]
 Name: "{autoprograms}\Yivacy IME 设置"; Filename: "{app}\yivacy-ui.exe"; Parameters: "--settings"; IconFilename: "{app}\assets\logo.ico"
 
-[Run]
-Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-1:(OI)(CI)(RX)"" /grant ""*S-1-15-2-2:(OI)(CI)(RX)"" /T /C /Q"; StatusMsg: "正在配置应用沙盒访问权限..."; Flags: runhidden
-Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\yivacy_tsf.dll"""; StatusMsg: "正在注册输入法组件..."; Flags: 64bit runhidden
-Filename: "{app}\yivacy-ui.exe"; Parameters: "--init-data"; Tasks: not cleardata; StatusMsg: "正在初始化默认资源与词典..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy-ui.exe"; Parameters: "--init-data --clear"; Tasks: cleardata; StatusMsg: "正在清空并重建默认资源与词典..."; Flags: runasoriginaluser runhidden
-Filename: "{sys}\regsvr32.exe"; Parameters: "/s /n /i ""{app}\yivacy_tsf.dll"""; StatusMsg: "正在为当前用户启用输入法..."; Flags: 64bit runasoriginaluser runhidden
-Filename: "{app}\yivacy-ui.exe"; Parameters: "--refresh-runtime"; StatusMsg: "正在刷新系统输入服务..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy-ui.exe"; Parameters: "--verify-runtime"; StatusMsg: "正在启动并校验输入法服务..."; Flags: runasoriginaluser runhidden
-
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.yivacy-pending-delete"
 
@@ -79,30 +70,66 @@ Type: filesandordirs; Name: "{app}\.yivacy-pending-delete"
 const
   MOVEFILE_DELAY_UNTIL_REBOOT = 4;
 
+var
+  InstallFailed: Boolean;
+
 function MoveFileExW(lpExistingFileName: string; lpNewFileName: Integer; dwFlags: DWORD): BOOL;
   external 'MoveFileExW@kernel32.dll stdcall';
 
-procedure RunMaintenance(ProgramPath, Params: string);
+procedure RunChecked(Step, ProgramPath, Params: string; OriginalUser: Boolean);
 var
-  ResultCode: Integer;
+  Started: Boolean;
+  Code: Integer;
 begin
-  if not Exec(ProgramPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or
-     (ResultCode <> 0) then
-    Log(Format('Maintenance failed: %s %s (%d)', [ProgramPath, Params, ResultCode]));
+  if not IsUninstaller then
+    WizardForm.StatusLabel.Caption := '正在' + Step + '...';
+  Log(Step + ': ' + ProgramPath + ' ' + Params);
+  if OriginalUser then
+    Started := ExecAsOriginalUser(ProgramPath, Params, '', SW_HIDE, ewWaitUntilTerminated, Code)
+  else
+    Started := Exec(ProgramPath, Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not Started then
+    RaiseException(Format('%s失败，无法启动 %s（%d）：%s', [Step, ProgramPath, Code, SysErrorMessage(Code)]));
+  if Code <> 0 then
+    RaiseException(Format('%s失败，退出码 %d。', [Step, Code]));
 end;
 
-procedure UnregisterTsf(DllPath: string);
+procedure StopAndUnregister(Dir: string);
 begin
-  RunMaintenance(ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + DllPath + '"');
+  RunChecked('停止输入法服务', Dir + '\yivacy-ui.exe', '--stop-runtime "' + ExpandConstant('{app}') + '"', False);
+  RunChecked('注销输入法组件', ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + Dir + '\yivacy_tsf.dll"', False);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  ExtractTemporaryFile('yivacy-ui.exe');
-  ExtractTemporaryFile('yivacy_tsf.dll');
-  RunMaintenance(ExpandConstant('{tmp}\yivacy-ui.exe'), '--stop-runtime "' + ExpandConstant('{app}') + '"');
-  UnregisterTsf(ExpandConstant('{tmp}\yivacy_tsf.dll'));
   Result := '';
+  try
+    ExtractTemporaryFile('yivacy-ui.exe');
+    ExtractTemporaryFile('yivacy_tsf.dll');
+    StopAndUnregister(ExpandConstant('{tmp}'));
+  except
+    Result := GetExceptionMessage;
+  end;
+end;
+
+procedure ConfigureInstallation;
+var
+  UiPath, RegSvr, Dll, InitArgs: string;
+begin
+  UiPath := ExpandConstant('{app}\yivacy-ui.exe');
+  RegSvr := ExpandConstant('{sys}\regsvr32.exe');
+  Dll := ExpandConstant('"{app}\yivacy_tsf.dll"');
+  InitArgs := '--init-data';
+  if WizardIsTaskSelected('cleardata') then
+    InitArgs := InitArgs + ' --clear';
+
+  RunChecked('配置应用沙盒访问权限', ExpandConstant('{sys}\icacls.exe'),
+    ExpandConstant('"{app}" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /grant "*S-1-15-2-2:(OI)(CI)(RX)" /T /Q'), False);
+  RunChecked('注册输入法组件', RegSvr, '/s ' + Dll, False);
+  RunChecked('初始化用户数据与词典', UiPath, InitArgs, True);
+  RunChecked('启用输入法', RegSvr, '/s /n /i ' + Dll, True);
+  RunChecked('刷新系统输入服务', UiPath, '--refresh-runtime', True);
+  RunChecked('启动并校验输入法服务', UiPath, '--verify-runtime', True);
 end;
 
 function PendingDeleteDir: string;
@@ -186,7 +213,30 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
-    SweepPendingInstallArtifacts;
+    SweepPendingInstallArtifacts
+  else if CurStep = ssPostInstall then
+  begin
+    // Files are already installed. An exception alone cannot change Setup's result.
+    try
+      ConfigureInstallation;
+    except
+      InstallFailed := True;
+      Log(GetExceptionMessage);
+      SuppressibleMsgBox('安装未完成。' + #13#10 + GetExceptionMessage, mbError, MB_OK, IDOK);
+    end;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := InstallFailed and (PageID = wpFinished);
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if InstallFailed then
+    Result := 10;
 end;
 
 function HasCommandLineSwitch(SwitchName: string): Boolean;
@@ -206,7 +256,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  UiPath, DllPath: string;
+  UiPath: string;
   ClearUserData: Boolean;
 begin
   if CurUninstallStep <> usUninstall then
@@ -228,11 +278,10 @@ begin
   end;
 
   UiPath := ExpandConstant('{app}\yivacy-ui.exe');
-  DllPath := ExpandConstant('{app}\yivacy_tsf.dll');
-  RunMaintenance(ExpandConstant('{sys}\regsvr32.exe'), '/s /u /n /i "' + DllPath + '"');
-  RunMaintenance(UiPath, '--stop-runtime "' + ExpandConstant('{app}') + '"');
-  UnregisterTsf(DllPath);
+  RunChecked('禁用输入法', ExpandConstant('{sys}\regsvr32.exe'),
+    ExpandConstant('/s /u /n /i "{app}\yivacy_tsf.dll"'), False);
+  StopAndUnregister(ExpandConstant('{app}'));
   if ClearUserData then
-    RunMaintenance(UiPath, '--clear-data');
-  RunMaintenance(UiPath, '--refresh-runtime');
+    RunChecked('清空用户数据', UiPath, '--clear-data', False);
+  RunChecked('刷新系统输入服务', UiPath, '--refresh-runtime', False);
 end;

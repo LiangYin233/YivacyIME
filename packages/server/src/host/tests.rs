@@ -950,7 +950,11 @@ macro_rules! yivacy_tests {
             space.left_context = Some("must not survive deferral".into());
             let step = host.handle_request(12, 1, pid(), EngineRequest::RouteKeyEvent(space));
             assert!(step.replies.is_empty() && step.work.is_none());
-            let (_, deferred) = host.session.as_ref().unwrap().deferred_key.as_ref().unwrap();
+            let Some(DeferredRequest::Key { route: deferred, .. }) =
+                host.session.as_ref().unwrap().deferred_keys.front()
+            else {
+                panic!("expected deferred Space key");
+            };
             assert!(deferred.left_context.is_none());
 
             // Completing stale work1 re-parks Space and launches one fresh query for `ni`.
@@ -1024,6 +1028,164 @@ macro_rules! yivacy_tests {
                     (target(1, 42), EngineResponse::Ack)
                 ]
             );
+        }
+
+        #[test]
+        fn rapid_typing_space_commit_and_followup_keys_preserve_strict_fifo_order() {
+            let mut host = ui_host("strict-fifo");
+            let _ = host.handle(1, presentation(10, 20, true));
+
+            // Type "ni": work1 starts for "n", "i" cancels work1 and stays coalesced.
+            let mut step = host.handle_request(10, 1, pid(), route_text('n'));
+            let work1 = step.work.take().expect("query for n");
+            let rev_n = work1.query.revision();
+            let step_i = host.handle_request(11, 1, pid(), route_text('i'));
+            assert!(step_i.work.is_none());
+            assert!(work1.query.is_cancelled());
+
+            // Press Space, then immediately type "hao" and a second Space.
+            // Every subsequent key MUST wait behind the first Space in FIFO order.
+            assert!(host
+                .handle_request(12, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .replies
+                .is_empty());
+            for (req_id, ch) in [(13, 'h'), (14, 'a'), (15, 'o')] {
+                let queued = host.handle_request(req_id, 1, pid(), route_text(ch));
+                assert!(queued.replies.is_empty(), "key {ch} jumped ahead of Space");
+                assert!(queued.work.is_none());
+            }
+            assert!(host
+                .handle_request(16, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .replies
+                .is_empty());
+
+            // Finishing stale work1 schedules work2 strictly for "ni" (not "nihao").
+            let step = host.finish_query(work1.owner, work1.query_id, work1.query.run());
+            assert!(step.replies.is_empty());
+            let work2 = step.work.expect("fresh query for ni");
+            assert!(work2.query.revision() > rev_n);
+
+            // Completing work2 commits "你", applies h/a/o in order, parks Space2, and schedules one query for "hao".
+            let step = host.finish_query(work2.owner, work2.query_id, work2.query.run());
+            let reply_ids: Vec<u64> = step.replies.iter().map(|(t, _)| t.request_id).collect();
+            assert_eq!(reply_ids, vec![12, 13, 14, 15]);
+            assert_eq!(
+                decision(&step.replies[0].1).edit.as_ref().and_then(|e| e.commit.as_deref()),
+                Some("你")
+            );
+            assert_eq!(decision(&step.replies[1].1).edit.as_ref().unwrap().preedit, "h");
+            assert_eq!(decision(&step.replies[2].1).edit.as_ref().unwrap().preedit, "ha");
+            assert_eq!(decision(&step.replies[3].1).edit.as_ref().unwrap().preedit, "hao");
+            let work3 = step.work.expect("one coalesced query for hao");
+
+            // Completing work3 commits "好" via Space2.
+            let step = host.finish_query(work3.owner, work3.query_id, work3.query.run());
+            assert_eq!(step.replies.len(), 1);
+            assert_eq!(step.replies[0].0.request_id, 16);
+            assert_eq!(
+                decision(&step.replies[0].1).edit.as_ref().and_then(|e| e.commit.as_deref()),
+                Some("好")
+            );
+            assert!(host.session.as_ref().unwrap().deferred_keys.is_empty());
+            assert!(host.session.as_ref().unwrap().query_in_flight.is_none());
+        }
+
+        #[test]
+        fn continuous_backspace_cancel_retype_and_deferred_cancel_never_overwrite_with_stale() {
+            let mut host = ui_host("bksp-cancel-retype");
+            let _ = host.handle(1, presentation(10, 20, true));
+
+            // Rapid typing "nihao" followed by continuous backspaces to "ni".
+            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let stale_n = step.work.take().expect("initial query");
+            for (req_id, ch) in [(2, 'i'), (3, 'h'), (4, 'a'), (5, 'o')] {
+                let s = host.handle_request(req_id, 1, pid(), route_text(ch));
+                assert!(s.work.is_none());
+                assert_eq!(s.replies.len(), 1);
+            }
+            for (req_id, expected_preedit) in [(6, "niha"), (7, "nih"), (8, "ni")] {
+                let s = host.handle_request(
+                    req_id,
+                    1,
+                    pid(),
+                    EngineRequest::RouteKeyEvent(key_event(0x08, None)),
+                );
+                assert!(s.work.is_none());
+                assert_eq!(
+                    key_decision(&s.replies).edit.as_ref().unwrap().preedit,
+                    expected_preedit
+                );
+            }
+
+            // Cancel and immediately retype "hao" before stale_n finishes.
+            let cancel_step = host.handle_request(9, 1, pid(), EngineRequest::Cancel);
+            assert!(key_decision_or_update_ended(&cancel_step.replies));
+            let _ = host.handle(1, presentation(10, 20, true));
+            for (req_id, ch) in [(10, 'h'), (11, 'a'), (12, 'o')] {
+                let s = host.handle_request(req_id, 1, pid(), route_text(ch));
+                assert!(s.work.is_none());
+            }
+
+            // Late stale result for "n" must NOT publish or overwrite "hao".
+            let after_stale = host.finish_query(stale_n.owner, stale_n.query_id, stale_n.query.run());
+            assert!(after_stale.pushes.is_empty());
+            let work_hao = after_stale.work.expect("fresh query for hao");
+            let done = host.finish_query(work_hao.owner, work_hao.query_id, work_hao.query.run());
+            let snapshot = ui_snapshot(&done.pushes);
+            assert_eq!(snapshot.candidates[0].text, "好");
+
+            // Deferred Space followed by Cancel must execute Space first, then Cancel.
+            let _ = host.handle_request(19, 1, pid(), EngineRequest::Cancel);
+            let mut s = host.handle_request(20, 1, pid(), route_text('n'));
+            let work_n = s.work.take().expect("query for n");
+            assert!(host
+                .handle_request(21, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .replies
+                .is_empty());
+            assert!(host
+                .handle_request(22, 1, pid(), EngineRequest::Cancel)
+                .replies
+                .is_empty());
+            let done = host.finish_query(work_n.owner, work_n.query_id, work_n.query.run());
+            assert_eq!(
+                done.replies.iter().map(|(t, _)| t.request_id).collect::<Vec<_>>(),
+                vec![21, 22]
+            );
+            assert_eq!(
+                decision(&done.replies[0].1).edit.as_ref().and_then(|e| e.commit.as_deref()),
+                Some("你")
+            );
+            assert!(matches!(done.replies[1].1, EngineResponse::Update(_)));
+        }
+
+        #[test]
+        fn deferred_space_retries_same_revision_cancel_once_without_looping() {
+            let mut host = attached_host("retry-once");
+            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let work1 = step.work.take().expect("initial query");
+            assert!(host
+                .handle_request(2, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .replies
+                .is_empty());
+
+            // First Ok(None) on the same revision schedules exactly one worker retry.
+            let retry_step = host.finish_query(work1.owner, work1.query_id, Ok(None));
+            assert!(retry_step.replies.is_empty());
+            let work2 = retry_step.work.expect("single retry query");
+
+            // Second Ok(None) on the same revision marks it failed and lets Space reply cleanly.
+            let fallback_step = host.finish_query(work2.owner, work2.query_id, Ok(None));
+            assert!(fallback_step.work.is_none());
+            assert_eq!(fallback_step.replies.len(), 1);
+            assert_eq!(fallback_step.replies[0].0.request_id, 2);
+            assert!(matches!(fallback_step.replies[0].1, EngineResponse::KeyDecision(_)));
+        }
+
+        fn key_decision_or_update_ended(replies: &[(ReplyTarget, EngineResponse)]) -> bool {
+            matches!(
+                replies,
+                [(_, EngineResponse::Update(ref edit))] if edit.end_composition
+            )
         }
 
         #[test]

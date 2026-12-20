@@ -69,21 +69,56 @@ impl CandidateQuery {
         }
     }
 
+    /// Returns the session revision captured by this query.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Returns whether this query's cancellation flag has already been set.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        is_cancelled(Some(&self.cancellation))
+    }
+
+    /// Returns the cooperative cancellation token bound to this query.
+    #[must_use]
+    pub fn cancellation_token(&self) -> &Arc<AtomicBool> {
+        &self.cancellation
+    }
+
     /// Executes this candidate query on the calling thread unless cancelled.
     ///
     /// # Errors
     ///
     /// Returns [`YivacyError`] if dictionary, model, or extension evaluation fails.
     pub fn run(self) -> Result<Option<CandidateQueryResult>, YivacyError> {
-        let Some(computation) = self.engine.compute(&self.input, Some(&self.cancellation))? else {
+        if self.is_cancelled() {
+            return Ok(None);
+        }
+        let Some(computation) = yivacy_lm::with_cancellation_token(&self.cancellation, || {
+            self.engine.compute(&self.input, Some(&self.cancellation))
+        })?
+        else {
             return Ok(None);
         };
+        if self.is_cancelled() {
+            return Ok(None);
+        }
         Ok(Some(CandidateQueryResult {
             computation,
             instance: self.instance,
             revision: self.revision,
             cancellation: self.cancellation,
         }))
+    }
+}
+
+impl CandidateQueryResult {
+    /// Returns the session revision that produced this result.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 }
 

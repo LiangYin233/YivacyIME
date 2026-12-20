@@ -49,6 +49,9 @@ impl BeamLattice {
         let mut heap = BinaryHeap::with_capacity(complete.len());
         let mut structural_items: Vec<(KBestDecodedItem, [u32; 3])> = Vec::new();
         for path in complete {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let is_reservable_embedded = path.is_reservable_embedded_ascii();
             let nodes = self.arena.collect_chain(path.node);
             let branch_limit = nodes.len();
@@ -120,6 +123,9 @@ impl BeamLattice {
         sink.emit(&best, best_text, edges_by_start, scoring);
         let mut branch_alternatives: Vec<Vec<KBestDecodedItem>> = Vec::new();
         for index in 0..best.branch_limit {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let mut local: Vec<_> = recombined_children(&self.arena, &best, index).collect();
             if local.is_empty() {
                 continue;
@@ -168,6 +174,9 @@ impl BeamLattice {
         let mut seen_structural_texts: HashSet<String> = HashSet::default();
         let mut structural_emitted = 0usize;
         for (item, prefix_key) in &structural_items {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             if structural_emitted >= K_BEST_STRUCTURAL_SLOTS / 2
                 || sink.is_full()
                 || sink.candidates.len() >= shallow_quota
@@ -189,6 +198,9 @@ impl BeamLattice {
         }
         let mut seen_prefix_texts: HashSet<String> = HashSet::default();
         for (item, prefix_key) in &structural_items {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             if structural_emitted >= K_BEST_STRUCTURAL_SLOTS
                 || sink.is_full()
                 || sink.candidates.len() >= shallow_quota

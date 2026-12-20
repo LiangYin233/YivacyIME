@@ -360,6 +360,9 @@ impl SegmentationAnalysis {
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let input_char_len = graph.input_len();
         let weight_scale = DictionaryWeightScale::new(dictionary);
         let confidence = if full_spelling_coverage {
@@ -394,6 +397,9 @@ impl SegmentationAnalysis {
         let (correction_graph, mut correction_edges) = if effective_sentence_edits == 0 {
             (None, Vec::new())
         } else {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let cache_slot = usize::from(confident);
             let correction_edit_penalty_q16 = effective_correction_edit_penalty_q16(confident);
             let correction_graph = PinyinGraph::new_incremental_with_rules(
@@ -426,6 +432,9 @@ impl SegmentationAnalysis {
             && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
             || confident_local_correction
         {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             correction_edges.retain(|edge| {
                 let end = edge.end.min(confidence.fragile_positions.len());
                 edge.start < end
@@ -872,6 +881,9 @@ fn segment_edges_inner_with_graph(
             || lookup_edge_entries(dictionary, edge, 1).next().is_some()
     });
     edges.sort_by(|left, right| edge_order(dictionary, left, right));
+    if is_cancelled(cancellation) {
+        return None;
+    }
     let (budgeted, full_spelling_coverage) = apply_segment_edge_budget(
         dictionary,
         edges,
@@ -897,6 +909,9 @@ fn retain_full_spelling_budget(
     let mut fuzzy_exact = Vec::new();
     let mut other_secondary = Vec::new();
     for edge in ranked_edges {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if is_zero_penalty_full_spelling_edge(&edge) {
             primary.push(edge);
         } else if is_exact_fuzzy_edge(&edge) {

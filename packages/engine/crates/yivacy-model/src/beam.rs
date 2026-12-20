@@ -641,6 +641,9 @@ impl BeamLattice {
                 env.cancellation,
             )?
         });
+        if is_cancelled(env.cancellation) {
+            return None;
+        }
 
         let can_reach_end = crate::analysis::can_reach_end(
             code_len,
@@ -741,6 +744,9 @@ impl BeamLattice {
         );
         octagram_lease.put(octagram_contexts);
         let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos) = expanded?;
+        if is_cancelled(env.cancellation) {
+            return None;
+        }
         let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
             lattice.collect_decoded(
                 env.dictionary,
@@ -1303,6 +1309,9 @@ fn build_beam_edges<'user>(
             .iter()
             .filter(|edge| edge.is_search_edge(code_len))
         {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let changed = edge.code_str(dictionary).len() != edge.end - edge.start;
             let target = if uncovered_starts[edge.start] || touches_fragile(edge) {
                 &mut priority_by_start[edge.start]
@@ -1350,6 +1359,9 @@ fn build_beam_edges<'user>(
                 .map(Vec::as_slice)
                 .collect();
             while remaining > 0 && !active.is_empty() {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 for bucket in active.iter_mut().take(remaining) {
                     let edge = bucket[0];
                     let length_changing_correction = edge.correction_edits > 0
@@ -1379,6 +1391,9 @@ fn build_beam_edges<'user>(
     }
     suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         edges.sort_by(|left, right| edge_order(dictionary, &left.edge, &right.edge));
     }
     Some(edges_by_start)

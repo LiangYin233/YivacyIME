@@ -532,7 +532,12 @@ impl NeuralReranker {
 
     /// Signals any in-flight cancellable ONNX Runtime inference to terminate early.
     pub fn terminate_cancellable_run(&self) {
-        self.inner.scorer.terminate_cancellable_run();
+        self.inner.scorer.terminate_cancellable_run_for(None);
+    }
+
+    /// Signals an in-flight cancellable ONNX Runtime inference bound to `token` to terminate early.
+    pub fn terminate_cancellable_run_for(&self, token: &Arc<AtomicBool>) {
+        self.inner.scorer.terminate_cancellable_run_for(Some(token));
     }
 
     /// Predicts the `top_k` most likely next characters after `left_context`.
@@ -657,6 +662,9 @@ impl NeuralReranker {
     /// No-op when compiled without `neural-reranker`.
     pub fn terminate_cancellable_run(&self) {}
 
+    /// No-op when compiled without `neural-reranker`.
+    pub fn terminate_cancellable_run_for(&self, _token: &std::sync::Arc<AtomicBool>) {}
+
     /// Returns `None` when compiled without `neural-reranker`.
     pub fn predict_next<'a>(
         &self,
@@ -666,6 +674,18 @@ impl NeuralReranker {
     ) -> Option<Vec<CharPrediction>> {
         None
     }
+}
+
+/// Binds `token` to cancellable ONNX Runtime calls executed on this thread during `f`.
+#[cfg(feature = "neural-reranker")]
+pub fn with_cancellation_token<R>(token: &Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    ort_backend::with_cancellation_token(token, f)
+}
+
+/// No-op token scope when compiled without `neural-reranker`.
+#[cfg(not(feature = "neural-reranker"))]
+pub fn with_cancellation_token<R>(_token: &std::sync::Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    f()
 }
 
 #[cfg(all(test, feature = "neural-reranker"))]

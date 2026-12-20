@@ -646,27 +646,86 @@ pub(super) struct PreparedBatch<'a> {
     pub(super) token_cache: ScopedTokenCache<'a>,
 }
 
+thread_local! {
+    static ACTIVE_CANCEL_TOKEN: std::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct ThreadTokenGuard {
+    previous: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for ThreadTokenGuard {
+    fn drop(&mut self) {
+        ACTIVE_CANCEL_TOKEN.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+pub(super) fn with_cancellation_token<R>(token: &Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    let previous = ACTIVE_CANCEL_TOKEN.with(|slot| slot.borrow_mut().replace(Arc::clone(token)));
+    let _guard = ThreadTokenGuard { previous };
+    f()
+}
+
+fn current_thread_cancel_token() -> Option<Arc<AtomicBool>> {
+    ACTIVE_CANCEL_TOKEN.with(|slot| slot.borrow().clone())
+}
+
+struct ActiveCancellableRun {
+    run_id: u64,
+    token: Option<Arc<AtomicBool>>,
+    run_options: Arc<ort::session::RunOptions>,
+    terminated: bool,
+}
+
+#[derive(Default)]
+struct CancellableRunState {
+    next_run_id: u64,
+    active: Option<ActiveCancellableRun>,
+    reusable_run_options: Option<Arc<ort::session::RunOptions>>,
+}
+
 pub(crate) struct OrtLmScorer {
     model_id: u64,
     session: Mutex<Session>,
     tokenizer: BpeTokenizer,
     cache: Mutex<LmScoreCache>,
     last_logits_cache: Mutex<LastLogitsCache>,
-    active_cancellable_run: Mutex<Option<Arc<ort::session::RunOptions>>>,
+    cancellable_run: Mutex<CancellableRunState>,
     #[cfg(test)]
     onnx_calls: AtomicU64,
 }
 
 struct ActiveRunGuard<'a> {
-    slot: &'a Mutex<Option<Arc<ort::session::RunOptions>>>,
+    state: &'a Mutex<CancellableRunState>,
+    run_id: u64,
+    run_options: Option<Arc<ort::session::RunOptions>>,
 }
 
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
-        *self
-            .slot
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let terminated = if state
+            .active
+            .as_ref()
+            .is_some_and(|active| active.run_id == self.run_id)
+        {
+            state.active.take().is_some_and(|active| active.terminated)
+        } else {
+            false
+        };
+        if let Some(opts) = self.run_options.take() {
+            // Reset termination state while holding the lock so no other thread can
+            // hold a reference or observe a stale terminated flag on the next run.
+            if Arc::strong_count(&opts) == 1 && (!terminated || opts.unterminate().is_ok()) {
+                state.reusable_run_options = Some(opts);
+            }
+        }
     }
 }
 
@@ -701,7 +760,7 @@ impl OrtLmScorer {
             tokenizer,
             cache: Mutex::new(LmScoreCache::default()),
             last_logits_cache: Mutex::new(LastLogitsCache::default()),
-            active_cancellable_run: Mutex::new(None),
+            cancellable_run: Mutex::new(CancellableRunState::default()),
             #[cfg(test)]
             onnx_calls: AtomicU64::new(0),
         })
@@ -741,14 +800,21 @@ impl OrtLmScorer {
         }
     }
 
-    pub(super) fn terminate_cancellable_run(&self) {
-        let run_options = self
-            .active_cancellable_run
+    pub(super) fn terminate_cancellable_run_for(&self, target: Option<&Arc<AtomicBool>>) {
+        let mut state = self
+            .cancellable_run
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(opts) = run_options {
-            let _ = opts.terminate();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = state.active.as_mut() {
+            let matches = match (target, active.token.as_ref()) {
+                (Some(tgt), Some(act)) => Arc::ptr_eq(tgt, act),
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if matches && !active.terminated {
+                active.terminated = true;
+                let _ = active.run_options.terminate();
+            }
         }
     }
 
@@ -921,6 +987,9 @@ impl OrtLmScorer {
             #[cfg(feature = "evaluation-diagnostics")]
             &mut details,
         )?;
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if let Some(mut cache) = use_shared_cache.then(lock_cache) {
             let ctx_slot = cache.get_or_create_context(left_context);
             for (row, (&text, &score)) in uncached_slice.iter().zip(&computed).enumerate() {
@@ -959,12 +1028,26 @@ impl OrtLmScorer {
         &self.tokenizer
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_batch<'a>(
         &self,
         left_context: &str,
         texts: &[&'a str],
         deduplicate: bool,
     ) -> Option<PreparedBatch<'a>> {
+        self.prepare_batch_cancellable(left_context, texts, deduplicate, None)
+    }
+
+    fn prepare_batch_cancellable<'a>(
+        &self,
+        left_context: &str,
+        texts: &[&'a str],
+        deduplicate: bool,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<PreparedBatch<'a>> {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let estimated_tokens: usize = texts.iter().map(|t| t.chars().count()).sum();
         let mut token_cache = if deduplicate {
             ScopedTokenCache::with_capacity(texts.len(), estimated_tokens)
@@ -985,6 +1068,9 @@ impl OrtLmScorer {
         let mut rows = Vec::with_capacity(texts.len());
         let mut seq_len = 0usize;
         for &text in texts {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let (cand_offset, cand_len) = if deduplicate {
                 token_cache.encode_candidate(&self.tokenizer, text)
             } else {
@@ -1002,7 +1088,7 @@ impl OrtLmScorer {
             rows.push(row);
         }
         let batch_size = rows.len();
-        if batch_size == 0 {
+        if batch_size == 0 || is_cancelled(cancellation) {
             return None;
         }
         let context_slice = context_ids.unwrap_or(&[]);
@@ -1082,7 +1168,7 @@ impl OrtLmScorer {
             seq_len,
             rows,
             token_cache,
-        } = self.prepare_batch(left_context, texts, deduplicate)?;
+        } = self.prepare_batch_cancellable(left_context, texts, deduplicate, cancellation)?;
 
         self.with_logits(
             input_data,
@@ -1092,6 +1178,9 @@ impl OrtLmScorer {
             |logits, out_vocab| {
                 let mut scores = Vec::with_capacity(batch_size);
                 for (row_idx, row) in rows.iter().enumerate() {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
                     // The encoder includes BOS and at least one scoring target.
                     let target_count = row.target_count();
                     if target_count == 0 {
@@ -1184,24 +1273,45 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
-        let _active_run: Option<Arc<ort::session::RunOptions>>;
+        let mut _active_guard: Option<ActiveRunGuard<'_>> = None;
         #[cfg(test)]
         self.onnx_calls.fetch_add(1, Ordering::Relaxed);
         let outputs = if cancellation.is_some() {
-            let run_options = Arc::new(ort::session::RunOptions::new().ok()?);
-            *self
-                .active_cancellable_run
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(Arc::clone(&run_options));
-            let _guard = ActiveRunGuard {
-                slot: &self.active_cancellable_run,
+            let guard = {
+                let mut state = self
+                    .cancellable_run
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let run_options = match state.reusable_run_options.take() {
+                    Some(opts) => opts,
+                    None => Arc::new(ort::session::RunOptions::new().ok()?),
+                };
+                let run_id = state.next_run_id;
+                state.next_run_id = state.next_run_id.wrapping_add(1).max(1);
+                state.active = Some(ActiveCancellableRun {
+                    run_id,
+                    token: current_thread_cancel_token(),
+                    run_options: Arc::clone(&run_options),
+                    terminated: false,
+                });
+                let guard = ActiveRunGuard {
+                    state: &self.cancellable_run,
+                    run_id,
+                    run_options: Some(run_options),
+                };
+                // Check cancellation while holding the lock so a concurrent cancel
+                // either cancels this flag before we observe it or terminates `active`.
+                if is_cancelled(cancellation) {
+                    drop(state);
+                    drop(guard);
+                    return None;
+                }
+                guard
             };
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            _active_run = Some(run_options);
-            let run_options = _active_run.as_deref()?;
+            _active_guard = Some(guard);
+            let run_options = _active_guard
+                .as_ref()
+                .and_then(|guard| guard.run_options.as_deref())?;
             session
                 .run_with_options(ort::inputs![input_tensor], run_options)
                 .ok()?

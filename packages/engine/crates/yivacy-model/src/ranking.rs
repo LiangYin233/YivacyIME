@@ -338,6 +338,9 @@ impl<'a> CandidateRanker<'a> {
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) -> Result<Option<Vec<(Candidate, CandidateMetadata)>>, YivacyError> {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let code = self.analysis.code();
         let rerank_channel = self.rerank_channel();
         let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
@@ -412,6 +415,9 @@ impl<'a> CandidateRanker<'a> {
             cancellation,
             timings,
         ) {
+            return Ok(None);
+        }
+        if is_cancelled(cancellation) {
             return Ok(None);
         }
         self.insert_composed_prefix_partial(&mut ranked);

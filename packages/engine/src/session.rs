@@ -312,7 +312,7 @@ impl Session {
     pub fn cancel_candidate_query(&mut self) {
         if let Some(token) = self.refresh_cancellation.take() {
             token.store(true, AtomicOrdering::Release);
-            self.engine.terminate_cancellable_rerank();
+            self.engine.terminate_cancellable_rerank_for(&token);
         }
     }
 
@@ -633,6 +633,7 @@ impl Session {
         self.ensure_owner_thread()?;
         if let Some(previous) = self.refresh_cancellation.replace(Arc::clone(&cancellation)) {
             previous.store(true, AtomicOrdering::Release);
+            self.engine.terminate_cancellable_rerank_for(&previous);
         }
         Ok(CandidateQuery::new(
             self.engine.clone(),
@@ -659,8 +660,15 @@ impl Session {
         {
             return Ok(None);
         }
-        // A finished query must permit a retry even if its post-commit fails.
-        self.refresh_cancellation = None;
+        // A finished query must permit a retry even if its post-commit fails,
+        // without clearing a newer token that replaced this one.
+        if self
+            .refresh_cancellation
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &result.cancellation))
+        {
+            self.refresh_cancellation = None;
+        }
         Ok(Some(self.publish_computation(result.computation, None)))
     }
 

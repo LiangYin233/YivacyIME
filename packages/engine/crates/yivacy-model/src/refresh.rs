@@ -271,6 +271,9 @@ pub fn refresh(
     let Some((decoded_sentences, beam_cache)) = decoded else {
         return Ok(None);
     };
+    if is_cancelled(cancellation) {
+        return Ok(None);
+    }
     ranker.merge_beam_results(decoded_sentences, &mut timings);
 
     let allow_supplemental = !single_final_query || user_context_for_ranking.is_some();
@@ -279,6 +282,9 @@ pub fn refresh(
     let has_ranking_context = ranker.has_ranking_context();
     let single_syllable_query = ranker.is_single_syllable_query();
     if allow_supplemental && !long_full_spelling {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let Some(abbreviations) = yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
             abbreviation_candidates(
                 dictionary,
@@ -305,6 +311,9 @@ pub fn refresh(
     }
 
     if allow_supplemental && (!analysis.full_spelling_coverage || single_syllable_query) {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
             let bounds = ranker.prefix_score_bounds();
             prefix_candidates(
@@ -334,6 +343,9 @@ pub fn refresh(
 
     // Leading selections are separate from whole-query prefix completions.
     if !single_syllable_query {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let Some(candidates) =
             yivacy_rules::measure_stage!(&mut timings, prefix_unit_candidates_ns, {
                 prefix_unit_candidates_with_ranking(
@@ -354,6 +366,9 @@ pub fn refresh(
     }
 
     // Merge, filter, rerank and project the finalized candidates.
+    if is_cancelled(cancellation) {
+        return Ok(None);
+    }
     let Some(candidates) = ranker.finalize(
         projection,
         input.prior_utf16_len,

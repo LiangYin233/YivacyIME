@@ -8,8 +8,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use yivacy_ipc::engine::{
@@ -110,8 +110,15 @@ struct QueryComplete {
     result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
 }
 
+struct QueryWorkerState {
+    pending: Option<HostWork>,
+    latest_submitted: HashMap<ConnectionId, (QueryId, u64)>,
+    shutdown: bool,
+}
+
 struct QueryWorker {
-    tx: Sender<HostWork>,
+    state: Mutex<QueryWorkerState>,
+    notify: Condvar,
     waker: OnceLock<ReactorWaker>,
 }
 
@@ -119,28 +126,59 @@ impl QueryWorker {
     fn spawn(
         completions: Arc<Mutex<VecDeque<QueryComplete>>>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        let (tx, rx) = mpsc::channel::<HostWork>();
         let worker = Arc::new(Self {
-            tx,
+            state: Mutex::new(QueryWorkerState {
+                pending: None,
+                latest_submitted: HashMap::new(),
+                shutdown: false,
+            }),
+            notify: Condvar::new(),
             waker: OnceLock::new(),
         });
         let worker_ref = Arc::clone(&worker);
         thread::Builder::new()
             .name("yivacy-engine-query".into())
-            .spawn(move || {
-                while let Ok(work) = rx.recv() {
-                    let (owner, query_id) = (work.owner, work.query_id);
-                    let result = work.query.run();
-                    if let Ok(mut queue) = completions.lock() {
-                        queue.push_back(QueryComplete {
-                            owner,
-                            query_id,
-                            result,
-                        });
+            .spawn(move || loop {
+                let work = {
+                    let mut state = worker_ref.state.lock().expect("query worker lock poisoned");
+                    loop {
+                        if let Some(work) = state.pending.take() {
+                            break work;
+                        }
+                        if state.shutdown {
+                            return;
+                        }
+                        state = worker_ref
+                            .notify
+                            .wait(state)
+                            .expect("query worker lock poisoned");
                     }
-                    if let Some(waker) = worker_ref.waker.get() {
-                        waker.wake();
-                    }
+                };
+                let (owner, query_id) = (work.owner, work.query_id);
+                let result = if work.query.is_cancelled() {
+                    Ok(None)
+                } else {
+                    work.query.run()
+                };
+                let should_deliver = {
+                    let state = worker_ref.state.lock().expect("query worker lock poisoned");
+                    state
+                        .latest_submitted
+                        .get(&owner)
+                        .is_some_and(|&(latest_id, _)| latest_id == query_id)
+                };
+                if !should_deliver {
+                    continue;
+                }
+                if let Ok(mut queue) = completions.lock() {
+                    queue.push_back(QueryComplete {
+                        owner,
+                        query_id,
+                        result,
+                    });
+                }
+                if let Some(waker) = worker_ref.waker.get() {
+                    waker.wake();
                 }
             })?;
         Ok(worker)
@@ -153,7 +191,54 @@ impl QueryWorker {
     }
 
     fn submit(&self, work: HostWork) -> bool {
-        self.tx.send(work).is_ok()
+        let mut state = self.state.lock().expect("query worker lock poisoned");
+        if state.shutdown {
+            work.query
+                .cancellation_token()
+                .store(true, AtomicOrdering::Release);
+            return false;
+        }
+        state
+            .latest_submitted
+            .insert(work.owner, (work.query_id, work.query.revision()));
+        if let Some(replaced) = state.pending.replace(work) {
+            replaced
+                .query
+                .cancellation_token()
+                .store(true, AtomicOrdering::Release);
+        }
+        self.notify.notify_one();
+        true
+    }
+
+    fn cancel_pending_for(&self, owner: ConnectionId) {
+        let mut state = self.state.lock().expect("query worker lock poisoned");
+        state.latest_submitted.remove(&owner);
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|work| work.owner == owner)
+        {
+            if let Some(pending) = state.pending.take() {
+                pending
+                    .query
+                    .cancellation_token()
+                    .store(true, AtomicOrdering::Release);
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        let mut state = self.state.lock().expect("query worker lock poisoned");
+        state.shutdown = true;
+        state.latest_submitted.clear();
+        if let Some(pending) = state.pending.take() {
+            pending
+                .query
+                .cancellation_token()
+                .store(true, AtomicOrdering::Release);
+        }
+        self.notify.notify_all();
     }
 }
 
@@ -316,6 +401,7 @@ impl ServerCore {
 
     fn dispatch_step(&mut self, step: HostStep, control: &mut ReactorControl<'_>) {
         if step.shutdown {
+            self.query_worker.shutdown();
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
                 self.logger.log(
@@ -336,6 +422,7 @@ impl ServerCore {
         self.send_replies(step.replies, control);
         self.send_pushes(step.pushes, control);
         for conn in step.close_connections {
+            self.query_worker.cancel_pending_for(conn);
             self.connections.remove(&conn);
             control.close(conn);
         }
@@ -433,6 +520,7 @@ impl ReactorHandler for ServerCore {
     }
 
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
+        self.query_worker.cancel_pending_for(connection);
         self.connections.remove(&connection);
         if let Some(host) = self.host.as_mut() {
             let step = host.disconnect(connection);
@@ -472,6 +560,7 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), io::Error> 
     let result = PipeReactor::run(config, &mut core);
     // The reactor has completed its bounded flush and shutdown before this wait.
     if let Err(error) = result {
+        core.query_worker.shutdown();
         if let Some(host) = core.host.take() {
             let teardown = host.shutdown();
             logger.log(

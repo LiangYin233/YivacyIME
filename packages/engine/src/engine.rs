@@ -282,9 +282,12 @@ impl Engine {
         .predict_next(left_context, max_candidates)
     }
 
-    pub(crate) fn terminate_cancellable_rerank(&self) {
+    pub(crate) fn terminate_cancellable_rerank_for(
+        &self,
+        token: &Arc<std::sync::atomic::AtomicBool>,
+    ) {
         if let Some(reranker) = &self.reranker_model {
-            reranker.terminate_cancellable_run();
+            reranker.terminate_cancellable_run_for(token);
         }
     }
 

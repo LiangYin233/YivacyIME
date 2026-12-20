@@ -114,6 +114,9 @@ impl<'a> CandidateRanker<'a> {
         indices: &[usize],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
+        if yivacy_types::is_cancelled(cancellation) {
+            return None;
+        }
         let context = if binding.params.context_enabled {
             binding.context
         } else {
@@ -469,6 +472,9 @@ impl<'a> CandidateRanker<'a> {
     ) -> bool {
         #[cfg(feature = "evaluation-diagnostics")]
         self.record_pre_rerank(ranked, rerank_channel);
+        if yivacy_types::is_cancelled(cancellation) {
+            return false;
+        }
         let Some((binding, channel)) = rerank_channel else {
             return true;
         };
@@ -483,6 +489,9 @@ impl<'a> CandidateRanker<'a> {
             Vec::new()
         };
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
+            if yivacy_types::is_cancelled(cancellation) {
+                return false;
+            }
             #[cfg(feature = "evaluation-diagnostics")]
             self.record_batch(binding, channel, ranked, &selected, scoring);
             let order = yivacy_rules::measure_stage!(timings, rerank_ns, {

@@ -1,12 +1,5 @@
 use crate::FuzzyPinyinConfig;
 
-pub struct UvAliasRule {
-    pub initials: &'static str,
-    pub typed_vowel: char,
-    pub canonical_vowel: char,
-    pub final_suffix: &'static str,
-}
-
 /// Canonical full-Pinyin language and dictionary invariants.
 #[derive(Clone, Copy)]
 pub struct PinyinRuleSet {
@@ -16,7 +9,6 @@ pub struct PinyinRuleSet {
     pub syllables: &'static [&'static str],
     pub initials: &'static [&'static str],
     pub erased_spellings: &'static [&'static str],
-    pub uv_aliases: &'static [UvAliasRule],
     pub single_vowel_finals: &'static [&'static str],
 }
 
@@ -27,20 +19,6 @@ pub const PINYIN_RULES: PinyinRuleSet = PinyinRuleSet {
     syllables: PINYIN_SYLLABLE_LIST,
     initials: PINYIN_INITIALS,
     erased_spellings: &["hm", "m", "n", "ng"],
-    uv_aliases: &[
-        UvAliasRule {
-            initials: "ln",
-            typed_vowel: 'u',
-            canonical_vowel: 'v',
-            final_suffix: "e",
-        },
-        UvAliasRule {
-            initials: "jqxy",
-            typed_vowel: 'v',
-            canonical_vowel: 'u',
-            final_suffix: "",
-        },
-    ],
     single_vowel_finals: &["a", "o", "e", "i", "u", "v"],
 };
 

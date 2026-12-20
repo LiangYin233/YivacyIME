@@ -3,11 +3,11 @@
 use crate::engine::YivacyEngine;
 use crate::snapshot::{to_cstring_lossy, YivacySnapshot};
 use crate::{
-    destroy_boxed, ffi_guard, required_utf8_str, YIVACY_CANDIDATE_ACTION_BLOCK,
+    ffi_guard, required_utf8_str, YIVACY_CANDIDATE_ACTION_BLOCK,
     YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, YIVACY_CANDIDATE_ACTION_PIN,
 };
 use std::ffi::{c_char, CString};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_engine::{
@@ -179,41 +179,29 @@ pub unsafe extern "C" fn yivacy_session_new(
     out_session: *mut *mut YivacySession,
 ) -> u32 {
     ffi_guard(|| {
-        if out_session.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_session` is non-null and writable per contract.
+        // SAFETY: `out_session` is checked by `write_boxed_out`; `engine` is validated below.
         unsafe {
-            *out_session = null_mut();
+            crate::write_boxed_out(out_session, || {
+                if engine.is_null() {
+                    return Err(YivacyError::new(ErrorCode::InvalidHandle));
+                }
+                let engine = &*engine;
+                Ok(YivacySession {
+                    inner: engine.inner.new_session(),
+                })
+            })
         }
-        if engine.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        // SAFETY: `engine` is valid and borrowed for this call.
-        let engine = unsafe { &*engine };
-        let session = Box::new(YivacySession {
-            inner: engine.inner.new_session(),
-        });
-        // SAFETY: `out_session` is valid and writable.
-        unsafe {
-            *out_session = Box::into_raw(session);
-        }
-        Ok(())
     })
 }
 
-/// Destroys a [`YivacySession`] handle.
-///
-/// # Safety
-///
-/// `session` must be null or a unique pointer returned by [`yivacy_session_new`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_session_destroy(session: *mut YivacySession) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_session_new`.
-    unsafe {
-        destroy_boxed(session);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys a [`YivacySession`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by [`yivacy_session_new`].
+    yivacy_session_destroy(YivacySession)
+);
 
 /// Replaces the session's left-context window from an external surrounding-text
 /// prefix before the caret (e.g. Android `SurroundingText`).
@@ -250,29 +238,20 @@ pub unsafe extern "C" fn yivacy_session_snapshot(
     out_snapshot: *mut *mut YivacySnapshot,
 ) -> u32 {
     ffi_guard(|| {
-        if out_snapshot.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_snapshot` is non-null and writable.
+        // SAFETY: `out_snapshot` is checked by `write_boxed_out`; `session` is validated below.
         unsafe {
-            clear_snapshot_out(out_snapshot);
+            crate::write_boxed_out(out_snapshot, || {
+                if session.is_null() {
+                    return Err(YivacyError::new(ErrorCode::InvalidHandle));
+                }
+                let session = &*session;
+                Ok(build_handle_snapshot(
+                    &session.inner,
+                    session.inner.snapshot(),
+                    false,
+                ))
+            })
         }
-        if session.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        // SAFETY: `session` is valid for this read.
-        let session = unsafe { &*session };
-        let projected = YivacySnapshot::from_engine(
-            session.inner.snapshot(),
-            session.inner.candidates_current(),
-            false,
-            session.inner.teardown_policy(),
-        );
-        // SAFETY: `out_snapshot` is valid and writable.
-        unsafe {
-            write_snapshot(out_snapshot, projected);
-        }
-        Ok(())
     })
 }
 
@@ -287,15 +266,15 @@ pub unsafe extern "C" fn yivacy_session_edit_char(
     unicode_scalar: u32,
     out_snapshot: *mut *mut YivacySnapshot,
 ) -> u32 {
-    let Some(ch) = char::from_u32(unicode_scalar) else {
-        // SAFETY: Caller guarantees `out_snapshot` is null or writable.
-        unsafe {
-            clear_snapshot_out(out_snapshot);
-        }
-        return ErrorCode::InvalidInput.as_u32();
-    };
     // SAFETY: Forwarded from caller preconditions.
-    unsafe { run_edit(session, out_snapshot, Action::Key(KeyStroke::text(ch))) }
+    unsafe {
+        run_session_op(session, out_snapshot, |session| {
+            let ch = char::from_u32(unicode_scalar)
+                .ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))?;
+            let result = session.edit(Action::Key(KeyStroke::text(ch)))?;
+            Ok((result.snapshot, result.candidates_changed))
+        })
+    }
 }
 
 /// Inserts UTF-8 text into the foreground composition buffer without refreshing candidates.
@@ -516,26 +495,18 @@ pub unsafe extern "C" fn yivacy_session_prepare_query(
     out_query: *mut *mut YivacyCandidateQuery,
 ) -> u32 {
     ffi_guard(|| {
-        if out_query.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_query` is non-null and writable.
+        // SAFETY: `out_query` is checked by `write_boxed_out`; `session` is validated below.
         unsafe {
-            *out_query = null_mut();
+            crate::write_boxed_out(out_query, || {
+                if session.is_null() {
+                    return Err(YivacyError::new(ErrorCode::InvalidHandle));
+                }
+                let session = &mut *session;
+                let cancellation = Arc::new(AtomicBool::new(false));
+                let query = session.inner.prepare_candidate_query(cancellation)?;
+                Ok(YivacyCandidateQuery { inner: query })
+            })
         }
-        if session.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        // SAFETY: `session` is valid and uniquely borrowed for this call.
-        let session = unsafe { &mut *session };
-        let cancellation = Arc::new(AtomicBool::new(false));
-        let query = session.inner.prepare_candidate_query(cancellation)?;
-        let boxed = Box::new(YivacyCandidateQuery { inner: query });
-        // SAFETY: `out_query` is valid and writable.
-        unsafe {
-            *out_query = Box::into_raw(boxed);
-        }
-        Ok(())
     })
 }
 
@@ -598,19 +569,15 @@ pub unsafe extern "C" fn yivacy_query_run(
     })
 }
 
-/// Destroys an unexecuted [`YivacyCandidateQuery`] handle.
-///
-/// # Safety
-///
-/// `query` must be null or a unique pointer returned by [`yivacy_session_prepare_query`]
-/// that has not been passed to [`yivacy_query_run`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_query_destroy(query: *mut YivacyCandidateQuery) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_session_prepare_query`.
-    unsafe {
-        destroy_boxed(query);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys an unexecuted [`YivacyCandidateQuery`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by [`yivacy_session_prepare_query`]
+    /// that has not been passed to [`yivacy_query_run`].
+    yivacy_query_destroy(YivacyCandidateQuery)
+);
 
 /// Consumes `result` and publishes it to `session` if still current and uncancelled.
 ///
@@ -757,51 +724,33 @@ pub unsafe extern "C" fn yivacy_session_candidate_adjust_count(
     }
 }
 
-/// Returns the read-only C view backed by `result`, or null if `result` is null.
-///
-/// # Safety
-///
-/// `result` must be null or a valid pointer returned by
-/// [`yivacy_session_candidate_action`]. The returned pointer stays valid until
-/// [`yivacy_candidate_action_result_destroy`] is called.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_candidate_action_result_view(
-    result: *const YivacyCandidateActionResult,
-) -> *const YivacyCandidateActionView {
-    if result.is_null() {
-        return null();
-    }
-    // SAFETY: `result` is non-null and valid for the duration of the call.
-    let result = unsafe { &*result };
-    &result.view as *const YivacyCandidateActionView
-}
+crate::ffi_view!(
+    /// Returns the read-only C view backed by `handle`, or null if `handle` is null.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a valid pointer returned by
+    /// [`yivacy_session_candidate_action`]. The returned pointer stays valid until
+    /// [`yivacy_candidate_action_result_destroy`] is called.
+    yivacy_candidate_action_result_view(YivacyCandidateActionResult) -> YivacyCandidateActionView
+);
 
-/// Destroys a [`YivacyCandidateActionResult`] handle.
-///
-/// # Safety
-///
-/// `result` must be null or a unique pointer returned by
-/// [`yivacy_session_candidate_action`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_candidate_action_result_destroy(
-    result: *mut YivacyCandidateActionResult,
-) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_session_candidate_action`.
-    unsafe {
-        destroy_boxed(result);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys a [`YivacyCandidateActionResult`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by
+    /// [`yivacy_session_candidate_action`].
+    yivacy_candidate_action_result_destroy(YivacyCandidateActionResult)
+);
 
-/// Destroys an unconsumed [`YivacyCandidateQueryResult`] handle.
-///
-/// # Safety
-///
-/// `result` must be null or a unique pointer returned by [`yivacy_query_run`]
-/// that has not been passed to [`yivacy_session_apply_query`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_query_result_destroy(result: *mut YivacyCandidateQueryResult) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_query_run`.
-    unsafe {
-        destroy_boxed(result);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys an unconsumed [`YivacyCandidateQueryResult`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by [`yivacy_query_run`]
+    /// that has not been passed to [`yivacy_session_apply_query`].
+    yivacy_query_result_destroy(YivacyCandidateQueryResult)
+);

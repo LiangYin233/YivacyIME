@@ -36,9 +36,22 @@ impl DictionaryBuilder {
         Self::default()
     }
 
-    pub fn push(
+    pub fn push(&mut self, entry: DictionaryEntry) -> Result<DictionaryInsertOutcome, YivacyError> {
+        self.push_inner(entry, true)
+    }
+
+    #[cfg(any(feature = "compiler", test))]
+    pub(crate) fn push_normalized(
+        &mut self,
+        entry: DictionaryEntry,
+    ) -> Result<DictionaryInsertOutcome, YivacyError> {
+        self.push_inner(entry, false)
+    }
+
+    fn push_inner(
         &mut self,
         mut entry: DictionaryEntry,
+        normalize: bool,
     ) -> Result<DictionaryInsertOutcome, YivacyError> {
         if entry.text.is_empty() {
             return Ok(DictionaryInsertOutcome::Skipped);
@@ -46,22 +59,32 @@ impl DictionaryBuilder {
         if !yivacy_types::is_valid_entry_text(&entry.text) {
             return Err(YivacyError::new(ErrorCode::Parse));
         }
-        let annotation = entry
-            .annotation
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty());
-        if let Some(annotation) = &annotation {
-            if !yivacy_types::is_valid_entry_text(annotation) {
-                return Err(YivacyError::new(ErrorCode::Parse));
+        let annotation = if normalize {
+            entry
+                .annotation
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        } else {
+            entry.annotation
+        };
+        if normalize {
+            if let Some(annotation) = &annotation {
+                if !yivacy_types::is_valid_entry_text(annotation) {
+                    return Err(YivacyError::new(ErrorCode::Parse));
+                }
             }
         }
         entry.weight = entry.weight.max(0);
         if !entry.syllables.is_empty() {
-            let canonical: Vec<String> = entry
-                .syllables
-                .iter()
-                .map(|syllable| canonicalize_syllable(syllable))
-                .collect();
+            let canonical = if normalize {
+                entry
+                    .syllables
+                    .iter()
+                    .map(|syllable| canonicalize_syllable(syllable))
+                    .collect()
+            } else {
+                entry.syllables
+            };
             if canonical.is_empty()
                 || canonical.iter().any(|syllable| {
                     syllable.is_empty() || !syllable.bytes().all(|byte| byte.is_ascii_lowercase())
@@ -89,7 +112,11 @@ impl DictionaryBuilder {
                 annotation,
             ))
         } else {
-            let code = strip_code_separators(&entry.code);
+            let code = if normalize {
+                strip_code_separators(&entry.code)
+            } else {
+                entry.code
+            };
             if code.is_empty() || is_erased_spelling(&code) {
                 return Ok(DictionaryInsertOutcome::Skipped);
             }
@@ -105,7 +132,7 @@ impl DictionaryBuilder {
         }
     }
 
-    pub fn compile_bytes(self) -> Result<Vec<u8>, YivacyError> {
+    pub(crate) fn compile_bytes(self) -> Result<Vec<u8>, YivacyError> {
         let mut bytes = Vec::new();
         self.write_image(&mut bytes)?;
         Ok(bytes)

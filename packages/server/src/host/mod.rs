@@ -200,6 +200,16 @@ enum DeferredRequest {
     },
 }
 
+impl DeferredRequest {
+    fn request_id(&self) -> u64 {
+        match *self {
+            Self::Key { request_id, .. }
+            | Self::Cancel { request_id }
+            | Self::CommitCandidate { request_id, .. } => request_id,
+        }
+    }
+}
+
 struct ActiveSession {
     owner: ConnectionId,
     session: Session,
@@ -368,6 +378,7 @@ impl Drop for ActiveSession {
 struct Client {
     process_id: u32,
     role: ClientRole,
+    is_app_container: bool,
 }
 
 /// Single-threaded owner of the engine, active session, UI state, learning store, and query lifecycle.
@@ -518,13 +529,15 @@ impl EngineHost {
             return self.hello(request_id, connection, process_id, role);
         }
 
-        let Some(role) = self.client_role(connection) else {
+        let Some(client) = self.clients.get(&connection) else {
             return HostStep::reply(
                 connection,
                 request_id,
                 error_response(error_code::HELLO_REQUIRED),
             );
         };
+        let role = client.role;
+        let is_app_container = client.is_app_container;
 
         if matches!(
             request,
@@ -533,11 +546,7 @@ impl EngineHost {
                 | EngineRequest::UserContextBigramPage { .. }
                 | EngineRequest::UserContextBigramDelete { .. }
                 | EngineRequest::UserDictionaryClear { .. }
-        ) && (role != ClientRole::Control
-            || !matches!(
-                yivacy_winpipe::is_process_app_container(process_id),
-                Ok(false)
-            ))
+        ) && (role != ClientRole::Control || is_app_container)
         {
             return HostStep::reply(
                 connection,
@@ -549,12 +558,18 @@ impl EngineHost {
         match request {
             EngineRequest::Attach => self.attach(request_id, connection),
             EngineRequest::Detach => self.detach(request_id, connection),
-            EngineRequest::Cancel => self.handle_cancel(request_id, connection),
-            EngineRequest::CommitCandidate { candidate_id } => {
-                self.handle_commit_candidate(request_id, connection, candidate_id)
+            EngineRequest::Cancel => {
+                self.enqueue_session_request(connection, DeferredRequest::Cancel { request_id })
             }
+            EngineRequest::CommitCandidate { candidate_id } => self.enqueue_session_request(
+                connection,
+                DeferredRequest::CommitCandidate {
+                    request_id,
+                    candidate_id,
+                },
+            ),
             EngineRequest::RouteKeyEvent(route) => {
-                self.start_route_key(request_id, connection, route)
+                self.enqueue_session_request(connection, DeferredRequest::Key { request_id, route })
             }
             EngineRequest::UpdatePresentation { anchor, custom_ui } => {
                 self.update_presentation(request_id, connection, anchor, custom_ui)
@@ -566,7 +581,6 @@ impl EngineHost {
             } => self.update_ui_candidate(
                 request_id,
                 connection,
-                role,
                 candidate_id,
                 snapshot_revision,
                 Session::select_candidate_deferred,
@@ -574,7 +588,6 @@ impl EngineHost {
             EngineRequest::UiCandidateAction(action) => self.update_ui_candidate(
                 request_id,
                 connection,
-                role,
                 action.candidate_id,
                 action.snapshot_revision,
                 |session, candidate_id| {
@@ -583,21 +596,87 @@ impl EngineHost {
                 },
             ),
             EngineRequest::UiViewport(viewport) => {
-                self.ui_viewport(request_id, connection, role, viewport)
+                self.ui_viewport(request_id, connection, viewport)
             }
-            request @ (EngineRequest::Status
-            | EngineRequest::UserDictionaryPage(_)
-            | EngineRequest::UserDictionaryDelete(_)
-            | EngineRequest::UserDictionaryClear { .. }
-            | EngineRequest::CandidateOverridePage { .. }
-            | EngineRequest::CandidateOverrideClear { .. }
-            | EngineRequest::CandidateOverrideClearAll
-            | EngineRequest::UserDataExport { .. }
-            | EngineRequest::UserDataImport { .. }
-            | EngineRequest::UserContextBigramPage { .. }
-            | EngineRequest::UserContextBigramDelete { .. }) => {
-                HostStep::reply(connection, request_id, self.handle_control_request(request))
+            EngineRequest::Status => HostStep::reply(
+                connection,
+                request_id,
+                EngineResponse::Status(self.status()),
+            ),
+            EngineRequest::UserDictionaryPage(page) => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_reply(
+                    |store| {
+                        store.dictionary_page(
+                            page.layer,
+                            page.offset,
+                            page.page_size,
+                            page.sort,
+                            page.search,
+                        )
+                    },
+                    EngineResponse::UserDictionaryPage,
+                ),
+            ),
+            EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_ack(|store| {
+                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
+                    store.delete_dictionary_entry(layer, code, text)
+                }),
+            ),
+            EngineRequest::UserDictionaryClear { scope } => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_ack(|store| store.clear_dictionary(scope)),
+            ),
+            EngineRequest::CandidateOverridePage { offset, page_size } => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_reply(
+                    |store| store.override_page(offset, page_size),
+                    EngineResponse::CandidateOverridePage,
+                ),
+            ),
+            EngineRequest::CandidateOverrideClear { code, text } => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_ack(|store| store.clear_override(code, text)),
+            ),
+            EngineRequest::CandidateOverrideClearAll => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_ack(LearningStore::clear_all_overrides),
+            ),
+            EngineRequest::UserDataExport { path } => {
+                HostStep::reply(connection, request_id, self.export_user_data(&path))
             }
+            EngineRequest::UserDataImport { path } => {
+                HostStep::reply(connection, request_id, self.import_user_data(&path))
+            }
+            EngineRequest::UserContextBigramPage {
+                offset,
+                page_size,
+                sort,
+                search,
+            } => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_reply(
+                    |store| store.bigram_page(offset, page_size, sort, search),
+                    EngineResponse::UserContextBigramPage,
+                ),
+            ),
+            EngineRequest::UserContextBigramDelete {
+                previous_word,
+                next_word,
+            } => HostStep::reply(
+                connection,
+                request_id,
+                self.learning_ack(|store| store.delete_bigram(previous_word, next_word)),
+            ),
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
                 step.shutdown = true;
@@ -753,7 +832,18 @@ impl EngineHost {
         role: ClientRole,
     ) -> HostStep {
         let mut step = self.disconnect(connection);
-        self.clients.insert(connection, Client { process_id, role });
+        let is_app_container = !matches!(
+            yivacy_winpipe::is_process_app_container(process_id),
+            Ok(false)
+        );
+        self.clients.insert(
+            connection,
+            Client {
+                process_id,
+                role,
+                is_app_container,
+            },
+        );
         step.push_reply(
             connection,
             request_id,
@@ -797,14 +887,9 @@ impl EngineHost {
     fn clear_session(&mut self, step: &mut HostStep) {
         if let Some(mut active) = self.session.take() {
             while let Some(deferred) = active.deferred_keys.pop_front() {
-                let request_id = match deferred {
-                    DeferredRequest::Key { request_id, .. }
-                    | DeferredRequest::Cancel { request_id }
-                    | DeferredRequest::CommitCandidate { request_id, .. } => request_id,
-                };
                 step.push_reply(
                     active.owner,
-                    request_id,
+                    deferred.request_id(),
                     error_response(error_code::NO_ACTIVE_SESSION),
                 );
             }
@@ -886,49 +971,31 @@ impl EngineHost {
         });
     }
 
-    fn handle_cancel(&mut self, request_id: u64, connection: ConnectionId) -> HostStep {
-        let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
-        };
-        if !active.deferred_keys.is_empty() {
-            active
-                .deferred_keys
-                .push_back(DeferredRequest::Cancel { request_id });
-            return HostStep::default();
-        }
-        let mut step = HostStep::default();
-        if let Some(ended) = self.apply_text_action(request_id, connection, &mut step, |session| {
-            session.handle(Action::Cancel)
-        }) {
-            self.reconcile_after_snapshot(ended, &mut step);
-        }
-        step
-    }
-
-    fn handle_commit_candidate(
+    fn enqueue_session_request(
         &mut self,
-        request_id: u64,
         connection: ConnectionId,
-        candidate_id: u32,
+        mut request: DeferredRequest,
     ) -> HostStep {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
+            return HostStep::error(
+                connection,
+                request.request_id(),
+                error_code::NO_ACTIVE_SESSION,
+            );
         };
-        if !active.deferred_keys.is_empty() {
-            active
-                .deferred_keys
-                .push_back(DeferredRequest::CommitCandidate {
-                    request_id,
-                    candidate_id,
-                });
+        let was_queued = !active.deferred_keys.is_empty();
+        if was_queued {
+            if let DeferredRequest::Key { route, .. } = &mut request {
+                route.left_context = None;
+            }
+        }
+        active.deferred_keys.push_back(request);
+        if was_queued {
             return HostStep::default();
         }
         let mut step = HostStep::default();
-        if let Some(ended) = self.apply_text_action(request_id, connection, &mut step, |session| {
-            session.select_candidate_deferred(candidate_id)
-        }) {
-            self.reconcile_after_snapshot(ended, &mut step);
-        }
+        self.drain_deferred_requests(connection, &mut step);
+        self.reconcile_active_session(&mut step);
         step
     }
 
@@ -972,49 +1039,6 @@ impl EngineHost {
                 self.flush_composition_end(step);
             }
         }
-    }
-
-    fn start_route_key(
-        &mut self,
-        request_id: u64,
-        connection: ConnectionId,
-        mut route: KeyRouteRequest,
-    ) -> HostStep {
-        let role = self.client_role(connection);
-        let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
-        };
-        if !active.deferred_keys.is_empty() {
-            route.left_context = None;
-            active
-                .deferred_keys
-                .push_back(DeferredRequest::Key { request_id, route });
-            return HostStep::default();
-        }
-        let (left_context, event) = prepare_route_key(active, role, &mut route);
-        let mut step = HostStep::default();
-        if active
-            .session
-            .event_requires_candidates(event, &route.context)
-            && active.query_retry != QueryRetry::Failed(active.session.revision())
-        {
-            active
-                .deferred_keys
-                .push_back(DeferredRequest::Key { request_id, route });
-            self.reconcile_active_session(&mut step);
-            return step;
-        }
-        if let Some(ended) = self.apply_route_key(
-            request_id,
-            connection,
-            route,
-            event,
-            left_context,
-            &mut step,
-        ) {
-            self.reconcile_after_snapshot(ended, &mut step);
-        }
-        step
     }
 
     fn apply_route_key(
@@ -1213,13 +1237,12 @@ impl EngineHost {
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        role: ClientRole,
         candidate_id: u32,
         snapshot_revision: u64,
         update: impl FnOnce(&mut Session, u32) -> Result<Arc<Snapshot>, YivacyError>,
     ) -> HostStep {
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
-        if role != ClientRole::Ui || self.ui_connection != Some(connection) {
+        if self.ui_connection != Some(connection) {
             return step;
         }
         let Some(active) = self.session.as_mut() else {
@@ -1252,11 +1275,10 @@ impl EngineHost {
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        role: ClientRole,
         viewport: CandidateViewport,
     ) -> HostStep {
         let step = HostStep::reply(connection, request_id, EngineResponse::Ack);
-        if role != ClientRole::Ui || self.ui_connection != Some(connection) {
+        if self.ui_connection != Some(connection) {
             return step;
         }
         if let Some(active) = self.session.as_mut() {
@@ -1267,73 +1289,19 @@ impl EngineHost {
         step
     }
 
-    /// Handles the control and learning requests that do not touch the active composition.
-    fn handle_control_request(&self, request: EngineRequest) -> EngineResponse {
-        match request {
-            EngineRequest::Status => EngineResponse::Status(self.status()),
-            EngineRequest::UserDictionaryPage(page) => self
-                .with_learning(|store| {
-                    store.dictionary_page(
-                        page.layer,
-                        page.offset,
-                        page.page_size,
-                        page.sort,
-                        page.search,
-                    )
-                })
-                .map(EngineResponse::UserDictionaryPage)
-                .unwrap_or_else(|response| response),
-            EngineRequest::UserDictionaryDelete(delete) => self
-                .with_learning(|store| {
-                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
-                    store.delete_dictionary_entry(layer, code, text)
-                })
-                .map_or_else(|response| response, |_| EngineResponse::Ack),
-            EngineRequest::UserDictionaryClear { scope } => self
-                .with_learning(|store| store.clear_dictionary(scope))
-                .map_or_else(|response| response, |()| EngineResponse::Ack),
-            EngineRequest::CandidateOverridePage { offset, page_size } => self
-                .with_learning(|store| store.override_page(offset, page_size))
-                .map(EngineResponse::CandidateOverridePage)
-                .unwrap_or_else(|response| response),
-            EngineRequest::CandidateOverrideClear { code, text } => self
-                .with_learning(|store| store.clear_override(code, text))
-                .map_or_else(|response| response, |()| EngineResponse::Ack),
-            EngineRequest::CandidateOverrideClearAll => self
-                .with_learning(LearningStore::clear_all_overrides)
-                .map_or_else(|response| response, |()| EngineResponse::Ack),
-            EngineRequest::UserDataExport { path } => self.export_user_data(&path),
-            EngineRequest::UserDataImport { path } => self.import_user_data(&path),
-            EngineRequest::UserContextBigramPage {
-                offset,
-                page_size,
-                sort,
-                search,
-            } => self
-                .with_learning(|store| store.bigram_page(offset, page_size, sort, search))
-                .map(EngineResponse::UserContextBigramPage)
-                .unwrap_or_else(|response| response),
-            EngineRequest::UserContextBigramDelete {
-                previous_word,
-                next_word,
-            } => self
-                .with_learning(|store| store.delete_bigram(previous_word, next_word))
-                .map_or_else(|response| response, |_| EngineResponse::Ack),
-            EngineRequest::Attach
-            | EngineRequest::Detach
-            | EngineRequest::Cancel
-            | EngineRequest::CommitCandidate { .. }
-            | EngineRequest::RouteKeyEvent(_)
-            | EngineRequest::UpdatePresentation { .. }
-            | EngineRequest::OpenSettings
-            | EngineRequest::UiSelect { .. }
-            | EngineRequest::UiCandidateAction(_)
-            | EngineRequest::UiViewport(_)
-            | EngineRequest::Shutdown { .. }
-            | EngineRequest::Hello { .. } => {
-                unreachable!("handled by the host's session or lifecycle dispatch")
-            }
-        }
+    fn learning_reply<T>(
+        &self,
+        operation: impl FnOnce(&LearningStore) -> Result<T, YivacyError>,
+        wrap: impl FnOnce(T) -> EngineResponse,
+    ) -> EngineResponse {
+        self.with_learning(operation).map_or_else(|r| r, wrap)
+    }
+
+    fn learning_ack<T>(
+        &self,
+        operation: impl FnOnce(&LearningStore) -> Result<T, YivacyError>,
+    ) -> EngineResponse {
+        self.learning_reply(operation, |_| EngineResponse::Ack)
     }
 
     fn with_learning<T>(

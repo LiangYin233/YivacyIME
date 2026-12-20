@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 use yivacy_rules::{PinyinParameters, PINYIN_RULES};
 
-pub use graph::{
-    LiteralTokenMatch, PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratch,
-};
+pub use graph::{PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratch};
 pub use rules::{default_spelling_rules, SpellingRules};
 pub use trie::{ReadingTrie, SyllableTrie};
 
@@ -187,27 +185,15 @@ pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
     let char_count = text.chars().count();
     let paths = split_pinyin_paths(code);
     if char_count > 1 {
-        let mut equal_length = paths.iter().filter(|path| path.len() == char_count);
-        if let Some(path) = equal_length.find(|path| matches_char_readings(text, path)) {
+        if let Some(path) = paths
+            .iter()
+            .find(|path| path.len() == char_count && matches_char_readings(text, path))
+            .or_else(|| paths.iter().find(|path| path.len() == char_count))
+        {
             return Some(path.clone());
         }
-        if let Some(path) = paths.iter().find(|path| path.len() == char_count) {
-            return Some(path.clone());
-        }
-        return if is_pinyin_syllable(code) {
-            Some(vec![code.to_owned()])
-        } else {
-            paths.into_iter().next()
-        };
     }
-    if is_pinyin_syllable(code) {
-        return Some(vec![code.to_owned()]);
-    }
-    paths
-        .iter()
-        .find(|path| path.len() == char_count)
-        .cloned()
-        .or_else(|| paths.into_iter().next())
+    paths.into_iter().next()
 }
 
 fn matches_char_readings(text: &str, path: &[String]) -> bool {
@@ -224,11 +210,7 @@ fn matches_char_readings(text: &str, path: &[String]) -> bool {
 }
 
 fn rewrite_pinyin_aliases(code: &str) -> String {
-    if !PINYIN_RULES
-        .uv_aliases
-        .iter()
-        .any(|rule| code.contains(rule.typed_vowel))
-    {
+    if !code.contains(['u', 'v']) {
         return code.to_owned();
     }
     let mut output = String::with_capacity(code.len());

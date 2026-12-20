@@ -1,8 +1,8 @@
 //! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
-use crate::{destroy_boxed, ffi_guard, optional_utf8_str, YivacyEngine};
+use crate::{ffi_guard, optional_utf8_str, YivacyEngine};
 use std::ffi::{c_char, CString};
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
 
 /// C-compatible projection of one predicted candidate.
@@ -82,57 +82,36 @@ pub unsafe extern "C" fn yivacy_engine_predict_next(
     out_prediction: *mut *mut YivacyPrediction,
 ) -> u32 {
     ffi_guard(|| {
-        if out_prediction.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_prediction` is non-null and writable per contract.
+        // SAFETY: `out_prediction` is checked by `write_boxed_out`; `engine`/`left_context` per contract.
         unsafe {
-            *out_prediction = null_mut();
+            crate::write_boxed_out(out_prediction, || {
+                if engine.is_null() {
+                    return Err(YivacyError::new(ErrorCode::InvalidHandle));
+                }
+                let left_context = optional_utf8_str(left_context)?.unwrap_or_default();
+                let engine = &*engine;
+                let predictions = engine.inner.predict_next(left_context, top_k)?;
+                YivacyPrediction::from_predictions(&predictions)
+            })
         }
-        if engine.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
-        // SAFETY: Pointer validity of `left_context` is forwarded from caller contract.
-        let left_context = unsafe { optional_utf8_str(left_context) }?.unwrap_or_default();
-        // SAFETY: `engine` is non-null and valid per contract.
-        let engine = unsafe { &*engine };
-        let predictions = engine.inner.predict_next(left_context, top_k)?;
-        let prediction = Box::new(YivacyPrediction::from_predictions(&predictions)?);
-        // SAFETY: `out_prediction` is valid and writable.
-        unsafe {
-            *out_prediction = Box::into_raw(prediction);
-        }
-        Ok(())
     })
 }
 
-/// Returns the read-only C view backed by `prediction`, or null if `prediction` is null.
-///
-/// # Safety
-///
-/// `prediction` must be null or a valid pointer returned by [`yivacy_engine_predict_next`].
-/// The returned pointer remains valid until `yivacy_prediction_destroy(prediction)` is called.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_prediction_view(
-    prediction: *const YivacyPrediction,
-) -> *const YivacyPredictionListView {
-    if prediction.is_null() {
-        return null();
-    }
-    // SAFETY: `prediction` is non-null and valid for the duration of the call.
-    let prediction = unsafe { &*prediction };
-    &prediction.view as *const YivacyPredictionListView
-}
+crate::ffi_view!(
+    /// Returns the read-only C view backed by `handle`, or null if `handle` is null.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a valid pointer returned by [`yivacy_engine_predict_next`].
+    /// The returned pointer remains valid until `yivacy_prediction_destroy(handle)` is called.
+    yivacy_prediction_view(YivacyPrediction) -> YivacyPredictionListView
+);
 
-/// Destroys a [`YivacyPrediction`] handle.
-///
-/// # Safety
-///
-/// `prediction` must be null or a unique pointer returned by [`yivacy_engine_predict_next`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_prediction_destroy(prediction: *mut YivacyPrediction) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_engine_predict_next`.
-    unsafe {
-        destroy_boxed(prediction);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys a [`YivacyPrediction`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by [`yivacy_engine_predict_next`].
+    yivacy_prediction_destroy(YivacyPrediction)
+);

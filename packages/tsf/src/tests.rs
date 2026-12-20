@@ -118,7 +118,7 @@ macro_rules! yivacy_tests {
             });
             let client = EngineClient::start_on_pipe(pipe).unwrap();
             assert!(client.wait_connected(Duration::from_secs(3)));
-            assert!(client.health().connected);
+            assert!(client.active_generation() != 0);
             assert!(!crate::debug::is_enabled());
             assert!(client.needs_dictionary_guide());
             assert_eq!(client.preflight_rules().len(), 1);

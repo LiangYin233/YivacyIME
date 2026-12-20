@@ -94,7 +94,7 @@ export function SettingsApp() {
       if (!disposed && visible === undefined && initial !== undefined) setVisible(initial);
     };
     const reportError = (error: unknown) => showToast(String(error), "error");
-    const unsubscribe = subscribeEvent<boolean>("settings-visibility", setVisible, {
+    const unsubscribe = subscribeEvent("settings-visibility", setVisible, {
       onReady: () => { void readInitial().catch(reportError); },
       onError: reportError,
     });

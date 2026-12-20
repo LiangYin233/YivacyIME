@@ -3,7 +3,7 @@
 use super::composition::EndSessionDisposition;
 use super::edit_session;
 use super::language_bar::{compartment_value, CompartmentWatch};
-use super::{connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
+use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -195,18 +195,16 @@ impl SharedState {
         let Some(client) = engine.as_ref() else {
             return;
         };
-        let health = client.health();
-        if connection_changed(self.generation.get(), health.generation, health.connected) {
-            let next_generation = if health.connected {
+        let current = client.active_generation();
+        if self.generation.get() != current {
+            if current != 0 {
                 tsf_debug!(
-                    "engine connection changed (generation {} -> {})",
-                    self.generation.get(),
-                    health.generation
+                    "engine connection changed (generation {} -> {current})",
+                    self.generation.get()
                 );
                 self.preflight.replace(client.preflight_rules());
                 self.needs_dictionary_guide
                     .set(client.needs_dictionary_guide());
-                health.generation
             } else {
                 tsf_debug!(
                     "engine connection lost (generation {} -> 0)",
@@ -214,8 +212,7 @@ impl SharedState {
                 );
                 self.preflight.replace(Arc::from([]));
                 self.needs_dictionary_guide.set(false);
-                0
-            };
+            }
             drop(engine);
             self.end_session(
                 None,
@@ -223,7 +220,7 @@ impl SharedState {
                 false,
                 "engine_connection_changed",
             );
-            self.generation.set(next_generation);
+            self.generation.set(current);
         }
     }
 

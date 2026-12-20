@@ -269,14 +269,6 @@ impl SettingsStateStore {
     }
 }
 
-pub(crate) fn settings_for_transaction(
-    transaction: &DataTransaction<'_>,
-    include_dictionaries: bool,
-) -> Result<SettingsState, UiError> {
-    ensure_layout(transaction)?;
-    project_state(transaction, include_dictionaries)
-}
-
 pub(crate) fn project_runtime_change(
     transaction: &mut DataTransaction<'_>,
     apply: impl FnOnce(&mut DataTransaction<'_>) -> Result<StoredRuntimeConfig, UiError>,
@@ -294,7 +286,7 @@ pub(crate) fn project_runtime_change(
     ))
 }
 
-fn project_state(
+pub(crate) fn project_state(
     transaction: &DataTransaction<'_>,
     include_dictionaries: bool,
 ) -> Result<SettingsState, UiError> {

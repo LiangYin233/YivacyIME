@@ -57,8 +57,11 @@ impl<'a> SessionEnvKey<'a> {
     pub(super) fn from_env(env: BeamDecodeEnv<'a, '_, '_>) -> Self {
         Self {
             dictionary_owner_id: env.dictionary.owner_id(),
-            octagram_owner_id: octagram_identity(env.scoring.octagram),
-            user_context_owner_id: user_context_identity(env.scoring.user_context),
+            octagram_owner_id: env.scoring.octagram.map(OctagramModel::owner_id),
+            user_context_owner_id: env
+                .scoring
+                .user_context
+                .map(yivacy_types::ContextScoreSnapshot::owner_id),
             settings_signature: BeamModelSignature::from_settings(env.settings),
             initial_context: env.scoring.initial_context,
             octagram_context: env.scoring.octagram_context,
@@ -340,17 +343,9 @@ impl BeamPrefixCache {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn select_best_snapshot(
         &self,
-        env_key: SessionEnvKey<'_>,
-        analysis: &SegmentationAnalysis,
-        search: BeamSearchSettings,
-        reserve: BeamPathReserve,
-        long_sentence_diversity: bool,
-        start: &StartDiversification,
-        edges_by_start: &[Vec<BeamEdge<'_>>],
-        can_reach_end: &[bool],
+        query: &SnapshotReuseQuery<'_>,
     ) -> (Option<&BeamPrefixSnapshot>, usize) {
         let mut best_snapshot = None;
         let mut best_horizon = 0usize;
@@ -358,17 +353,7 @@ impl BeamPrefixCache {
             if candidate.code_len() <= best_horizon {
                 continue;
             }
-            let horizon = compute_reusable_horizon(
-                Some(candidate.as_ref()),
-                env_key,
-                analysis,
-                search,
-                reserve,
-                long_sentence_diversity,
-                start,
-                edges_by_start,
-                can_reach_end,
-            );
+            let horizon = candidate.reusable_horizon(query);
             if horizon > best_horizon {
                 best_horizon = horizon;
                 best_snapshot = Some(candidate.as_ref());
@@ -421,60 +406,49 @@ fn deduplicated_snapshot_bytes(snapshots: &[Arc<BeamPrefixSnapshot>]) -> usize {
     total
 }
 
-fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<u64> {
-    octagram.map(OctagramModel::owner_id)
+pub(super) struct SnapshotReuseQuery<'a> {
+    pub(super) env_key: SessionEnvKey<'a>,
+    pub(super) analysis: &'a SegmentationAnalysis,
+    pub(super) search: BeamSearchSettings,
+    pub(super) reserve: BeamPathReserve,
+    pub(super) long_sentence_diversity: bool,
+    pub(super) start: &'a StartDiversification,
+    pub(super) edges_by_start: &'a [Vec<BeamEdge<'a>>],
+    pub(super) can_reach_end: &'a [bool],
 }
 
-fn user_context_identity(
-    user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
-) -> Option<u64> {
-    user_context.map(yivacy_types::ContextScoreSnapshot::owner_id)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn compute_reusable_horizon(
-    previous: Option<&BeamPrefixSnapshot>,
-    env_key: SessionEnvKey<'_>,
-    analysis: &SegmentationAnalysis,
-    search: BeamSearchSettings,
-    reserve: BeamPathReserve,
-    long_sentence_diversity: bool,
-    start: &StartDiversification,
-    edges_by_start: &[Vec<BeamEdge<'_>>],
-    can_reach_end: &[bool],
-) -> usize {
-    let Some(prev) = previous else {
-        return 0;
-    };
-    if prev.session_env_key() != env_key
-        || prev.search != search
-        || prev.full_spelling_coverage != analysis.full_spelling_coverage
-        || prev.max_correction_edits != analysis.max_sentence_correction_edits
-        || prev.reserve_for_width(prev.search.beam_width) != reserve
-        || prev.long_sentence_diversity() != long_sentence_diversity
-        || prev.start_beam_width != start.beam_width
-        || prev.reserve_for_width(prev.start_beam_width) != start.reserve
-    {
-        return 0;
-    }
-    let code_len = edges_by_start.len();
-    let prev_code_len = prev.code_len();
-    let limit = code_len.min(prev_code_len);
-    let mut horizon = 0;
-    for (pos, curr_edges) in edges_by_start.iter().enumerate().take(limit) {
-        if prev.start_positions[pos] != start.positions[pos]
-            || prev.can_reach_end[pos] != can_reach_end[pos]
+impl BeamPrefixSnapshot {
+    pub(super) fn reusable_horizon(&self, query: &SnapshotReuseQuery<'_>) -> usize {
+        if self.session_env_key() != query.env_key
+            || self.search != query.search
+            || self.full_spelling_coverage != query.analysis.full_spelling_coverage
+            || self.max_correction_edits != query.analysis.max_sentence_correction_edits
+            || self.reserve_for_width(self.search.beam_width) != query.reserve
+            || self.long_sentence_diversity() != query.long_sentence_diversity
+            || self.start_beam_width != query.start.beam_width
+            || self.reserve_for_width(self.start_beam_width) != query.start.reserve
         {
-            break;
+            return 0;
         }
-        let prev_bucket = &prev.edges_by_start[pos];
-        if prev_bucket.max_end >= prev_code_len
-            || !prev_bucket.matches_beam_edges(curr_edges)
-            || curr_edges.iter().any(|edge| edge.edge.end >= code_len)
-        {
-            break;
+        let code_len = query.edges_by_start.len();
+        let prev_code_len = self.code_len();
+        let limit = code_len.min(prev_code_len);
+        let mut horizon = 0;
+        for (pos, curr_edges) in query.edges_by_start.iter().enumerate().take(limit) {
+            if self.start_positions[pos] != query.start.positions[pos]
+                || self.can_reach_end[pos] != query.can_reach_end[pos]
+            {
+                break;
+            }
+            let prev_bucket = &self.edges_by_start[pos];
+            if prev_bucket.max_end >= prev_code_len
+                || !prev_bucket.matches_beam_edges(curr_edges)
+                || curr_edges.iter().any(|edge| edge.edge.end >= code_len)
+            {
+                break;
+            }
+            horizon = pos + 1;
         }
-        horizon = pos + 1;
+        horizon
     }
-    horizon
 }

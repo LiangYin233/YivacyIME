@@ -118,7 +118,7 @@ pub fn build_key_mappings(
     use KeyOutput::*;
 
     let chinese = Some(InputMode::Chinese);
-    let mut separator = default_key_mapping(
+    let mut separator = default_composing_key_mapping(
         VK_OEM_7,
         0,
         chinese,
@@ -128,7 +128,6 @@ pub fn build_key_mappings(
         },
     );
     separator.key.unicode = Some('\'');
-    separator.key.when_composing = Some(true);
     let mut single_quote = default_key_mapping(
         VK_OEM_7,
         0,
@@ -193,6 +192,16 @@ pub fn build_key_mappings(
         (VK_OEM_1, 0, "；"),
         (VK_OEM_1, KeyModifiers::SHIFT, "："),
         (VK_OEM_MINUS, KeyModifiers::SHIFT, "——"),
+        (VK_1, KeyModifiers::SHIFT, "！"),
+        (VK_4, KeyModifiers::SHIFT, "￥"),
+        (VK_6, KeyModifiers::SHIFT, "……"),
+        (VK_9, KeyModifiers::SHIFT, "（"),
+        (VK_0, KeyModifiers::SHIFT, "）"),
+        (VK_OEM_4, 0, "【"),
+        (VK_OEM_4, KeyModifiers::SHIFT, "「"),
+        (VK_OEM_6, 0, "】"),
+        (VK_OEM_6, KeyModifiers::SHIFT, "」"),
+        (VK_OEM_5, 0, "、"),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,
@@ -215,63 +224,38 @@ pub fn build_key_mappings(
             second: "”".to_owned(),
         },
     ));
-    for (virtual_key, modifiers, text) in [
-        (VK_1, KeyModifiers::SHIFT, "！"),
-        (VK_4, KeyModifiers::SHIFT, "￥"),
-        (VK_6, KeyModifiers::SHIFT, "……"),
-        (VK_9, KeyModifiers::SHIFT, "（"),
-        (VK_0, KeyModifiers::SHIFT, "）"),
-        (VK_OEM_4, 0, "【"),
-        (VK_OEM_4, KeyModifiers::SHIFT, "「"),
-        (VK_OEM_6, 0, "】"),
-        (VK_OEM_6, KeyModifiers::SHIFT, "」"),
-    ] {
-        mappings.push(default_key_mapping(
-            virtual_key,
-            modifiers,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: text.to_owned(),
-            },
-        ));
-    }
-    mappings.push(default_key_mapping(
-        VK_OEM_5,
-        0,
-        chinese,
-        Down,
-        CommitTextAfterComposition {
-            text: "、".to_owned(),
-        },
-    ));
     for (virtual_key, output) in [
         (VK_BACK, Backspace),
         (VK_DELETE, Delete),
         (VK_ESCAPE, Cancel),
     ] {
         for modifiers in [0, KeyModifiers::SHIFT] {
-            let mut mapping =
-                default_key_mapping(virtual_key, modifiers, chinese, Down, output.clone());
-            mapping.key.when_composing = Some(true);
-            mappings.push(mapping);
+            mappings.push(default_composing_key_mapping(
+                virtual_key,
+                modifiers,
+                chinese,
+                Down,
+                output.clone(),
+            ));
         }
     }
     for ordinal in 1..=9 {
-        let mut mapping = default_key_mapping(
+        mappings.push(default_composing_key_mapping(
             VK_0 + u16::from(ordinal),
             0,
             chinese,
             Down,
             SelectCandidateAt { ordinal },
-        );
-        mapping.key.when_composing = Some(true);
-        mappings.push(mapping);
+        ));
     }
     for virtual_key in [VK_0, VK_NUMPAD0, VK_NUMPAD8, VK_NUMPAD9] {
-        let mut mapping = default_key_mapping(virtual_key, 0, chinese, Down, Consume);
-        mapping.key.when_composing = Some(true);
-        mappings.push(mapping);
+        mappings.push(default_composing_key_mapping(
+            virtual_key,
+            0,
+            chinese,
+            Down,
+            Consume,
+        ));
     }
     for letter in b'a'..=b'z' {
         for (modifiers, unicode, when_composing, code_char) in [
@@ -313,10 +297,13 @@ pub fn build_key_mappings(
             }) {
                 continue;
             }
-            let mut mapping =
-                default_key_mapping(virtual_key, modifiers, chinese, Down, PassThrough);
-            mapping.key.when_composing = Some(true);
-            mappings.push(mapping);
+            mappings.push(default_composing_key_mapping(
+                virtual_key,
+                modifiers,
+                chinese,
+                Down,
+                PassThrough,
+            ));
         }
     }
     mappings

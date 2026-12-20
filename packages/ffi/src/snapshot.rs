@@ -1,7 +1,7 @@
 //! C-compatible snapshot projection with owned heap-backed UTF-8 buffers.
 
 use crate::{
-    destroy_boxed, YIVACY_CANDIDATE_ATTR_ABBREVIATION, YIVACY_CANDIDATE_ATTR_CORRECTION,
+    YIVACY_CANDIDATE_ATTR_ABBREVIATION, YIVACY_CANDIDATE_ATTR_CORRECTION,
     YIVACY_CANDIDATE_ATTR_GRAM, YIVACY_CANDIDATE_ATTR_ONNX, YIVACY_CANDIDATE_ATTR_PINNED,
     YIVACY_CANDIDATE_ATTR_USER, YIVACY_CANDIDATE_SOURCE_DICTIONARY,
     YIVACY_CANDIDATE_SOURCE_FALLBACK, YIVACY_CANDIDATE_SOURCE_GENERATED,
@@ -214,33 +214,21 @@ impl YivacySnapshot {
     }
 }
 
-/// Returns the read-only C view backed by `snapshot`, or null if `snapshot` is null.
-///
-/// # Safety
-///
-/// `snapshot` must be null or a valid pointer returned by a `yivacy_session_*` function.
-/// The returned pointer remains valid until `yivacy_snapshot_destroy(snapshot)` is called.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_snapshot_view(
-    snapshot: *const YivacySnapshot,
-) -> *const YivacySnapshotView {
-    if snapshot.is_null() {
-        return null();
-    }
-    // SAFETY: `snapshot` is non-null and valid for the duration of the call.
-    let snapshot = unsafe { &*snapshot };
-    &snapshot.view as *const YivacySnapshotView
-}
+crate::ffi_view!(
+    /// Returns the read-only C view backed by `handle`, or null if `handle` is null.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a valid pointer returned by a `yivacy_session_*` function.
+    /// The returned pointer remains valid until `yivacy_snapshot_destroy(handle)` is called.
+    yivacy_snapshot_view(YivacySnapshot) -> YivacySnapshotView
+);
 
-/// Destroys a [`YivacySnapshot`] handle.
-///
-/// # Safety
-///
-/// `snapshot` must be null or a unique pointer returned by a `yivacy_session_*` function.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_snapshot_destroy(snapshot: *mut YivacySnapshot) {
-    // SAFETY: Caller passes null or a unique handle returned by a session function.
-    unsafe {
-        destroy_boxed(snapshot);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys a [`YivacySnapshot`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by a `yivacy_session_*` function.
+    yivacy_snapshot_destroy(YivacySnapshot)
+);

@@ -173,7 +173,6 @@ impl SharedState {
         context: &ITfContext,
         key: usize,
         stroke: KeyStroke,
-        tap_chorded: bool,
     ) -> bool {
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, "attach_failed");
@@ -210,7 +209,7 @@ impl SharedState {
                 context: KeyRoutingContext {
                     input_mode,
                     viewport,
-                    tap_chorded,
+                    tap_chorded: false,
                     preceded_by_digit,
                 },
             },
@@ -223,7 +222,7 @@ impl SharedState {
         consumed
     }
 
-    pub(super) fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
+    fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
         let virtual_key = route.stroke.virtual_key;
         let request = EngineRequest::RouteKeyEvent(route);
         let response = self
@@ -301,7 +300,7 @@ impl SharedState {
             .engine
             .borrow()
             .as_ref()
-            .is_some_and(|client| !client.health().connected)
+            .is_some_and(|client| client.active_generation() == 0)
         {
             super::runtime::schedule_runtime_start_on_demand();
         }

@@ -244,6 +244,14 @@ fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken>
     context
 }
 
+struct ClearPublish {
+    next_candidate_id: Option<u32>,
+    candidates_current: bool,
+    clear_refresh_cache: bool,
+    status: Option<SnapshotStatus>,
+    committed: Option<CommitResult>,
+}
+
 impl Session {
     pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
         static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -387,24 +395,17 @@ impl Session {
         snapshot
     }
 
-    fn publish_cleared(
-        &mut self,
-        next_candidate_id: Option<u32>,
-        candidates_current: bool,
-        clear_refresh_cache: bool,
-        status: Option<SnapshotStatus>,
-        committed: Option<CommitResult>,
-    ) -> Arc<Snapshot> {
-        match next_candidate_id {
+    fn publish_cleared(&mut self, options: ClearPublish) -> Arc<Snapshot> {
+        match options.next_candidate_id {
             Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
             None => self.candidate_learning.clear(),
         }
-        if clear_refresh_cache {
+        if options.clear_refresh_cache {
             self.refresh_cache = None;
         }
-        self.candidates_current = candidates_current;
+        self.candidates_current = options.candidates_current;
         let generation = self.snapshot.generation.wrapping_add(1);
-        let status = status.unwrap_or_else(|| {
+        let status = options.status.unwrap_or_else(|| {
             derive_status(
                 self.input.is_empty(),
                 self.selection_history.is_empty(),
@@ -417,7 +418,7 @@ impl Session {
             Vec::new(),
             generation,
             status,
-            committed,
+            options.committed,
         ));
         self.snapshot = Arc::clone(&snapshot);
         snapshot
@@ -872,9 +873,13 @@ impl Session {
             PlannedPublish::Computed(result) => {
                 return Ok((self.publish_computation(*result, None), true));
             }
-            PlannedPublish::Clear { candidates_current } => {
-                self.publish_cleared(None, candidates_current, clear_refresh_cache, None, None)
-            }
+            PlannedPublish::Clear { candidates_current } => self.publish_cleared(ClearPublish {
+                next_candidate_id: None,
+                candidates_current,
+                clear_refresh_cache,
+                status: None,
+                committed: None,
+            }),
             PlannedPublish::Retain { candidates_current } => {
                 self.publish_retained(candidates_current, clear_refresh_cache)
             }

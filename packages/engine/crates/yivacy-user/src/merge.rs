@@ -227,7 +227,7 @@ pub(super) fn merge_export(
         )?;
 
         // A local override always wins: a backup must never revive a candidate the
-        // user blocked, pinned, or reweighted after the backup was written.
+        // user blocked or pinned after the backup was written.
         let mut insert_override = transaction
             .prepare_cached(
                 "INSERT INTO user_candidate_override(code, text, kind, weight) \
@@ -250,20 +250,9 @@ pub(super) fn merge_export(
         ("user_entry", "code, text"),
         ("user_context_bigram", "previous_word, next_word"),
     ] {
-        let count: i64 = transaction
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .map_err(map_io)?;
-        if count > limits.max_context_entries as i64 {
-            let sql = format!(
-                "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table}
-                ORDER BY effective_frequency, frequency, {keys} LIMIT ?1)"
-            );
-            transaction
-                .execute(&sql, [count - limits.max_context_entries as i64])
-                .map_err(map_io)?;
-        }
+        super::storage::evict_coldest_sql_rows(&transaction, table, keys, |count| {
+            count.saturating_sub(limits.max_context_entries)
+        })?;
     }
     let overlay = commit_with_overlay(transaction, *limits)?;
     Ok((report, overlay))

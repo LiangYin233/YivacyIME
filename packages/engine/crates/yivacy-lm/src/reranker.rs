@@ -83,6 +83,13 @@ fn variant_score(
 }
 
 #[cfg(feature = "neural-reranker")]
+fn restore_original_top1(order: &mut [usize]) {
+    if let Some(slot) = order.iter().position(|&idx| idx == 0) {
+        order[..=slot].rotate_right(1);
+    }
+}
+
+#[cfg(feature = "neural-reranker")]
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     if let Some(&winner) = order.first() {
         if winner != 0 && (scores[winner] - scores[0]) < margin {
@@ -90,9 +97,7 @@ fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
             crate::diagnostics::update(|trace| {
                 trace["hysteresis_kept_original_top1"] = (trace["batch"][0] == 1).into()
             });
-            if let Some(pos) = order.iter().position(|&idx| idx == 0) {
-                order[..=pos].rotate_right(1);
-            }
+            restore_original_top1(order);
         }
     }
 }
@@ -125,9 +130,7 @@ fn protect_lexical_word(
         && !exact(winner)
         && scores[winner] - scores[0] <= margin
     {
-        if let Some(slot) = order.iter().position(|&i| i == 0) {
-            order[..=slot].rotate_right(1);
-        }
+        restore_original_top1(order);
     }
 }
 

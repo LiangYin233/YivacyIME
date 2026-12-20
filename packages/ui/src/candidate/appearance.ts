@@ -12,7 +12,9 @@ import type {
   CandidateTagConfig,
   CandidateUiConfig,
 } from "../types";
-import { CANDIDATE_THEMES } from "../themes";
+import candidateThemesJson from "../../candidate-themes.json";
+
+export const CANDIDATE_THEMES = candidateThemesJson;
 
 export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
   layout: "horizontal",

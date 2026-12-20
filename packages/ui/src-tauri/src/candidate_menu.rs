@@ -240,11 +240,12 @@ pub(crate) fn candidate_menu_size(
 /// Hides the menu and stops watching for the click that dismisses it.
 pub(crate) fn hide(app: &AppHandle) {
     dispatch().hide();
-    let was_open = menu_window(app)
-        .ok()
-        .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if let Ok(window) = menu_window(app) {
-        if was_open {
+    let window = menu_window(app).ok();
+    let was_open = window
+        .as_ref()
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if was_open {
+        if let Some(window) = window {
             let _ = window.hide();
         }
     }

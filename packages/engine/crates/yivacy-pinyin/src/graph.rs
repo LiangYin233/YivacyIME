@@ -125,32 +125,28 @@ impl PinyinGraph {
         previous: Option<&Self>,
         rules: Arc<SpellingRules>,
     ) -> Self {
-        let previous = previous.filter(|old| Arc::ptr_eq(&old.rules, &rules) || old.rules == rules);
-        if let Some(old) = previous
-            .filter(|old| old.input == code && old.max_correction_edits == max_correction_edits)
-        {
+        let valid_correction_setting =
+            max_correction_edits <= PinyinParameters::CORRECTION_EDIT_LIMIT;
+        let previous = previous.filter(|old| {
+            old.max_correction_edits == max_correction_edits
+                && (Arc::ptr_eq(&old.rules, &rules) || old.rules == rules)
+        });
+        if let Some(old) = previous.filter(|old| old.input == code) {
             return old.clone();
         }
         let chars: Vec<char> = code.chars().collect();
-        let common_prefix = previous
-            .filter(|old| old.max_correction_edits == max_correction_edits)
-            .map_or(0, |old| {
+        let reusable_starts = if valid_correction_setting {
+            let common_prefix = previous.map_or(0, |old| {
                 old.input
                     .chars()
                     .zip(chars.iter().copied())
                     .take_while(|(left, right)| left == right)
                     .count()
             });
-        let reusable_starts = if previous.is_some_and(|old| {
-            old.max_correction_edits == max_correction_edits
-                && max_correction_edits <= PinyinParameters::CORRECTION_EDIT_LIMIT
-        }) {
             common_prefix.saturating_sub(max_syllable_slice_len(max_correction_edits))
         } else {
             0
         };
-        let valid_correction_setting =
-            max_correction_edits <= PinyinParameters::CORRECTION_EDIT_LIMIT;
         let mut edges_by_start: Vec<Arc<[PinyinGraphEdge]>> = Vec::with_capacity(chars.len() + 1);
         let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
         let mut rebuilt_edges: Vec<Vec<PinyinGraphEdge>> =
@@ -481,13 +477,13 @@ impl PinyinGraph {
         Some(())
     }
 
-    pub fn match_literal_token(&self, position: usize, token: &str) -> LiteralTokenMatch {
+    fn match_literal_token(&self, position: usize, token: &str) -> LiteralTokenMatch {
         match_literal_token(&self.input_chars, position, token)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LiteralTokenMatch {
+enum LiteralTokenMatch {
     None,
     Complete(usize),
     TerminalPartial { end: usize, omitted: usize },

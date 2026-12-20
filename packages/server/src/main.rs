@@ -277,20 +277,11 @@ fn resolve_bundled_reranker_paths() -> Option<yivacy_host::files::RerankerFilePa
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
     let reranker_dir = exe_dir.join(yivacy_host::package::DEFAULT_RERANKER_DIR);
-    let paths =
-        yivacy_host::files::RerankerFilePaths::from_dir(&reranker_dir, resolve_ort_dylib(exe_dir));
+    let paths = yivacy_host::files::RerankerFilePaths::from_dir(
+        &reranker_dir,
+        yivacy_host::files::resolve_ort_dylib(None, &[exe_dir], &[]),
+    );
     paths.onnx_path.is_file().then_some(paths)
-}
-
-#[cfg(windows)]
-fn resolve_ort_dylib(exe_dir: &Path) -> Option<PathBuf> {
-    let sibling = exe_dir.join(yivacy_host::package::ONNXRUNTIME_DLL_NAME);
-    if sibling.is_file() {
-        return Some(sibling);
-    }
-    std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
 }
 
 fn load_extension_resources(
@@ -311,10 +302,10 @@ fn load_extension_resources(
             yivacy_engine::ErrorCode::Io.as_u32()
         )
     })?;
-    yivacy_engine::ExtensionResources::from_overrides_with_clock(
+    yivacy_engine::ExtensionResources::from_overrides(
         emoji_json.as_deref(),
         symbol_json.as_deref(),
-        log_timestamp::local_date_time,
+        Some(Arc::new(log_timestamp::local_date_time)),
     )
     .map(Arc::new)
     .map_err(|error| {

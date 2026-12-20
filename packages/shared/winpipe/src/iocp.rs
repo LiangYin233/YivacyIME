@@ -114,7 +114,6 @@ mod imp {
         overlapped: OVERLAPPED,
         kind: OpKind,
         buf: Vec<u8>,
-        write_len: usize,
         write_offset: usize,
     }
 
@@ -124,13 +123,12 @@ mod imp {
                 overlapped: OVERLAPPED::default(),
                 kind,
                 buf: Vec::new(),
-                write_len: 0,
                 write_offset: 0,
             })
         }
 
         fn advance_write(&mut self, bytes: usize) -> bool {
-            let remaining = self.write_len.saturating_sub(self.write_offset);
+            let remaining = self.buf.len().saturating_sub(self.write_offset);
             if bytes == 0 || bytes > remaining {
                 return false;
             }
@@ -139,7 +137,7 @@ mod imp {
         }
 
         fn write_complete(&self) -> bool {
-            self.write_offset == self.write_len
+            self.write_offset == self.buf.len()
         }
     }
 
@@ -162,7 +160,6 @@ mod imp {
             if let Some(mut op) = self.free.pop() {
                 op.overlapped = OVERLAPPED::default();
                 op.kind = kind;
-                op.write_len = 0;
                 op.write_offset = 0;
                 op
             } else {
@@ -173,7 +170,6 @@ mod imp {
         fn recycle(&mut self, mut op: Box<IoOperation>) {
             if self.free.len() < MAX_POOLED_OPS {
                 op.overlapped = OVERLAPPED::default();
-                op.write_len = 0;
                 op.write_offset = 0;
                 if op.buf.capacity() > 64 * 1024 {
                     op.buf = Vec::new();
@@ -204,10 +200,6 @@ mod imp {
         }
     }
 
-    struct PendingAccept {
-        raw: OwnedHandle,
-    }
-
     struct ReactorCore {
         config: ReactorConfig,
         wide_name: std::borrow::Cow<'static, [u16]>,
@@ -217,10 +209,10 @@ mod imp {
         in_flight_ops: HashSet<*mut OVERLAPPED>,
         next_connection: u64,
         first_instance_pending: bool,
-        pending_accept: Option<PendingAccept>,
+        pending_accept: Option<OwnedHandle>,
         accept_retry_at: Option<Instant>,
         connections: HashMap<u64, Connection>,
-        draining: HashMap<u64, Connection>,
+        draining: HashMap<u64, (OwnedHandle, u8)>,
         pending_disconnects: VecDeque<u64>,
         stopping: bool,
         shutdown_deadline: Option<Instant>,
@@ -296,7 +288,7 @@ mod imp {
     impl PipeReactor {
         pub fn run(
             config: ReactorConfig,
-            mut handler: impl ReactorHandler,
+            handler: &mut impl ReactorHandler,
         ) -> Result<(), PipeError> {
             let wide_name = session_scoped_name(&config.pipe_name)?;
             // Prime security cache on product pipes before entering the accept loop.
@@ -327,18 +319,15 @@ mod imp {
                 shutdown_deadline: None,
             };
 
-            core.ensure_accepting(&mut handler);
+            core.ensure_accepting(handler);
 
             while !core.should_exit() {
-                core.process_timeouts(&mut handler);
-                if core.should_exit() {
-                    break;
-                }
+                core.process_timeouts(handler);
                 if !core.stopping && core.pending_accept.is_none() {
                     if let Some(retry_at) = core.accept_retry_at {
                         if Instant::now() >= retry_at {
                             core.accept_retry_at = None;
-                            core.ensure_accepting(&mut handler);
+                            core.ensure_accepting(handler);
                         }
                     }
                 }
@@ -369,7 +358,7 @@ mod imp {
                                     let mut control = ReactorControl { core: &mut core };
                                     handler.on_wake(&mut control);
                                 }
-                                core.flush_disconnects(&mut handler);
+                                core.flush_disconnects(handler);
                             }
                         }
                         Err(error) if win32_code(&error) == WAIT_TIMEOUT.0 => {}
@@ -385,7 +374,7 @@ mod imp {
                 // SAFETY: `IoOperation` has `#[repr(C)]` with `overlapped` at offset 0 and was
                 // boxed before being submitted to Win32 overlapped I/O.
                 let op = unsafe { Box::from_raw(overlapped_ptr.cast::<IoOperation>()) };
-                core.handle_completion(op, bytes as usize, status, &mut handler);
+                core.handle_completion(op, bytes as usize, status, handler);
             }
 
             core.drain_before_exit();
@@ -500,7 +489,7 @@ mod imp {
                 match connect_result {
                     Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {
                         self.register_in_flight(op_ptr.cast::<IoOperation>());
-                        self.pending_accept = Some(PendingAccept { raw: owned_pipe });
+                        self.pending_accept = Some(owned_pipe);
                     }
                     Err(error) if win32_code(&error) != ERROR_PIPE_CONNECTED.0 => {
                         // SAFETY: non-pending error does not queue an IOCP packet.
@@ -608,7 +597,6 @@ mod imp {
                     .get_mut(&connection_id)
                     .expect("connection remains present while starting a write");
                 std::mem::swap(&mut conn.write_pending, &mut op.buf);
-                op.write_len = op.buf.len();
                 op.write_offset = 0;
             }
             self.submit_write(connection_id, op);
@@ -619,16 +607,14 @@ mod imp {
                 self.ops.recycle(op);
                 return;
             };
-            debug_assert!(op.write_offset < op.write_len);
-            debug_assert!(op.write_len <= op.buf.len());
+            debug_assert!(op.write_offset < op.buf.len());
             let write_offset = op.write_offset;
-            let write_len = op.write_len;
             let op_ptr = Box::into_raw(op);
             // SAFETY: `handle` is bound to our IOCP. The boxed operation and its buffer remain
             // pinned until its completion packet is consumed or all owning handles are closed.
             let result = unsafe {
                 let op_ref = &mut *op_ptr;
-                let slice = &op_ref.buf[write_offset..write_len];
+                let slice = &op_ref.buf[write_offset..];
                 WriteFile(handle, Some(slice), None, Some(&mut op_ref.overlapped))
             };
             match result {
@@ -662,7 +648,7 @@ mod imp {
                     if let Some(pending) = pending {
                         match status {
                             Ok(()) if !self.stopping => {
-                                self.accept_connection(pending.raw, handler);
+                                self.accept_connection(pending, handler);
                             }
                             Ok(()) => {}
                             Err(error) if win32_code(&error) == ERROR_OPERATION_ABORTED.0 => {}
@@ -676,10 +662,8 @@ mod imp {
                     self.ensure_accepting(handler);
                 }
                 OpKind::Read(connection_id) => {
-                    if let Some(conn) = self.draining.get_mut(&connection_id) {
-                        conn.read_in_flight = false;
+                    if self.complete_draining(connection_id) {
                         self.ops.recycle(op);
-                        self.reap_draining(connection_id);
                         return;
                     }
                     let Some(conn) = self.connections.get_mut(&connection_id) else {
@@ -700,10 +684,8 @@ mod imp {
                     self.flush_disconnects(handler);
                 }
                 OpKind::Write(connection_id) => {
-                    if let Some(conn) = self.draining.get_mut(&connection_id) {
-                        conn.write_in_flight = false;
+                    if self.complete_draining(connection_id) {
                         self.ops.recycle(op);
-                        self.reap_draining(connection_id);
                         return;
                     }
                     let Some(conn) = self.connections.get_mut(&connection_id) else {
@@ -811,13 +793,13 @@ mod imp {
         }
 
         fn begin_close(&mut self, connection_id: u64) {
-            if let Some(mut conn) = self.connections.remove(&connection_id) {
-                conn.read_deadline = None;
-                conn.write_deadline = None;
+            if let Some(conn) = self.connections.remove(&connection_id) {
                 // SAFETY: `conn.handle()` is a valid pipe handle owned by `conn`.
                 let _ = unsafe { CancelIoEx(conn.handle(), None) };
-                if conn.read_in_flight || conn.write_in_flight {
-                    self.draining.insert(connection_id, conn);
+                let in_flight = u8::from(conn.read_in_flight) + u8::from(conn.write_in_flight);
+                if in_flight > 0 {
+                    // Drop buffers immediately while keeping the handle alive until IOCP drains.
+                    self.draining.insert(connection_id, (conn.raw, in_flight));
                 }
                 self.pending_disconnects.push_back(connection_id);
             }
@@ -830,18 +812,21 @@ mod imp {
             }
         }
 
-        fn reap_draining(&mut self, connection_id: u64) {
-            if let Some(conn) = self.draining.get(&connection_id) {
-                if !conn.read_in_flight && !conn.write_in_flight {
-                    self.draining.remove(&connection_id);
-                }
+        fn complete_draining(&mut self, connection_id: u64) -> bool {
+            let Some((_, in_flight)) = self.draining.get_mut(&connection_id) else {
+                return false;
+            };
+            *in_flight = in_flight.saturating_sub(1);
+            if *in_flight == 0 {
+                self.draining.remove(&connection_id);
             }
+            true
         }
 
         fn cancel_pending_accept(&mut self) {
             if let Some(pending) = &self.pending_accept {
-                // SAFETY: `pending.raw` is an open pipe handle with an outstanding overlapped ConnectNamedPipe.
-                let _ = unsafe { CancelIoEx(HANDLE(pending.raw.as_raw_handle()), None) };
+                // SAFETY: `pending` is an open pipe handle with an outstanding overlapped ConnectNamedPipe.
+                let _ = unsafe { CancelIoEx(HANDLE(pending.as_raw_handle()), None) };
             }
         }
 
@@ -887,17 +872,8 @@ mod imp {
                     OpKind::Accept => {
                         self.pending_accept.take();
                     }
-                    OpKind::Read(id) => {
-                        if let Some(conn) = self.draining.get_mut(&id) {
-                            conn.read_in_flight = false;
-                            self.reap_draining(id);
-                        }
-                    }
-                    OpKind::Write(id) => {
-                        if let Some(conn) = self.draining.get_mut(&id) {
-                            conn.write_in_flight = false;
-                            self.reap_draining(id);
-                        }
+                    OpKind::Read(id) | OpKind::Write(id) => {
+                        self.complete_draining(id);
                     }
                 }
                 self.ops.recycle(op);
@@ -960,7 +936,10 @@ mod imp {
     pub struct PipeReactor;
 
     impl PipeReactor {
-        pub fn run(_config: ReactorConfig, _handler: impl ReactorHandler) -> Result<(), PipeError> {
+        pub fn run(
+            _config: ReactorConfig,
+            _handler: &mut impl ReactorHandler,
+        ) -> Result<(), PipeError> {
             Err(PipeError::Unsupported)
         }
     }
@@ -975,26 +954,4 @@ pub trait ReactorHandler {
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>);
     fn on_wake(&mut self, control: &mut ReactorControl<'_>);
     fn on_accept_error(&mut self, error: &PipeError);
-}
-
-impl<T: ReactorHandler + ?Sized> ReactorHandler for &mut T {
-    fn on_connect(&mut self, connection: u64, client_pid: u32, control: &mut ReactorControl<'_>) {
-        (**self).on_connect(connection, client_pid, control);
-    }
-
-    fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
-        (**self).on_frame(connection, frame, control);
-    }
-
-    fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
-        (**self).on_disconnect(connection, control);
-    }
-
-    fn on_wake(&mut self, control: &mut ReactorControl<'_>) {
-        (**self).on_wake(control);
-    }
-
-    fn on_accept_error(&mut self, error: &PipeError) {
-        (**self).on_accept_error(error);
-    }
 }

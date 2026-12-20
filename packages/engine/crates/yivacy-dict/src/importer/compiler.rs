@@ -14,7 +14,6 @@ use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::io::{self, BufRead, Cursor};
 use yivacy_pinyin::{
     canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
     normalize_code_char, MAX_CODE_LENGTH,
@@ -55,7 +54,11 @@ pub fn build_sources<'a>(
     sources: impl IntoIterator<Item = DictionarySourceInput<'a>>,
     options: BuildOptions,
 ) -> Result<BuildReport, YivacyError> {
-    parse_sources(sources, options)?.finish_in_memory()
+    parse_sources(sources, options)?.finish(|builder| {
+        let dictionary = builder.build()?;
+        let rows = dictionary.candidate_count();
+        Ok((dictionary, rows))
+    })
 }
 
 /// Compiles in-memory `*.dict.yaml` sources directly into compiled image bytes.
@@ -124,12 +127,19 @@ fn hash_source_prefix(file: &str, bytes: u64, digest: &mut Sha256) {
     digest.update(bytes.to_le_bytes());
 }
 
-fn read_error(error: io::Error) -> YivacyError {
-    YivacyError::new(if error.kind() == io::ErrorKind::InvalidData {
-        ErrorCode::Parse
-    } else {
-        ErrorCode::Io
-    })
+/// Splits a Rime source into its YAML header (through the `...` line), body,
+/// and header line count without allocating temporary line buffers.
+fn split_yaml_header(text: &str) -> (&str, &str, u32) {
+    let mut header_lines = 0u32;
+    let mut offset = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        header_lines += 1;
+        offset += chunk.len();
+        if chunk.trim() == "..." {
+            return (&text[..offset], &text[offset..], header_lines);
+        }
+    }
+    (text, "", header_lines)
 }
 
 /// Column layout and code kind of one source file header.
@@ -195,44 +205,27 @@ impl BuildState {
         modified_unix_nanos: u64,
     ) -> Result<(), YivacyError> {
         let total_len = raw_bytes.len() as u64;
-        let mut reader = Cursor::new(raw_bytes);
-        let mut header = String::new();
-        let mut line = String::new();
-        let mut header_lines = 0;
         hash_source_prefix(file, total_len, &mut self.digest);
-        while reader.read_line(&mut line).map_err(read_error)? != 0 {
-            header.push_str(&line);
-            header_lines += 1;
-            if line.trim() == "..." {
-                break;
-            }
-            line.clear();
-        }
-        self.digest.update(header.as_bytes());
+        self.digest.update(raw_bytes);
+        let text =
+            std::str::from_utf8(raw_bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        let (header, body, header_lines) = split_yaml_header(text);
         let mut name = None;
-        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
+        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(header) {
             Ok(value) => self.parse_header(&value, file, &mut name),
             Err(_) => {
                 self.error(file, 1, "invalid_yaml_header");
-                Some(RimeHeader {
-                    columns: default_columns(),
-                    columns_explicit: false,
-                    literal_codes: false,
-                })
+                None
             }
         };
         let columns =
             parsed.map(|header| (ColumnLayout::from_header(&header), header.literal_codes));
         let mut rows = 0;
-        let mut line_number = header_lines;
-        drop(header);
-        let body = std::str::from_utf8(&raw_bytes[reader.position() as usize..])
-            .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        self.digest.update(body.as_bytes());
-        let mut scratch = (Vec::new(), Vec::new());
-        for line in body.lines() {
-            line_number += 1;
-            if let Some((layout, literal_codes)) = &columns {
+        if let Some((layout, literal_codes)) = &columns {
+            let mut line_number = header_lines;
+            let mut scratch = (Vec::new(), Vec::new());
+            for line in body.lines() {
+                line_number += 1;
                 rows += usize::from(self.parse_row(
                     file,
                     line_number,
@@ -263,6 +256,8 @@ impl BuildState {
             self.error(file, 1, "yaml_header_must_be_mapping");
             return None;
         };
+        let mut columns_value = None;
+        let mut code_kind_value = None;
         for (key, value) in mapping {
             let Some(key) = key.as_str() else {
                 continue;
@@ -272,7 +267,8 @@ impl BuildState {
                     Some(text) => *name = Some(text.to_owned()),
                     None => self.error(file, 1, "name_must_be_string"),
                 },
-                "columns" => {}
+                "columns" => columns_value = Some(value),
+                "yivacy_code_kind" => code_kind_value = Some(value),
                 "sort" => match value.as_str() {
                     Some("by_weight") => {}
                     Some("original") => self.warn(file, 1, "sort_original_ignored"),
@@ -282,25 +278,24 @@ impl BuildState {
             }
         }
 
-        let (columns_explicit, columns) =
-            match mapping.get(serde_yaml::Value::String("columns".to_owned())) {
-                None => (false, default_columns()),
-                Some(value) => {
-                    let Some(values) = value.as_sequence() else {
-                        self.error(file, 1, "columns_must_be_sequence");
-                        return None;
-                    };
-                    let Some(columns) = values
-                        .iter()
-                        .map(|value| value.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<_>>>()
-                    else {
-                        self.error(file, 1, "columns_must_be_strings");
-                        return None;
-                    };
-                    (true, columns)
-                }
-            };
+        let (columns_explicit, columns) = match columns_value {
+            None => (false, default_columns()),
+            Some(value) => {
+                let Some(values) = value.as_sequence() else {
+                    self.error(file, 1, "columns_must_be_sequence");
+                    return None;
+                };
+                let Some(columns) = values
+                    .iter()
+                    .map(|value| value.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    self.error(file, 1, "columns_must_be_strings");
+                    return None;
+                };
+                (true, columns)
+            }
+        };
         if columns.is_empty()
             || columns
                 .iter()
@@ -317,15 +312,14 @@ impl BuildState {
             self.error(file, 1, "columns_require_text");
             return None;
         }
-        let literal_codes =
-            match mapping.get(serde_yaml::Value::String("yivacy_code_kind".to_owned())) {
-                None => false,
-                Some(value) if value.as_str() == Some("literal") => true,
-                Some(_) => {
-                    self.error(file, 1, "yivacy_code_kind_must_be_literal");
-                    return None;
-                }
-            };
+        let literal_codes = match code_kind_value {
+            None => false,
+            Some(value) if value.as_str() == Some("literal") => true,
+            Some(_) => {
+                self.error(file, 1, "yivacy_code_kind_must_be_literal");
+                return None;
+            }
+        };
         if literal_codes && !columns.iter().any(|column| column == "code") {
             self.error(file, 1, "yivacy_code_kind_literal_requires_code");
             return None;
@@ -460,7 +454,7 @@ impl BuildState {
         if let Some(annotation) = target.annotation {
             entry = entry.with_annotation(annotation);
         }
-        match self.builder.push(entry) {
+        match self.builder.push_normalized(entry) {
             Ok(DictionaryInsertOutcome::DuplicateMerged) => {
                 self.warn(target.file, target.line_number, "duplicate_merged_max");
             }
@@ -535,7 +529,7 @@ fn explicit_entry(
         None
     };
     Ok(match syllables {
-        Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
+        Some(syllables) => DictionaryEntry::from_canonical_syllables(text, syllables, weight),
         None => DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), weight),
     })
 }
@@ -601,15 +595,6 @@ impl BuildState {
         }
     }
 
-    /// Finalizes the report, dropping the dictionary when any row failed.
-    fn finish_in_memory(self) -> Result<BuildReport, YivacyError> {
-        self.finish(|builder| {
-            let dictionary = builder.build()?;
-            let rows = dictionary.candidate_count();
-            Ok((dictionary, rows))
-        })
-    }
-
     fn finish<T: Default>(
         self,
         emit: impl FnOnce(DictionaryBuilder) -> Result<(T, usize), YivacyError>,
@@ -672,7 +657,9 @@ impl AutoPinyinPlan {
                 Some(
                     variants
                         .into_iter()
-                        .map(|syllables| DictionaryEntry::from_syllables(text, syllables, weight))
+                        .map(|syllables| {
+                            DictionaryEntry::from_canonical_syllables(text, syllables, weight)
+                        })
                         .collect(),
                 )
             }

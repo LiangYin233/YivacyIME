@@ -651,19 +651,6 @@ macro_rules! yivacy_tests {
             assert!(cleared.entries.is_empty());
             assert_eq!(load_overlay(&conn, limits).unwrap().candidate_override("nihao", "你好"), None);
 
-            // Overrides stored under a retired kind are dropped on reopen.
-            let retired_db = TempDb::new("storage-retired");
-            let retired_conn = open_connection(&limits, retired_db.path()).unwrap();
-            retired_conn
-                .execute(
-                    "INSERT INTO user_candidate_override(code, text, kind, weight) \
-                     VALUES ('nihao', '你好', 3, 32768)",
-                    [],
-                )
-                .unwrap();
-            let reopened = open_connection(&limits, retired_db.path()).unwrap();
-            assert_eq!(read_override_page(&reopened, 0, 8).unwrap().total_count, 0);
-
             // Learning with a zero context-entry limit never persists a frequency phrase.
             let zero_db = TempDb::new("storage-zero");
             let limits = StoreLimits {

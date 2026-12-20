@@ -4,7 +4,7 @@
 //! connections directly on the host thread, offloading candidate computation.
 
 use crate::host::{ConnectionId, EngineHost, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -113,6 +113,7 @@ struct QueryComplete {
 struct QueryWorkerState {
     pending: Option<HostWork>,
     latest: Option<(ConnectionId, QueryId)>,
+    completed: Option<QueryComplete>,
     shutdown: bool,
 }
 
@@ -129,13 +130,12 @@ fn cancel(work: HostWork) {
 }
 
 impl QueryWorker {
-    fn spawn(
-        completions: Arc<Mutex<VecDeque<QueryComplete>>>,
-    ) -> Result<Arc<Self>, std::io::Error> {
+    fn spawn() -> Result<Arc<Self>, std::io::Error> {
         let worker = Arc::new(Self {
             state: Mutex::new(QueryWorkerState {
                 pending: None,
                 latest: None,
+                completed: None,
                 shutdown: false,
             }),
             notify: Condvar::new(),
@@ -166,22 +166,23 @@ impl QueryWorker {
                 } else {
                     work.query.run()
                 };
-                let should_deliver = {
-                    let state = worker_ref.state.lock().expect("query worker lock poisoned");
-                    state.latest == Some((owner, query_id))
+                let delivered = {
+                    let mut state = worker_ref.state.lock().expect("query worker lock poisoned");
+                    if state.latest == Some((owner, query_id)) {
+                        state.completed = Some(QueryComplete {
+                            owner,
+                            query_id,
+                            result,
+                        });
+                        true
+                    } else {
+                        false
+                    }
                 };
-                if !should_deliver {
-                    continue;
-                }
-                if let Ok(mut queue) = completions.lock() {
-                    queue.push_back(QueryComplete {
-                        owner,
-                        query_id,
-                        result,
-                    });
-                }
-                if let Some(waker) = worker_ref.waker.get() {
-                    waker.wake();
+                if delivered {
+                    if let Some(waker) = worker_ref.waker.get() {
+                        waker.wake();
+                    }
                 }
             })?;
         Ok(worker)
@@ -200,11 +201,16 @@ impl QueryWorker {
             return false;
         }
         state.latest = Some((work.owner, work.query_id));
+        state.completed = None;
         if let Some(replaced) = state.pending.replace(work) {
             cancel(replaced);
         }
         self.notify.notify_one();
         true
+    }
+
+    fn take_completed(&self) -> Option<QueryComplete> {
+        self.state.lock().ok()?.completed.take()
     }
 
     fn cancel_pending_for(&self, owner: ConnectionId) {
@@ -214,6 +220,13 @@ impl QueryWorker {
             .is_some_and(|(latest_owner, _)| latest_owner == owner)
         {
             state.latest = None;
+        }
+        if state
+            .completed
+            .as_ref()
+            .is_some_and(|done| done.owner == owner)
+        {
+            state.completed = None;
         }
         if state
             .pending
@@ -230,6 +243,7 @@ impl QueryWorker {
         let mut state = self.state.lock().expect("query worker lock poisoned");
         state.shutdown = true;
         state.latest = None;
+        state.completed = None;
         if let Some(pending) = state.pending.take() {
             cancel(pending);
         }
@@ -275,7 +289,6 @@ struct ServerCore {
     host: Option<EngineHost>,
     logger: Logger,
     query_worker: Arc<QueryWorker>,
-    completed_queries: Arc<Mutex<VecDeque<QueryComplete>>>,
     connections: HashMap<ConnectionId, u32>,
     encode_buf: Vec<u8>,
 }
@@ -287,21 +300,18 @@ impl ServerCore {
         host: EngineHost,
         logger: Logger,
     ) -> Result<Self, io::Error> {
-        let completed_queries = Arc::new(Mutex::new(VecDeque::new()));
-        let query_worker =
-            QueryWorker::spawn(Arc::clone(&completed_queries)).inspect_err(|_| {
-                logger.log(
-                    LogSeverity::Error,
-                    "failed to spawn background candidate query worker",
-                );
-            })?;
+        let query_worker = QueryWorker::spawn().inspect_err(|_| {
+            logger.log(
+                LogSeverity::Error,
+                "failed to spawn background candidate query worker",
+            );
+        })?;
         Ok(Self {
             parameters,
             logs_dir,
             host: Some(host),
             logger,
             query_worker,
-            completed_queries,
             connections: HashMap::new(),
             encode_buf: Vec::with_capacity(2048),
         })
@@ -315,9 +325,6 @@ impl ServerCore {
         encode_failure: &str,
         encode: impl FnOnce(&mut Vec<u8>) -> Result<(), ProtocolErrorCode>,
     ) -> bool {
-        if !self.connections.contains_key(&connection) {
-            return false;
-        }
         if let Err(error) = encode(&mut self.encode_buf) {
             self.logger.connection_warn(
                 connection,
@@ -442,23 +449,14 @@ impl ServerCore {
     }
 
     fn drain_completed_queries(&mut self, control: &mut ReactorControl<'_>) {
-        loop {
-            let next = self
-                .completed_queries
-                .lock()
-                .ok()
-                .and_then(|mut queue| queue.pop_front());
-            let Some(completed) = next else {
-                break;
-            };
+        if let Some(completed) = self.query_worker.take_completed() {
             if !self.connections.contains_key(&completed.owner) {
-                continue;
+                return;
             }
-            let Some(host) = self.host.as_mut() else {
-                break;
-            };
-            let step = host.finish_query(completed.owner, completed.query_id, completed.result);
-            self.dispatch_step(step, control);
+            if let Some(host) = self.host.as_mut() {
+                let step = host.finish_query(completed.owner, completed.query_id, completed.result);
+                self.dispatch_step(step, control);
+            }
         }
     }
 }

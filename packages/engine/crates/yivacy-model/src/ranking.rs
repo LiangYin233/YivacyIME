@@ -28,7 +28,7 @@ use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
-use yivacy_rules::{decoder_defaults, octagram_defaults};
+use yivacy_rules::decoder_defaults;
 use yivacy_types::{
     is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, YivacyError,
 };
@@ -204,9 +204,7 @@ impl<'a> CandidateRanker<'a> {
         };
         let octagram_upper = if self.scoring.has_initial_octagram_context() {
             match (self.scoring.octagram, self.root_octagram_context.as_ref()) {
-                (Some(model), Some(root_ctx)) => model
-                    .max_context_score_q16(root_ctx, octagram_defaults::Q16_PER_SCORE_POINT)
-                    .max(0),
+                (Some(model), Some(root_ctx)) => model.max_context_score_q16(root_ctx).max(0),
                 _ => 0,
             }
         } else {

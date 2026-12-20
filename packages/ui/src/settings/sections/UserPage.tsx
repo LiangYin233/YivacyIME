@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
@@ -102,7 +102,7 @@ export function UserPage() {
     });
   }, []);
 
-  const refreshData = async (reuseCount = false) => {
+  const refreshData = useCallback(async (reuseCount = false) => {
     const request = ++requestGeneration.current;
     const onError = (message: string) => {
       if (request === requestGeneration.current) showToast(message, "error");
@@ -130,20 +130,22 @@ export function UserPage() {
       setRefreshing(false);
     }
     return total !== undefined;
-  };
+    // `page` and `counts` are only read to reuse cached totals on query edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, query, changeQuery, showToast]);
 
   // A dialog or import can outlive the search debounce. Always refresh the latest view.
-  useLayoutEffect(() => {
-    currentRefresh.current = refreshData;
-    return () => { currentRefresh.current = null; };
-  });
   useEffect(() => {
+    currentRefresh.current = refreshData;
     const restarted = countsGeneration.current !== engineGeneration;
     countsGeneration.current = engineGeneration;
     if (restarted) setCounts({});
-    void currentRefresh.current?.(!restarted);
-    return () => { requestGeneration.current++; };
-  }, [activeTab, query, engineGeneration]);
+    void refreshData(!restarted);
+    return () => {
+      currentRefresh.current = null;
+      requestGeneration.current++;
+    };
+  }, [refreshData, engineGeneration]);
 
   const requireDesktop = (action: string) => {
     if (hasTauri) return true;
@@ -211,7 +213,7 @@ export function UserPage() {
 
   return (
     <div className="page-stack user-page">
-      <section className="section-band compact-band user-dictionary-band" aria-label="用户数据常用操作">
+      <section className="section-band user-dictionary-band" aria-label="用户数据常用操作">
         <div className="button-row user-dictionary-actions">
           <button className="primary-button" id="user-export" disabled={unavailable} onClick={() => void exportUserData()}>备份用户数据</button>
           <button className="secondary-button" id="user-restore" disabled={unavailable} onClick={() => void restoreUserData()}>恢复用户数据</button>
@@ -246,38 +248,33 @@ export function UserPage() {
         })}
       </div>
 
-      {USER_TABS.map(({ id, label }) => (
-        <section
-          key={id}
-          className="user-tab-panel"
-          id={`user-panel-${id}`}
-          role="tabpanel"
-          aria-labelledby={`user-tab-${id}`}
-          tabIndex={0}
-          hidden={activeTab !== id}
-        >
-          {id === "overrides" ? (
-            <CandidateOverridePanel
-              active={id === activeTab}
-              page={page?.tab === id ? page.data : null}
-              pageIndex={queries[id]?.pageIndex ?? 0}
-              loading={loading}
-              onPageChange={(pageIndex, mutated) => changeQuery(id, { pageIndex }, mutated ? query : undefined)}
-            />
-          ) : (
-            <DictionaryLayerTable
-              active={id === activeTab}
-              layer={id}
-              label={label}
-              totalCount={counts[id]}
-              page={page?.tab === id ? page.data : null}
-              query={queries[id] ?? INITIAL_QUERY}
-              loading={loading}
-              changeQuery={changeQuery}
-            />
-          )}
-        </section>
-      ))}
+      <section
+        key={activeTab}
+        className="user-tab-panel"
+        id={`user-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`user-tab-${activeTab}`}
+        tabIndex={0}
+      >
+        {activeTab === "overrides" ? (
+          <CandidateOverridePanel
+            page={page?.tab === activeTab ? page.data : null}
+            pageIndex={queries[activeTab]?.pageIndex ?? 0}
+            loading={loading}
+            onPageChange={(pageIndex, mutated) => changeQuery(activeTab, { pageIndex }, mutated ? query : undefined)}
+          />
+        ) : (
+          <DictionaryLayerTable
+            layer={activeTab}
+            label={USER_TABS.find((tab) => tab.id === activeTab)!.label}
+            totalCount={counts[activeTab]}
+            page={page?.tab === activeTab ? page.data : null}
+            query={queries[activeTab] ?? INITIAL_QUERY}
+            loading={loading}
+            changeQuery={changeQuery}
+          />
+        )}
+      </section>
     </div>
   );
 }
@@ -291,8 +288,7 @@ function OfflineDictionaryPanel({ onReconnect }: { onReconnect: () => void }) {
   );
 }
 
-function DictionaryLayerTable({ active, layer, label, totalCount, page, query, loading, changeQuery }: {
-  active: boolean;
+function DictionaryLayerTable({ layer, label, totalCount, page, query, loading, changeQuery }: {
   label: string;
   layer: DataLayer;
   totalCount?: number;
@@ -304,7 +300,7 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
   const meta = LAYER_META[layer];
   const { showToast } = useSettings();
   const { pageIndex, sort, search: appliedSearch } = query;
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(appliedSearch);
   const [deleting, runDelete] = usePendingAction();
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, runClear] = usePendingAction();
@@ -322,8 +318,6 @@ function DictionaryLayerTable({ active, layer, label, totalCount, page, query, l
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [search, appliedSearch, layer, changeQuery]);
-
-  if (!active) return null;
 
   const clearLayer = async () => {
     await runClear(async () => {

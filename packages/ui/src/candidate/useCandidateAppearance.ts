@@ -2,8 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   hasTauri,
   invokeSettings,
-  subscribeCandidateTagsChanged,
-  subscribeCandidateUiChanged,
+  subscribeEvent,
   type SubscribeEventOptions,
 } from "../ipc";
 import type { CandidateTagConfig, CandidateUiConfig } from "../types";
@@ -27,6 +26,14 @@ export function useSystemColorMode(): CandidateColorMode {
 
 const readAppearance = () => invokeSettings("candidate_get_ui_config", undefined);
 const readTags = () => invokeSettings("candidate_get_tags", undefined);
+const subscribeAppearance = (
+  handler: (payload: CandidateUiConfig) => void,
+  options?: SubscribeEventOptions,
+) => subscribeEvent("candidate-ui-changed", handler, options);
+const subscribeTags = (
+  handler: (payload: CandidateTagConfig) => void,
+  options?: SubscribeEventOptions,
+) => subscribeEvent("candidate-tags-changed", handler, options);
 
 /**
  * Subscribes the candidate window to appearance changes.
@@ -36,11 +43,11 @@ const readTags = () => invokeSettings("candidate_get_tags", undefined);
  * close a module cycle through the preview bridge.
  */
 export function useCandidateAppearance(): CandidateUiConfig | null {
-  return useCandidateSetting(DEFAULT_CANDIDATE_UI, subscribeCandidateUiChanged, readAppearance, "候选框外观订阅失败", hasTauri);
+  return useCandidateSetting(DEFAULT_CANDIDATE_UI, subscribeAppearance, readAppearance, "候选框外观订阅失败", hasTauri);
 }
 
 export function useCandidateTags(): CandidateTagConfig {
-  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, subscribeCandidateTagsChanged, readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
+  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, subscribeTags, readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
 }
 
 function useCandidateSetting<T extends object>(

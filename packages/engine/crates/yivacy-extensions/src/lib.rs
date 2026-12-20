@@ -6,10 +6,8 @@ mod opencc;
 mod presentation;
 mod time_mode;
 
-pub use mode::{
-    ExtensionModeKind, ExtensionTrigger, ModeCandidate, ModeOption, ModeRegistry, EXTENSION_ENTRY,
-};
-pub use presentation::{PresentationEntry, PresentationKind, PresentationTable};
+pub use mode::{ExtensionModeKind, ExtensionTrigger, EXTENSION_ENTRY};
+use presentation::{PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -19,36 +17,46 @@ use yivacy_types::{
     is_cancelled, Candidate, CandidateSource, ErrorCode, YivacyError, MAX_COMMIT_UTF16,
 };
 
-/// Immutable extension tables, text converter, and mode providers shared across sessions.
+pub(crate) fn consumed_code_len(code: &str) -> Result<u16, YivacyError> {
+    u16::try_from(code.chars().count()).map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))
+}
+
+pub(crate) fn generated_candidate(
+    text: String,
+    code: &str,
+    consumed_code_len: u16,
+    annotation: Option<String>,
+) -> Candidate {
+    Candidate {
+        id: 0,
+        text,
+        consumed_code_len,
+        code: code.to_owned(),
+        source: CandidateSource::Generated,
+        score_q16: 0,
+        attributes: Vec::new(),
+        annotation,
+    }
+}
+
+type ClockFn = Arc<dyn Fn() -> LocalDateTime + Send + Sync>;
+
+/// Immutable extension tables, text converter, and optional clock shared across sessions.
 pub struct ExtensionResources {
-    pub emoji_table: PresentationTable,
-    pub symbol_table: PresentationTable,
-    pub mode_registry: ModeRegistry,
+    emoji_table: PresentationTable,
+    symbol_table: PresentationTable,
+    clock: Option<ClockFn>,
 }
 
 impl ExtensionResources {
-    /// Creates extension resources from explicit emoji/symbol tables and mode registry.
-    #[must_use]
-    pub fn new(
-        emoji_table: PresentationTable,
-        symbol_table: PresentationTable,
-        mode_registry: ModeRegistry,
-    ) -> Self {
-        Self {
-            emoji_table,
-            symbol_table,
-            mode_registry,
-        }
-    }
-
     /// Creates built-in extension resources (`emoji.json`, `symbol.json`, and `uusz`).
     #[must_use]
     pub fn builtin() -> Self {
-        Self::new(
-            PresentationTable::builtin(PresentationKind::Emoji),
-            PresentationTable::builtin(PresentationKind::Symbol),
-            ModeRegistry::default(),
-        )
+        Self {
+            emoji_table: PresentationTable::builtin(PresentationKind::Emoji),
+            symbol_table: PresentationTable::builtin(PresentationKind::Symbol),
+            clock: None,
+        }
     }
 
     /// Creates built-in extension resources including `uusj`/`uurq` powered by `clock`.
@@ -57,33 +65,10 @@ impl ExtensionResources {
     where
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
-        Self::new(
-            PresentationTable::builtin(PresentationKind::Emoji),
-            PresentationTable::builtin(PresentationKind::Symbol),
-            ModeRegistry {
-                clock: Some(Arc::new(clock)),
-            },
-        )
-    }
-
-    /// Builds extension resources with a host-provided local clock.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`YivacyError`] if parsing an override JSON string fails.
-    pub fn from_overrides_with_clock<F>(
-        emoji_overrides_json: Option<&str>,
-        symbol_overrides_json: Option<&str>,
-        clock: F,
-    ) -> Result<Self, YivacyError>
-    where
-        F: Fn() -> LocalDateTime + Send + Sync + 'static,
-    {
-        Self::from_overrides(
-            emoji_overrides_json,
-            symbol_overrides_json,
-            Some(Arc::new(clock)),
-        )
+        Self {
+            clock: Some(Arc::new(clock)),
+            ..Self::builtin()
+        }
     }
 
     /// Builds extension resources from JSON overrides and an optional clock.
@@ -94,7 +79,7 @@ impl ExtensionResources {
     pub fn from_overrides(
         emoji_overrides_json: Option<&str>,
         symbol_overrides_json: Option<&str>,
-        clock: Option<Arc<dyn Fn() -> LocalDateTime + Send + Sync>>,
+        clock: Option<ClockFn>,
     ) -> Result<Self, YivacyError> {
         let emoji_table =
             PresentationTable::from_overrides_json(PresentationKind::Emoji, emoji_overrides_json)?;
@@ -102,7 +87,23 @@ impl ExtensionResources {
             PresentationKind::Symbol,
             symbol_overrides_json,
         )?;
-        Ok(Self::new(emoji_table, symbol_table, ModeRegistry { clock }))
+        Ok(Self {
+            emoji_table,
+            symbol_table,
+            clock,
+        })
+    }
+
+    /// Parses the `uu` extension namespace from `raw_input`.
+    #[must_use]
+    pub fn resolve_trigger<'a>(&self, raw_input: &'a str) -> Option<ExtensionTrigger<'a>> {
+        mode::resolve(raw_input, self.clock.is_some())
+    }
+
+    /// Returns the category registered for `selector`.
+    #[must_use]
+    pub fn selector_kind(&self, selector: &str) -> Option<ExtensionModeKind> {
+        mode::selector_kind(selector, self.clock.is_some())
     }
 
     /// Projects candidate text through the `OpenCC` conversion profile.
@@ -126,12 +127,11 @@ impl ExtensionResources {
         profile: OpenCcProfile,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<Vec<Candidate>>, YivacyError> {
-        let results = self.mode_registry.query(selector, query, cancellation)?;
+        let results = mode::query(self.clock.as_deref(), selector, query, cancellation)?;
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let consumed_code_len = u16::try_from(code.chars().count())
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let consumed_code_len = consumed_code_len(code)?;
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
         for result in results {
@@ -148,16 +148,12 @@ impl ExtensionResources {
             let annotation = result
                 .annotation
                 .map(|annotation| self.convert_text(&annotation, profile));
-            candidates.push(Candidate {
-                id: 0,
+            candidates.push(generated_candidate(
                 text,
+                code,
                 consumed_code_len,
-                code: code.to_owned(),
-                source: CandidateSource::Generated,
-                score_q16: 0,
-                attributes: Vec::new(),
                 annotation,
-            });
+            ));
         }
         Ok(Some(candidates))
     }
@@ -182,10 +178,9 @@ impl ExtensionResources {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let consumed_code_len = u16::try_from(code.chars().count())
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let consumed_code_len = consumed_code_len(code)?;
         let mut candidates = Vec::new();
-        for option in self.mode_registry.options(prefix) {
+        for option in mode::options(prefix, self.clock.is_some()) {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
@@ -194,16 +189,12 @@ impl ExtensionResources {
                 continue;
             }
             candidates.push((
-                Candidate {
-                    id: 0,
+                generated_candidate(
                     text,
+                    code,
                     consumed_code_len,
-                    code: code.to_owned(),
-                    source: CandidateSource::Generated,
-                    score_q16: 0,
-                    attributes: Vec::new(),
-                    annotation: Some(option.selector.to_owned()),
-                },
+                    Some(option.selector.to_owned()),
+                ),
                 option.selector.to_owned(),
             ));
         }

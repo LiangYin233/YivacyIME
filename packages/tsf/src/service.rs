@@ -56,15 +56,6 @@ use yivacy_ipc::engine::KeyPreflightRule;
 use yivacy_ipc::engine::TextEdit;
 use yivacy_ipc::ScreenRect;
 
-pub(super) const fn connection_changed(
-    cached_generation: u64,
-    current_generation: u64,
-    connected: bool,
-) -> bool {
-    let effective = if connected { current_generation } else { 0 };
-    cached_generation != effective
-}
-
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(yivacy_ipc::tsf_ids::CLSID_YIVACY_IME_U128);
 /// Stable display-attribute GUID for the active pre-edit composition.

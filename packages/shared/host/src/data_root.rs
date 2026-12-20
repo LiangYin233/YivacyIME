@@ -168,7 +168,7 @@ pub fn default_data_dir() -> PathBuf {
     }
 }
 
-pub fn database_identity(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn database_identity(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut normalized = PathBuf::new();
     for component in absolute.components() {

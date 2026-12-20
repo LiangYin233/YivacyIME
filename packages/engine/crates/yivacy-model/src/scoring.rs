@@ -281,7 +281,7 @@ pub(super) fn entry_shape_flags(text: &str, has_octagram: bool) -> u8 {
     flags
 }
 
-pub(super) fn is_single_char(text: &str) -> bool {
+fn is_single_char(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some() && chars.next().is_none()
 }
@@ -374,8 +374,9 @@ impl PrefixScoreBounds {
     }
 }
 
-pub(super) fn octagram_net_score_q16(raw_score: f64, q16_per_score_point: f64) -> i32 {
-    let scaled = (raw_score - octagram_defaults::NON_COLLOCATION_PENALTY) * q16_per_score_point;
+pub(super) fn octagram_net_score_q16(raw_score: f64) -> i32 {
+    let scaled = (raw_score - octagram_defaults::NON_COLLOCATION_PENALTY)
+        * octagram_defaults::Q16_PER_SCORE_POINT;
     if scaled.is_nan() {
         return 0;
     }
@@ -484,31 +485,17 @@ pub(super) struct PreparedEntryCache {
 /// Scores reused across paths in one beam decode with immutable scoring models.
 pub(super) struct BeamScoreCache<'data> {
     limit: usize,
-    octagram_contexts: OctagramContextCache,
+    octagram_contexts: &'data mut OctagramContextCache,
     pub(super) user_scores: HashMap<(HistoryRankKey, &'data str, &'data str, u8), i32>,
 }
 
-impl Default for BeamScoreCache<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<'data> BeamScoreCache<'data> {
-    pub(super) fn new() -> Self {
-        Self::with_octagram_contexts(OctagramContextCache::with_default_limit())
-    }
-
-    pub(super) fn with_octagram_contexts(octagram_contexts: OctagramContextCache) -> Self {
+    pub(super) fn new(octagram_contexts: &'data mut OctagramContextCache) -> Self {
         Self {
             limit: cache_defaults::MAX_BEAM_USER_SCORES,
             octagram_contexts,
             user_scores: HashMap::default(),
         }
-    }
-
-    pub(super) fn into_octagram_contexts(self) -> OctagramContextCache {
-        self.octagram_contexts
     }
 
     pub(super) fn prepare_octagram_history(
@@ -801,21 +788,6 @@ impl BeamModelSettings {
     }
 }
 
-#[cfg(test)]
-pub(super) struct ExtensionScoreInput<'a, 'data> {
-    pub(super) entry: BeamEntry<'data>,
-    pub(super) ends_input: bool,
-    pub(super) has_prior_edge: bool,
-    pub(super) is_correction_edge: bool,
-    pub(super) settings: &'a BeamModelSettings,
-    pub(super) edge_penalty_q16: i32,
-    pub(super) embedded_literal_penalty_q16: i32,
-    pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
-    pub(super) prepared_entry: &'a PreparedEntryMetadata,
-    pub(super) prepared_user_score: Option<i32>,
-    pub(super) prepared_octagram_score: Option<i32>,
-}
-
 impl<'model> BeamScoringContext<'model> {
     pub(super) fn has_initial_octagram_context(&self) -> bool {
         !self.initial_context.is_empty() || !self.octagram_context.is_empty()
@@ -834,7 +806,7 @@ impl<'model> BeamScoringContext<'model> {
         prepared_context: Option<&PreparedOctagramContext>,
     ) -> bool {
         self.octagram_for(edge_count).is_none()
-            || prepared_context.is_some_and(|context| context.constant_score(ends_input).is_some())
+            || prepared_context.is_some_and(|context| !ends_input && !context.has_live_context())
     }
 
     pub(super) fn prepared_octagram_context(
@@ -859,143 +831,6 @@ impl<'model> BeamScoringContext<'model> {
                 .expect("user context creates a history snapshot")
         })
     }
-
-    #[cfg(test)]
-    pub(super) fn extension_score_parts_q16<'data>(
-        &self,
-        path: &PathScoringContext<'_>,
-        input: &ExtensionScoreInput<'_, 'data>,
-        score_cache: Option<&mut BeamScoreCache<'data>>,
-    ) -> EntryScoreParts {
-        let settings = input.settings;
-        let octagram_score = input.prepared_octagram_score.unwrap_or_else(|| {
-            self.octagram_for(path.edge_count).map_or(0, |model| {
-                let prepared_word;
-                let word = match input.prepared_entry.octagram_word.as_ref() {
-                    Some(word) => word,
-                    None => {
-                        prepared_word = model.prepare_word(input.entry.text());
-                        &prepared_word
-                    }
-                };
-                let context = input
-                    .prepared_context
-                    .expect("octagram scoring requires a prepared context");
-                let raw_score = model.score_prepared_word(context, word, input.ends_input);
-                octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
-            })
-        });
-        let user_score_q16 = input.prepared_user_score.unwrap_or_else(|| {
-            self.user_context.map_or(0, |model| {
-                let history = self
-                    .history_snapshot(path)
-                    .expect("user context creates a history snapshot");
-                let weight_percent = settings.user_context_weight_percent();
-                if let Some(cache) = score_cache {
-                    cache.user_score_q16_prepared(
-                        model,
-                        history,
-                        input.entry,
-                        weight_percent,
-                        input.prepared_entry,
-                    )
-                } else {
-                    input
-                        .prepared_entry
-                        .user_score_q16(model, history, input.entry, weight_percent)
-                }
-            })
-        });
-        let user_score_q16 = if input.is_correction_edge {
-            user_score_q16.min(0)
-        } else {
-            user_score_q16
-        };
-        let ascii_penalty =
-            if input.embedded_literal_penalty_q16 > 0 && input.entry.text().is_ascii() {
-                input.embedded_literal_penalty_q16
-            } else {
-                0
-            };
-        let ascii_boundary = path.last_word.is_ascii() || input.entry.text().is_ascii();
-        let has_octagram = self.octagram.is_some();
-        let hit_boundary = raw_boundary_penalty_q16(
-            has_octagram,
-            path.edge_count,
-            path.last_word.is_ascii(),
-            settings,
-        );
-        let raw_boundary = if has_octagram && octagram_score <= 0 {
-            octagram_miss_boundary_penalty_q16(path.edge_count, ascii_boundary)
-        } else {
-            hit_boundary
-        };
-        let boundary_relief = if input.has_prior_edge {
-            let function_word_bonus =
-                function_word_bonus_q16(input.entry.text(), input.entry.code(), has_octagram);
-            function_word_bonus.min(raw_boundary)
-        } else {
-            0
-        };
-        EntryScoreParts {
-            base: input.prepared_entry.score_q16.saturating_sub(ascii_penalty),
-            user: user_score_q16,
-            octagram: octagram_score,
-            boundary_relief,
-            boundary_penalty: raw_boundary.saturating_sub(boundary_relief),
-            edge_penalty: input.edge_penalty_q16,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct EntryScoreParts {
-    pub(super) base: i32,
-    pub(super) user: i32,
-    pub(super) octagram: i32,
-    pub(super) boundary_relief: i32,
-    pub(super) boundary_penalty: i32,
-    pub(super) edge_penalty: i32,
-}
-
-impl EntryScoreParts {
-    pub(super) fn scores(self, path: &PathScoringContext<'_>) -> (i64, i64) {
-        let score =
-            path.score_q16 + i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
-                - i64::from(self.boundary_penalty)
-                - i64::from(self.edge_penalty);
-        (score, path.octagram_score_q16 + i64::from(self.octagram))
-    }
-
-    pub(super) fn relative_delta(self) -> i64 {
-        i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
-            - i64::from(self.boundary_penalty)
-    }
-
-    /// Applies path- and entry-dependent penalties to cached relative scores.
-    ///
-    /// Octagram hits keep the stronger boundary baseline while misses fall back
-    /// to the milder baseline, so the cached entry's own Octagram score selects
-    /// the applicable base before its boundary relief is applied.
-    pub(super) fn with_penalties(
-        self,
-        hit_boundary_penalty: i32,
-        miss_boundary_penalty: i32,
-        edge_penalty: i32,
-    ) -> Self {
-        let raw_boundary = if self.octagram > 0 {
-            hit_boundary_penalty
-        } else {
-            miss_boundary_penalty
-        };
-        let effective_boundary =
-            raw_boundary.saturating_sub(self.boundary_relief.min(raw_boundary));
-        Self {
-            boundary_penalty: effective_boundary,
-            edge_penalty,
-            ..self
-        }
-    }
 }
 
 /// Scores one dictionary `(code, text)` pair against committed session history,
@@ -1015,7 +850,7 @@ pub(super) fn score_dictionary_text_with_context(
         .map_or(0, |(model, context)| {
             let word = model.prepare_word(text);
             let raw_score = model.score_prepared_word(context, &word, ends_input);
-            octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
+            octagram_net_score_q16(raw_score)
         });
     let user_score = scoring.user_context.map_or(0, |model| {
         weighted_user_score_q16(

@@ -181,7 +181,7 @@ test("UserPage loads only the active tab and preserves per-tab state across refr
         ["settings_get_user_dictionary_page", "permanent"],
       ]);
       assert.equal(find("#user-tab-permanent").getAttribute("aria-label"), "永久词条，10 条");
-      assert.equal(find("#user-panel-frequency").hidden, true);
+      assert.equal(find("#user-panel-frequency"), null);
 
       const sortSelect = find('select[aria-label="用户词典记忆排序方式"]');
       await setSelectValue(sortSelect, "alphabetical");

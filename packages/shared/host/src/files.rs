@@ -1,7 +1,6 @@
 //! Atomic writes and resource staging within the host data directory.
 
 use crate::DataError;
-use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -213,9 +212,41 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Finds the first unused `import-*` name, including ids reserved by configuration.
-pub(crate) fn next_import_id(directory: &Path, reserved: &[String]) -> Result<String, DataError> {
-    let mut used: std::collections::BTreeSet<_> = reserved.iter().map(OsString::from).collect();
+/// Resolves `onnxruntime.dll` from explicit path, `ORT_DYLIB_PATH`, or candidate directories.
+#[must_use]
+pub fn resolve_ort_dylib(
+    explicit: Option<&Path>,
+    dirs_before_env: &[&Path],
+    dirs_after_env: &[&Path],
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path.to_path_buf());
+    }
+    let dll = crate::package::ONNXRUNTIME_DLL_NAME;
+    for dir in dirs_before_env {
+        let candidate = dir.join(dll);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(path);
+    }
+    for dir in dirs_after_env {
+        let candidate = dir.join(dll);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Finds the first unused `import-*` name in `directory`.
+pub(crate) fn next_import_id(directory: &Path) -> Result<String, DataError> {
+    let mut used = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(directory).map_err(|_| DataError::Io)? {
         used.insert(entry.map_err(|_| DataError::Io)?.file_name());
     }

@@ -120,26 +120,30 @@ const FFI_ALLOWED: &[&str] = &[
 /// Verifies the dependency seams before anything is built.
 pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     let bridge = dependency_tree(root, APP_MANIFEST, "yivacy-tsf")?;
-    require_absent(&bridge, BRIDGE_FORBIDDEN, |forbidden| {
+    require_dependency_state(&bridge, BRIDGE_FORBIDDEN, false, |forbidden| {
         format!(
             "the TSF bridge must not depend on {forbidden}; publish the value through yivacy-ipc instead"
         )
     })?;
-    require_present(&bridge, &["yivacy-ipc"], |_| {
+    require_dependency_state(&bridge, &["yivacy-ipc"], true, |_| {
         "the TSF bridge must depend on yivacy-ipc".to_owned()
     })?;
 
     let server = dependency_tree(root, ENGINE_MANIFEST, "yivacy-server")?;
-    require_absent(&server, SERVER_FORBIDDEN, |forbidden| {
+    require_dependency_state(&server, SERVER_FORBIDDEN, false, |forbidden| {
         format!("the engine server must not depend on {forbidden}")
     })?;
-    require_present(&server, SERVER_ALLOWED, |dependency| {
+    require_dependency_state(&server, SERVER_ALLOWED, true, |dependency| {
         format!("the engine server must link {dependency} through its public boundary")
     })?;
 
     // The server is a process, not a library: nothing may link it.
     let server_manifest = read_manifest(root, SERVER_MANIFEST)?;
-    if manifest_sections(&server_manifest).any(|section| section == "lib") {
+    if server_manifest
+        .as_table()
+        .get("lib")
+        .is_some_and(|item| item.is_table())
+    {
         return Err(format!(
             "the engine server must stay a binary; remove the [lib] target from {SERVER_MANIFEST}"
         ));
@@ -158,18 +162,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
 
     // The engine facade is the library, so it carries no platform-specific part.
-    let engine_root_manifest = root.join(ENGINE_MANIFEST);
-    let library_manifest_source = std::fs::read_to_string(&engine_root_manifest)
-        .map_err(|error| format!("could not read {ENGINE_MANIFEST}: {error}"))?;
-    if let Some(marker) = engine_platform_marker(&library_manifest_source) {
-        return Err(format!(
-            "engine source must stay platform-neutral: {ENGINE_MANIFEST} contains {marker}"
-        ));
-    }
-    let library_manifest: Document = library_manifest_source
-        .parse()
-        .map_err(|error| format!("could not parse {ENGINE_MANIFEST}: {error}"))?;
-    check_engine_manifest_neutral(&library_manifest, Path::new(ENGINE_MANIFEST))?;
+    let library_manifest = read_manifest(root, ENGINE_MANIFEST)?;
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
     let lm_manifest = read_manifest(root, LM_MANIFEST)?;
     check_manifest_dependencies(
@@ -189,13 +182,12 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         root,
         &root.join("packages/engine"),
         Some(&root.join(ENGINE_TARGET_DIR)),
-        Some(&engine_root_manifest),
     )?;
 
     // The C FFI crate bridges the portable engine and must stay platform-neutral too.
     let ffi_manifest = read_manifest(root, FFI_MANIFEST)?;
     check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
-    check_tree_platform_neutral(root, &root.join("packages/ffi"), None, None)?;
+    check_tree_platform_neutral(root, &root.join("packages/ffi"), None)?;
     check_source_module_paths(&root.join("packages/ffi"))?;
 
     // The window uses the wire contract and shared host services. Dictionary
@@ -302,7 +294,6 @@ fn check_tree_platform_neutral(
     root: &Path,
     tree_root: &Path,
     skip_dir: Option<&Path>,
-    skip_manifest: Option<&Path>,
 ) -> Result<(), String> {
     let mut pending = vec![tree_root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -316,9 +307,6 @@ fn check_tree_platform_neutral(
                     continue;
                 }
                 pending.push(path);
-                continue;
-            }
-            if skip_manifest.is_some_and(|skip| path == skip) {
                 continue;
             }
             let is_manifest = path.file_name().is_some_and(|name| name == "Cargo.toml");
@@ -399,14 +387,6 @@ fn read_manifest(root: &Path, manifest: &str) -> Result<Document, String> {
         .map_err(|error| format!("could not parse {manifest}: {error}"))
 }
 
-fn manifest_sections(manifest: &Document) -> impl Iterator<Item = &str> {
-    manifest
-        .as_table()
-        .iter()
-        .filter(|(_, item)| item.is_table())
-        .map(|(name, _)| name)
-}
-
 fn push_table_dependencies(section: &str, table: &Table, out: &mut Vec<(String, String)>) {
     for (name, _) in table.iter() {
         out.push((section.to_owned(), name.to_owned()));
@@ -469,34 +449,18 @@ fn dependency_tree(root: &Path, manifest: &str, package: &str) -> Result<Vec<Str
         .collect())
 }
 
-/// Rejects a dependency tree that contains any of `names`.
-fn require_absent(
+/// Verifies that every name in `names` is present (or absent) in `tree`.
+fn require_dependency_state(
     tree: &[String],
     names: &[&str],
+    expected_present: bool,
     message: impl Fn(&str) -> String,
 ) -> Result<(), String> {
     for name in names {
-        if tree
+        let present = tree
             .iter()
-            .any(|line| line.starts_with(&format!("{name} v")))
-        {
-            return Err(message(name));
-        }
-    }
-    Ok(())
-}
-
-/// Rejects a dependency tree that lacks any of `names`.
-fn require_present(
-    tree: &[String],
-    names: &[&str],
-    message: impl Fn(&str) -> String,
-) -> Result<(), String> {
-    for name in names {
-        if !tree
-            .iter()
-            .any(|line| line.starts_with(&format!("{name} v")))
-        {
+            .any(|line| line.starts_with(&format!("{name} v")));
+        if present != expected_present {
             return Err(message(name));
         }
     }

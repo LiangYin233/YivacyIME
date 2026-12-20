@@ -90,8 +90,7 @@ macro_rules! yivacy_tests {
             // Empty context with is_rear=true still evaluates `$` rear penalty,
             // and up to 5-char context matches long collocations.
             let empty_ctx = model.prepare_context_history(&[]);
-            assert!(empty_ctx.constant_score(false).is_some());
-            assert!(empty_ctx.constant_score(true).is_none());
+            assert!(!empty_ctx.has_live_context());
             assert!(
                 (model.score_prepared_word(&empty_ctx, &rear_word, true)
                     - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY))
@@ -241,11 +240,8 @@ macro_rules! yivacy_tests {
             let empty_ctx = split_model.prepare_context_history(&[]);
             assert!(!empty_ctx.has_live_context());
             assert!(split_ctx.has_live_context());
-            assert_eq!(
-                split_model.collocation_upper_bounds_q16(&empty_ctx, 2_560.0).any,
-                0
-            );
-            let coll_upper = split_model.collocation_upper_bounds_q16(&split_ctx, 2_560.0).any;
+            assert_eq!(empty_ctx.collocation_bounds_q16().any, 0);
+            let coll_upper = split_ctx.collocation_bounds_q16().any;
             let xiaoye_word = split_model.prepare_word("宵夜");
             let weak_rear_word = split_model.prepare_word("弱尾");
             for (ctx, word) in [
@@ -273,7 +269,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn collocation_upper_bounds_distinguish_weak_strong_empty_and_extreme_scales() {
+        fn collocation_upper_bounds_distinguish_weak_strong_and_empty_context() {
             let mut key_ab = encode_unicode("甲");
             key_ab.extend_from_slice(&encode_unicode("乙"));
             let mut key_rear = encode_unicode("丙");
@@ -288,17 +284,15 @@ macro_rules! yivacy_tests {
             // Empty / dead context has zero collocation bound.
             let empty_ctx = model.prepare_context_history(&[]);
             assert_eq!(
-                model.collocation_upper_bounds_q16(&empty_ctx, q16),
+                empty_ctx.collocation_bounds_q16(),
                 CollocationUpperQ16::default()
             );
 
             // Non-full 1-char live suffix ('丙甲' -> only '甲' is live) gets WEAK penalty for single-char words.
             let partial_live = model.prepare_context_history(&['丙', '甲']);
             let full_live = model.prepare_context_history(&['甲']);
-            let partial_bounds = model.collocation_upper_bounds_q16(&partial_live, q16);
-            let full_bounds = model.collocation_upper_bounds_q16(&full_live, q16);
-            assert_eq!(partial_bounds, partial_live.collocation_bounds_q16());
-            assert_eq!(full_bounds, full_live.collocation_bounds_q16());
+            let partial_bounds = partial_live.collocation_bounds_q16();
+            let full_bounds = full_live.collocation_bounds_q16();
             assert!(
                 partial_bounds.single_char < full_bounds.single_char,
                 "weak 1-char penalty bound ({}) should be tighter than strong ({})",
@@ -326,16 +320,6 @@ macro_rules! yivacy_tests {
                 * q16)
                 .round() as i32;
             assert!(yi_q16 <= partial_bounds.single_char);
-
-            // Non-finite or negative scale falls back conservatively to i32::MAX.
-            assert_eq!(
-                model.collocation_upper_bounds_q16(&full_live, f64::NAN).any,
-                i32::MAX
-            );
-            assert_eq!(
-                model.collocation_upper_bounds_q16(&full_live, -1.0).any,
-                i32::MAX
-            );
         }
     };
     (prediction) => {

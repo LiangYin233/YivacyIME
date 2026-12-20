@@ -1,20 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
-import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
 import type {
-  CandidateActionKind,
-  CandidateAppendEvent,
-  CandidateIntent,
-  CandidateMenuTarget,
-  CandidateSnapshot,
-  CandidateStateEvent,
-  CandidateTagConfig,
-  CandidateUiConfig,
-  CandidateViewport,
-  CandidateWindowLimits,
-  SettingsSection,
-} from "./types";
+  CandidateCommand,
+  CandidateCommands,
+  CommandArgs,
+  CommandResult,
+  SettingsCommand,
+  TauriEvents,
+} from "./commands";
+import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
+import type { CandidateSnapshot } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
 export const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -105,90 +100,13 @@ export async function invokeSettings<K extends SettingsCommand>(
   }
 }
 
-export function selectCandidate(candidateId: number, snapshotRevision: number | undefined) {
-  if (hasTauri && snapshotRevision !== undefined) {
-    void invoke("candidate_select", { candidateId, snapshotRevision })
-      .catch((error) => uiDebug(`candidate select failed: ${String(error)}`));
-  }
-}
-
-/** Opens the standalone menu window on the candidate the pointer rests on. */
-export function openCandidateMenu(target: CandidateMenuTarget) {
-  if (hasTauri) {
-    void invoke("candidate_menu_open", { target })
-      .catch((error) => uiDebug(`candidate menu open failed: ${String(error)}`));
-  }
-}
-
-/** Releases the native pending target after the menu listener is installed. */
-export function reportCandidateMenuReady() {
-  if (hasTauri) {
-    void invoke("candidate_menu_ready")
-      .catch((error) => uiDebug(`candidate menu ready failed: ${String(error)}`));
-  }
-}
-
-/** Reports the measured menu size so the native window can be placed and shown. */
-export function reportCandidateMenuSize(menuId: number, width: number, height: number) {
-  if (hasTauri) {
-    void invoke("candidate_menu_size", { menuId, width, height })
-      .catch((error) => uiDebug(`candidate menu size failed: ${String(error)}`));
-  }
-}
-
-/** Applies one user action to a displayed candidate; the new list arrives as a snapshot. */
-export function candidateAction(
-  candidateId: number,
-  snapshotRevision: number,
-  action: CandidateActionKind,
+export function invokeCandidate<K extends CandidateCommand>(
+  command: K,
+  args: NoInfer<CandidateCommands[K]>,
 ) {
-  if (hasTauri) {
-    void invoke("candidate_action", { candidateId, snapshotRevision, action })
-      .catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
-  }
-}
-
-/** Reports the page and highlight the window shows, for the bridge's key path. */
-export function sendViewport(viewport: CandidateViewport) {
-  if (hasTauri) {
-    void invoke("candidate_viewport", { viewport }).catch((error) => uiDebug(`candidate viewport failed: ${String(error)}`));
-  }
-}
-
-/**
- * Subscribes to navigation intents the bridge forwards. Returns an unsubscribe
- * function.
- */
-export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => void): () => void {
-  return subscribeEvent("candidate-intent", handler);
-}
-
-export function subscribeCandidateDisplayChanged(handler: (limits: CandidateWindowLimits | null) => void): () => void {
-  return subscribeEvent("candidate-display-changed", handler);
-}
-
-export function subscribeSettingsNavigate(handler: (section: SettingsSection) => void): () => void {
-  return subscribeEvent("settings-navigate", handler);
-}
-
-/**
- * Subscribes to saved candidate appearance changes. `onReady` runs once the
- * listener is registered, so the caller can read the saved value afterwards
- * without racing a change that lands during registration.
- */
-export function subscribeCandidateUiChanged(
-  handler: (config: CandidateUiConfig) => void,
-  options?: SubscribeEventOptions,
-): () => void {
-  return subscribeEvent("candidate-ui-changed", handler, options);
-}
-
-/** Subscribes to saved candidate tag changes. `onReady` runs once registered. */
-export function subscribeCandidateTagsChanged(
-  handler: (tags: CandidateTagConfig) => void,
-  options?: SubscribeEventOptions,
-): () => void {
-  return subscribeEvent("candidate-tags-changed", handler, options);
+  if (!hasTauri) return;
+  void invoke(command, args)
+    .catch((error) => uiDebug(`${command} failed: ${String(error)}`));
 }
 
 export type SubscribeEventOptions = {
@@ -204,9 +122,9 @@ export type SubscribeEventOptions = {
  * A registration that resolves after unsubscribe is released immediately, and
  * the handler is never called after unsubscribe.
  */
-export function subscribeEvent<T>(
-  name: string,
-  handler: (payload: T) => void,
+export function subscribeEvent<K extends keyof TauriEvents>(
+  name: K,
+  handler: (payload: TauriEvents[K]) => void,
   { onReady, onError }: SubscribeEventOptions = {},
 ): () => void {
   if (!hasTauri) {
@@ -215,7 +133,7 @@ export function subscribeEvent<T>(
   }
   let unlisten: (() => void) | undefined;
   let disposed = false;
-  void listen<T>(name, (event) => {
+  void listen<TauriEvents[K]>(name, (event) => {
     if (!disposed) handler(event.payload);
   })
     .then((dispose) => {
@@ -273,8 +191,7 @@ export function sendCandidateTimingMark(mark: string, revision: number | undefin
 
 /**
  * Subscribes to candidate snapshots: the Tauri event plus the initial fetch
- * inside the window, or the `window.message` channel used by the browser
- * preview. Returns an unsubscribe function.
+ * inside the window. Returns an unsubscribe function.
  *
  * Every snapshot is delivered as it arrives. The channel is one ordered
  * connection with a single writer, so snapshots are applied in arrival order.
@@ -284,14 +201,7 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
   let receivedSnapshotEvent = false;
   let disposed = false;
 
-  const onMessage = (event: MessageEvent) => {
-    if (event.data?.channel === "yivacy-candidate" && event.data.type === "snapshot") {
-      handler(event.data.snapshot as CandidateSnapshot);
-    }
-  };
-  window.addEventListener("message", onMessage);
-
-  const unsubscribe = subscribeEvent<CandidateSnapshot>(
+  const unsubscribe = subscribeEvent(
     "candidate-snapshot",
     (snapshot) => {
       receivedSnapshotEvent = true;
@@ -309,21 +219,6 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
 
   return () => {
     disposed = true;
-    window.removeEventListener("message", onMessage);
     unsubscribe();
   };
-}
-
-export function subscribeCandidateAppend(handler: (payload: CandidateAppendEvent) => void): () => void {
-  return subscribeEvent("candidate-append", handler);
-}
-
-export function subscribeCandidateState(handler: (payload: CandidateStateEvent) => void): () => void {
-  return subscribeEvent("candidate-state", handler);
-}
-
-/** Finish only the native hide transition that produced this event. */
-export function finishCandidateExit(generation: number) {
-  if (hasTauri) void invoke("candidate_finish_exit", { generation })
-    .catch((error) => uiDebug(`candidate exit failed: ${String(error)}`));
 }

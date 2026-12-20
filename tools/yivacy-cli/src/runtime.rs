@@ -130,7 +130,7 @@ mod windows_runtime {
 
         let processes = runtime_processes(&roots)?;
         if !processes.is_empty() {
-            request_engine_shutdown(&roots, true);
+            request_engine_shutdown(&roots);
         }
 
         let server_deadline = Instant::now() + SERVER_GRACEFUL_STOP_WAIT;
@@ -321,13 +321,13 @@ mod windows_runtime {
         Ok(pipe)
     }
 
-    fn request_engine_shutdown(roots: &[PathBuf], include_ui: bool) {
+    fn request_engine_shutdown(roots: &[PathBuf]) {
         let Ok(mut pipe) = connect_verified_engine_pipe(roots) else {
             return;
         };
         let _ = engine_transport::exchange(
             &mut pipe,
-            &EngineRequest::Shutdown { include_ui },
+            &EngineRequest::Shutdown { include_ui: true },
             Instant::now() + IPC_TIMEOUT,
         );
     }

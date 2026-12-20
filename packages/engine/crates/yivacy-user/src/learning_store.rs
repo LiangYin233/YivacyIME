@@ -252,16 +252,8 @@ impl LearningStore {
         text: String,
         delta: i64,
     ) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded = adjust_dictionary_frequency(
-                sync.connection,
-                sync.limits,
-                layer,
-                &code,
-                &text,
-                delta,
-            )?;
-            Ok(((), reloaded))
+        self.sync_reload(move |sync| {
+            adjust_dictionary_frequency(sync.connection, sync.limits, layer, &code, &text, delta)
         })
     }
 
@@ -272,32 +264,25 @@ impl LearningStore {
         text: String,
         candidate_override: CandidateOverride,
     ) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded = upsert_override(
+        self.sync_reload(move |sync| {
+            upsert_override(
                 sync.connection,
                 sync.limits,
                 &code,
                 &text,
                 candidate_override,
-            )?;
-            Ok(((), reloaded))
+            )
         })
     }
 
     /// Removes the override stored for one canonical reading and text.
     pub fn clear_override(&self, code: String, text: String) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded = delete_override(sync.connection, sync.limits, &code, &text)?;
-            Ok(((), reloaded))
-        })
+        self.sync_reload(move |sync| delete_override(sync.connection, sync.limits, &code, &text))
     }
 
     /// Removes every stored candidate override.
     pub fn clear_all_overrides(&self) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded = clear_overrides(sync.connection, sync.limits)?;
-            Ok(((), reloaded))
-        })
+        self.sync_reload(move |sync| clear_overrides(sync.connection, sync.limits))
     }
 
     /// Lists one bounded page of stored candidate overrides.
@@ -312,10 +297,7 @@ impl LearningStore {
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded = clear_user_rows(sync.connection, sync.limits, scope)?;
-            Ok(((), reloaded))
-        })
+        self.sync_reload(move |sync| clear_user_rows(sync.connection, sync.limits, scope))
     }
 
     /// Atomically unions a validated backup with the committed local data.
@@ -324,6 +306,15 @@ impl LearningStore {
         export.validate_with_limits(&self.limits)?;
         self.sync_and_reload(ErrorCode::Io, move |sync| {
             merge_export(sync.connection, export, &sync.limits)
+        })
+    }
+
+    fn sync_reload(
+        &self,
+        op: impl FnOnce(&mut WriterSync<'_>) -> Result<UserOverlay, YivacyError> + Send + 'static,
+    ) -> Result<(), YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            op(sync).map(|reloaded| ((), reloaded))
         })
     }
 

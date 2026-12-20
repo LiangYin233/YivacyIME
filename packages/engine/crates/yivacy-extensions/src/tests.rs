@@ -82,7 +82,6 @@ macro_rules! yivacy_tests {
     (mode) => {
         use super::*;
         use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
         use yivacy_types::ErrorCode;
 
         fn sample_clock() -> LocalDateTime {
@@ -101,27 +100,32 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn mode_registry_time_and_builtin_providers_validate_and_respect_cancellation() {
-            let numbers = ModeRegistry::default();
-            assert_eq!(numbers.selector_kind("sj"), None);
-            assert_eq!(numbers.selector_kind("rq"), None);
-            assert_eq!(numbers.options("r")[0].selector, "sz");
-            assert_eq!(numbers.query("rq", "", None).unwrap_err().code(), ErrorCode::InvalidInput);
-            let builtin = ModeRegistry {
-                clock: Some(Arc::new(sample_clock)),
-            };
-            let time_hits = builtin.query("SJ", "", None).unwrap();
-            assert_eq!(builtin.query("rq", "", None).unwrap(), time_hits);
-            assert_eq!(builtin.options("unknown"), builtin.options(""));
+            assert_eq!(selector_kind("sj", false), None);
+            assert_eq!(selector_kind("rq", false), None);
+            assert_eq!(options("r", false)[0].selector, "sz");
+            assert_eq!(
+                query(None, "rq", "", None).unwrap_err().code(),
+                ErrorCode::InvalidInput
+            );
+            let time_hits = query(Some(&sample_clock), "SJ", "", None).unwrap();
+            assert_eq!(query(Some(&sample_clock), "rq", "", None).unwrap(), time_hits);
+            assert_eq!(options("unknown", true), options("", true));
             assert!(time_hits.iter().any(|c| c.text.contains("2026")));
             assert!(time_hits.iter().any(|c| c.text.contains("14:05")));
 
-            assert_eq!(builtin.selector_kind("sj"), Some(ExtensionModeKind::Time));
-            assert_eq!(builtin.selector_kind("rq"), Some(ExtensionModeKind::Time));
-            assert_eq!(builtin.selector_kind("sz"), Some(ExtensionModeKind::Num));
-            assert_eq!(builtin.selector_kind("num"), None);
-            assert_eq!(builtin.resolve("uu"), Some(ExtensionTrigger::Selecting { selector_start: 2, selector_prefix: "", }));
+            assert_eq!(selector_kind("sj", true), Some(ExtensionModeKind::Time));
+            assert_eq!(selector_kind("rq", true), Some(ExtensionModeKind::Time));
+            assert_eq!(selector_kind("sz", true), Some(ExtensionModeKind::Num));
+            assert_eq!(selector_kind("num", true), None);
+            assert_eq!(
+                resolve("uu", true),
+                Some(ExtensionTrigger::Selecting {
+                    selector_start: 2,
+                    selector_prefix: "",
+                })
+            );
             assert!(matches!(
-                builtin.resolve("uusj"),
+                resolve("uusj", true),
                 Some(ExtensionTrigger::Mode {
                     kind: ExtensionModeKind::Time,
                     query: "",
@@ -129,11 +133,22 @@ macro_rules! yivacy_tests {
                     ..
                 })
             ));
-            assert!(matches!(builtin.resolve("uurq"), Some(ExtensionTrigger::Mode { kind: ExtensionModeKind::Time,..})));
-            assert!(matches!(builtin.resolve("uusz"), Some(ExtensionTrigger::Mode { kind: ExtensionModeKind::Num,..})));
-            let selectors = |query: &str| {
-                builtin
-                    .options(query)
+            assert!(matches!(
+                resolve("uurq", true),
+                Some(ExtensionTrigger::Mode {
+                    kind: ExtensionModeKind::Time,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                resolve("uusz", true),
+                Some(ExtensionTrigger::Mode {
+                    kind: ExtensionModeKind::Num,
+                    ..
+                })
+            ));
+            let selectors = |prefix: &str| {
+                options(prefix, true)
                     .iter()
                     .map(|option| option.selector)
                     .collect::<Vec<_>>()
@@ -143,7 +158,9 @@ macro_rules! yivacy_tests {
             assert_eq!(selectors("r"), ["sj"]);
 
             let cancelled = AtomicBool::new(true);
-            assert!(builtin.query("rq", "", Some(&cancelled)).unwrap().is_empty());
+            assert!(query(Some(&sample_clock), "rq", "", Some(&cancelled))
+                .unwrap()
+                .is_empty());
         }
     };
     (num_mode) => {
@@ -185,8 +202,8 @@ macro_rules! yivacy_tests {
                 unix_seconds: 1_795_000_000,
             };
             let builtin = ExtensionResources::builtin();
-            assert_eq!(builtin.mode_registry.selector_kind("sz"), Some(ExtensionModeKind::Num));
-            assert_eq!(builtin.mode_registry.selector_kind("sj"), None);
+            assert_eq!(builtin.selector_kind("sz"), Some(ExtensionModeKind::Num));
+            assert_eq!(builtin.selector_kind("sj"), None);
 
             let with_clock = ExtensionResources::builtin_with_clock(clock);
             let loaded = ExtensionResources::from_overrides(
@@ -195,7 +212,7 @@ macro_rules! yivacy_tests {
                 Some(std::sync::Arc::new(clock)),
             )
             .unwrap();
-            assert_eq!(loaded.mode_registry.selector_kind("sj"), Some(ExtensionModeKind::Time));
+            assert_eq!(loaded.selector_kind("sj"), Some(ExtensionModeKind::Time));
             assert_eq!(loaded.emoji_table.lookup("tagtest")[0].text, "✨");
             assert_eq!(loaded.symbol_table.lookup("symtest")[0].text, "§");
 

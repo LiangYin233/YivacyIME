@@ -6,8 +6,8 @@ use super::BeamDecodeEnv;
 use crate::scoring::{
     entry_shape_flags, function_word_bonus_q16, octagram_miss_boundary_penalty_q16,
     octagram_net_score_q16, raw_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache,
-    BeamScoringContext, EntryScoreParts, HistoryRankKey, PathScoringContext, PreparedBeamBucket,
-    BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
+    BeamScoringContext, HistoryRankKey, PathScoringContext, PreparedBeamBucket, BUCKET_HAS_ASCII,
+    BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
@@ -23,8 +23,8 @@ use yivacy_types::{is_cancelled, retain_top_sorted};
 #[derive(Clone, Copy)]
 pub(super) struct RelativeScoredBeamEntry<'a> {
     pub(super) entry: BeamEntry<'a>,
-    pub(super) is_ascii: bool,
-    pub(super) parts: EntryScoreParts,
+    pub(super) relative_delta: i64,
+    pub(super) octagram: i32,
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -211,9 +211,7 @@ impl<'a> StaticRankBucket<'a> {
                 .octagram_word()
                 .and_then(|word| model.rear_score_raw(word))
                 .filter(|&value| value > baseline);
-            let net_q16 = rear_raw.map_or(0, |value| {
-                octagram_net_score_q16(value, octagram_defaults::Q16_PER_SCORE_POINT).max(0)
-            });
+            let net_q16 = rear_raw.map_or(0, |value| octagram_net_score_q16(value).max(0));
             raw.push(rear_raw.unwrap_or(baseline));
             q16.push(net_q16);
         }
@@ -350,8 +348,7 @@ impl PreparedTextGroups {
         selected.clear();
         selected.extend(self.unique_rows.iter().map(|&index| rows[index]));
         for &(row_index, group_index) in &self.duplicates {
-            if rows[row_index].parts.relative_delta() > selected[group_index].parts.relative_delta()
-            {
+            if rows[row_index].relative_delta > selected[group_index].relative_delta {
                 selected[group_index] = rows[row_index];
             }
         }
@@ -450,26 +447,15 @@ fn extend_ranked_entries_from_cache<'edge>(
     cached: &[RelativeScoredBeamEntry<'edge>],
     path: &PathScoringContext<'_>,
     edge: &BeamEdge<'_>,
-    settings: &BeamModelSettings,
-    has_octagram: bool,
-    prior_word_is_ascii: bool,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) {
-    let boundaries =
-        EdgeBoundaryPenalties::new(has_octagram, path.edge_count, prior_word_is_ascii, settings);
-    let edge_penalty = edge.edge.penalty_q16;
-    ranked_entries.extend(cached.iter().map(|entry| {
-        ScoredBeamEntry {
-            entry: entry.entry,
-            scores: entry
-                .parts
-                .with_penalties(
-                    boundaries.hit,
-                    boundaries.miss_for(entry.is_ascii),
-                    edge_penalty,
-                )
-                .scores(path),
-        }
+    let edge_penalty = i64::from(edge.edge.penalty_q16);
+    ranked_entries.extend(cached.iter().map(|entry| ScoredBeamEntry {
+        entry: entry.entry,
+        scores: (
+            path.score_q16 + entry.relative_delta - edge_penalty,
+            path.octagram_score_q16 + i64::from(entry.octagram),
+        ),
     }));
 }
 
@@ -528,9 +514,8 @@ fn relative_scored_entry_order(
     right: &RelativeScoredBeamEntry<'_>,
 ) -> Ordering {
     right
-        .parts
-        .relative_delta()
-        .cmp(&left.parts.relative_delta())
+        .relative_delta
+        .cmp(&left.relative_delta)
         .then_with(|| left.entry.text().cmp(right.entry.text()))
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
@@ -753,7 +738,6 @@ where
     };
     let has_prior_edge = request.path.edge_count > 0;
     let is_correction_edge = request.edge.edge.correction_edits > 0;
-    let edge_penalty_q16 = request.edge.edge.penalty_q16;
     let boundaries = EdgeBoundaryPenalties::new(
         has_octagram,
         request.path.edge_count,
@@ -881,7 +865,7 @@ where
             if raw_score == octagram_defaults::NON_COLLOCATION_PENALTY {
                 0
             } else {
-                octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
+                octagram_net_score_q16(raw_score)
             }
         } else {
             rear_scores
@@ -924,17 +908,14 @@ where
         } else {
             0
         };
+        let boundary_penalty = raw_boundary.saturating_sub(boundary_relief);
         let candidate = RelativeScoredBeamEntry {
             entry: static_entry.entry,
-            is_ascii,
-            parts: EntryScoreParts {
-                base: static_entry.base_q16,
-                user: user_score,
-                octagram: octagram_score,
-                boundary_relief,
-                boundary_penalty: raw_boundary.saturating_sub(boundary_relief),
-                edge_penalty: edge_penalty_q16,
-            },
+            relative_delta: i64::from(static_entry.base_q16)
+                + i64::from(user_score)
+                + i64::from(octagram_score)
+                - i64::from(boundary_penalty),
+            octagram: octagram_score,
         };
         if !top_k_sorted {
             all_parts.push(candidate);
@@ -946,14 +927,14 @@ where
                 if can_prune_by_upper_bound {
                     all_parts.sort_unstable_by(relative_scored_entry_order);
                     top_k_sorted = true;
-                    threshold = all_parts[max_entries - 1].parts.relative_delta();
+                    threshold = all_parts[max_entries - 1].relative_delta;
                 }
             }
         } else if relative_scored_entry_order(&candidate, &all_parts[max_entries - 1])
             == Ordering::Less
         {
             insert_top_sorted(all_parts, candidate);
-            threshold = all_parts[max_entries - 1].parts.relative_delta();
+            threshold = all_parts[max_entries - 1].relative_delta;
         }
     }
     Some(ScoreEdgeOutcome {
@@ -1000,9 +981,6 @@ where
                 cached,
                 request.path,
                 request.edge,
-                request.env.settings,
-                has_octagram,
-                prior_word_is_ascii,
                 &mut scratch.ranked_entries,
             );
             return Some(status);
@@ -1086,21 +1064,20 @@ where
                 u32::try_from(rank_cache.bucket_arena.len()),
                 u32::try_from(selected.len()),
             ) {
-                rank_cache.bucket_arena.extend(selected.iter().map(|entry| {
-                    RelativeScoredBeamEntry {
-                        parts: entry.parts.with_penalties(0, 0, 0),
-                        ..*entry
-                    }
-                }));
+                rank_cache.bucket_arena.extend_from_slice(selected);
                 rank_cache.buckets.insert(key, (start, len));
             }
         }
     }
+    let edge_penalty = i64::from(request.edge.edge.penalty_q16);
     scratch
         .ranked_entries
         .extend(selected.iter().map(|entry| ScoredBeamEntry {
             entry: entry.entry,
-            scores: entry.parts.scores(request.path),
+            scores: (
+                request.path.score_q16 + entry.relative_delta - edge_penalty,
+                request.path.octagram_score_q16 + i64::from(entry.octagram),
+            ),
         }));
     Some(status)
 }

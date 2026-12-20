@@ -220,8 +220,6 @@ pub struct WorkCountSummary {
 }
 
 #[cfg(feature = "benchmark-timings")]
-const STAGE_COUNT: usize = 12;
-#[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_COUNT: usize = 7;
 #[cfg(feature = "benchmark-timings")]
 const WORK_COUNT: usize = 13;
@@ -257,7 +255,18 @@ const WORK_NAMES: [&str; WORK_COUNT] = [
 #[cfg(feature = "benchmark-timings")]
 #[derive(Default)]
 struct StageTimingSamples {
-    stages: [Vec<f64>; STAGE_COUNT],
+    decoded_merge: Vec<f64>,
+    learning_paths: Vec<f64>,
+    final_merge: Vec<f64>,
+    rerank: Vec<f64>,
+    cleanup: Vec<f64>,
+    snapshot: Vec<f64>,
+    analysis: Vec<f64>,
+    exact_candidates: Vec<f64>,
+    decode_beam: Vec<f64>,
+    abbreviation: Vec<f64>,
+    prefix_recall: Vec<f64>,
+    prefix_unit_candidates: Vec<f64>,
     beam: [Vec<f64>; BEAM_STAGE_COUNT],
     work: [WorkCountSummary; WORK_COUNT],
     other: Vec<f64>,
@@ -267,26 +276,27 @@ struct StageTimingSamples {
 impl StageTimingSamples {
     fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
-        let stage_values: [u64; STAGE_COUNT] = [
-            timings.decoded_merge_ns,
-            timings.learning_paths_ns,
-            timings.final_merge_ns,
-            timings.rerank_ns,
-            timings.cleanup_ns,
-            timings.snapshot_ns,
-            timings.analysis_ns,
-            timings.exact_candidates_ns,
-            timings.decode_beam_ns,
-            timings.abbreviation_ns,
-            timings.prefix_recall_ns,
-            timings.prefix_unit_candidates_ns,
-        ];
         let mut stage_ns = 0u128;
-        for (samples, value) in self.stages.iter_mut().zip(stage_values) {
+        let mut push_stage = |samples: &mut Vec<f64>, value: u64| {
             let value = u128::from(value);
             samples.push(to_ms(value));
             stage_ns += value;
-        }
+        };
+        push_stage(&mut self.decoded_merge, timings.decoded_merge_ns);
+        push_stage(&mut self.learning_paths, timings.learning_paths_ns);
+        push_stage(&mut self.final_merge, timings.final_merge_ns);
+        push_stage(&mut self.rerank, timings.rerank_ns);
+        push_stage(&mut self.cleanup, timings.cleanup_ns);
+        push_stage(&mut self.snapshot, timings.snapshot_ns);
+        push_stage(&mut self.analysis, timings.analysis_ns);
+        push_stage(&mut self.exact_candidates, timings.exact_candidates_ns);
+        push_stage(&mut self.decode_beam, timings.decode_beam_ns);
+        push_stage(&mut self.abbreviation, timings.abbreviation_ns);
+        push_stage(&mut self.prefix_recall, timings.prefix_recall_ns);
+        push_stage(
+            &mut self.prefix_unit_candidates,
+            timings.prefix_unit_candidates_ns,
+        );
         let beam_values: [u64; BEAM_STAGE_COUNT - 1] = [
             timings.beam.graph_ns,
             timings.beam.prepare_ns,
@@ -325,15 +335,13 @@ impl StageTimingSamples {
     }
 
     fn finish(self) -> StageTimingReport {
-        let [decoded_merge, learning_paths, final_merge, rerank, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
-            self.stages.map(summarize_times);
         StageTimingReport {
-            decoded_merge,
-            learning_paths,
-            final_merge,
-            rerank,
-            cleanup,
-            snapshot,
+            decoded_merge: summarize_times(self.decoded_merge),
+            learning_paths: summarize_times(self.learning_paths),
+            final_merge: summarize_times(self.final_merge),
+            rerank: summarize_times(self.rerank),
+            cleanup: summarize_times(self.cleanup),
+            snapshot: summarize_times(self.snapshot),
             beam: BEAM_STAGE_NAMES
                 .into_iter()
                 .zip(self.beam)
@@ -344,12 +352,12 @@ impl StageTimingSamples {
                 .zip(self.work)
                 .map(|(name, count)| (name.to_owned(), count))
                 .collect(),
-            analysis,
-            exact_candidates,
-            decode_beam,
-            abbreviation,
-            prefix_recall,
-            prefix_unit_candidates,
+            analysis: summarize_times(self.analysis),
+            exact_candidates: summarize_times(self.exact_candidates),
+            decode_beam: summarize_times(self.decode_beam),
+            abbreviation: summarize_times(self.abbreviation),
+            prefix_recall: summarize_times(self.prefix_recall),
+            prefix_unit_candidates: summarize_times(self.prefix_unit_candidates),
             other: summarize_times(self.other),
         }
     }

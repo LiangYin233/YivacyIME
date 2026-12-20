@@ -22,7 +22,7 @@ use crate::scoring::{
 };
 use crate::unigram::DictionaryWeightScale;
 pub use cache::BeamPrefixCache;
-use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket};
+use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket, SnapshotReuseQuery};
 use learned::{
     add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, PreparedBeamEdgeData,
 };
@@ -257,21 +257,8 @@ impl<T: Default> CacheLease<T> {
         }
     }
 
-    fn value(&self) -> &T {
-        self.value.as_ref().expect("cache lease holds a value")
-    }
-
     fn value_mut(&mut self) -> &mut T {
         self.value.as_mut().expect("cache lease holds a value")
-    }
-
-    fn take(&mut self) -> T {
-        self.value.take().expect("cache lease holds a value")
-    }
-
-    fn put(&mut self, value: T) {
-        debug_assert!(self.value.is_none());
-        self.value = Some(value);
     }
 
     fn into_shared(mut self) -> Arc<Mutex<T>> {
@@ -620,16 +607,16 @@ impl BeamLattice {
             reserve,
         );
         let (prev_slot, horizon) = previous_beam_cache.map_or((None, 0), |cache| {
-            cache.select_best_snapshot(
+            cache.select_best_snapshot(&SnapshotReuseQuery {
                 env_key,
                 analysis,
                 search,
                 reserve,
                 long_sentence_diversity,
-                &start,
-                &edges_by_start,
-                &can_reach_end,
-            )
+                start: &start,
+                edges_by_start: &edges_by_start,
+                can_reach_end: &can_reach_end,
+            })
         });
         let (initial_arena, _arena_copied_nodes, _word_pool_copied_words) = if horizon > 0 {
             let prev = prev_slot.expect("horizon > 0 requires previous snapshot");
@@ -654,9 +641,6 @@ impl BeamLattice {
             .filter(|prev| prev.octagram_owner_id == octagram_owner_id)
             .map(|prev| Arc::clone(&prev.octagram_contexts));
         let mut octagram_lease = CacheLease::acquire(shared_octagram_contexts);
-        if !octagram_lease.value().has_capacity() {
-            *octagram_lease.value_mut() = OctagramContextCache::with_default_limit();
-        }
         octagram_lease.value_mut().trim_between_refreshes();
 
         let mut prepared_lease =
@@ -690,19 +674,17 @@ impl BeamLattice {
         }
         lattice.prune_scratch.octagram_history_diversity = env.scoring.octagram.is_some();
         lattice.prune_scratch.long_sentence_diversity = long_sentence_diversity;
-        let initial_octagram_contexts = octagram_lease.take();
-        let (expanded, octagram_contexts) = lattice.expand_positions::<PRUNE>(
-            env,
-            &edges_by_start,
-            &can_reach_end,
-            prepared_lease.value_mut(),
-            prev_slot,
-            horizon,
-            initial_octagram_contexts,
-            timings,
-        );
-        octagram_lease.put(octagram_contexts);
-        let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos) = expanded?;
+        let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos) = lattice
+            .expand_positions::<PRUNE>(
+                env,
+                &edges_by_start,
+                &can_reach_end,
+                prepared_lease.value_mut(),
+                prev_slot,
+                horizon,
+                octagram_lease.value_mut(),
+                timings,
+            )?;
         if is_cancelled(env.cancellation) {
             return None;
         }
@@ -717,7 +699,10 @@ impl BeamLattice {
         });
         #[cfg(feature = "benchmark-timings")]
         {
-            let prepared_entries = prepared_lease.value();
+            let prepared_entries = prepared_lease
+                .value
+                .as_ref()
+                .expect("cache lease holds a value");
             timings.prepared_rows = prepared_entries.row_count() as u64;
             timings.prepared_buckets = prepared_entries.bucket_count() as u64;
             timings.bucket_cache_hits = prepared_entries.bucket_cache_hits;
@@ -804,13 +789,10 @@ impl BeamLattice {
         prepared_entries: &'data mut PreparedEntryCache,
         previous_beam_cache: Option<&BeamPrefixSnapshot>,
         horizon: usize,
-        initial_octagram_contexts: OctagramContextCache,
+        octagram_contexts: &'data mut OctagramContextCache,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-    ) -> (
-        Option<(Vec<Arc<[PartialPath]>>, Vec<usize>, Vec<usize>)>,
-        OctagramContextCache,
-    )
+    ) -> Option<(Vec<Arc<[PartialPath]>>, Vec<usize>, Vec<usize>)>
     where
         'cache: 'data,
         'user: 'data,
@@ -824,91 +806,87 @@ impl BeamLattice {
             prepared_entries,
             prepared_edges: Vec::new(),
             learned_prepared: HashMap::default(),
-            score_cache: BeamScoreCache::with_octagram_contexts(initial_octagram_contexts),
+            score_cache: BeamScoreCache::new(octagram_contexts),
             rank_cache: BeamRankCache::default(),
             rank_scratch: RankEdgeScratch::new(),
         };
 
-        let expanded: Option<(Vec<Arc<[PartialPath]>>, Vec<usize>, Vec<usize>)> = (|| {
-            if horizon > 0 {
-                let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
-                self.beams[0].clear();
-                self.pending_prune[0] = false;
-                for position in 0..horizon {
-                    if is_cancelled(env.cancellation) {
-                        return None;
-                    }
-                    finalized_beams[position] = Arc::clone(&prev.finalized_beams[position]);
-                    arena_len_before_pos[position] = prev.arena_len_before_pos[position];
-                    word_pool_len_before_pos[position] = prev.word_pool_len_before_pos[position];
-                    let search_edges = &edges_by_start[position];
-                    if prev.edges_by_start[position].max_end < horizon
-                        || finalized_beams[position].is_empty()
-                        || !search_edges.iter().any(|search_edge| {
-                            search_edge.edge.end >= horizon && can_reach_end[search_edge.edge.end]
-                        })
-                    {
-                        continue;
-                    }
-                    scratch.rank_cache.begin_position();
-                    self.expand_position_paths::<PRUNE>(
-                        env,
-                        position,
-                        code_len,
-                        horizon,
-                        can_reach_end,
-                        &finalized_beams[position],
-                        search_edges,
-                        &mut scratch,
-                        timings,
-                    )?;
-                }
-            }
-
-            for (position, search_edges) in edges_by_start.iter().enumerate().skip(horizon) {
+        if horizon > 0 {
+            let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
+            self.beams[0].clear();
+            self.pending_prune[0] = false;
+            for position in 0..horizon {
                 if is_cancelled(env.cancellation) {
                     return None;
                 }
-                if self.pending_prune[position] {
-                    yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                        self.prune_if_pending(position);
-                    });
-                }
-                arena_len_before_pos[position] = self.arena.len();
-                word_pool_len_before_pos[position] = self.arena.word_pool_len();
-                let current: Arc<[PartialPath]> =
-                    Arc::from(std::mem::take(&mut self.beams[position]));
-                finalized_beams[position] = Arc::clone(&current);
-                scratch.rank_cache.begin_position();
-                if current.is_empty() || !can_reach_end[position] {
+                finalized_beams[position] = Arc::clone(&prev.finalized_beams[position]);
+                arena_len_before_pos[position] = prev.arena_len_before_pos[position];
+                word_pool_len_before_pos[position] = prev.word_pool_len_before_pos[position];
+                let search_edges = &edges_by_start[position];
+                if prev.edges_by_start[position].max_end < horizon
+                    || finalized_beams[position].is_empty()
+                    || !search_edges.iter().any(|search_edge| {
+                        search_edge.edge.end >= horizon && can_reach_end[search_edge.edge.end]
+                    })
+                {
                     continue;
                 }
+                scratch.rank_cache.begin_position();
                 self.expand_position_paths::<PRUNE>(
                     env,
                     position,
                     code_len,
-                    0,
+                    horizon,
                     can_reach_end,
-                    &current,
+                    &finalized_beams[position],
                     search_edges,
                     &mut scratch,
                     timings,
                 )?;
             }
-            // Forward edges finish appending before a position is read. The terminal
-            // position needs the same prune before results are collected.
-            if self.pending_prune[code_len] {
+        }
+
+        for (position, search_edges) in edges_by_start.iter().enumerate().skip(horizon) {
+            if is_cancelled(env.cancellation) {
+                return None;
+            }
+            if self.pending_prune[position] {
                 yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                    self.prune_if_pending(code_len);
+                    self.prune_if_pending(position);
                 });
             }
-            Some((
-                finalized_beams,
-                arena_len_before_pos,
-                word_pool_len_before_pos,
-            ))
-        })();
-        (expanded, scratch.score_cache.into_octagram_contexts())
+            arena_len_before_pos[position] = self.arena.len();
+            word_pool_len_before_pos[position] = self.arena.word_pool_len();
+            let current: Arc<[PartialPath]> = Arc::from(std::mem::take(&mut self.beams[position]));
+            finalized_beams[position] = Arc::clone(&current);
+            scratch.rank_cache.begin_position();
+            if current.is_empty() || !can_reach_end[position] {
+                continue;
+            }
+            self.expand_position_paths::<PRUNE>(
+                env,
+                position,
+                code_len,
+                0,
+                can_reach_end,
+                &current,
+                search_edges,
+                &mut scratch,
+                timings,
+            )?;
+        }
+        // Forward edges finish appending before a position is read. The terminal
+        // position needs the same prune before results are collected.
+        if self.pending_prune[code_len] {
+            yivacy_rules::measure_stage!(timings, expand_prune_ns, {
+                self.prune_if_pending(code_len);
+            });
+        }
+        Some((
+            finalized_beams,
+            arena_len_before_pos,
+            word_pool_len_before_pos,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1327,10 +1305,7 @@ fn build_beam_edges<'user>(
                 }
                 for bucket in active.iter_mut().take(remaining) {
                     let edge = bucket[0];
-                    let length_changing_correction = edge.correction_edits > 0
-                        && edge.syllable_len().is_some_and(|syllables| syllables >= 2)
-                        && edge.code_str(dictionary).chars().count()
-                            != edge.end.saturating_sub(edge.start);
+                    let length_changing_correction = edge.is_length_changing_correction(dictionary);
                     edges_by_start[edge.start]
                         .push(plain_beam_edge(edge.clone(), length_changing_correction));
                     *bucket = &bucket[1..];

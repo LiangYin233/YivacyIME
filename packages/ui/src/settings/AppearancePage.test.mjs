@@ -29,11 +29,11 @@ test("AppearancePage previews edits, saves palettes, and locks custom colors", a
   try {
     const React = await import("react");
     const {
-      themes: { CANDIDATE_THEMES },
+      appearance: { CANDIDATE_THEMES },
       store: { SettingsProvider },
       page: { AppearancePage },
     } = await loadUiModules({
-      themes: "src/themes.ts",
+      appearance: "src/candidate/appearance.ts",
       store: "src/settings/store.tsx",
       page: "src/settings/sections/AppearancePage.tsx",
     });

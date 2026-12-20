@@ -214,6 +214,16 @@ impl<'a> CandidateRanker<'a> {
         if !entry.token_path.is_empty() {
             return Some(());
         }
+        let (lookup_code, reading) = self.fallback_reading(entry);
+        entry.token_path.push(LearningToken {
+            code: lookup_code.to_owned(),
+            text: canonical_text.unwrap_or(&entry.candidate.text).to_owned(),
+            reading,
+        });
+        Some(())
+    }
+
+    pub(super) fn fallback_reading<'b>(&self, entry: &'b RankedEntry) -> (&'b str, Vec<String>) {
         let lookup_code = entry
             .lookup_code
             .as_deref()
@@ -227,12 +237,7 @@ impl<'a> CandidateRanker<'a> {
             Some(_) => vec![lookup_code.to_owned()],
             None => Vec::new(),
         };
-        entry.token_path.push(LearningToken {
-            code: lookup_code.to_owned(),
-            text: canonical_text.unwrap_or(&entry.candidate.text).to_owned(),
-            reading,
-        });
-        Some(())
+        (lookup_code, reading)
     }
 }
 

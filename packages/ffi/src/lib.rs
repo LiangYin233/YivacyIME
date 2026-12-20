@@ -131,6 +131,57 @@ pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {
 
 /// # Safety
 ///
+/// `out` must be a valid writable pointer when non-null.
+pub(crate) unsafe fn write_boxed_out<T>(
+    out: *mut *mut T,
+    build: impl FnOnce() -> Result<T, YivacyError>,
+) -> Result<(), YivacyError> {
+    if out.is_null() {
+        return Err(YivacyError::new(ErrorCode::InvalidInput));
+    }
+    // SAFETY: `out` is non-null and writable per caller contract.
+    unsafe {
+        *out = std::ptr::null_mut();
+    }
+    let value = build()?;
+    // SAFETY: `out` remains valid and writable per caller contract.
+    unsafe {
+        *out = Box::into_raw(Box::new(value));
+    }
+    Ok(())
+}
+
+macro_rules! ffi_view {
+    ($(#[$meta:meta])* $name:ident($handle:ty) -> $view:ty) => {
+        $(#[$meta])*
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(handle: *const $handle) -> *const $view {
+            if handle.is_null() {
+                return std::ptr::null();
+            }
+            // SAFETY: Caller guarantees `handle` is non-null and valid for the duration of the call.
+            unsafe { &raw const (*handle).view }
+        }
+    };
+}
+
+macro_rules! ffi_destroy {
+    ($(#[$meta:meta])* $name:ident($handle:ty)) => {
+        $(#[$meta])*
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(handle: *mut $handle) {
+            // SAFETY: Caller passes null or a unique heap handle created via `Box::into_raw`.
+            unsafe {
+                crate::destroy_boxed(handle);
+            }
+        }
+    };
+}
+
+pub(crate) use {ffi_destroy, ffi_view};
+
+/// # Safety
+///
 /// `ptr` must be null or a unique pointer previously created with `Box::into_raw`.
 pub(crate) unsafe fn destroy_boxed<T>(ptr: *mut T) {
     if ptr.is_null() {

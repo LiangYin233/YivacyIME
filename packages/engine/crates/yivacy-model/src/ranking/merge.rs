@@ -304,6 +304,16 @@ fn ordinary_score_bounds(
     (floor, best)
 }
 
+fn merge_bucket(
+    entries: &mut [RankedEntry],
+    ctx: &MergeContext<'_>,
+    dictionary: Option<&MemoryDictionary>,
+) -> Vec<u32> {
+    let GroupedEntries { map, groups, dups } = group_entries(entries, ctx);
+    drop(map);
+    apply_merges_and_finalize(entries, groups, dups, ctx.input_code, dictionary)
+}
+
 /// Merges duplicate paths without moving `RankedEntry` structs, returning the
 /// surviving entries buffer together with their sorted winner indices.
 pub(super) fn merge_regular_and_corrections_indexed(
@@ -325,10 +335,7 @@ pub(super) fn merge_regular_and_corrections_indexed(
         .count();
     if correction_count == 0 {
         let mut regular = entries;
-        let GroupedEntries { map, groups, dups } = group_entries(&regular, &ctx);
-        drop(map);
-        let mut heads =
-            apply_merges_and_finalize(&mut regular, groups, dups, ctx.input_code, dictionary);
+        let mut heads = merge_bucket(&mut regular, &ctx, dictionary);
         sort_merged_indices(&regular, &mut heads);
         return (regular, heads);
     }
@@ -343,19 +350,7 @@ pub(super) fn merge_regular_and_corrections_indexed(
         }
     }
 
-    let GroupedEntries {
-        map: corr_map,
-        groups: corr_groups,
-        dups: corr_dups,
-    } = group_entries(&corrections, &ctx);
-    drop(corr_map);
-    let corr_heads = apply_merges_and_finalize(
-        &mut corrections,
-        corr_groups,
-        corr_dups,
-        ctx.input_code,
-        dictionary,
-    );
+    let corr_heads = merge_bucket(&mut corrections, &ctx, dictionary);
     let mut corrections = gather_entries(corrections, corr_heads);
     retain_correction_budget(
         &mut corrections,

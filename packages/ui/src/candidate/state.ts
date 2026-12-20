@@ -44,9 +44,9 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowHeight: CANDIDATE_WINDOW_MAX_HEIGHT_PX,
 };
 
-export type SurfacePhase = "hidden" | "entering" | "shown" | "exiting";
+type SurfacePhase = "hidden" | "entering" | "shown" | "exiting";
 
-export type CandidateAppState = {
+type CandidateAppState = {
   snapshot: CandidateSnapshot;
   pendingState: CandidateStateEvent | null;
   pendingAppends: CandidateAppendEvent[];

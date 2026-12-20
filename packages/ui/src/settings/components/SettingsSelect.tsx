@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
 
 type SettingsSelectProps = ComponentProps<"select"> & {
-  width: "compact" | "wide" | "fill";
+  width: "compact" | "wide";
 };
 
 export function SettingsSelect({ width, className, children, ...props }: SettingsSelectProps) {

@@ -383,10 +383,7 @@ fn emit_learned_edges<'a>(
                 existing.learned_bucket = Some(learned_bucket);
             } else {
                 target_edges.push(BeamEdge {
-                    length_changing_correction: edge.correction_edits > 0
-                        && edge.syllable_len().is_some_and(|syllables| syllables >= 2)
-                        && edge.code_str(dictionary).chars().count()
-                            != edge.end.saturating_sub(edge.start),
+                    length_changing_correction: edge.is_length_changing_correction(dictionary),
                     edge,
                     learned_bucket: Some(learned_bucket),
                 });

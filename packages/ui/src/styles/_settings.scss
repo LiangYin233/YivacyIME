@@ -37,8 +37,8 @@
 .brand-logo { display: block; height: 32px; width: auto; user-select: none; }
 .settings-nav { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; padding-bottom: 10px; }
 .settings-nav > .nav-item:last-child { margin-top: auto; }
-.nav-item { position: relative; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px; border: 0; border-radius: 8px; color: tokens.$text-secondary; background: transparent; text-align: left; font-size: tokens.$text-md; transition: background .15s, color .15s; }
 .nav-item {
+  position: relative; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px; border: 0; border-radius: 8px; color: tokens.$text-secondary; background: transparent; text-align: left; font-size: tokens.$text-md; transition: background .15s, color .15s;
   &::before {
     position: absolute; top: 8px; bottom: 8px; left: 0; width: 3px;
     border-radius: 3px; background: tokens.$brand-strong; content: "";
@@ -81,7 +81,6 @@
 .page-stack > * { min-width: 0; }
 .section-band, .panel, .callout { border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(29, 41, 35, .04); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
-.compact-band { padding: 20px 24px; }
 .user-dictionary-band { flex-wrap: wrap; gap: 12px; padding: 14px 18px; }
 .user-dictionary-actions { flex-wrap: wrap; white-space: nowrap; }
 .panel h2 { margin: 0; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
@@ -90,7 +89,6 @@
 }
 .settings-select-wrap--compact { flex: 0 0 auto; width: 100px; }
 .settings-select-wrap--wide { flex: 0 1 232px; width: 232px; }
-.settings-select-wrap--fill { flex: 1 1 auto; width: 100%; }
 .settings-select, input {
   border: 1px solid tokens.$soft-border; border-radius: tokens.$control-radius; outline: 0; color: tokens.$text-primary; background: #fff;
 }
@@ -232,7 +230,7 @@
 .text-button:disabled { cursor: default; opacity: .6; }
 .text-danger:disabled { cursor: default; opacity: .6; }
 .octagram-panel { overflow: hidden; }
-.octagram-list { display: grid; }
+.octagram-list { display: grid; border-top: 1px solid #e8f0eb; }
 .octagram-row {
   display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 10px 19px; border-bottom: 1px solid #eef4ef;
   &:last-child { border-bottom: 0; }
@@ -268,7 +266,6 @@
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 18px 22px;
 }
-.octagram-list { border-top: 1px solid #e8f0eb; }
 .lm-panel-heading {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 14px; min-width: 0;
   h2 { margin: 0; font-size: tokens.$text-lg; }
@@ -504,10 +501,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 }
 .guide-brand { display: inline-flex; align-items: center; justify-self: start; }
 .guide-brand-logo { display: block; height: 24px; width: auto; user-select: none; }
-.guide-sr-only {
-  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
-}
 .guide-welcome { display: grid; gap: 40px; }
 .guide-calligraphy { width: 100%; max-width: 420px; margin: 0 auto; padding: 22px 0 12px; }
 .guide-calligraphy-svg { display: block; width: 100%; height: auto; overflow: visible; }

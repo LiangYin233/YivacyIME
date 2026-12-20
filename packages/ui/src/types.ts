@@ -80,7 +80,7 @@ export type CandidateStateEvent = {
 };
 
 /** One flat `dictionary/*.dict.yaml` source merged into the shared image. */
-export type DictionaryItem = {
+type DictionaryItem = {
   file: string;
   name: string;
   /** Rows recorded by the cached build; omitted until the cache matches. */
@@ -123,7 +123,7 @@ export type UserContextBigramPage = {
   entries: UserContextBigramRow[];
 };
 
-export type MergeCounts = { added: number; updated: number; unchanged: number };
+type MergeCounts = { added: number; updated: number; unchanged: number };
 
 export type UserDataMergeReport = {
   permanent: MergeCounts;

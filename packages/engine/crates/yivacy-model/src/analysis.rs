@@ -112,6 +112,12 @@ impl SegmentEdge {
         }
     }
 
+    pub(super) fn is_length_changing_correction(&self, dictionary: &MemoryDictionary) -> bool {
+        self.correction_edits > 0
+            && self.syllable_len().is_some_and(|syllables| syllables >= 2)
+            && self.code_str(dictionary).chars().count() != self.end.saturating_sub(self.start)
+    }
+
     pub(crate) fn reading_iter<'a>(
         &'a self,
         dictionary: &'a MemoryDictionary,

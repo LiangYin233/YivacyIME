@@ -435,6 +435,7 @@ impl ImageLayout {
 
     fn validate_keys_rows_and_annotations(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let uniform_bytes = self.section_bytes(bytes, section::KEY_UNIFORM_UNIT_LEN);
+        let mut weights = WeightStats::new();
         let mut prev_key: Option<(&str, Range<usize>)> = None;
         for key in 0..self.key_count {
             let rows = self.table_range(bytes, table::KEY_ROWS, key);
@@ -482,7 +483,15 @@ impl ImageLayout {
             let mut prev_row: Option<(i32, &[u8])> = None;
             for row in rows {
                 let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
+                if weight < 0 {
+                    return Err(corrupt());
+                }
                 let text = self.table_str(bytes, table::ROW_TEXTS, row);
+                let text_len = text.chars().count();
+                if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
+                    return Err(corrupt());
+                }
+                weights.add(weight);
                 expected_uniform &= yivacy_types::text_unit_len(text) == first_len;
                 if let Some(prev) = prev_row {
                     if row_order(prev, (weight, text.as_bytes())) != std::cmp::Ordering::Less {
@@ -503,28 +512,6 @@ impl ImageLayout {
             }
         }
 
-        let key_syllable_count = self.item_count(section::KEY_SYLLABLE_IDS, 2);
-        for pos in 0..key_syllable_count {
-            if usize::from(self.u16_at(bytes, section::KEY_SYLLABLE_IDS, pos))
-                >= self.syllable_count
-            {
-                return Err(corrupt());
-            }
-        }
-
-        let mut weights = WeightStats::new();
-        for row in 0..self.candidate_count {
-            let text = self.table_str(bytes, table::ROW_TEXTS, row);
-            let text_len = text.chars().count();
-            if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
-                return Err(corrupt());
-            }
-            let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
-            if weight < 0 {
-                return Err(corrupt());
-            }
-            weights.add(weight);
-        }
         if weights.total() != self.total_weight
             || weights.minimum_positive() != self.minimum_positive_weight
             || weights.zero_count() != self.zero_weight_count

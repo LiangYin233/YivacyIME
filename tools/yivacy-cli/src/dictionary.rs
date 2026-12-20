@@ -42,16 +42,14 @@ fn fail_build(code: u32) -> i32 {
     }
 }
 
-fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32> {
-    let report = if single_file_allowed && !path.is_dir() {
+fn run_report(path: &Path) -> Result<BuildReport, i32> {
+    let report = if !path.is_dir() {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(3i32)?;
         let bytes = std::fs::read(path).map_err(|_| 4i32)?;
         build_source(name, &bytes).map_err(|error| fail_build(error.code().as_u32()))?
-    } else if !path.is_dir() {
-        return Err(fail_build(ErrorCode::Parse.as_u32()));
     } else {
         yivacy_host::files::build_dictionary_directory(path).map_err(|error| match error {
             DictionaryBuildError::Read(_) => 4i32,
@@ -68,7 +66,7 @@ fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32
 }
 
 fn check(path: &Path, strict: bool) -> i32 {
-    let report = match run_report(path, true) {
+    let report = match run_report(path) {
         Ok(report) => report,
         Err(code) => return code,
     };
@@ -84,7 +82,7 @@ fn check(path: &Path, strict: bool) -> i32 {
 }
 
 fn build(source: &Path, out: &Path) -> i32 {
-    let report = match run_report(source, true) {
+    let report = match run_report(source) {
         Ok(report) => report,
         Err(code) => return code,
     };

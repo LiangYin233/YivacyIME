@@ -190,7 +190,7 @@ macro_rules! yivacy_tests {
                             inter_frame_timeout: Some(Duration::from_secs(2)),
                             write_timeout: Duration::from_secs(2),
                         },
-                        EchoHandler {
+                        &mut EchoHandler {
                             waker_tx,
                             woken: woken_copy,
                         },
@@ -222,12 +222,11 @@ macro_rules! yivacy_tests {
         fn write_accounting_continues_short_writes_and_bounds_pending_bytes() {
             let mut op = IoOperation::new(OpKind::Write(7));
             op.buf = b"abcdef".to_vec();
-            op.write_len = op.buf.len();
 
             assert!(op.advance_write(2));
             assert_eq!(op.write_offset, 2);
             assert!(!op.write_complete());
-            assert_eq!(&op.buf[op.write_offset..op.write_len], b"cdef");
+            assert_eq!(&op.buf[op.write_offset..], b"cdef");
 
             assert!(op.advance_write(4));
             assert!(op.write_complete());

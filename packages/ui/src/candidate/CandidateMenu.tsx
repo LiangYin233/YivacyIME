@@ -1,11 +1,6 @@
 import { useSuppressContextMenu } from "./useSuppressContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  candidateAction,
-  reportCandidateMenuReady,
-  reportCandidateMenuSize,
-  subscribeEvent,
-} from "../ipc";
+import { invokeCandidate, subscribeEvent } from "../ipc";
 import { CANDIDATE_MENU_FRAME_PADDING_PX } from "../runtimeContracts";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "./appearance";
 import { useCandidateAppearance, useSystemColorMode } from "./useCandidateAppearance";
@@ -66,8 +61,8 @@ export function CandidateMenu() {
 
   useSuppressContextMenu();
 
-  useEffect(() => subscribeEvent<CandidateMenuTarget>(MENU_EVENT, setTarget, {
-    onReady: reportCandidateMenuReady,
+  useEffect(() => subscribeEvent(MENU_EVENT, setTarget, {
+    onReady: () => invokeCandidate("candidate_menu_ready", undefined),
     onError: () => {
       /* the window stays hidden without a target */
     },
@@ -79,11 +74,11 @@ export function CandidateMenu() {
     // The window is the visible box plus the frame padding, so the box's own
     // content-driven size stays independent of the current window width.
     const bounds = menu.getBoundingClientRect();
-    reportCandidateMenuSize(
-      target.menu_id,
-      Math.ceil(bounds.width) + FRAME_PADDING_PX,
-      Math.ceil(bounds.height) + FRAME_PADDING_PX,
-    );
+    invokeCandidate("candidate_menu_size", {
+      menuId: target.menu_id,
+      width: Math.ceil(bounds.width) + FRAME_PADDING_PX,
+      height: Math.ceil(bounds.height) + FRAME_PADDING_PX,
+    });
   }, [target, appearance.layout]);
 
   if (!target) return null;
@@ -113,7 +108,11 @@ export function CandidateMenu() {
             title={item.pinned ? "再次点击取消置顶" : undefined}
             disabled={!target.actionable}
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => candidateAction(target.candidate_id, target.snapshot_revision, item.action)}
+            onClick={() => invokeCandidate("candidate_action", {
+              candidateId: target.candidate_id,
+              snapshotRevision: target.snapshot_revision,
+              action: item.action,
+            })}
           >
             {item.label}
             {item.pinned ? <span className="candidate-menu-mark" aria-hidden="true">✓</span> : null}

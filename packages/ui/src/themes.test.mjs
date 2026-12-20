@@ -4,10 +4,8 @@ import { loadUiModules } from "./test-support.mjs";
 
 test("candidate theme lookup and appearance styles follow the configured palettes", async () => {
   const {
-    themes: { CANDIDATE_THEMES },
-    appearance: { DEFAULT_CANDIDATE_UI, candidateAppearanceStyle, candidateThemeForColors },
+    appearance: { CANDIDATE_THEMES, DEFAULT_CANDIDATE_UI, candidateAppearanceStyle, candidateThemeForColors },
   } = await loadUiModules({
-    themes: "src/themes.ts",
     appearance: "src/candidate/appearance.ts",
   });
 

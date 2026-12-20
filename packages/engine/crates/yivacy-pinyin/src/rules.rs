@@ -83,7 +83,7 @@ impl SpellingRules {
         self.fuzzy
     }
 
-    pub fn fuzzy_equivalents(&self, syllable: &str) -> &[&'static str] {
+    pub(crate) fn fuzzy_equivalents(&self, syllable: &str) -> &[&'static str] {
         self.fuzzy_equivalents
             .get(syllable)
             .map_or(&[], Vec::as_slice)

@@ -3,7 +3,7 @@
 use super::input::InputBuffer;
 use super::{
     collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
-    CommittedContext, CompositionMode, PartialSelection, Session,
+    ClearPublish, CommittedContext, CompositionMode, PartialSelection, Session,
 };
 use crate::candidates::{
     default_commit_candidate, first_selectable_candidate, take_candidate_id, CandidateLearning,
@@ -14,8 +14,8 @@ use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
 use yivacy_types::{
     candidate_override_code, lookup_candidate_override, Action, Candidate, CandidateAction,
     CandidateActionOutcome, CandidateAttribute, CandidateSource, CommitResult, ErrorCode,
-    LearningEvent, LearningToken, PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    LearningEvent, LearningSelectionSignal, LearningToken, PhraseLearningMode, Snapshot,
+    SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -91,10 +91,11 @@ impl Session {
         if self.input.is_empty() && self.selection_history.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
+        let snapshot = Arc::clone(&self.snapshot);
         let candidate = if mode.is_extension() {
-            self.snapshot.candidates.first()
+            snapshot.candidates.first()
         } else {
-            default_commit_candidate(&self.snapshot.candidates, self.input.len())
+            default_commit_candidate(&snapshot.candidates, self.input.len())
         };
         let selection = if let Some(candidate) = candidate {
             CommitSelection::Candidate(candidate)
@@ -103,14 +104,7 @@ impl Session {
         } else {
             CommitSelection::RawInput
         };
-        let prepared = self.prepare_commit(
-            &self.input,
-            &self.selection_history,
-            selection,
-            &self.snapshot.candidates,
-            &self.candidate_learning,
-        )?;
-        self.finish_commit(prepared, suffix)
+        self.commit_selection(selection, suffix)
     }
 
     fn commit_mode_option(
@@ -135,12 +129,7 @@ impl Session {
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
     fn apply_mode_option(&mut self, selector: &str) -> Result<Arc<Snapshot>, YivacyError> {
-        let Some(kind) = self
-            .engine
-            .extension_resources
-            .mode_registry
-            .selector_kind(selector)
-        else {
+        let Some(kind) = self.engine.extension_resources.selector_kind(selector) else {
             return Ok(self.unchanged());
         };
         let prefix_len = EXTENSION_ENTRY.len();
@@ -285,57 +274,19 @@ impl Session {
                 .map(str::to_owned)
         })
         .flatten();
-        let learning_event = self
-            .engine
-            .learning_sink
-            .as_deref()
-            .filter(|_| self.engine.parameters.learning.enabled && !skip_learning && !is_correction)
-            .and_then(|sink| {
-                let mut code = collect_selected_code(selection_history);
-                code.push_str(&input.as_string());
-                code.make_ascii_lowercase();
-                let phrase_code = candidate_override_code(&code, &token_path);
-                let in_dictionary = self
-                    .engine
-                    .has_dictionary_entry(&phrase_code, &canonical_text);
-                let snapshot = sink.context_score_snapshot();
-                let already_permanent = snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.is_permanent_phrase(&phrase_code, &canonical_text)
-                });
-                let already_learned = snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.has_learned_phrase(&phrase_code, &canonical_text)
-                });
-                let phrase_mode = if in_dictionary || already_permanent {
-                    Some(PhraseLearningMode::FrequencyOnly)
-                } else if (partial_selection
-                    || already_learned
-                    || is_direct_selection_auto_learnable(
-                        &canonical_text,
-                        &token_path,
-                        &selection_signals,
-                    ))
-                    && is_auto_learnable_phrase(
-                        &canonical_text,
-                        &token_path,
-                        self.engine.parameters.learning.max_auto_learn_chars,
-                    )
-                {
-                    Some(PhraseLearningMode::PromoteWhenMature)
-                } else if !token_path.is_empty() {
-                    Some(PhraseLearningMode::ContextOnly)
-                } else {
-                    None
-                };
-                phrase_mode.map(|phrase_mode| LearningEvent {
-                    code,
-                    text: canonical_text.clone(),
-                    source: commit.source,
+        let learning_event = (!skip_learning && !is_correction)
+            .then(|| {
+                self.build_learning_event(
+                    input,
+                    selection_history,
+                    partial_selection,
+                    commit.source,
+                    &canonical_text,
                     token_path,
                     selection_signals,
-                    phrase_mode,
-                    previous_word: self.last_committed_learning_word.clone(),
-                })
-            });
+                )
+            })
+            .flatten();
         let gram_text = if commit.source == CandidateSource::Dictionary {
             canonical_text
         } else {
@@ -347,6 +298,64 @@ impl Session {
             last_learning_word,
             next_candidate_id,
             learning_event,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_learning_event(
+        &self,
+        input: &InputBuffer,
+        selection_history: &[PartialSelection],
+        partial_selection: bool,
+        source: CandidateSource,
+        canonical_text: &str,
+        token_path: Vec<LearningToken>,
+        selection_signals: Vec<LearningSelectionSignal>,
+    ) -> Option<LearningEvent> {
+        let sink = self
+            .engine
+            .learning_sink
+            .as_deref()
+            .filter(|_| self.engine.parameters.learning.enabled)?;
+        let mut code = collect_selected_code(selection_history);
+        code.push_str(&input.as_string());
+        code.make_ascii_lowercase();
+        let phrase_code = candidate_override_code(&code, &token_path);
+        let in_dictionary = self
+            .engine
+            .has_dictionary_entry(&phrase_code, canonical_text);
+        let snapshot = sink.context_score_snapshot();
+        let already_permanent = snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.is_permanent_phrase(&phrase_code, canonical_text));
+        let already_learned = snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.has_learned_phrase(&phrase_code, canonical_text));
+        let phrase_mode = if in_dictionary || already_permanent {
+            Some(PhraseLearningMode::FrequencyOnly)
+        } else if (partial_selection
+            || already_learned
+            || is_direct_selection_auto_learnable(canonical_text, &token_path, &selection_signals))
+            && is_auto_learnable_phrase(
+                canonical_text,
+                &token_path,
+                self.engine.parameters.learning.max_auto_learn_chars,
+            )
+        {
+            Some(PhraseLearningMode::PromoteWhenMature)
+        } else if !token_path.is_empty() {
+            Some(PhraseLearningMode::ContextOnly)
+        } else {
+            None
+        };
+        phrase_mode.map(|phrase_mode| LearningEvent {
+            code,
+            text: canonical_text.to_owned(),
+            source,
+            token_path,
+            selection_signals,
+            phrase_mode,
+            previous_word: self.last_committed_learning_word.clone(),
         })
     }
 
@@ -382,13 +391,13 @@ impl Session {
         } else {
             None
         };
-        let result = self.publish_cleared(
-            Some(prepared.next_candidate_id),
-            true,
-            true,
-            Some(SnapshotStatus::Idle),
-            Some(prepared.commit),
-        );
+        let result = self.publish_cleared(ClearPublish {
+            next_candidate_id: Some(prepared.next_candidate_id),
+            candidates_current: true,
+            clear_refresh_cache: true,
+            status: Some(SnapshotStatus::Idle),
+            committed: Some(prepared.commit),
+        });
         if let (Some(sink), Some(event)) = (
             self.engine.learning_sink.as_deref(),
             prepared.learning_event,
@@ -531,22 +540,15 @@ impl Session {
         if self.mode.is_selecting() {
             return self.commit_mode_option(candidate_id, suffix);
         }
-        let candidate = self
-            .snapshot
+        let snapshot = Arc::clone(&self.snapshot);
+        let candidate = snapshot
             .candidates
             .iter()
             .find(|candidate| candidate.id == candidate_id)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
         let consumed_len = checked_candidate_span(candidate, &self.input)?;
         if consumed_len == self.input.len() {
-            let prepared = self.prepare_commit(
-                &self.input,
-                &self.selection_history,
-                CommitSelection::Candidate(candidate),
-                &self.snapshot.candidates,
-                &self.candidate_learning,
-            )?;
-            return self.finish_commit(prepared, suffix);
+            return self.commit_selection(CommitSelection::Candidate(candidate), suffix);
         }
 
         let mut draft_input = self.input.clone();
@@ -572,13 +574,13 @@ impl Session {
         if let Some(result) = computation {
             return Ok(self.publish_computation(result, Some(SnapshotStatus::CandidateVisible)));
         }
-        Ok(self.publish_cleared(
-            None,
-            false,
-            false,
-            Some(SnapshotStatus::CandidateVisible),
-            None,
-        ))
+        Ok(self.publish_cleared(ClearPublish {
+            next_candidate_id: None,
+            candidates_current: false,
+            clear_refresh_cache: false,
+            status: Some(SnapshotStatus::CandidateVisible),
+            committed: None,
+        }))
     }
 
     /// Resolve the draft as if the leading candidate had been selected before

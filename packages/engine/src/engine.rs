@@ -311,7 +311,7 @@ impl Engine {
 
     /// Checks the exact code and text against the loaded static dictionary.
     #[must_use]
-    pub fn has_dictionary_entry(&self, code: &str, text: &str) -> bool {
+    pub(super) fn has_dictionary_entry(&self, code: &str, text: &str) -> bool {
         self.dictionary
             .lookup(code, usize::MAX)
             .any(|entry| entry.text() == text)

@@ -180,35 +180,37 @@ fn parse_arabic_candidates(
     }
 
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
     let prefix = if negative { "负" } else { "" };
     let int_text = format_arabic_integer(int_part);
     let serial_int = format_arabic_digits(int_part);
     let int_is_zero = int_text.as_deref() == Some("零");
+    let push = |out: &mut Vec<ModeCandidate>, text: String, annotation: &'static str| {
+        out.push(ModeCandidate {
+            text,
+            annotation: Some(annotation.to_owned()),
+        });
+    };
 
     if let Some(frac_part) = frac_part {
         let frac_serial = format_arabic_digits(frac_part);
         let all_zero = int_is_zero && frac_part.bytes().all(|byte| byte == b'0');
         let num_prefix = if negative && !all_zero { prefix } else { "" };
         if let Some(int_zh) = &int_text {
-            push_unique_arabic(
+            push(
                 &mut out,
-                &mut seen,
                 format!("{num_prefix}{int_zh}点{frac_serial}"),
                 "大写",
             );
             if let Some(currency_suffix) = format_arabic_currency_fraction(frac_part) {
-                push_unique_arabic(
+                push(
                     &mut out,
-                    &mut seen,
                     format!("{num_prefix}{int_zh}{currency_suffix}"),
                     "金额",
                 );
             }
         } else if frac_part.bytes().all(|byte| byte == b'0') {
-            push_unique_arabic(
+            push(
                 &mut out,
-                &mut seen,
                 format!("{num_prefix}{serial_int}点{frac_serial}"),
                 "逐位",
             );
@@ -218,46 +220,17 @@ fn parse_arabic_candidates(
 
     let num_prefix = if negative && !int_is_zero { prefix } else { "" };
     if let Some(int_zh) = int_text {
-        push_unique_arabic(&mut out, &mut seen, format!("{num_prefix}{int_zh}"), "大写");
-        push_unique_arabic(
-            &mut out,
-            &mut seen,
-            format!("{num_prefix}{int_zh}元整"),
-            "金额",
-        );
+        push(&mut out, format!("{num_prefix}{int_zh}"), "大写");
+        push(&mut out, format!("{num_prefix}{int_zh}元整"), "金额");
         if !int_is_zero {
-            push_unique_arabic(
-                &mut out,
-                &mut seen,
-                format!("{num_prefix}{int_zh}元"),
-                "金额",
-            );
+            push(&mut out, format!("{num_prefix}{int_zh}元"), "金额");
         }
     }
     if int_part.len() >= 2 {
-        push_unique_arabic(
-            &mut out,
-            &mut seen,
-            format!("{num_prefix}{serial_int}"),
-            "逐位",
-        );
+        push(&mut out, format!("{num_prefix}{serial_int}"), "逐位");
     }
 
     Some(out)
-}
-
-fn push_unique_arabic(
-    out: &mut Vec<ModeCandidate>,
-    seen: &mut BTreeSet<String>,
-    text: String,
-    annotation: &'static str,
-) {
-    if seen.insert(text.clone()) {
-        out.push(ModeCandidate {
-            text,
-            annotation: Some(annotation.to_owned()),
-        });
-    }
 }
 
 fn format_arabic_digits(digits: &str) -> String {
@@ -330,31 +303,30 @@ fn append_arabic_section(out: &mut String, value: u16) {
     }
 }
 
+fn format_decimal_currency_suffix(
+    jiao: u8,
+    fen: Option<u8>,
+    explicit_zheng: bool,
+) -> Option<String> {
+    match (jiao, fen.unwrap_or(0), explicit_zheng) {
+        (0, 0, _) => Some("元整".to_owned()),
+        (jiao, 0, false) => Some(format!("元{}角", UPPER_DIGITS[usize::from(jiao)])),
+        (jiao, 0, true) => Some(format!("元{}角整", UPPER_DIGITS[usize::from(jiao)])),
+        (0, fen, false) => Some(format!("元零{}分", UPPER_DIGITS[usize::from(fen)])),
+        (jiao, fen, false) => Some(format!(
+            "元{}角{}分",
+            UPPER_DIGITS[usize::from(jiao)],
+            UPPER_DIGITS[usize::from(fen)]
+        )),
+        (_, _, true) => None,
+    }
+}
+
 fn format_arabic_currency_fraction(frac_digits: &str) -> Option<String> {
     let bytes = frac_digits.as_bytes();
     match bytes.len() {
-        1 => {
-            let jiao = bytes[0] - b'0';
-            Some(if jiao == 0 {
-                "元整".to_owned()
-            } else {
-                format!("元{}角", UPPER_DIGITS[usize::from(jiao)])
-            })
-        }
-        2 => {
-            let jiao = bytes[0] - b'0';
-            let fen = bytes[1] - b'0';
-            Some(match (jiao, fen) {
-                (0, 0) => "元整".to_owned(),
-                (0, fen) => format!("元零{}分", UPPER_DIGITS[usize::from(fen)]),
-                (jiao, 0) => format!("元{}角", UPPER_DIGITS[usize::from(jiao)]),
-                (jiao, fen) => format!(
-                    "元{}角{}分",
-                    UPPER_DIGITS[usize::from(jiao)],
-                    UPPER_DIGITS[usize::from(fen)]
-                ),
-            })
-        }
+        1 => format_decimal_currency_suffix(bytes[0] - b'0', None, false),
+        2 => format_decimal_currency_suffix(bytes[0] - b'0', Some(bytes[1] - b'0'), false),
         _ => None,
     }
 }
@@ -586,22 +558,9 @@ fn parse_decimal_yuan(
         digits[index] = digit;
     }
 
-    let suffix = match (frac_tokens.len(), digits[0], digits[1], explicit_zheng) {
-        (1, 0, _, _) | (2, 0, 0, _) => "元整".to_owned(),
-        (1, jiao, _, false) | (2, jiao, 0, false) => {
-            format!("元{}角", UPPER_DIGITS[usize::from(jiao)])
-        }
-        (1, jiao, _, true) | (2, jiao, 0, true) => {
-            format!("元{}角整", UPPER_DIGITS[usize::from(jiao)])
-        }
-        (2, 0, fen, false) => format!("元零{}分", UPPER_DIGITS[usize::from(fen)]),
-        (2, jiao, fen, false) => format!(
-            "元{}角{}分",
-            UPPER_DIGITS[usize::from(jiao)],
-            UPPER_DIGITS[usize::from(fen)]
-        ),
-        (2, _, _, true) => return Vec::new(),
-        _ => return Vec::new(),
+    let fen = (frac_tokens.len() == 2).then_some(digits[1]);
+    let Some(suffix) = format_decimal_currency_suffix(digits[0], fen, explicit_zheng) else {
+        return Vec::new();
     };
 
     let int_exprs = parse_positional_integer(int_tokens, false);
@@ -836,12 +795,7 @@ fn append_level_combinations(
 }
 
 fn parse_section_only(tokens: &[Token], allow_colloquial_tail: bool) -> Option<ParsedExpr> {
-    if tokens.is_empty()
-        || tokens[0] == Token::Digit(0)
-        || tokens
-            .iter()
-            .any(|token| matches!(token, Token::Wan | Token::Dian | Token::Fu))
-    {
+    if tokens.is_empty() || tokens[0] == Token::Digit(0) {
         return None;
     }
 
@@ -912,10 +866,7 @@ fn parse_section_only(tokens: &[Token], allow_colloquial_tail: bool) -> Option<P
         }
 
         if pending_zero {
-            if !matches!(
-                rank,
-                SectionRank::Start | SectionRank::Qian | SectionRank::Bai
-            ) {
+            if !matches!(rank, SectionRank::Qian | SectionRank::Bai) {
                 return None;
             }
             acc.push(digit_char);

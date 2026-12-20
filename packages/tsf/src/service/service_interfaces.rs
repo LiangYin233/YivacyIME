@@ -145,6 +145,65 @@ impl TextService_Impl {
     }
 }
 
+impl TextService_Impl {
+    fn teardown_active_state(&self, detach_sessions: bool) -> windows::core::Result<()> {
+        self.wake_pending.set(false);
+        // Drop the wake window first, so a message that is already queued
+        // cannot apply an action while the transport is being torn down.
+        self.reset_notifier();
+        self.reset_runtime_state();
+        if detach_sessions {
+            self.detach_all();
+        }
+        self.presenter.deactivate();
+        self.remove_language_bar();
+        clear_slot(&self.engine);
+        let manager = self.thread_manager.borrow_mut().take();
+        let thread_id = self.thread_id.replace(0);
+        self.reset_context();
+        self.tap_release.set(None);
+        self.preflight.replace(Arc::from([]));
+        self.needs_dictionary_guide.set(false);
+        self.generation.set(0);
+        let focus_cookie = self.thread_focus_cookie.take();
+        let event_cookie = self.thread_manager_event_cookie.take();
+        if let Some(manager) = manager {
+            let source = manager.cast::<ITfSource>();
+            let unadvise = |cookie: Option<u32>| -> windows::core::Result<()> {
+                let Some(cookie) = cookie else {
+                    return Ok(());
+                };
+                let event_source = source.as_ref().map_err(Clone::clone)?;
+                unsafe { event_source.UnadviseSink(cookie) }
+            };
+            let thread_focus_unadvise = unadvise(focus_cookie);
+            let event_unadvise = unadvise(event_cookie);
+            let key_unadvise =
+                manager
+                    .cast::<ITfKeystrokeMgr>()
+                    .and_then(|keystroke_manager| unsafe {
+                        keystroke_manager.UnadviseKeyEventSink(thread_id)
+                    });
+            thread_focus_unadvise
+                .and(event_unadvise)
+                .and(key_unadvise)?;
+        }
+        Ok(())
+    }
+
+    fn handle_key_up(
+        &self,
+        context: Ref<ITfContext>,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::core::Result<windows::core::BOOL> {
+        if self.take_local_toggle_release(wparam, lparam) {
+            self.complete_local_toggle(&context);
+        }
+        Ok(false.into())
+    }
+}
+
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(
         &self,
@@ -153,20 +212,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     ) -> windows::core::Result<()> {
         guard_com("TextService::Activate", || {
             tsf_debug!("Activate entered thread_id={thread_id}");
-            self.wake_pending.set(false);
-            self.remove_language_bar();
-            self.reset_notifier();
-            self.presenter.deactivate();
-            clear_slot(&self.engine);
-            clear_slot(&self.thread_manager);
-            self.reset_context();
-            self.tap_release.set(None);
-            self.reset_runtime_state();
-            self.preflight.replace(Arc::from([]));
-            self.generation.set(0);
+            let _ = self.teardown_active_state(false);
             self.thread_id.set(thread_id);
-            self.thread_manager_event_cookie.set(None);
-            self.thread_focus_cookie.set(None);
             runtime::schedule_runtime_start()
                 .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
 
@@ -227,40 +274,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Deactivate(&self) -> windows::core::Result<()> {
         guard_com("TextService::Deactivate", || {
             tsf_debug!("Deactivate entered");
-            self.wake_pending.set(false);
-            // Drop the wake window first, so a message that is already queued
-            // cannot apply an action while the transport is being torn down.
-            self.reset_notifier();
-            self.reset_runtime_state();
-            self.detach_all();
-            self.presenter.deactivate();
-            self.remove_language_bar();
-            clear_slot(&self.engine);
-            let manager = self.thread_manager.borrow_mut().take();
-            let thread_id = self.thread_id.replace(0);
-            self.reset_context();
-            if let Some(manager) = manager {
-                let source = manager.cast::<ITfSource>();
-                let unadvise = |cookie: Option<u32>| -> windows::core::Result<()> {
-                    let Some(cookie) = cookie else {
-                        return Ok(());
-                    };
-                    let event_source = source.as_ref().map_err(Clone::clone)?;
-                    unsafe { event_source.UnadviseSink(cookie) }
-                };
-                let thread_focus_unadvise = unadvise(self.thread_focus_cookie.take());
-                let event_unadvise = unadvise(self.thread_manager_event_cookie.take());
-                let key_unadvise =
-                    manager
-                        .cast::<ITfKeystrokeMgr>()
-                        .and_then(|keystroke_manager| unsafe {
-                            keystroke_manager.UnadviseKeyEventSink(thread_id)
-                        });
-                thread_focus_unadvise
-                    .and(event_unadvise)
-                    .and(key_unadvise)?;
-            }
-            Ok(())
+            self.teardown_active_state(true)
         })
     }
 }
@@ -327,10 +341,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         guard_com("TextService::OnTestKeyUp", || {
-            if self.take_local_toggle_release(wparam, lparam) {
-                self.complete_local_toggle(&context);
-            }
-            Ok(false.into())
+            self.handle_key_up(context, wparam, lparam)
         })
     }
 
@@ -365,7 +376,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             self.apply_pending_candidate_actions();
             let owned_context = raw_context.clone();
             Ok(self
-                .apply_engine_key(&owned_context, ctx_key, stroke, false)
+                .apply_engine_key(&owned_context, ctx_key, stroke)
                 .into())
         })
     }
@@ -377,10 +388,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         guard_com("TextService::OnKeyUp", || {
-            if self.take_local_toggle_release(wparam, lparam) {
-                self.complete_local_toggle(&context);
-            }
-            Ok(false.into())
+            self.handle_key_up(context, wparam, lparam)
         })
     }
 

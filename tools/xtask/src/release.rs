@@ -151,8 +151,3 @@ fn release_tags(root: &Path, group: Group) -> Result<(Vec<String>, versions::Ver
     }
     Ok((tags, versions))
 }
-
-#[cfg(test)]
-mod tests {
-    crate::tests::yivacy_tests!(release);
-}

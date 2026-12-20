@@ -1,5 +1,7 @@
 import type {
-  AbbreviationPresetId, CandidateOverridePage, CandidateTagConfig, CandidateUiConfig, ConfigIssue,
+  AbbreviationPresetId, CandidateActionKind, CandidateAppendEvent, CandidateIntent,
+  CandidateMenuTarget, CandidateOverridePage, CandidateSnapshot, CandidateStateEvent,
+  CandidateTagConfig, CandidateUiConfig, CandidateViewport, CandidateWindowLimits, ConfigIssue,
   EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId,
   SettingsSection, SettingsState, ToggleShortcutKeyId, UserDictionaryLayer,
   UserContextBigramPage, UserDataMergeReport, UserDictionaryPage, UserDictionarySort,
@@ -54,6 +56,30 @@ type SettingsCommands = {
   settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;
 };
 
+export type CandidateCommands = {
+  candidate_select: { candidateId: number; snapshotRevision: number };
+  candidate_menu_open: { target: CandidateMenuTarget };
+  candidate_menu_ready: undefined;
+  candidate_menu_size: { menuId: number; width: number; height: number };
+  candidate_action: { candidateId: number; snapshotRevision: number; action: CandidateActionKind };
+  candidate_viewport: { viewport: CandidateViewport };
+  candidate_finish_exit: { generation: number };
+};
+
+export type TauriEvents = {
+  "candidate-snapshot": CandidateSnapshot;
+  "candidate-append": CandidateAppendEvent;
+  "candidate-state": CandidateStateEvent;
+  "candidate-intent": CandidateIntent;
+  "candidate-display-changed": CandidateWindowLimits | null;
+  "candidate-ui-changed": CandidateUiConfig;
+  "candidate-tags-changed": CandidateTagConfig;
+  "candidate-menu-open": CandidateMenuTarget;
+  "settings-navigate": SettingsSection;
+  "settings-visibility": boolean;
+};
+
 export type SettingsCommand = keyof SettingsCommands;
+export type CandidateCommand = keyof CandidateCommands;
 export type CommandArgs<K extends SettingsCommand> = SettingsCommands[K]["args"];
 export type CommandResult<K extends SettingsCommand> = SettingsCommands[K]["result"];

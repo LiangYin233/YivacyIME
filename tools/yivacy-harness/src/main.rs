@@ -183,26 +183,13 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
 }
 
 fn resolve_ort_dylib(reranker_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = explicit {
-        return Some(path.to_path_buf());
-    }
-    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        return Some(path);
-    }
-    let in_reranker = reranker_dir.join("onnxruntime.dll");
-    if in_reranker.is_file() {
-        return Some(in_reranker);
-    }
+    let mut dirs_after_env = vec![reranker_dir.to_path_buf()];
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(sibling) = exe.parent().map(|dir| dir.join("onnxruntime.dll")) {
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+        if let Some(dir) = exe.parent() {
+            dirs_after_env.push(dir.to_path_buf());
         }
     }
-    let staged = Path::new("build/onnxruntime/onnxruntime.dll");
-    staged.is_file().then(|| staged.to_path_buf())
+    dirs_after_env.push(PathBuf::from("build/onnxruntime"));
+    let refs: Vec<&Path> = dirs_after_env.iter().map(PathBuf::as_path).collect();
+    yivacy_host::files::resolve_ort_dylib(explicit, &[], &refs)
 }

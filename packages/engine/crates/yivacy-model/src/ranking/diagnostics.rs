@@ -251,19 +251,7 @@ impl CandidateRanker<'_> {
                 )
             } else if !candidate.is_correction() && candidate.source == CandidateSource::Dictionary
             {
-                let lookup_code = entry
-                    .lookup_code
-                    .as_deref()
-                    .unwrap_or(candidate.code.as_str());
-                let reading = match entry.key_id {
-                    Some(key_id) if self.dictionary.key_is_authoritative(key_id) => self
-                        .dictionary
-                        .key_syllables(key_id)
-                        .map(str::to_owned)
-                        .collect(),
-                    Some(_) => vec![lookup_code.to_owned()],
-                    None => Vec::new(),
-                };
+                let (_, reading) = self.fallback_reading(entry);
                 (vec![candidate.text.chars().count()], reading)
             } else {
                 (Vec::new(), Vec::new())

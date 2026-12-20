@@ -127,7 +127,7 @@ typedef struct YivacyLocalDateTime {
 /* Optional local-clock callback invoked by the `uusj`/`uurq` time mode.
  * When non-NULL, both this function's code and `clock_user_data` MUST remain
  * valid and thread-safe from `yivacy_engine_open` until
- * `yivacy_engine_close` returns. The callback may run on an engine worker
+ * `yivacy_engine_destroy` returns. The callback may run on an engine worker
  * thread. */
 typedef bool (*YivacyClockFn)(void *user_data, YivacyLocalDateTime *out_time);
 
@@ -177,7 +177,7 @@ typedef struct YivacyEngineOpenOptions {
     YivacyBytesView symbol_overrides_json;
     /* `clock_fn` and `clock_user_data` form one callback contract. When
      * `clock_fn` is non-NULL, both remain valid and thread-safe from
-     * `yivacy_engine_open` until `yivacy_engine_close` returns. */
+     * `yivacy_engine_open` until `yivacy_engine_destroy` returns. */
     YivacyClockFn clock_fn;
     void *clock_user_data;
     const YivacyLearningStore *learning_store;

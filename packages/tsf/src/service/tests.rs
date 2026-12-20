@@ -232,8 +232,7 @@ macro_rules! yivacy_tests {
             assert!(state.tap_release.get().is_none());
             assert!(state.prepared_key.get().is_none());
             // Disconnects compare as generation zero; reconnects compare by generation.
-            assert!(connection_changed(1, 1, false) && connection_changed(1, 2, true));
-            assert!(!connection_changed(0, 1, false) && !connection_changed(2, 2, true));
+            assert_eq!(state.generation.get(), 0);
             let slot = Rc::new(RefCell::new(CompositionSlot::default()));
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, false));
             assert!(state.should_run_async_edit(0x1234, &slot, 0, true));

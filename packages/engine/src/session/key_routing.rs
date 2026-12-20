@@ -310,19 +310,7 @@ impl Session {
         identity: KeyIdentity,
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        if !self.is_composing()
-            && matches!(
-                output,
-                ConfigKeyOutput::Backspace
-                    | ConfigKeyOutput::Delete
-                    | ConfigKeyOutput::Cancel
-                    | ConfigKeyOutput::Commit
-                    | ConfigKeyOutput::SelectCandidate
-                    | ConfigKeyOutput::SelectCandidateAt { .. }
-                    | ConfigKeyOutput::MoveCursor { .. }
-                    | ConfigKeyOutput::Navigate { .. }
-            )
-        {
+        if !self.is_composing() && !output.consumes_key_down_when_idle() {
             return Ok(self.pass_through(identity));
         }
         match output {
@@ -353,14 +341,12 @@ impl Session {
                 let was_composing = self.is_composing();
                 let result = self.handle(Action::CommitText(text));
                 self.finish_handle_on_limit(identity, result, |_| was_composing)
-                    .map(|(decision, _)| decision)
             }
             ConfigKeyOutput::Backspace => self.execute_edit(identity, Action::Backspace),
             ConfigKeyOutput::Delete => self.execute_edit(identity, Action::Delete),
             ConfigKeyOutput::Cancel => {
                 let result = self.handle(Action::Cancel);
                 self.finish_handle_on_limit(identity, result, |_| true)
-                    .map(|(decision, _)| decision)
             }
             ConfigKeyOutput::Commit => self
                 .commit_active_with_suffix(context, "", identity)
@@ -422,7 +408,6 @@ impl Session {
             )
         });
         self.or_consume_on_limit(identity, outcome)
-            .map(|(decision, _)| decision)
     }
 
     fn execute_mapped_text(
@@ -438,13 +423,13 @@ impl Session {
                 text
             };
             let result = self.handle(Action::CommitText(text));
-            self.finish_handle_on_limit(identity, result, |_| false)
+            self.finish_handle_on_limit_flag(identity, result, |_| false)
         } else {
             self.commit_active_with_suffix(context, &text, identity)
         }
     }
 
-    fn or_consume_on_limit(
+    fn or_consume_on_limit_flag(
         &mut self,
         identity: KeyIdentity,
         outcome: Result<KeyRoutingDecision, YivacyError>,
@@ -465,7 +450,16 @@ impl Session {
         }
     }
 
-    fn finish_handle_on_limit(
+    fn or_consume_on_limit(
+        &mut self,
+        identity: KeyIdentity,
+        outcome: Result<KeyRoutingDecision, YivacyError>,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        self.or_consume_on_limit_flag(identity, outcome)
+            .map(|(decision, _)| decision)
+    }
+
+    fn finish_handle_on_limit_flag(
         &mut self,
         identity: KeyIdentity,
         result: Result<Arc<Snapshot>, YivacyError>,
@@ -481,17 +475,27 @@ impl Session {
                 changed,
             )
         });
-        self.or_consume_on_limit(identity, outcome)
+        self.or_consume_on_limit_flag(identity, outcome)
     }
 
-    fn commit_default_on_limit(
+    fn finish_handle_on_limit(
+        &mut self,
+        identity: KeyIdentity,
+        result: Result<Arc<Snapshot>, YivacyError>,
+        candidates_changed: impl FnOnce(&Snapshot) -> bool,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        self.finish_handle_on_limit_flag(identity, result, candidates_changed)
+            .map(|(decision, _)| decision)
+    }
+
+    fn commit_default_on_limit_flag(
         &mut self,
         identity: KeyIdentity,
         suffix: &str,
         candidates_changed_on_clear: bool,
     ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
         let result = self.commit_default_candidate(self.mode, suffix);
-        self.finish_handle_on_limit(identity, result, |snapshot| {
+        self.finish_handle_on_limit_flag(identity, result, |snapshot| {
             snapshot.committed.is_some() || candidates_changed_on_clear
         })
     }
@@ -511,12 +515,12 @@ impl Session {
         }
         if let Some(candidate_id) = self.active_candidate(context) {
             let result = self.commit_candidate_with_suffix(candidate_id, suffix);
-            return self.finish_handle_on_limit(identity, result, |snapshot| {
+            return self.finish_handle_on_limit_flag(identity, result, |snapshot| {
                 snapshot.committed.is_some() || !before_candidates_empty
             });
         }
 
-        self.commit_default_on_limit(identity, suffix, !before_candidates_empty)
+        self.commit_default_on_limit_flag(identity, suffix, !before_candidates_empty)
     }
 
     fn select_current_candidate(
@@ -529,13 +533,12 @@ impl Session {
                 return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
             }
             return self
-                .commit_default_on_limit(identity, "", false)
+                .commit_default_on_limit_flag(identity, "", false)
                 .map(|(decision, _)| decision);
         };
 
         let result = self.select_candidate_deferred(candidate_id);
         self.finish_handle_on_limit(identity, result, |_| true)
-            .map(|(decision, _)| decision)
     }
 
     fn select_candidate_at(
@@ -555,7 +558,6 @@ impl Session {
         };
         let result = self.select_candidate_deferred(candidate_id);
         self.finish_handle_on_limit(identity, result, |_| true)
-            .map(|(decision, _)| decision)
     }
 
     fn pass_key_to_host(
@@ -592,14 +594,21 @@ impl Session {
         })
     }
 
+    fn viewport_seat(
+        &self,
+        viewport: &yivacy_rules::KeyCandidateViewport,
+        offset: usize,
+    ) -> Option<usize> {
+        (offset < usize::from(viewport.page_len)).then(|| viewport.page_start as usize + offset)
+    }
+
     fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
         let viewport = context
             .viewport
             .as_ref()
             .filter(|viewport| viewport.generation == self.snapshot.generation)?;
         let offset = usize::try_from(viewport.selected_index?).ok()?;
-        let seat = (offset < usize::from(viewport.page_len))
-            .then(|| viewport.page_start as usize + offset)?;
+        let seat = self.viewport_seat(viewport, offset)?;
         self.snapshot
             .candidates
             .get(seat)
@@ -619,7 +628,7 @@ impl Session {
         else {
             return Some(offset);
         };
-        (offset < usize::from(viewport.page_len)).then(|| viewport.page_start as usize + offset)
+        self.viewport_seat(viewport, offset)
     }
 
     fn candidate_id_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<u32> {
@@ -693,22 +702,7 @@ fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {
 }
 
 fn is_non_editing_key(virtual_key: u16) -> bool {
-    matches!(
-        virtual_key,
-        VK_SHIFT
-            | VK_LSHIFT
-            | VK_RSHIFT
-            | VK_CONTROL
-            | VK_LCONTROL
-            | VK_RCONTROL
-            | VK_MENU
-            | VK_LMENU
-            | VK_RMENU
-            | VK_LWIN
-            | VK_RWIN
-            | VK_CAPITAL
-            | VK_SNAPSHOT
-    )
+    own_modifier(virtual_key) != 0 || matches!(virtual_key, VK_CAPITAL | VK_SNAPSHOT)
 }
 
 fn is_text_key(stroke: KeyStroke) -> bool {

@@ -80,15 +80,12 @@ export function GuidePage() {
       }));
     };
     updateIndicator(true);
-    const onResize = () => updateIndicator(false);
-    window.addEventListener("resize", onResize);
     const observer =
       typeof ResizeObserver !== "undefined" && stepperRef.current
         ? new ResizeObserver(() => updateIndicator(false))
         : null;
     if (observer && stepperRef.current) observer.observe(stepperRef.current);
     return () => {
-      window.removeEventListener("resize", onResize);
       observer?.disconnect();
     };
   }, [step]);
@@ -157,7 +154,7 @@ export function GuidePage() {
         <div className={`guide-canvas is-${dir}`} key={step}>
           {step === "welcome" ? (
             <section className="guide-welcome" aria-label="欢迎使用 Yivacy IME">
-              <h1 className="guide-sr-only">欢迎使用 Yivacy IME</h1>
+              <h1 className="sr-only">欢迎使用 Yivacy IME</h1>
               <CalligraphyPhrase />
               <footer className="guide-nav-bar">
                 <button

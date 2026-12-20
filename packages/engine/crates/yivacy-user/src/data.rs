@@ -18,7 +18,6 @@ use yivacy_types::{
 pub struct UserDataExport {
     pub entries: Vec<UserDataEntry>,
     pub context_bigrams: Vec<UserContextBigram>,
-    /// Documents written before candidate overrides existed parse as empty.
     #[serde(default)]
     pub overrides: Vec<CandidateOverrideRow>,
 }

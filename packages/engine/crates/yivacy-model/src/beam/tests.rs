@@ -560,7 +560,8 @@ macro_rules! yivacy_tests {
                 scoring: &scoring,
                 cancellation: None,
             };
-            let mut score_cache = BeamScoreCache::default();
+            let mut octagram_contexts = OctagramContextCache::with_default_limit();
+            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
             macro_rules! rank {
@@ -666,7 +667,8 @@ macro_rules! yivacy_tests {
                 scoring: &scoring,
                 cancellation: None,
             };
-            let mut score_cache = BeamScoreCache::default();
+            let mut octagram_contexts = OctagramContextCache::with_default_limit();
+            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
 
@@ -1451,9 +1453,7 @@ macro_rules! yivacy_tests {
             // A committed replacement is returned; an unacquired cache is left untouched.
             let shared = Arc::new(Mutex::new(vec![1u8]));
             let mut lease = CacheLease::<Vec<u8>>::acquire(Some(Arc::clone(&shared)));
-            let mut value = lease.take();
-            value.push(4);
-            lease.put(value);
+            lease.value_mut().push(4);
             let restored = lease.into_shared();
             assert!(Arc::ptr_eq(&shared, &restored));
             assert_eq!(*shared.lock().expect("cache lock"), vec![1, 4]);
@@ -1578,7 +1578,8 @@ macro_rules! yivacy_tests {
                 ends_input,
                 prepared_context,
             };
-            let mut score_cache = BeamScoreCache::default();
+            let mut octagram_contexts = OctagramContextCache::with_default_limit();
+            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
             let mut arena = PathArena::default();
@@ -1736,7 +1737,8 @@ macro_rules! yivacy_tests {
                             ends_input,
                             prepared_context: prep_ctx.as_ref(),
                         };
-                        let mut pruned_sc = BeamScoreCache::default();
+                        let mut pruned_oct = OctagramContextCache::with_default_limit();
+                        let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
                         let mut pruned_rc = BeamRankCache::default();
                         let mut pruned_scratch = RankEdgeScratch::new();
                         let pruned_status = ranking::rank_edge_entries_with_mode::<true>(
@@ -1747,7 +1749,8 @@ macro_rules! yivacy_tests {
                         )
                         .unwrap();
 
-                        let mut full_sc = BeamScoreCache::default();
+                        let mut full_oct = OctagramContextCache::with_default_limit();
+                        let mut full_sc = BeamScoreCache::new(&mut full_oct);
                         let mut full_rc = BeamRankCache::default();
                         let mut full_scratch = RankEdgeScratch::new();
                         let full_status = ranking::rank_edge_entries_with_mode::<false>(

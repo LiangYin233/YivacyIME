@@ -913,7 +913,7 @@ pub(crate) mod windows_pipe {
         }
     }
 
-    fn wide(value: &str) -> Vec<u16> {
+    pub(crate) fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
 
@@ -1025,9 +1025,7 @@ pub(crate) mod windows_pipe {
 
 #[cfg(windows)]
 mod process_mutex {
-    use super::{os_error, own, PipeError};
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use super::{os_error, own, windows_pipe::wide, PipeError};
     use std::os::windows::io::OwnedHandle;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -1043,7 +1041,7 @@ mod process_mutex {
 
     impl ProcessMutex {
         pub fn acquire(name: &str) -> Result<Option<Self>, PipeError> {
-            let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+            let wide = wide(name);
             let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }
                 .map_err(|error| PipeError::Io(os_error(error)))?;
             let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -1062,7 +1060,7 @@ mod process_mutex {
         /// Opens the existing object instead of creating one, so a probe can
         /// never make a concurrent `acquire` believe the name is taken.
         pub fn exists(name: &str) -> bool {
-            let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+            let wide = wide(name);
             match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) } {
                 // SAFETY: OpenMutexW returned a new owned kernel handle.
                 Ok(handle) => {

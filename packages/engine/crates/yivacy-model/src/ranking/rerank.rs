@@ -271,25 +271,26 @@ impl<'a> CandidateRanker<'a> {
         let (limit, scoring) =
             lexical_scoring(char_count, usize::from(binding.params.max_candidates))?;
         let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
+        let matches_batch = |entry: &RankedEntry, role: CandidateRole| {
+            self.is_rerank_eligible(entry, max_candidate_chars)
+                && entry.match_kind == CandidateMatchKind::FullSpelling
+                && entry.candidate.text.chars().count() == char_count
+                && scoring.accepts_lexical_role(role)
+                && binding.model.supports_lexical_text(&entry.candidate.text)
+        };
         let first_role = self.classify_candidate(first);
-        let first_matches = self.is_rerank_eligible(first, max_candidate_chars)
-            && first.match_kind == CandidateMatchKind::FullSpelling
-            && first.candidate.text.chars().count() == char_count
-            && scoring.accepts_lexical_role(first_role)
-            && binding.model.supports_lexical_text(&first.candidate.text);
-        if !first_matches {
+        if !matches_batch(first, first_role) {
             return None;
         }
         let mut indices = Vec::with_capacity(limit);
-        let mut composed_sentences = 0usize;
-        for (index, entry) in ranked.iter().enumerate() {
+        indices.push(0);
+        let mut composed_sentences = usize::from(first_role == CandidateRole::ComposedSentence);
+        for (index, entry) in ranked.iter().enumerate().skip(1) {
+            if indices.len() == limit {
+                break;
+            }
             let role = self.classify_candidate(entry);
-            if !self.is_rerank_eligible(entry, max_candidate_chars)
-                || entry.match_kind != CandidateMatchKind::FullSpelling
-                || entry.candidate.text.chars().count() != char_count
-                || !scoring.accepts_lexical_role(role)
-                || !binding.model.supports_lexical_text(&entry.candidate.text)
-            {
+            if !matches_batch(entry, role) {
                 continue;
             }
             if role == CandidateRole::ComposedSentence {
@@ -299,9 +300,6 @@ impl<'a> CandidateRanker<'a> {
                 composed_sentences += 1;
             }
             indices.push(index);
-            if indices.len() == limit {
-                break;
-            }
         }
         (indices.len() >= 2).then_some((indices, scoring))
     }

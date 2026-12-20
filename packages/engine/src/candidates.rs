@@ -288,7 +288,7 @@ fn promote_pinned(
 
 impl Engine {
     pub(super) fn resolve_extension<'a>(&self, raw_input: &'a str) -> Option<ExtensionTrigger<'a>> {
-        self.extension_resources.mode_registry.resolve(raw_input)
+        self.extension_resources.resolve_trigger(raw_input)
     }
 
     fn extension_computation(

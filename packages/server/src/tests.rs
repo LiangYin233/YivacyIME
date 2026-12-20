@@ -78,8 +78,26 @@ macro_rules! yivacy_tests {
             let missing_emoji = dir.path().join("no_emoji.json");
             let missing_symbol = dir.path().join("no_symbol.json");
             let loaded = load_extension_resources(&missing_emoji, &missing_symbol).unwrap();
-            assert!(!loaded.emoji_table.lookup("kaixin").is_empty());
-            assert!(!loaded.symbol_table.lookup("jia").is_empty());
+            let emoji_cfg = yivacy_engine::ExtensionConfig {
+                emoji_enabled: true,
+                symbol_enabled: false,
+                ..yivacy_engine::ExtensionConfig::default()
+            };
+            let symbol_cfg = yivacy_engine::ExtensionConfig {
+                emoji_enabled: false,
+                symbol_enabled: true,
+                ..yivacy_engine::ExtensionConfig::default()
+            };
+            assert!(!loaded
+                .presentation_candidates("kaixin", 0, emoji_cfg, None)
+                .unwrap()
+                .unwrap()
+                .is_empty());
+            assert!(!loaded
+                .presentation_candidates("jia", 0, symbol_cfg, None)
+                .unwrap()
+                .unwrap()
+                .is_empty());
 
             let write = |name: &str, body: &str| {
                 let path = dir.path().join(name);
@@ -95,8 +113,22 @@ macro_rules! yivacy_tests {
                 r#"[{"codes":["symtest"],"symbol":"§","label":null}]"#,
             );
             let overridden = load_extension_resources(&user_emoji, &user_symbol).unwrap();
-            assert_eq!(overridden.emoji_table.lookup("tagtest")[0].text, "✨");
-            assert_eq!(overridden.symbol_table.lookup("symtest")[0].text, "§");
+            assert_eq!(
+                overridden
+                    .presentation_candidates("tagtest", 0, emoji_cfg, None)
+                    .unwrap()
+                    .unwrap()[0]
+                    .text,
+                "✨"
+            );
+            assert_eq!(
+                overridden
+                    .presentation_candidates("symtest", 0, symbol_cfg, None)
+                    .unwrap()
+                    .unwrap()[0]
+                    .text,
+                "§"
+            );
 
             let bad = write("bad.json", "{not json");
             assert!(load_extension_resources(&bad, &missing_symbol).is_err());
@@ -341,6 +373,7 @@ macro_rules! yivacy_tests {
                 state: Mutex::new(QueryWorkerState {
                     pending: None,
                     latest: None,
+                    completed: None,
                     shutdown: false,
                 }),
                 notify: Condvar::new(),
@@ -395,8 +428,7 @@ macro_rules! yivacy_tests {
             assert!(rejected_tok.load(AtomicOrdering::Acquire));
 
             // Spawned worker executes submitted work and delivers the result.
-            let completions = Arc::new(Mutex::new(VecDeque::new()));
-            let worker = QueryWorker::spawn(Arc::clone(&completions)).unwrap();
+            let worker = QueryWorker::spawn().unwrap();
             let final_tok = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let final_query = session
                 .prepare_candidate_query(Arc::clone(&final_tok))
@@ -408,7 +440,7 @@ macro_rules! yivacy_tests {
             }));
             let deadline = Instant::now() + Duration::from_secs(2);
             let completed = loop {
-                if let Some(item) = completions.lock().unwrap().pop_front() {
+                if let Some(item) = worker.take_completed() {
                     break item;
                 }
                 assert!(Instant::now() < deadline, "query worker timed out");
@@ -420,7 +452,7 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(applied.candidates[0].text, "你好");
-            assert!(completions.lock().unwrap().is_empty());
+            assert!(worker.take_completed().is_none());
             worker.shutdown();
         }
     };

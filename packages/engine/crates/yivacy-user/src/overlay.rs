@@ -82,6 +82,7 @@ impl PhraseState {
             .unwrap_or(&[])
     }
 
+    #[cfg(test)]
     fn counters(&self) -> impl Iterator<Item = Counters> + '_ {
         self.permanent
             .as_ref()
@@ -539,7 +540,8 @@ impl UserOverlay {
         self.learned_word_index = LearnedWordIndex::new(words);
     }
 
-    pub fn frequency(&self, code: &str, text: &str) -> i64 {
+    #[cfg(test)]
+    pub(crate) fn frequency(&self, code: &str, text: &str) -> i64 {
         self.phrases
             .get(code)
             .and_then(|entries| entries.get(text))

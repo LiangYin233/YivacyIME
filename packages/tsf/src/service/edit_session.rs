@@ -790,69 +790,59 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
 
     if let Some(commit) = &edit.commit {
         let commit_utf16: Vec<u16> = commit.encode_utf16().collect();
-        return commit_composition(ec, context, composition, &current, &commit_utf16);
+        return finish_composition(ec, context, composition, &current, Some(&commit_utf16));
+    }
+    if edit.end_composition {
+        return finish_composition(ec, context, composition, &current, None);
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
-    if edit.end_composition {
-        clear_display_attribute(context, ec, &range);
-        unsafe {
-            range.SetText(ec, 0, &[])?;
-        }
-        composition.borrow_mut().composition = None;
-        unsafe {
-            current.EndComposition(ec)?;
-        }
-    } else {
-        let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
-        tsf_result("Range.SetText(preedit)", unsafe {
-            range.SetText(ec, 0, &preedit_utf16)
-        })?;
-        tsf_result(
-            "Range.SetCompositionAttribute",
-            apply_display_attribute(context, ec, &range),
-        )?;
-        let cursor_offset = edit.cursor_utf16.min(preedit_utf16.len() as u32);
-        let caret_range = tsf_result(
-            "Range.SetCaretPosition",
-            composition_caret_range(ec, &current, cursor_offset),
-        )?;
-        tsf_result(
-            "Context.SetSelection",
-            set_selection_range(caret_range.clone(), |selection| unsafe {
-                context.SetSelection(ec, std::slice::from_ref(selection))
-            }),
-        )?;
-        let previous = initial_anchor.unwrap_or_else(|| composition.borrow().anchor);
-        if let Some(rect) =
-            measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
-        {
-            composition.borrow_mut().anchor = rect;
-        }
+    let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
+    tsf_result("Range.SetText(preedit)", unsafe {
+        range.SetText(ec, 0, &preedit_utf16)
+    })?;
+    tsf_result(
+        "Range.SetCompositionAttribute",
+        apply_display_attribute(context, ec, &range),
+    )?;
+    let cursor_offset = edit.cursor_utf16.min(preedit_utf16.len() as u32);
+    let caret_range = tsf_result(
+        "Range.SetCaretPosition",
+        composition_caret_range(ec, &current, cursor_offset),
+    )?;
+    tsf_result(
+        "Context.SetSelection",
+        set_selection_range(context, ec, caret_range.clone()),
+    )?;
+    let previous = initial_anchor.unwrap_or_else(|| composition.borrow().anchor);
+    if let Some(rect) =
+        measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
+    {
+        composition.borrow_mut().anchor = rect;
     }
     Ok(())
 }
 
-fn commit_composition(
+fn finish_composition(
     ec: u32,
     context: &ITfContext,
     composition: &RefCell<CompositionSlot>,
     current: &ITfComposition,
-    commit: &[u16],
+    commit: Option<&[u16]>,
 ) -> windows::core::Result<()> {
     let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
     clear_display_attribute(context, ec, &range);
     unsafe {
-        range.SetText(ec, 0, commit)?;
+        range.SetText(ec, 0, commit.unwrap_or(&[]))?;
     }
-    tsf_result("Range.Collapse(commit)", unsafe {
-        range.Collapse(ec, TF_ANCHOR_END)
-    })?;
-    tsf_result(
-        "Context.SetSelection(commit)",
-        set_selection_range(range, |selection| unsafe {
-            context.SetSelection(ec, std::slice::from_ref(selection))
-        }),
-    )?;
+    if commit.is_some() {
+        tsf_result("Range.Collapse(commit)", unsafe {
+            range.Collapse(ec, TF_ANCHOR_END)
+        })?;
+        tsf_result(
+            "Context.SetSelection(commit)",
+            set_selection_range(context, ec, range),
+        )?;
+    }
     composition.borrow_mut().composition = None;
     tsf_result("Composition.EndComposition", unsafe {
         current.EndComposition(ec)
@@ -860,8 +850,9 @@ fn commit_composition(
 }
 
 fn set_selection_range(
+    context: &ITfContext,
+    ec: u32,
     range: ITfRange,
-    set_selection: impl FnOnce(&TF_SELECTION) -> windows::core::Result<()>,
 ) -> windows::core::Result<()> {
     let mut selection = TF_SELECTION {
         range: std::mem::ManuallyDrop::new(Some(range)),
@@ -870,7 +861,7 @@ fn set_selection_range(
             fInterimChar: false.into(),
         },
     };
-    let result = set_selection(&selection);
+    let result = unsafe { context.SetSelection(ec, std::slice::from_ref(&selection)) };
     // SetSelection borrows the selection, so release the range reference that
     // this TF_SELECTION owns before returning either its success or error.
     drop(unsafe { std::mem::ManuallyDrop::take(&mut selection.range) });

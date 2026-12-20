@@ -14,7 +14,6 @@ const KIND_LABELS: Record<CandidateOverrideKind, string> = {
 };
 
 type CandidateOverridePanelProps = {
-  active: boolean;
   page: CandidateOverridePage | null;
   pageIndex: number;
   loading: boolean;
@@ -22,12 +21,11 @@ type CandidateOverridePanelProps = {
 };
 
 /** Stored candidate overrides and the switch that enables the candidate menu. */
-export function CandidateOverridePanel({ active, page, pageIndex, loading, onPageChange }: CandidateOverridePanelProps) {
+export function CandidateOverridePanel({ page, pageIndex, loading, onPageChange }: CandidateOverridePanelProps) {
   const { settings, update, showToast } = useSettings();
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, runClear] = usePendingAction();
   const [clearingEntry, runClearEntry] = usePendingAction();
-  if (!active) return null;
   const menuEnabled = settings.candidate_ui.candidate_menu_enabled;
 
   const totalCount = page?.total_count ?? 0;

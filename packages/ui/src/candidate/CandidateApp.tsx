@@ -9,18 +9,12 @@ import {
 import { useCandidateAppearance, useCandidateTags, useSystemColorMode } from "./useCandidateAppearance";
 import {
   hasTauri,
-  finishCandidateExit,
-  openCandidateMenu,
-  selectCandidate,
+  invokeCandidate,
   sendCandidateTimingMark,
-  sendViewport,
   syncCandidateContentSize,
   watchCandidateTiming,
   subscribeCandidate,
-  subscribeCandidateDisplayChanged,
-  subscribeCandidateIntent,
-  subscribeCandidateAppend,
-  subscribeCandidateState,
+  subscribeEvent,
 } from "../ipc";
 import {
   candidateListBudget,
@@ -53,13 +47,14 @@ import type {
 export const CANDIDATE_MENU_DWELL_MS = 500;
 
 /** Shared markup keeps the measured page identical to the displayed page. */
-function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled, onPageChange, animateHighlight = false }: {
+function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled, onPageChange, animateHighlight = false, measureOnly = false }: {
   presentation: CandidatePresentation;
   candidateTags: CandidateTagConfig;
   selectable: boolean;
   menuEnabled: boolean;
   onPageChange?: (delta: -1 | 1) => void;
   animateHighlight?: boolean;
+  measureOnly?: boolean;
 }) {
   const { snapshot, starts, navigation, limits, direction } = presentation;
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
@@ -92,27 +87,29 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
       );
       if (!row) return;
       const bounds = row.getBoundingClientRect();
-      openCandidateMenu({
-        candidate_id: item.id,
-        text: item.text,
-        snapshot_revision: revision,
-        actionable: item.actionable,
-        user_entry: item.tags?.includes("user") ?? false,
-        pinned: item.pinned === true,
-        anchor_x: bounds.left + bounds.width / 2,
-        anchor_y: bounds.top + bounds.height / 2,
+      invokeCandidate("candidate_menu_open", {
+        target: {
+          candidate_id: item.id,
+          text: item.text,
+          snapshot_revision: revision,
+          actionable: item.actionable,
+          user_entry: item.tags?.includes("user") ?? false,
+          pinned: item.pinned === true,
+          anchor_x: bounds.left + bounds.width / 2,
+          anchor_y: bounds.top + bounds.height / 2,
+        },
       });
     }, CANDIDATE_MENU_DWELL_MS);
     return () => window.clearTimeout(timer);
   }, [hoveredId, selectable, menuEnabled, snapshot]);
 
   useLayoutEffect(() => {
+    if (measureOnly) return;
     const list = listRef.current;
     const highlight = highlightRef.current;
     const selectedRow = navigation.selectedId === null
       ? null
-      : Array.from(list?.querySelectorAll<HTMLElement>(".candidate-row") ?? [])
-        .find((row) => Number(row.dataset.candidateId) === navigation.selectedId) ?? null;
+      : list?.querySelector<HTMLElement>(`[data-candidate-id="${navigation.selectedId}"]`) ?? null;
     if (!selectedRow || !highlight) {
       if (highlight) highlight.style.opacity = "0";
       return;
@@ -124,7 +121,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
     highlight.style.width = `${selectedRow.offsetWidth}px`;
     highlight.style.height = `${selectedRow.offsetHeight}px`;
     highlight.style.opacity = "1";
-  }, [presentation, navigation.selectedId]);
+  }, [presentation, navigation.selectedId, measureOnly]);
 
   return (
     <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={surfaceStyle}>
@@ -143,8 +140,11 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
                   aria-disabled={!selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();
-                    if (selectable && event.button === 0) {
-                      selectCandidate(item.id, snapshot.snapshot_revision);
+                    if (selectable && event.button === 0 && snapshot.snapshot_revision !== undefined) {
+                      invokeCandidate("candidate_select", {
+                        candidateId: item.id,
+                        snapshotRevision: snapshot.snapshot_revision,
+                      });
                     }
                   }}
                   onMouseEnter={() => setHoveredId(item.id)}
@@ -264,12 +264,12 @@ export function CandidateApp() {
         dispatch({ type: "snapshot", snapshot: incoming });
         sendCandidateTimingMark("snapshot", incoming.native_revision);
       }),
-      subscribeCandidateAppend((batch) => {
+      subscribeEvent("candidate-append", (batch) => {
         lastViewport.current = null;
         dispatch({ type: "append", batch });
         sendCandidateTimingMark("snapshot", batch.native_revision);
       }),
-      subscribeCandidateState(({ state: stateUpdate, native_revision, limits, hide_generation }) => {
+      subscribeEvent("candidate-state", ({ state: stateUpdate, native_revision, limits, hide_generation }) => {
         dispatch({
           type: "state",
           stateUpdate,
@@ -278,18 +278,14 @@ export function CandidateApp() {
           hideGeneration: hide_generation,
         });
       }),
-      subscribeCandidateIntent((intent) => {
+      subscribeEvent("candidate-intent", (intent) => {
         dispatch({ type: "intent", intent });
       }),
-      ...(hasTauri
-        ? [
-            subscribeCandidateDisplayChanged((limits) => {
-              rowWidths.current.clear();
-              layoutWidths.current = { candidates: null, widths: [] };
-              dispatch({ type: "display_changed", limits });
-            }),
-          ]
-        : []),
+      subscribeEvent("candidate-display-changed", (limits) => {
+        rowWidths.current.clear();
+        layoutWidths.current = { candidates: null, widths: [] };
+        dispatch({ type: "display_changed", limits });
+      }),
     ];
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
@@ -304,7 +300,7 @@ export function CandidateApp() {
 
   useEffect(() => {
     if (phase === "hidden" && exitedGeneration !== null) {
-      finishCandidateExit(exitedGeneration);
+      invokeCandidate("candidate_finish_exit", { generation: exitedGeneration });
     }
   }, [phase, exitedGeneration]);
 
@@ -463,7 +459,7 @@ export function CandidateApp() {
     const previous = lastViewport.current;
     if (previous && sameCandidateViewport(previous, viewport)) return;
     lastViewport.current = viewport;
-    sendViewport(viewport);
+    invokeCandidate("candidate_viewport", { viewport });
   }, [presentation, presented]);
 
   return (
@@ -506,7 +502,7 @@ export function CandidateApp() {
           }}
           aria-hidden="true"
         >
-          <CandidateSurface presentation={presentation} candidateTags={candidateTags} selectable={false} menuEnabled={false} />
+          <CandidateSurface presentation={presentation} candidateTags={candidateTags} selectable={false} menuEnabled={false} measureOnly />
         </div>
       ) : null}
       {/* Off-screen measurement: identical rows give exact pixel widths. */}

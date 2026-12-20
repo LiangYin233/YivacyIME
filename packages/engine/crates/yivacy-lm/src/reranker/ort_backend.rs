@@ -1141,13 +1141,9 @@ pub(super) fn select_top_k(
         .iter()
         .filter_map(|&(id, ch)| row.get(id).map(|&logit| (logit, id, ch)))
         .collect();
-    let descending =
-        |a: &(f32, usize, char), b: &(f32, usize, char)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
-    if top_k < scored.len() {
-        scored.select_nth_unstable_by(top_k - 1, descending);
-        scored.truncate(top_k);
-    }
-    scored.sort_unstable_by(descending);
+    yivacy_types::retain_top_sorted(&mut scored, top_k, |a, b| {
+        b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+    });
     scored
         .into_iter()
         .map(|(logit, _, ch)| CharPrediction { ch, logit })

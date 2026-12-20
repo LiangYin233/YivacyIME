@@ -255,7 +255,7 @@ impl DataTransaction<'_> {
 
         let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?
             .unwrap_or_default();
-        let id = files::next_import_id(&resource_root, &[])
+        let id = files::next_import_id(&resource_root)
             .map_err(|error| ConfigError::new(&resource_root, error, "no available import id"))?;
         let target = resource_root.join(&id);
         std::fs::rename(&staged.directory, &target)

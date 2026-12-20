@@ -357,69 +357,20 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(100, 3, DictionaryWeightScale::default());
             let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
 
-            let mut cache = BeamScoreCache::default();
+            let mut octagram_contexts = OctagramContextCache::with_default_limit();
+            let mut cache = BeamScoreCache::new(&mut octagram_contexts);
             let history_a = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            fn path<'a>(
-                history: &'a HistorySnapshot,
-                edge_count: u16,
-            ) -> PathScoringContext<'a> {
-                PathScoringContext {
-                    score_q16: 0,
-                    octagram_score_q16: 0,
-                    edge_count,
-                    last_word: "前",
-                    history: Some(history),
-                }
-            }
-            let (path_a, path_b) = (path(&history_a, 0), path(&history_b, 1));
-
-            let windowed = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context_word: None,
-                user_context: Some(&ctx),
-            };
-            fn score<'data>(
-                ctx: &BeamScoringContext<'_>,
-                path: &PathScoringContext<'_>,
-                entry: BeamEntry<'data>,
-                settings: &BeamModelSettings,
-                prepared_entry: &PreparedEntryMetadata,
-                edge_penalty_q16: i32,
-                cache: &mut BeamScoreCache<'data>,
-            ) -> EntryScoreParts {
-                ctx.extension_score_parts_q16(
-                    path,
-                    &ExtensionScoreInput {
-                        entry,
-                        ends_input: true,
-                        has_prior_edge: false,
-                        is_correction_edge: false,
-                        settings,
-                        edge_penalty_q16,
-                        embedded_literal_penalty_q16: 0,
-                        prepared_context: None,
-                        prepared_entry,
-                        prepared_user_score: None,
-                        prepared_octagram_score: None,
-                    },
-                    Some(cache),
-                )
-            }
+            let weight_percent = settings.user_context_weight_percent();
             let entry = BeamEntry::Image(entry);
-            let score_a = score(&windowed, &path_a, entry, &settings, &meta, 0, &mut cache);
-            assert_eq!(score_a.user, 6_000);
-            assert_eq!(score_a.boundary_penalty, 0);
+            let score_a = cache.user_score_q16_prepared(&ctx, &history_a, entry, weight_percent, &meta);
+            assert_eq!(score_a, 6_000);
             assert_eq!(cache.user_scores.len(), 1);
 
-            let score_b = score(&windowed, &path_b, entry, &settings, &meta, 500, &mut cache);
+            let score_b = cache.user_score_q16_prepared(&ctx, &history_b, entry, weight_percent, &meta);
             // Shares cached window entry despite different earlier token "远B".
             assert_eq!(cache.user_scores.len(), 1);
-            assert_eq!(score_b.user, score_a.user);
-            assert!(score_b.boundary_penalty > 0);
-            assert!(score_b.scores(&path_b).0 < score_a.scores(&path_a).0);
+            assert_eq!(score_b, score_a);
 
             // Non-windowed scoring with distinct history preserves separate cache keys.
             let mut unwindowed_ctx = TestUserContext {
@@ -428,24 +379,15 @@ macro_rules! yivacy_tests {
                 ..Default::default()
             };
             unwindowed_ctx.bigrams.insert(("前".into(), "后".into()), 10_000);
-            let unwindowed = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context_word: None,
-                user_context: Some(&unwindowed_ctx),
-            };
             let history_a2 = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
             let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            for (history, edge_count) in [(&history_a2, 0), (&history_b2, 1)] {
-                let _ = score(
-                    &unwindowed,
-                    &path(history, edge_count),
+            for history in [&history_a2, &history_b2] {
+                let _ = cache.user_score_q16_prepared(
+                    &unwindowed_ctx,
+                    history,
                     entry,
-                    &settings,
+                    weight_percent,
                     &meta,
-                    0,
-                    &mut cache,
                 );
             }
             assert_eq!(cache.user_scores.len(), 3);

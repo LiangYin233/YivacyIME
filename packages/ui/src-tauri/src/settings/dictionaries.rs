@@ -182,13 +182,15 @@ fn publish(
                     _ => "dictionary_write_failed",
                 })
             })?;
-        let settings = store::settings_for_transaction(transaction, true).map_err(|error| {
-            if removing {
-                UiError::new("dictionary_removed_refresh_failed")
-            } else {
-                error
-            }
-        })?;
+        let settings = store::ensure_layout(transaction)
+            .and_then(|()| store::project_state(transaction, true))
+            .map_err(|error| {
+                if removing {
+                    UiError::new("dictionary_removed_refresh_failed")
+                } else {
+                    error
+                }
+            })?;
         ready = true;
         Ok(settings)
     });

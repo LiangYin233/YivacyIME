@@ -200,9 +200,10 @@ pub(crate) fn candidate_get_tags(settings: State<'_, SettingsStateStore>) -> Can
 async fn send_user_request(
     request: EngineRequest,
     task_error: &'static str,
+    prefix: &'static str,
 ) -> Result<bool, UiError> {
     super::run_blocking(task_error, move || {
-        exchange_ack(&request, DEFAULT_EXCHANGE_TIMEOUT, "user_dictionary")
+        exchange_ack(&request, DEFAULT_EXCHANGE_TIMEOUT, prefix)
     })
     .await??;
     Ok(true)
@@ -217,6 +218,7 @@ pub(crate) async fn settings_delete_user_entry(
     send_user_request(
         EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
         "user_dictionary_delete_task_failed",
+        "user_dictionary",
     )
     .await
 }
@@ -228,6 +230,7 @@ pub(crate) async fn settings_clear_user_dictionary(
     send_user_request(
         EngineRequest::UserDictionaryClear { scope },
         "user_dictionary_clear_task_failed",
+        "user_dictionary",
     )
     .await
 }
@@ -259,6 +262,7 @@ pub(crate) async fn settings_clear_candidate_override(
     send_user_request(
         EngineRequest::CandidateOverrideClear { code, text },
         "candidate_override_clear_task_failed",
+        "candidate_override",
     )
     .await
 }
@@ -268,6 +272,7 @@ pub(crate) async fn settings_clear_all_candidate_overrides() -> Result<bool, UiE
     send_user_request(
         EngineRequest::CandidateOverrideClearAll,
         "candidate_override_clear_all_task_failed",
+        "candidate_override",
     )
     .await
 }
@@ -343,6 +348,7 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
     send_user_request(
         EngineRequest::UserDataExport { path },
         "user_data_export_task_failed",
+        "user_dictionary",
     )
     .await
 }
@@ -402,6 +408,7 @@ pub(crate) async fn settings_delete_user_context_bigram(
             next_word,
         },
         "user_context_bigram_delete_task_failed",
+        "user_context_bigram",
     )
     .await
 }

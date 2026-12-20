@@ -1,6 +1,6 @@
 use crate::ffi_guard;
 #[cfg(feature = "dict-compiler")]
-use crate::{destroy_boxed, required_utf8_str};
+use crate::required_utf8_str;
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{c_char, CString};
 use std::sync::Arc;
@@ -109,120 +109,102 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     }
 
     ffi_guard(|| {
-        if out_result.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        // SAFETY: `out_result` is non-null and writable per contract.
+        let mut has_errors = false;
+        // SAFETY: `out_result` is checked by `write_boxed_out`; sources per caller contract.
         unsafe {
-            *out_result = std::ptr::null_mut();
-        }
-        if source_count != 0 && sources.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        let raw_sources = if source_count == 0 {
-            &[]
-        } else {
-            // SAFETY: Caller supplies `source_count` valid entries.
-            unsafe { std::slice::from_raw_parts(sources, source_count) }
-        };
-        let mut inputs = Vec::with_capacity(raw_sources.len());
-        for entry in raw_sources {
-            // SAFETY: Caller guarantees `entry.name` is a valid NUL-terminated UTF-8 string.
-            let file = unsafe { required_utf8_str(entry.name) }?;
-            let bytes = if entry.len == 0 {
-                &[]
-            } else if entry.bytes.is_null() {
-                return Err(YivacyError::new(ErrorCode::InvalidInput));
-            } else {
-                // SAFETY: Caller guarantees `entry.bytes[0..entry.len]` is valid.
-                unsafe { std::slice::from_raw_parts(entry.bytes, entry.len) }
-            };
-            inputs.push(DictionarySourceInput {
-                file,
-                bytes,
-                modified_unix_nanos: entry.modified_unix_nanos,
-            });
-        }
-        let options = BuildOptions {
-            max_warnings,
-            ..BuildOptions::default()
-        };
-        let report = build_sources_to_bytes(inputs, options)?;
-        let json_bytes = serde_json::to_vec(&CompileReport {
-            manifest: &report.manifest,
-            warning_count: report.warning_count,
-            error_count: report.error_count,
-            errors: report
-                .diagnostics
-                .iter()
-                .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-                .collect(),
-        })
-        .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        let report_json_len = json_bytes.len();
-        let report_json =
-            CString::new(json_bytes).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            crate::write_boxed_out(out_result, || {
+                if source_count != 0 && sources.is_null() {
+                    return Err(YivacyError::new(ErrorCode::InvalidInput));
+                }
+                let raw_sources = if source_count == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(sources, source_count)
+                };
+                let mut inputs = Vec::with_capacity(raw_sources.len());
+                for entry in raw_sources {
+                    let file = required_utf8_str(entry.name)?;
+                    let bytes = if entry.len == 0 {
+                        &[]
+                    } else if entry.bytes.is_null() {
+                        return Err(YivacyError::new(ErrorCode::InvalidInput));
+                    } else {
+                        std::slice::from_raw_parts(entry.bytes, entry.len)
+                    };
+                    inputs.push(DictionarySourceInput {
+                        file,
+                        bytes,
+                        modified_unix_nanos: entry.modified_unix_nanos,
+                    });
+                }
+                let options = BuildOptions {
+                    max_warnings,
+                    ..BuildOptions::default()
+                };
+                let report = build_sources_to_bytes(inputs, options)?;
+                has_errors = report.error_count != 0;
+                let json_bytes = serde_json::to_vec(&CompileReport {
+                    manifest: &report.manifest,
+                    warning_count: report.warning_count,
+                    error_count: report.error_count,
+                    errors: report
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                        .collect(),
+                })
+                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+                let report_json_len = json_bytes.len();
+                let report_json =
+                    CString::new(json_bytes).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
 
-        let (image_box, image_data, image_len) = if report.error_count == 0 {
-            let boxed = report.dictionary.into_boxed_slice();
-            let ptr = boxed.as_ptr();
-            let len = boxed.len();
-            (Some(boxed), ptr, len)
-        } else {
-            (None, std::ptr::null(), 0)
-        };
+                let (image_box, image_data, image_len) = if !has_errors {
+                    let boxed = report.dictionary.into_boxed_slice();
+                    let ptr = boxed.as_ptr();
+                    let len = boxed.len();
+                    (Some(boxed), ptr, len)
+                } else {
+                    (None, std::ptr::null(), 0)
+                };
 
-        let view = YivacyDictCompileView {
-            image_data,
-            image_len,
-            report_json: report_json.as_ptr(),
-            report_json_len,
-        };
-        let boxed = Box::new(YivacyDictCompileResult {
-            _image: image_box,
-            _report_json: report_json,
-            view,
-        });
-        // SAFETY: `out_result` is valid and writable.
-        unsafe {
-            *out_result = Box::into_raw(boxed);
+                let view = YivacyDictCompileView {
+                    image_data,
+                    image_len,
+                    report_json: report_json.as_ptr(),
+                    report_json_len,
+                };
+                Ok(YivacyDictCompileResult {
+                    _image: image_box,
+                    _report_json: report_json,
+                    view,
+                })
+            })?;
         }
-        if report.error_count != 0 {
+        if has_errors {
             return Err(YivacyError::new(ErrorCode::Parse));
         }
         Ok(())
     })
 }
 
-/// Returns the borrowed view of a [`YivacyDictCompileResult`].
-///
-/// # Safety
-///
-/// `result` must be null or a valid pointer returned by
-/// [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_dict_compile_result_view(
-    result: *const YivacyDictCompileResult,
-) -> *const YivacyDictCompileView {
-    if result.is_null() {
-        return std::ptr::null();
-    }
-    // SAFETY: `result` is non-null and valid per contract.
-    unsafe { &raw const (*result).view }
-}
+crate::ffi_view!(
+    /// Returns the borrowed view of a [`YivacyDictCompileResult`].
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a valid pointer returned by
+    /// [`yivacy_dictionary_compile_sources`].
+    yivacy_dict_compile_result_view(YivacyDictCompileResult) -> YivacyDictCompileView
+);
 
-/// Destroys a [`YivacyDictCompileResult`] handle.
-///
-/// # Safety
-///
-/// `result` must be null or a unique pointer returned by
-/// [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_dict_compile_result_destroy(result: *mut YivacyDictCompileResult) {
-    // SAFETY: Caller passes null or a unique handle returned by `yivacy_dictionary_compile_sources`.
-    unsafe {
-        destroy_boxed(result);
-    }
-}
+crate::ffi_destroy!(
+    /// Destroys a [`YivacyDictCompileResult`] handle.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or a unique pointer returned by
+    /// [`yivacy_dictionary_compile_sources`].
+    yivacy_dict_compile_result_destroy(YivacyDictCompileResult)
+);

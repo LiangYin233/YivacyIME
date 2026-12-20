@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasTauri, invokeSettings, subscribeSettingsNavigate } from "../ipc";
+import { hasTauri, invokeSettings, subscribeEvent } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
 import type { CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
@@ -209,7 +209,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const unlisten = subscribeSettingsNavigate((section) => {
+    const unlisten = subscribeEvent("settings-navigate", (section) => {
       if (!active) return;
       setActiveSection(section);
       void invokeSettings("settings_take_pending_section", undefined);

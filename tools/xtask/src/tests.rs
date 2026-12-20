@@ -35,7 +35,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn generated_themes_and_ui_contracts_match_workspace() {
+        fn generated_ui_contracts_match_workspace() {
             let root = crate::tests::repo_root();
             run(&root, true).expect("generated TypeScript/SCSS artifacts must match Rust sources");
         }
@@ -121,8 +121,6 @@ macro_rules! yivacy_tests {
             assert!(check_manifest_dependencies(&build_dep_doc, &["serde"], &[], "test").is_err());
         }
     };
-
-    (release) => {};
 
     (package) => {
         use super::*;

@@ -13,7 +13,7 @@ test("subscribeEvent disposes late registrations, gates delivery, and reports se
     const { subscribeEvent } = await loadUiModule("src/ipc.ts");
     let ready = 0;
     const seen = [];
-    const unsubscribe = subscribeEvent("test-event", (payload) => seen.push(payload), {
+    const unsubscribe = subscribeEvent("settings-navigate", (payload) => seen.push(payload), {
       onReady: () => { ready += 1; },
     });
     unsubscribe();
@@ -35,7 +35,7 @@ test("subscribeEvent disposes late registrations, gates delivery, and reports se
     const { subscribeEvent } = await loadUiModule("src/ipc.ts");
     const seen = [];
     let ready = 0;
-    const unsubscribe = subscribeEvent("test-event", (payload) => seen.push(payload), {
+    const unsubscribe = subscribeEvent("settings-navigate", (payload) => seen.push(payload), {
       onReady: () => { ready += 1; },
     });
     await flushUi(2);
@@ -53,7 +53,7 @@ test("subscribeEvent disposes late registrations, gates delivery, and reports se
     dom.bridge.listen = () => Promise.reject(failure);
     const { subscribeEvent } = await loadUiModule("src/ipc.ts");
     const errors = [];
-    subscribeEvent("test-event", () => {}, { onError: (error) => errors.push(error) });
+    subscribeEvent("settings-navigate", () => {}, { onError: (error) => errors.push(error) });
     await flushUi(2);
     assert.deepEqual(errors, [failure]);
   } finally {

@@ -149,13 +149,6 @@ impl Ord for GraphQueueEntry {
 }
 
 #[derive(Clone, Copy)]
-enum IndexedGraphSyllable {
-    Boundary,
-    Unknown,
-    Id(u16),
-}
-
-#[derive(Clone, Copy)]
 struct IndexedGraphEdge {
     end: usize,
     correction_edits: u8,
@@ -164,7 +157,7 @@ struct IndexedGraphEdge {
     is_partial: bool,
     is_abbreviation: bool,
     is_fuzzy: bool,
-    syllable: IndexedGraphSyllable,
+    syllable: Option<u16>,
 }
 
 type GraphSearchState = (usize, TrieCursor, u8);
@@ -304,10 +297,13 @@ impl PinyinGraphSearchScratch {
                     return None;
                 }
                 let syllable = match edge.syllable {
-                    None => IndexedGraphSyllable::Boundary,
-                    Some(syllable) => dictionary
-                        .syllable_id(syllable)
-                        .map_or(IndexedGraphSyllable::Unknown, IndexedGraphSyllable::Id),
+                    None => None,
+                    Some(syllable) => {
+                        let Some(id) = dictionary.syllable_id(syllable) else {
+                            return Some(());
+                        };
+                        Some(id)
+                    }
                 };
                 self.graph_edges.push(IndexedGraphEdge {
                     end: edge.end,
@@ -355,7 +351,7 @@ impl PinyinGraphSearchScratch {
                                 is_partial: false,
                                 is_abbreviation: false,
                                 is_fuzzy: false,
-                                syllable: IndexedGraphSyllable::Id(token_id),
+                                syllable: Some(token_id),
                             });
                         } else if reaches_end
                             && ascii_len < token_bytes.len()
@@ -372,7 +368,7 @@ impl PinyinGraphSearchScratch {
                                 is_partial: true,
                                 is_abbreviation: false,
                                 is_fuzzy: false,
-                                syllable: IndexedGraphSyllable::Id(token_id),
+                                syllable: Some(token_id),
                             });
                         }
                     }
@@ -1030,7 +1026,7 @@ impl MemoryDictionary {
             let next_is_abbr = entry.is_abbreviation || edge.is_abbreviation;
             let next_is_fuzzy = entry.is_fuzzy || edge.is_fuzzy;
             let next_cursor = match edge.syllable {
-                IndexedGraphSyllable::Boundary => {
+                None => {
                     if config.mode.accepts_edits(next_edits) {
                         if let Some(key_id) = self.trie_terminal(entry.cursor) {
                             retain_graph_match(
@@ -1054,8 +1050,7 @@ impl MemoryDictionary {
                     );
                     continue;
                 }
-                IndexedGraphSyllable::Unknown => continue,
-                IndexedGraphSyllable::Id(syllable_id) => {
+                Some(syllable_id) => {
                     let Some(cursor) = self.trie_advance(entry.cursor, syllable_id) else {
                         continue;
                     };

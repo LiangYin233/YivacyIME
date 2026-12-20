@@ -6,8 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use yivacy_pinyin::flatten_code;
 use yivacy_types::{
-    is_cancelled, is_valid_entry_text, Candidate, CandidateSource, ErrorCode, YivacyError,
-    MAX_COMMIT_UTF16,
+    is_cancelled, is_valid_entry_text, Candidate, ErrorCode, YivacyError, MAX_COMMIT_UTF16,
 };
 
 const BUILTIN_EMOJI_JSON: &str = include_str!("../../../../../assets/extensions/emoji.json");
@@ -143,8 +142,7 @@ impl PresentationTable {
         if values.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let consumed_code_len = u16::try_from(code.chars().count())
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let consumed_code_len = crate::consumed_code_len(code)?;
         let mut candidates = Vec::new();
         for value in values
             .iter()
@@ -153,16 +151,12 @@ impl PresentationTable {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
-            candidates.push(Candidate {
-                id: 0,
-                text: value.text.clone(),
+            candidates.push(crate::generated_candidate(
+                value.text.clone(),
+                code,
                 consumed_code_len,
-                code: code.to_owned(),
-                source: CandidateSource::Generated,
-                score_q16: 0,
-                attributes: Vec::new(),
-                annotation: value.label.clone(),
-            });
+                value.label.clone(),
+            ));
         }
         Ok(Some(candidates))
     }

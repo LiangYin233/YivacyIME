@@ -12,13 +12,13 @@ import {
 import type { CandidateLayout, CandidateTagConfig, CandidateUiConfig } from "../../types";
 import {
   CANDIDATE_COLOR_KEYS,
+  CANDIDATE_THEMES,
   candidateAppearanceStyle,
   candidateThemeForColors,
   candidateThemeStyle,
   DEFAULT_CANDIDATE_UI,
   type CandidateColorMode,
 } from "../../candidate/appearance";
-import { CANDIDATE_THEMES } from "../../themes";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
 import { usePendingAction } from "../usePendingAction";

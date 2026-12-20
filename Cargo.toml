@@ -13,7 +13,7 @@ members = [
 exclude = ["packages/engine", "packages/engine/crates/*", "packages/ffi", "packages/server"]
 
 [workspace.package]
-version = "0.40.9"
+version = "0.40.10"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"

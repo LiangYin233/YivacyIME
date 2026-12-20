@@ -253,9 +253,7 @@ macro_rules! yivacy_tests {
             assert!(scorer.cache_for_test().get(context, text).is_none());
 
             let dummy = Default::default();
-            scorer
-                .cache_for_test()
-                .insert((context.to_owned(), text.to_owned()), dummy);
+            scorer.cache_for_test().insert(context, text, dummy);
             assert_ne!(scorer.score_texts(TextScoringContext::Host(context), &[text], None), Some(vec![dummy]),);
             assert_eq!(scorer.cache_for_test().get(context, text), Some(dummy));
         }
@@ -611,12 +609,12 @@ macro_rules! yivacy_tests {
                 sum_nll_no_eos: mean,
                 eos_nll: 0.0,
             };
+            assert!(cache.get("", "s0").is_none());
             for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
-                cache.insert(
-                    (String::new(), format!("s{i}")),
-                    score(i as f32, i as f32),
-                );
+                cache.insert("", &format!("s{i}"), score(i as f32, i as f32));
             }
+            assert_eq!(cache.entry_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
+            assert_eq!(cache.live_context_count(), 1);
             assert!(cache.get("", "s0").is_none());
             assert!(cache.get("", "s1").is_none());
             assert!(cache.get("", "s2").is_some());
@@ -624,35 +622,191 @@ macro_rules! yivacy_tests {
 
             // A read refreshes recency, so `s3` outlives the never-read `s4`.
             assert!(cache.get("", "s3").is_some());
-            cache.insert((String::new(), "x0".to_owned()), score(0.0, 0.0));
-            cache.insert((String::new(), "x1".to_owned()), score(0.0, 0.0));
+            cache.insert("", "x0", score(0.0, 0.0));
+            cache.insert("", "x1", score(0.0, 0.0));
             assert!(cache.get("", "s3").is_some());
             assert!(cache.get("", "s4").is_none());
 
             // The same candidate under different left contexts must not share a cache entry.
-            cache.insert(("上文".to_owned(), "候选".to_owned()), score(1.0, 2.0));
-            cache.insert(("另一段".to_owned(), "候选".to_owned()), score(3.0, 4.0));
+            cache.insert("上文", "候选", score(1.0, 2.0));
+            cache.insert("另一段", "候选", score(3.0, 4.0));
             assert_eq!(cache.get("上文", "候选"), Some(score(1.0, 2.0)));
             assert_eq!(cache.get("另一段", "候选"), Some(score(3.0, 4.0)));
+            assert_eq!(cache.live_context_count(), 3);
 
             // Updating an existing key via `insert` refreshes its recency, and repeated
             // refreshes beyond 2 * MAX_NLL_CACHE_ENTRIES trigger compaction without losing LRU order.
             let mut compact_cache = ort_backend::LmScoreCache::default();
             for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
-                compact_cache.insert((String::new(), format!("k{i}")), score(i as f32, 0.0));
+                compact_cache.insert("", &format!("k{i}"), score(i as f32, 0.0));
             }
             for round in 0..3 {
                 for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
                     let val = (i + round * 10_000) as f32;
-                    compact_cache.insert((String::new(), format!("k{i}")), score(val, 1.0));
+                    compact_cache.insert("", &format!("k{i}"), score(val, 1.0));
                 }
             }
             // Refresh k0 via `insert` so k1 becomes the least-recently-used entry.
-            compact_cache.insert((String::new(), "k0".to_owned()), score(99.0, 99.0));
-            compact_cache.insert((String::new(), "new".to_owned()), score(1.0, 1.0));
+            compact_cache.insert("", "k0", score(99.0, 99.0));
+            compact_cache.insert("", "new", score(1.0, 1.0));
             assert_eq!(compact_cache.get("", "k0"), Some(score(99.0, 99.0)));
             assert_eq!(compact_cache.get("", "k1"), None);
             assert_eq!(compact_cache.get("", "new"), Some(score(1.0, 1.0)));
+
+            // Evicting every entry belonging to a context reclaims the context slot.
+            let mut ctx_cache = ort_backend::LmScoreCache::default();
+            for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
+                ctx_cache.insert(&format!("ctx_{i}"), "词", score(i as f32, 0.0));
+            }
+            assert_eq!(ctx_cache.live_context_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
+            for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
+                ctx_cache.insert(&format!("new_ctx_{i}"), "新词", score(i as f32, 1.0));
+            }
+            assert_eq!(ctx_cache.live_context_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
+            assert_eq!(ctx_cache.entry_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
+            assert!(ctx_cache.get("ctx_0", "词").is_none());
+            assert_eq!(ctx_cache.get("new_ctx_0", "新词"), Some(score(0.0, 1.0)));
+        }
+
+        #[test]
+        fn lm_score_cache_handles_hash_collisions_with_exact_equality() {
+            #[derive(Clone, Default)]
+            struct CollidingHasher(u64);
+            impl std::hash::Hasher for CollidingHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, _bytes: &[u8]) {}
+            }
+            #[derive(Clone, Default)]
+            struct AlwaysZeroBuildHasher;
+            impl std::hash::BuildHasher for AlwaysZeroBuildHasher {
+                type Hasher = CollidingHasher;
+                fn build_hasher(&self) -> Self::Hasher {
+                    CollidingHasher(0)
+                }
+            }
+
+            let score = |v: f32| ort_backend::LmTextScore {
+                mean_nll: v,
+                sum_nll: v * 2.0,
+                mean_nll_no_eos: v * 0.5,
+                sum_nll_no_eos: v,
+                eos_nll: 0.0,
+            };
+
+            let mut cache = ort_backend::LmScoreCache::with_hasher(AlwaysZeroBuildHasher);
+            // Distinct contexts and candidates all hash to 0.
+            cache.insert("上文甲", "候选一", score(1.0));
+            cache.insert("上文甲", "候选二", score(2.0));
+            cache.insert("上文乙", "候选一", score(3.0));
+            assert_eq!(cache.get("上文甲", "候选一"), Some(score(1.0)));
+            assert_eq!(cache.get("上文甲", "候选二"), Some(score(2.0)));
+            assert_eq!(cache.get("上文乙", "候选一"), Some(score(3.0)));
+            assert_eq!(cache.get("上文乙", "候选二"), None);
+            assert_eq!(cache.get("上文丙", "候选一"), None);
+
+            // Updating one colliding entry must not affect colliding siblings.
+            cache.insert("上文甲", "候选一", score(10.0));
+            assert_eq!(cache.get("上文甲", "候选一"), Some(score(10.0)));
+            assert_eq!(cache.get("上文甲", "候选二"), Some(score(2.0)));
+            assert_eq!(cache.get("上文乙", "候选一"), Some(score(3.0)));
+
+            // Full-capacity eviction under 100% hash collision still evicts exact LRU entries.
+            for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
+                cache.insert(&format!("c{}", i % 8), &format!("w{i}"), score(i as f32));
+            }
+            assert_eq!(cache.entry_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
+            assert_eq!(cache.get("上文甲", "候选一"), None);
+            assert_eq!(cache.get("上文甲", "候选二"), None);
+            assert_eq!(cache.get("上文乙", "候选一"), None);
+            assert_eq!(cache.get("c0", "w0"), Some(score(0.0)));
+            assert_eq!(cache.get("c7", "w2047"), Some(score(2047.0)));
+        }
+
+        #[test]
+        fn score_texts_handles_empty_partial_hits_and_large_duplicate_batches() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+
+            assert_eq!(
+                scorer.score_texts(TextScoringContext::Session("上下文"), &[], None),
+                Some(Vec::new())
+            );
+            assert_eq!(
+                scorer.score_texts(TextScoringContext::Host("上下文"), &[], None),
+                Some(Vec::new())
+            );
+
+            // Large batch (> INLINE_DEDUP_LIMIT = 16) with duplicates and unique items.
+            let ctx = "今天天气真不错我们下午去";
+            let large_cands: Vec<&str> = vec![
+                "图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西",
+                "喝咖啡", "写代码", "开会议", "做实验", "去机场", "回家去",
+                "学编程", "听音乐", "看小说", "打游戏", "去跑步", "做早饭",
+                "图书馆", "去跑步", "买东西", "新候选一", "图书馆", "新候选二",
+            ];
+            let expected = scorer
+                .score_uncached_batch(
+                    ctx,
+                    &large_cands,
+                    None,
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    &mut Vec::new(),
+                )
+                .unwrap();
+
+            let assert_scores_exact = |actual: &[ort_backend::LmTextScore], label: &str| {
+                assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
+                for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+                    assert_eq!(a.mean_nll.to_bits(), b.mean_nll.to_bits(), "{label}[{i}] mean_nll");
+                    assert_eq!(a.sum_nll.to_bits(), b.sum_nll.to_bits(), "{label}[{i}] sum_nll");
+                    assert_eq!(a.mean_nll_no_eos.to_bits(), b.mean_nll_no_eos.to_bits(), "{label}[{i}] mean_nll_no_eos");
+                    assert_eq!(a.sum_nll_no_eos.to_bits(), b.sum_nll_no_eos.to_bits(), "{label}[{i}] sum_nll_no_eos");
+                    assert_eq!(a.eos_nll.to_bits(), b.eos_nll.to_bits(), "{label}[{i}] eos_nll");
+                }
+            };
+
+            // Seed a subset into the cache to test partial hits with duplicates across the map threshold.
+            let seed = &large_cands[..4];
+            scorer.reset_onnx_call_count();
+            let _ = scorer.score_texts(TextScoringContext::Session(ctx), seed, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 1);
+
+            // Partial hit (4 hits, 16 unique misses, 4 duplicate misses) -> 1 ONNX call, exact bits.
+            let partial = scorer.score_texts(TextScoringContext::Session(ctx), &large_cands, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 2);
+            assert_scores_exact(&partial, "session partial");
+
+            // Full hit -> 0 additional ONNX calls, exact bits.
+            let full_hit = scorer.score_texts(TextScoringContext::Session(ctx), &large_cands, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 2);
+            assert_scores_exact(&full_hit, "session full hit");
+
+            // Host bypass on a different context -> exact bits and zero cache pollution.
+            let host_ctx = "宿主私密上下文测试";
+            let host_out = scorer
+                .score_texts(TextScoringContext::Host(host_ctx), &large_cands, None)
+                .unwrap();
+            assert_eq!(scorer.onnx_call_count(), 3);
+            assert_eq!(host_out.len(), large_cands.len());
+            for &cand in &large_cands {
+                assert!(scorer.cache_for_test().get(host_ctx, cand).is_none());
+            }
+
+            // Large all-unique batch (> INLINE_DEDUP_LIMIT) hits the `None` branch of `deduplicate_batch`.
+            let unique_large = &large_cands[..18];
+            let unique_out = scorer
+                .score_texts(TextScoringContext::Host(host_ctx), unique_large, None)
+                .unwrap();
+            assert_eq!(scorer.onnx_call_count(), 4);
+            assert_eq!(unique_out.len(), unique_large.len());
+            for (i, (a, b)) in unique_out.iter().zip(&host_out[..18]).enumerate() {
+                assert_eq!(a.mean_nll.to_bits(), b.mean_nll.to_bits(), "unique_large[{i}]");
+            }
+            for &cand in unique_large {
+                assert!(scorer.cache_for_test().get(host_ctx, cand).is_none());
+            }
         }
 
         fn tokenizer_bytes(vocab: &[(&str, i64)]) -> Vec<u8> {
@@ -1074,6 +1228,242 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(cache_a.len(), 1);
             assert_eq!(order_v2, order_a);
+        }
+
+        #[test]
+        #[ignore = "release benchmark measuring LmScoreCache latency, hit rate, and per-keystroke refresh"]
+        fn benchmark_lm_score_cache_release() {
+            use std::hint::black_box;
+            use std::time::Instant;
+
+            fn percentile_us(samples: &[u128], p: f64) -> f64 {
+                let mut sorted = samples.to_vec();
+                sorted.sort_unstable();
+                let idx = ((sorted.len().saturating_sub(1)) as f64 * p).round() as usize;
+                sorted[idx] as f64 / 1000.0
+            }
+
+            let score = |v: f32| ort_backend::LmTextScore {
+                mean_nll: v,
+                sum_nll: v * 2.0,
+                mean_nll_no_eos: v * 0.9,
+                sum_nll_no_eos: v * 1.8,
+                eos_nll: v * 0.2,
+            };
+
+            let contexts = [
+                "今天天气真不错我们下午去",
+                "小红对小明说下周一起去",
+                "这份技术方案预计在下个月",
+                "这条河里有很多漂亮的小鱼",
+                "",
+            ];
+            let batch_cands: [&str; 12] = [
+                "图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西",
+                "喝咖啡", "写代码", "开会议", "做实验", "去机场", "回家去",
+            ];
+            let dup_cands: [&str; 12] = [
+                "图书馆", "公园里", "图书馆", "吃晚饭", "公园里", "图书馆",
+                "看电影", "吃晚饭", "打篮球", "图书馆", "公园里", "看电影",
+            ];
+
+            // 1. Direct LmScoreCache micro-benchmarks (lookup hit, lookup miss, batch insert, eviction)
+            let mut cache = ort_backend::LmScoreCache::default();
+            for (ci, &ctx) in contexts.iter().enumerate() {
+                for (ti, &text) in batch_cands.iter().enumerate() {
+                    cache.insert(ctx, text, score((ci * 100 + ti) as f32));
+                }
+            }
+            // Add extra entries so cache is full (MAX_NLL_CACHE_ENTRIES) for eviction bench.
+            let extra = ort_backend::MAX_NLL_CACHE_ENTRIES - contexts.len() * batch_cands.len();
+            for i in 0..extra {
+                cache.insert(
+                    &format!("预热上下文_{}", i % 20),
+                    &format!("填充词_{i}"),
+                    score(i as f32),
+                );
+            }
+
+            let lookup_iters = 50_000usize;
+            // Warmup + hit lookup
+            let mut sum = 0.0f32;
+            for i in 0..1000 {
+                let ctx = contexts[i % contexts.len()];
+                if let Some(ctx_slot) = cache.prepare_context(ctx) {
+                    for &text in &batch_cands {
+                        if let Some(s) = cache.get_with_prepared_context(ctx_slot, text) {
+                            sum += s.mean_nll;
+                        }
+                    }
+                }
+            }
+            black_box(sum);
+            let t0 = Instant::now();
+            let mut sum = 0.0f32;
+            for i in 0..lookup_iters {
+                let ctx = contexts[i % contexts.len()];
+                if let Some(ctx_slot) = cache.prepare_context(ctx) {
+                    for &text in &batch_cands {
+                        if let Some(s) = cache.get_with_prepared_context(ctx_slot, text) {
+                            sum += s.mean_nll;
+                        }
+                    }
+                }
+            }
+            let hit_ns = t0.elapsed().as_nanos() as f64;
+            black_box(sum);
+            println!(
+                "CACHE_HIT_BATCH: batches={lookup_iters} lookups={} avg_batch_ns={:.1} avg_lookup_ns={:.1}",
+                lookup_iters * batch_cands.len(),
+                hit_ns / lookup_iters as f64,
+                hit_ns / (lookup_iters * batch_cands.len()) as f64,
+            );
+
+            // Miss lookup (existing context, missing candidates)
+            let miss_cands = [
+                "未命中一", "未命中二", "未命中三", "未命中四",
+                "未命中五", "未命中六", "未命中七", "未命中八",
+            ];
+            let t0 = Instant::now();
+            let mut hits = 0usize;
+            for i in 0..lookup_iters {
+                let ctx = contexts[i % contexts.len()];
+                if let Some(ctx_slot) = cache.prepare_context(ctx) {
+                    for &text in &miss_cands {
+                        if cache.get_with_prepared_context(ctx_slot, text).is_some() {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            let miss_ns = t0.elapsed().as_nanos() as f64;
+            black_box(hits);
+            println!(
+                "CACHE_MISS_EXISTING_CTX: batches={lookup_iters} avg_batch_ns={:.1} avg_lookup_ns={:.1}",
+                miss_ns / lookup_iters as f64,
+                miss_ns / (lookup_iters * miss_cands.len()) as f64,
+            );
+
+            // Miss lookup (short new context not in cache)
+            let new_ctx = "今天天气很好";
+            let t0 = Instant::now();
+            let mut hits = 0usize;
+            for _ in 0..lookup_iters {
+                if let Some(ctx_slot) = cache.prepare_context(black_box(new_ctx)) {
+                    for &text in &batch_cands {
+                        if cache.get_with_prepared_context(ctx_slot, text).is_some() {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            let new_ctx_ns = t0.elapsed().as_nanos() as f64;
+            black_box(hits);
+            println!(
+                "CACHE_MISS_NEW_CTX: batches={lookup_iters} avg_batch_ns={:.1}",
+                new_ctx_ns / lookup_iters as f64,
+            );
+
+            // Eviction + insert into existing context
+            let evict_iters = 5_000usize;
+            let insert_keys: Vec<String> = (0..evict_iters).map(|i| format!("新词_{i}")).collect();
+            let existing_ctx = contexts[0];
+            let ctx_slot = cache.get_or_create_context(existing_ctx);
+            let t0 = Instant::now();
+            for (i, text) in insert_keys.iter().enumerate() {
+                cache.insert_in_context(ctx_slot, text, score(i as f32));
+            }
+            let evict_ns = t0.elapsed().as_nanos() as f64;
+            println!(
+                "CACHE_EVICT_INSERT_EXISTING_CTX: ops={evict_iters} avg_ns={:.1}",
+                evict_ns / evict_iters as f64,
+            );
+
+            // Update already-resident key
+            let t0 = Instant::now();
+            for (i, text) in insert_keys.iter().rev().take(1000).enumerate() {
+                cache.insert_in_context(ctx_slot, text, score(i as f32 + 1.0));
+            }
+            let upd_ns = t0.elapsed().as_nanos() as f64;
+            println!(
+                "CACHE_UPDATE_EXISTING_KEY: ops=1000 avg_ns={:.1}",
+                upd_ns / 1000.0,
+            );
+
+            // 2. End-to-end OrtLmScorer::score_texts keystroke refresh simulation
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            // Warm up ONNX runtime.
+            let _ = scorer.score_texts(TextScoringContext::Host("预热"), &["测试"], None);
+
+            // Simulate typing with repeated refreshes, partial candidate shifts, duplicates, and Host calls.
+            let mut keystroke_steps: Vec<(&str, &[&str], bool)> = Vec::new();
+            let step_a: &[&str] = &["图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西", "喝咖啡", "写代码"];
+            let step_b: &[&str] = &["图书馆", "公园里", "吃晚饭", "开会议", "做实验", "去机场", "回家去", "写代码"];
+            for &ctx in &contexts[..3] {
+                keystroke_steps.push((ctx, step_a, true)); // cold miss (8)
+                keystroke_steps.push((ctx, step_a, true)); // full hit (8)
+                keystroke_steps.push((ctx, step_b, true)); // partial hit (4 hit, 4 miss)
+                keystroke_steps.push((ctx, &dup_cands, true)); // duplicates (partial hit)
+                keystroke_steps.push((ctx, step_a, true)); // backspace/retype full hit (8)
+                keystroke_steps.push((ctx, &dup_cands, false)); // Host bypass with duplicates
+            }
+
+            scorer.reset_onnx_call_count();
+            let mut checksum_bits = 0u64;
+            let mut total_cands = 0usize;
+            let mut samples_ns = Vec::with_capacity(keystroke_steps.len());
+            let mut hit_step_ns = Vec::new();
+
+            for (step_idx, &(ctx, cands, use_session)) in keystroke_steps.iter().enumerate() {
+                let text_ctx = if use_session {
+                    TextScoringContext::Session(ctx)
+                } else {
+                    TextScoringContext::Host(ctx)
+                };
+                let t0 = Instant::now();
+                let scores = scorer.score_texts(text_ctx, cands, None).unwrap();
+                let elapsed = t0.elapsed().as_nanos();
+                samples_ns.push(elapsed);
+                if use_session && (step_idx % 6 == 1 || step_idx % 6 == 4) {
+                    hit_step_ns.push(elapsed);
+                }
+                total_cands += scores.len();
+                for s in scores {
+                    checksum_bits = checksum_bits
+                        .wrapping_mul(31)
+                        .wrapping_add(u64::from(s.mean_nll.to_bits()));
+                    checksum_bits = checksum_bits
+                        .wrapping_mul(31)
+                        .wrapping_add(u64::from(s.sum_nll.to_bits()));
+                    checksum_bits = checksum_bits
+                        .wrapping_mul(31)
+                        .wrapping_add(u64::from(s.mean_nll_no_eos.to_bits()));
+                    checksum_bits = checksum_bits
+                        .wrapping_mul(31)
+                        .wrapping_add(u64::from(s.sum_nll_no_eos.to_bits()));
+                    checksum_bits = checksum_bits
+                        .wrapping_mul(31)
+                        .wrapping_add(u64::from(s.eos_nll.to_bits()));
+                }
+            }
+            let onnx_calls = scorer.onnx_call_count();
+            let session_cands = 3 * (8 + 8 + 8 + 12 + 8);
+            let session_unique_misses = 3 * (8 + 4);
+            let session_hit_rate =
+                (session_cands - session_unique_misses) as f64 / session_cands as f64 * 100.0;
+            println!(
+                "KEYSTROKE_REFRESH: steps={} total_cands={total_cands} session_hit_rate={session_hit_rate:.1}% onnx_calls={onnx_calls} p50={:.3}us p95={:.3}us p99={:.3}us hit_p50={:.3}us checksum={checksum_bits:#x}",
+                keystroke_steps.len(),
+                percentile_us(&samples_ns, 0.50),
+                percentile_us(&samples_ns, 0.95),
+                percentile_us(&samples_ns, 0.99),
+                percentile_us(&hit_step_ns, 0.50),
+            );
+            assert_eq!(
+                checksum_bits, 0x2328d97e1af44c5f,
+                "NLL bit checksum must match baseline exactly"
+            );
         }
 
         #[test]

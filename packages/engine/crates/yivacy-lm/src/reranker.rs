@@ -507,10 +507,10 @@ impl NeuralReranker {
         let texts = candidates
             .iter()
             .map(|(candidate, _)| candidate.text.as_str());
-        let logits = self
-            .inner
-            .scorer
-            .score_next_characters(context, texts, cache, cancellation)?;
+        let logits =
+            self.inner
+                .scorer
+                .score_next_characters(context, texts, cache, cancellation)?;
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("char_logit", &logits);
         let scores: Vec<f32> = candidates

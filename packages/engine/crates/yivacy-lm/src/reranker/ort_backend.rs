@@ -6,8 +6,9 @@ use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use rustc_hash::FxHashMap as HashMap;
-use std::collections::VecDeque;
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
+use std::collections::{HashMap as StdHashMap, VecDeque};
+use std::hash::BuildHasher;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,8 +39,14 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
     result.as_ref().map_err(|&code| YivacyError::new(code))
 }
 
+struct ContextSlot<S> {
+    key: Arc<str>,
+    scores: StdHashMap<Arc<str>, usize, S>,
+}
+
 struct CacheEntry {
-    key: Arc<(String, String)>,
+    ctx_slot: usize,
+    text: Arc<str>,
     score: LmTextScore,
     #[cfg(feature = "evaluation-diagnostics")]
     details: crate::diagnostics::TokenLoss,
@@ -60,27 +67,54 @@ pub(super) struct LmTextScore {
     pub(super) eos_nll: f32,
 }
 
-pub(super) struct LmScoreCache {
-    indices: HashMap<Arc<(String, String)>, usize>,
+/// Bounded LRU score cache keyed by `(left_context, text)` without allocating on lookup.
+///
+/// Grouping entries by `left_context` hashes the context once per batch rather than
+/// once per candidate while keeping exact string equality for both context and candidate.
+pub(super) struct LmScoreCache<S = FxBuildHasher> {
+    contexts: StdHashMap<Arc<str>, usize, S>,
+    context_slots: Vec<Option<ContextSlot<S>>>,
+    free_context_slots: Vec<usize>,
     entries: Vec<CacheEntry>,
-    lookup: (String, String),
     lru_queue: VecDeque<(usize, u64)>,
     tick: u64,
+    hash_builder: S,
 }
 
-impl Default for LmScoreCache {
+impl Default for LmScoreCache<FxBuildHasher> {
     fn default() -> Self {
-        Self {
-            indices: HashMap::default(),
-            entries: Vec::new(),
-            lookup: Default::default(),
-            lru_queue: VecDeque::with_capacity(2 * MAX_NLL_CACHE_ENTRIES),
-            tick: 0,
-        }
+        Self::new_with_hasher(FxBuildHasher)
     }
 }
 
-impl LmScoreCache {
+impl<S: BuildHasher + Clone> LmScoreCache<S> {
+    fn new_with_hasher(hash_builder: S) -> Self {
+        Self {
+            contexts: StdHashMap::with_hasher(hash_builder.clone()),
+            context_slots: Vec::new(),
+            free_context_slots: Vec::new(),
+            entries: Vec::new(),
+            lru_queue: VecDeque::with_capacity(2 * MAX_NLL_CACHE_ENTRIES),
+            tick: 0,
+            hash_builder,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_hasher(hash_builder: S) -> Self {
+        Self::new_with_hasher(hash_builder)
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_context_count(&self) -> usize {
+        self.contexts.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
     fn touch(&mut self, index: usize) {
         self.tick += 1;
         self.entries[index].last_used = self.tick;
@@ -91,20 +125,23 @@ impl LmScoreCache {
         self.lru_queue.push_back((index, self.tick));
     }
 
-    pub(super) fn prepare_context(&mut self, left_context: &str) -> bool {
-        if left_context.len() > self.lookup.0.capacity() {
-            return false;
-        }
-        left_context.clone_into(&mut self.lookup.0);
-        true
-    }
-
-    pub(super) fn get_with_prepared_context(&mut self, text: &str) -> Option<LmTextScore> {
-        if text.len() > self.lookup.1.capacity() {
+    pub(super) fn prepare_context(&self, left_context: &str) -> Option<usize> {
+        if self.contexts.is_empty() {
             return None;
         }
-        text.clone_into(&mut self.lookup.1);
-        let index = *self.indices.get(&self.lookup)?;
+        self.contexts.get(left_context).copied()
+    }
+
+    pub(super) fn get_with_prepared_context(
+        &mut self,
+        ctx_slot: usize,
+        text: &str,
+    ) -> Option<LmTextScore> {
+        let index = *self.context_slots[ctx_slot]
+            .as_ref()
+            .expect("prepared context slot must be live")
+            .scores
+            .get(text)?;
         self.touch(index);
         #[cfg(feature = "evaluation-diagnostics")]
         self.entries[index].details.record(
@@ -119,26 +156,71 @@ impl LmScoreCache {
 
     #[cfg(test)]
     pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<LmTextScore> {
-        // Insert reserves both buffers, so any longer input is necessarily a miss.
-        if !self.prepare_context(left_context) {
-            return None;
-        }
-        self.get_with_prepared_context(text)
+        let ctx_slot = self.prepare_context(left_context)?;
+        self.get_with_prepared_context(ctx_slot, text)
     }
 
-    pub(super) fn insert(&mut self, key: (String, String), score: LmTextScore) -> usize {
-        if let Some(&index) = self.indices.get(&key) {
+    pub(super) fn get_or_create_context(&mut self, left_context: &str) -> usize {
+        if let Some(&slot) = self.contexts.get(left_context) {
+            return slot;
+        }
+        let key: Arc<str> = Arc::from(left_context);
+        let slot_data = ContextSlot {
+            key: Arc::clone(&key),
+            scores: StdHashMap::with_hasher(self.hash_builder.clone()),
+        };
+        let slot_idx = if let Some(reused) = self.free_context_slots.pop() {
+            self.context_slots[reused] = Some(slot_data);
+            reused
+        } else {
+            let idx = self.context_slots.len();
+            self.context_slots.push(Some(slot_data));
+            idx
+        };
+        self.contexts.insert(key, slot_idx);
+        slot_idx
+    }
+
+    fn reclaim_context_slot(&mut self, ctx_slot: usize) {
+        if let Some(removed) = self.context_slots[ctx_slot].take() {
+            self.contexts.remove(removed.key.as_ref());
+            self.free_context_slots.push(ctx_slot);
+        }
+    }
+
+    fn remove_from_context(&mut self, ctx_slot: usize, text: &str, reclaim_if_empty: bool) {
+        let is_empty = {
+            let slot = self.context_slots[ctx_slot]
+                .as_mut()
+                .expect("cache entry references live context slot");
+            slot.scores.remove(text);
+            slot.scores.is_empty()
+        };
+        if is_empty && reclaim_if_empty {
+            self.reclaim_context_slot(ctx_slot);
+        }
+    }
+
+    pub(super) fn insert_in_context(
+        &mut self,
+        ctx_slot: usize,
+        text: &str,
+        score: LmTextScore,
+    ) -> usize {
+        if let Some(&index) = self.context_slots[ctx_slot]
+            .as_ref()
+            .expect("target context slot must be live")
+            .scores
+            .get(text)
+        {
             self.entries[index].score = score;
             self.touch(index);
             return index;
         }
-        self.lookup.0.clear();
-        self.lookup.1.clear();
-        self.lookup.0.reserve(key.0.len());
-        self.lookup.1.reserve(key.1.len());
-        let key = Arc::new(key);
+        let text_key: Arc<str> = Arc::from(text);
         let entry = CacheEntry {
-            key: Arc::clone(&key),
+            ctx_slot,
+            text: Arc::clone(&text_key),
             score,
             #[cfg(feature = "evaluation-diagnostics")]
             details: Default::default(),
@@ -154,17 +236,138 @@ impl LmScoreCache {
                     break slot;
                 }
             };
-            self.indices.remove(self.entries[victim].key.as_ref());
-            self.entries[victim] = entry;
+            let victim_ctx = self.entries[victim].ctx_slot;
+            let evicted = std::mem::replace(&mut self.entries[victim], entry);
+            // Keep `ctx_slot` live even if the evicted entry was temporarily its last one.
+            self.remove_from_context(victim_ctx, evicted.text.as_ref(), victim_ctx != ctx_slot);
             victim
         } else {
             self.entries.push(entry);
             self.entries.len() - 1
         };
-        self.indices.insert(key, index);
+        self.context_slots[ctx_slot]
+            .as_mut()
+            .expect("target context slot must be live")
+            .scores
+            .insert(text_key, index);
         self.touch(index);
         index
     }
+
+    #[cfg(test)]
+    pub(super) fn insert(&mut self, left_context: &str, text: &str, score: LmTextScore) -> usize {
+        let ctx_slot = self.get_or_create_context(left_context);
+        self.insert_in_context(ctx_slot, text, score)
+    }
+}
+
+/// Above this unique-candidate count, batch deduplication switches from linear scan to a hash map.
+const INLINE_DEDUP_LIMIT: usize = 16;
+
+struct UncachedBatch<'a> {
+    texts: Vec<&'a str>,
+    indices: Vec<(usize, usize)>,
+    map: HashMap<&'a str, usize>,
+}
+
+impl<'a> UncachedBatch<'a> {
+    fn new() -> Self {
+        Self {
+            texts: Vec::new(),
+            indices: Vec::new(),
+            map: HashMap::default(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.texts.is_empty()
+    }
+
+    fn find(&self, text: &str) -> Option<usize> {
+        if self.texts.is_empty() {
+            return None;
+        }
+        if !self.map.is_empty() {
+            self.map.get(text).copied()
+        } else {
+            self.texts.iter().position(|&existing| existing == text)
+        }
+    }
+
+    fn record_duplicate(&mut self, result_index: usize, unique_idx: usize) {
+        self.indices.push((result_index, unique_idx));
+    }
+
+    fn push_unique(&mut self, result_index: usize, text: &'a str, remaining: usize) {
+        if self.texts.is_empty() {
+            self.texts.reserve(remaining);
+            self.indices.reserve(remaining);
+        }
+        let unique_idx = self.texts.len();
+        self.texts.push(text);
+        self.indices.push((result_index, unique_idx));
+        if self.map.is_empty() && self.texts.len() > INLINE_DEDUP_LIMIT {
+            self.map.reserve(self.texts.len() + remaining - 1);
+            for (idx, &existing) in self.texts.iter().enumerate() {
+                self.map.insert(existing, idx);
+            }
+        } else if !self.map.is_empty() {
+            self.map.insert(text, unique_idx);
+        }
+    }
+}
+
+/// Deduplicates `texts`, returning `None` when every slice is already unique.
+fn deduplicate_batch<'a>(texts: &[&'a str]) -> Option<(Vec<&'a str>, Vec<usize>)> {
+    if texts.len() <= 1 {
+        return None;
+    }
+    if texts.len() <= INLINE_DEDUP_LIMIT {
+        for i in 1..texts.len() {
+            let text = texts[i];
+            if let Some(first) = texts[..i].iter().position(|&existing| existing == text) {
+                let mut unique = Vec::with_capacity(texts.len() - 1);
+                let mut mapping = Vec::with_capacity(texts.len());
+                unique.extend_from_slice(&texts[..i]);
+                mapping.extend(0..i);
+                mapping.push(first);
+                for &later in &texts[i + 1..] {
+                    if let Some(pos) = unique.iter().position(|&existing| existing == later) {
+                        mapping.push(pos);
+                    } else {
+                        let pos = unique.len();
+                        unique.push(later);
+                        mapping.push(pos);
+                    }
+                }
+                return Some((unique, mapping));
+            }
+        }
+        return None;
+    }
+    let mut map: HashMap<&'a str, usize> =
+        HashMap::with_capacity_and_hasher(texts.len(), Default::default());
+    for i in 0..texts.len() {
+        let text = texts[i];
+        if let Some(&first) = map.get(text) {
+            let mut unique = Vec::with_capacity(texts.len() - 1);
+            let mut mapping = Vec::with_capacity(texts.len());
+            unique.extend_from_slice(&texts[..i]);
+            mapping.extend(0..i);
+            mapping.push(first);
+            for &later in &texts[i + 1..] {
+                let pos = *map.entry(later).or_insert_with(|| {
+                    let next = unique.len();
+                    unique.push(later);
+                    next
+                });
+                mapping.push(pos);
+            }
+            return Some((unique, mapping));
+        }
+        map.insert(text, i);
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -658,6 +861,9 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
+        if texts.is_empty() {
+            return Some(Vec::new());
+        }
         let (left_context, use_shared_cache) = match context {
             super::TextScoringContext::Session(text) => (text, true),
             super::TextScoringContext::Host(text) => (text, false),
@@ -667,56 +873,58 @@ impl OrtLmScorer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        let mut results = vec![LmTextScore::default(); texts.len()];
-        let mut uncached_indices = Vec::new();
-        let mut uncached_map: HashMap<&str, usize> = HashMap::default();
-        let mut uncached_texts: Vec<&str> = Vec::new();
 
-        {
-            let mut cache = use_shared_cache.then(lock_cache);
-            let context_ready = cache
-                .as_mut()
-                .is_some_and(|cache| cache.prepare_context(left_context));
-            for (index, &text) in texts.iter().enumerate() {
-                if let Some(cached) = cache
-                    .as_mut()
-                    .filter(|_| context_ready)
-                    .and_then(|cache| cache.get_with_prepared_context(text))
-                {
-                    results[index] = cached;
-                } else {
-                    if uncached_texts.is_empty() {
-                        let remaining = texts.len() - index;
-                        uncached_indices.reserve(remaining);
-                        uncached_map.reserve(remaining);
-                        uncached_texts.reserve(remaining);
+        let mut results = Vec::new();
+        let mut uncached = UncachedBatch::new();
+        let mut all_uncached_dedup: Option<(Vec<&str>, Vec<usize>)> = None;
+        let mut context_missed = !use_shared_cache;
+
+        if use_shared_cache {
+            let mut cache = lock_cache();
+            if let Some(ctx_slot) = cache.prepare_context(left_context) {
+                for (index, &text) in texts.iter().enumerate() {
+                    if let Some(unique_idx) = uncached.find(text) {
+                        uncached.record_duplicate(index, unique_idx);
+                    } else if let Some(cached) = cache.get_with_prepared_context(ctx_slot, text) {
+                        if results.is_empty() {
+                            results.resize(texts.len(), LmTextScore::default());
+                        }
+                        results[index] = cached;
+                    } else {
+                        uncached.push_unique(index, text, texts.len() - index);
                     }
-                    let unique_idx = *uncached_map.entry(text).or_insert_with(|| {
-                        let unique_id = uncached_texts.len();
-                        uncached_texts.push(text);
-                        unique_id
-                    });
-                    uncached_indices.push((index, unique_idx));
                 }
+                if uncached.is_empty() {
+                    return Some(results);
+                }
+            } else {
+                context_missed = true;
             }
         }
 
-        if uncached_texts.is_empty() {
-            return Some(results);
-        }
+        let uncached_slice: &[&str] = if context_missed {
+            all_uncached_dedup = deduplicate_batch(texts);
+            match all_uncached_dedup.as_ref() {
+                Some((unique, _)) => unique.as_slice(),
+                None => texts,
+            }
+        } else {
+            uncached.texts.as_slice()
+        };
 
         #[cfg(feature = "evaluation-diagnostics")]
         let mut details = Vec::new();
         let computed = self.score_uncached_batch_unique(
             left_context,
-            &uncached_texts,
+            uncached_slice,
             cancellation,
             #[cfg(feature = "evaluation-diagnostics")]
             &mut details,
         )?;
         if let Some(mut cache) = use_shared_cache.then(lock_cache) {
-            for (row, (&text, &score)) in uncached_texts.iter().zip(&computed).enumerate() {
-                let index = cache.insert((left_context.to_owned(), text.to_owned()), score);
+            let ctx_slot = cache.get_or_create_context(left_context);
+            for (row, (&text, &score)) in uncached_slice.iter().zip(&computed).enumerate() {
+                let index = cache.insert_in_context(ctx_slot, text, score);
                 #[cfg(feature = "evaluation-diagnostics")]
                 {
                     let loss = details[row];
@@ -727,7 +935,20 @@ impl OrtLmScorer {
                 let _ = (row, index);
             }
         }
-        for (index, unique_idx) in uncached_indices {
+
+        if context_missed {
+            return Some(match all_uncached_dedup {
+                Some((_, mapping)) => mapping.into_iter().map(|idx| computed[idx]).collect(),
+                None => computed,
+            });
+        }
+        if results.is_empty() && uncached.texts.len() == texts.len() {
+            return Some(computed);
+        }
+        if results.is_empty() {
+            results.resize(texts.len(), LmTextScore::default());
+        }
+        for (index, unique_idx) in uncached.indices {
             results[index] = computed[unique_idx];
         }
         Some(results)

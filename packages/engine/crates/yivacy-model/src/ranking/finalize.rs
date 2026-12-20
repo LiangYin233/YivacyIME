@@ -130,6 +130,12 @@ impl<'a> CandidateRanker<'a> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
         let mut remaining_stack = [usize::MAX; 32];
         let mut remaining_overflow = FxHashMap::default();
+        let remaining_utf16 = |consumed| {
+            code.chars()
+                .skip(consumed)
+                .map(char::len_utf16)
+                .sum::<usize>()
+        };
         let mut displayed = projection
             .is_some()
             .then(|| HashSet::with_capacity_and_hasher(ranked.len(), Default::default()));
@@ -155,20 +161,13 @@ impl<'a> CandidateRanker<'a> {
             } else {
                 let remaining = if let Some(slot) = remaining_stack.get_mut(consumed) {
                     if *slot == usize::MAX {
-                        *slot = code
-                            .chars()
-                            .skip(consumed)
-                            .map(char::len_utf16)
-                            .sum::<usize>();
+                        *slot = remaining_utf16(consumed);
                     }
                     *slot
                 } else {
-                    *remaining_overflow.entry(consumed).or_insert_with(|| {
-                        code.chars()
-                            .skip(consumed)
-                            .map(char::len_utf16)
-                            .sum::<usize>()
-                    })
+                    *remaining_overflow
+                        .entry(consumed)
+                        .or_insert_with(|| remaining_utf16(consumed))
                 };
                 display_utf16 + remaining <= MAX_PREEDIT_UTF16
             };
@@ -310,41 +309,48 @@ pub(super) fn resolve_display_spans(
         spans.shortest = Some(spans.shortest.map_or(span, |shortest| shortest.min(span)));
         spans.ordinary_complete |= usize::from(span) == input_len && !candidate.is_correction();
     }
-    let mut actions = Vec::with_capacity(candidates.len());
-    for (candidate, _) in candidates.iter() {
-        let consumed = usize::from(candidate.consumed_code_len);
-        if consumed == input_len {
-            actions.push(1u8);
-            continue;
-        }
-        let spans = &by_text[candidate.text.as_str()];
-        if spans.ordinary_complete {
-            actions.push(0u8);
-        } else if spans.shortest != Some(spans.longest) {
-            actions.push(2u8);
-        } else {
-            actions.push(1u8);
-        }
+    #[derive(Clone, Copy)]
+    enum SpanAction {
+        Drop,
+        Keep,
+        Annotate,
     }
+
+    let actions: Vec<SpanAction> = candidates
+        .iter()
+        .map(|(candidate, _)| {
+            if usize::from(candidate.consumed_code_len) == input_len {
+                return SpanAction::Keep;
+            }
+            let spans = &by_text[candidate.text.as_str()];
+            if spans.ordinary_complete {
+                SpanAction::Drop
+            } else if spans.shortest != Some(spans.longest) {
+                SpanAction::Annotate
+            } else {
+                SpanAction::Keep
+            }
+        })
+        .collect();
     drop(by_text);
     let mut actions = actions.into_iter();
     candidates.retain_mut(|(candidate, _)| {
-        let action = actions.next().expect("one display span decision per row");
-        if action == 0 {
-            return false;
-        }
-        if action == 2 {
-            let tail_start = code
-                .char_indices()
-                .nth(usize::from(candidate.consumed_code_len))
-                .map_or(code.len(), |(idx, _)| idx);
-            let annotation = candidate.annotation.get_or_insert_with(String::new);
-            if !annotation.is_empty() {
-                annotation.push_str(" · ");
+        match actions.next().expect("one display span decision per row") {
+            SpanAction::Drop => false,
+            SpanAction::Keep => true,
+            SpanAction::Annotate => {
+                let tail_start = code
+                    .char_indices()
+                    .nth(usize::from(candidate.consumed_code_len))
+                    .map_or(code.len(), |(idx, _)| idx);
+                let annotation = candidate.annotation.get_or_insert_with(String::new);
+                if !annotation.is_empty() {
+                    annotation.push_str(" · ");
+                }
+                annotation.push_str("余码 ");
+                annotation.push_str(&code[tail_start..]);
+                true
             }
-            annotation.push_str("余码 ");
-            annotation.push_str(&code[tail_start..]);
         }
-        true
     });
 }

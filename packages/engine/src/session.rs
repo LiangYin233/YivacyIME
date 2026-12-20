@@ -509,8 +509,11 @@ impl Session {
     fn clear_model_left_context(&mut self) {
         self.committed_gram_context.clear();
         self.committed_reranker_context.clear();
-        if !self.char_logits_cache.is_empty() || Arc::strong_count(&self.char_logits_cache) > 1 {
-            self.char_logits_cache.clear();
+        let shared = Arc::strong_count(&self.char_logits_cache) > 1;
+        if shared || !self.char_logits_cache.is_empty() {
+            if shared {
+                self.char_logits_cache.clear();
+            }
             self.char_logits_cache = Arc::new(yivacy_lm::CharLogitsCache::new());
         }
         if self.host_context_authoritative {

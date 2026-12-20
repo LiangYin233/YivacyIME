@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
@@ -172,11 +172,17 @@ struct DeliveredHost {
     selectable: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct InFlightQuery {
     id: QueryId,
     revision: u64,
-    cancellation: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QueryRetry {
+    Idle,
+    Retried(u64),
+    Failed(u64),
 }
 
 #[derive(Debug)]
@@ -188,14 +194,17 @@ enum DeferredRequest {
     Cancel {
         request_id: u64,
     },
+    CommitCandidate {
+        request_id: u64,
+        candidate_id: u32,
+    },
 }
 
 struct ActiveSession {
     owner: ConnectionId,
     session: Session,
     query_in_flight: Option<InFlightQuery>,
-    failed_query_revision: Option<u64>,
-    same_revision_retries: u8,
+    query_retry: QueryRetry,
     deferred_keys: VecDeque<DeferredRequest>,
     presentation: Option<PresentationState>,
     projection: CandidateProjection,
@@ -209,8 +218,7 @@ impl ActiveSession {
             owner,
             session,
             query_in_flight: None,
-            failed_query_revision: None,
-            same_revision_retries: 0,
+            query_retry: QueryRetry::Idle,
             deferred_keys: VecDeque::new(),
             presentation: None,
             projection: CandidateProjection::default(),
@@ -219,15 +227,10 @@ impl ActiveSession {
         }
     }
 
-    fn reset_failure_if_revision_changed(&mut self) {
-        let rev = self.session.revision();
-        if self
-            .failed_query_revision
-            .is_some_and(|failed| failed != rev)
-        {
-            self.failed_query_revision = None;
-            self.same_revision_retries = 0;
-        }
+    fn needs_fresh_query(&self) -> bool {
+        !self.session.candidates_current()
+            && !self.session.snapshot().preedit.is_empty()
+            && self.query_retry != QueryRetry::Failed(self.session.revision())
     }
 
     fn custom_ui(&self) -> bool {
@@ -548,9 +551,7 @@ impl EngineHost {
             EngineRequest::Detach => self.detach(request_id, connection),
             EngineRequest::Cancel => self.handle_cancel(request_id, connection),
             EngineRequest::CommitCandidate { candidate_id } => {
-                self.update_session_text(request_id, connection, |session| {
-                    session.select_candidate_deferred(candidate_id)
-                })
+                self.handle_commit_candidate(request_id, connection, candidate_id)
             }
             EngineRequest::RouteKeyEvent(route) => {
                 self.start_route_key(request_id, connection, route)
@@ -642,8 +643,7 @@ impl EngineHost {
             Ok(Some(query_result)) => {
                 if let Ok(Some(applied)) = active.session.apply_candidate_query(query_result) {
                     applied_current = true;
-                    active.failed_query_revision = None;
-                    active.same_revision_retries = 0;
+                    active.query_retry = QueryRetry::Idle;
                     let current = active.session.candidates_current();
                     composition_ended = active.projection.apply_snapshot(
                         &applied,
@@ -656,34 +656,31 @@ impl EngineHost {
             Ok(None) => {}
             Err(_) => {
                 if query_revision == active.session.revision() {
-                    active.failed_query_revision = Some(query_revision);
+                    active.query_retry = QueryRetry::Failed(query_revision);
                 }
             }
         }
         if !applied_current
             && query_revision == active.session.revision()
-            && active.failed_query_revision != Some(query_revision)
+            && active.query_retry != QueryRetry::Failed(query_revision)
             && !active.session.candidates_current()
             && !active.session.snapshot().preedit.is_empty()
         {
-            if active.same_revision_retries >= 1 {
-                active.failed_query_revision = Some(query_revision);
-            } else {
-                active.same_revision_retries += 1;
-            }
-        }
-        if composition_ended {
-            active.presentation = None;
+            active.query_retry = match active.query_retry {
+                QueryRetry::Retried(rev) if rev == query_revision => {
+                    QueryRetry::Failed(query_revision)
+                }
+                _ => QueryRetry::Retried(query_revision),
+            };
         }
 
         if !active.deferred_keys.is_empty() {
-            let current_rev = active.session.revision();
-            let waiting_for_fresh_query = !active.session.candidates_current()
-                && !active.session.snapshot().preedit.is_empty()
-                && active.failed_query_revision != Some(current_rev);
-            if waiting_for_fresh_query {
-                self.reconcile_active_session(&mut step);
+            if active.needs_fresh_query() {
+                self.reconcile_after_snapshot(composition_ended, &mut step);
                 return step;
+            }
+            if composition_ended {
+                self.flush_composition_end(&mut step);
             }
             self.drain_deferred_requests(owner, &mut step);
             self.reconcile_active_session(&mut step);
@@ -799,13 +796,11 @@ impl EngineHost {
 
     fn clear_session(&mut self, step: &mut HostStep) {
         if let Some(mut active) = self.session.take() {
-            if let Some(in_flight) = active.query_in_flight.take() {
-                in_flight.cancellation.store(true, AtomicOrdering::Release);
-            }
             while let Some(deferred) = active.deferred_keys.pop_front() {
                 let request_id = match deferred {
                     DeferredRequest::Key { request_id, .. }
-                    | DeferredRequest::Cancel { request_id } => request_id,
+                    | DeferredRequest::Cancel { request_id }
+                    | DeferredRequest::CommitCandidate { request_id, .. } => request_id,
                 };
                 step.push_reply(
                     active.owner,
@@ -839,6 +834,13 @@ impl EngineHost {
         step
     }
 
+    fn flush_composition_end(&mut self, step: &mut HostStep) {
+        if let Some(active) = self.session.as_mut() {
+            active.sync_presentation(self.ui_connection, &mut step.pushes);
+            active.presentation = None;
+        }
+    }
+
     fn reconcile_after_snapshot(&mut self, composition_ended: bool, step: &mut HostStep) {
         self.reconcile_active_session(step);
         if composition_ended {
@@ -855,28 +857,26 @@ impl EngineHost {
         };
         active.sync_presentation(ui_connection, &mut step.pushes);
 
-        let current_revision = active.session.revision();
-        let needs_query = !active.session.candidates_current()
-            && !active.session.snapshot().preedit.is_empty()
-            && active.failed_query_revision != Some(current_revision);
-        if !needs_query || active.query_in_flight.is_some() {
+        if !active.needs_fresh_query() || active.query_in_flight.is_some() {
             return;
         }
+        let current_revision = active.session.revision();
+        let owner = active.owner;
         let cancellation = Arc::new(AtomicBool::new(false));
-        let Ok(query) = active
-            .session
-            .prepare_candidate_query(Arc::clone(&cancellation))
-        else {
+        let Ok(query) = active.session.prepare_candidate_query(cancellation) else {
+            active.query_retry = QueryRetry::Failed(current_revision);
+            if !active.deferred_keys.is_empty() {
+                self.drain_deferred_requests(owner, step);
+                self.reconcile_active_session(step);
+            }
             return;
         };
-        let owner = active.owner;
         let revision = query.revision();
         let query_id = self.allocate_query_id();
         if let Some(active) = self.session.as_mut() {
             active.query_in_flight = Some(InFlightQuery {
                 id: query_id,
                 revision,
-                cancellation,
             });
         }
         step.work = Some(HostWork {
@@ -896,81 +896,80 @@ impl EngineHost {
                 .push_back(DeferredRequest::Cancel { request_id });
             return HostStep::default();
         }
-        self.apply_cancel(request_id, connection, true)
+        let mut step = HostStep::default();
+        if let Some(ended) = self.apply_text_action(request_id, connection, &mut step, |session| {
+            session.handle(Action::Cancel)
+        }) {
+            self.reconcile_after_snapshot(ended, &mut step);
+        }
+        step
     }
 
-    fn apply_cancel(
+    fn handle_commit_candidate(
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        reconcile: bool,
+        candidate_id: u32,
     ) -> HostStep {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
             return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
-        let snapshot = match active.session.handle(Action::Cancel) {
-            Ok(snapshot) => snapshot,
-            Err(failure) => {
-                return HostStep::error(connection, request_id, failure.code().as_u32());
-            }
-        };
-        active.reset_failure_if_revision_changed();
-        let (edit, composition_ended) =
-            active.apply_text_update(&snapshot, &mut self.next_snapshot_revision);
-        let mut step = HostStep::reply(connection, request_id, EngineResponse::Update(edit));
-        if reconcile {
-            self.reconcile_after_snapshot(composition_ended, &mut step);
-        } else if composition_ended {
-            active.sync_presentation(self.ui_connection, &mut step.pushes);
-            active.presentation = None;
+        if !active.deferred_keys.is_empty() {
+            active
+                .deferred_keys
+                .push_back(DeferredRequest::CommitCandidate {
+                    request_id,
+                    candidate_id,
+                });
+            return HostStep::default();
+        }
+        let mut step = HostStep::default();
+        if let Some(ended) = self.apply_text_action(request_id, connection, &mut step, |session| {
+            session.select_candidate_deferred(candidate_id)
+        }) {
+            self.reconcile_after_snapshot(ended, &mut step);
         }
         step
     }
 
     fn drain_deferred_requests(&mut self, owner: ConnectionId, step: &mut HostStep) {
+        let role = self.client_role(owner);
         while let Some(active) = owned_session_mut(&mut self.session, owner) {
             let Some(next) = active.deferred_keys.pop_front() else {
                 break;
             };
-            match next {
+            let composition_ended = match next {
                 DeferredRequest::Key {
                     request_id,
                     mut route,
                 } => {
-                    if route.context.viewport.is_none() && active.custom_ui() {
-                        route.context.viewport = active.projection.key_context(
-                            active.session.snapshot(),
-                            active.session.candidates_current(),
-                        );
-                    }
-                    let event = KeyInputEvent {
-                        phase: route.phase,
-                        stroke: route.stroke,
-                    };
-                    let current_rev = active.session.revision();
+                    let (left_context, event) = prepare_route_key(active, role, &mut route);
                     if active
                         .session
                         .event_requires_candidates(event, &route.context)
-                        && active.failed_query_revision != Some(current_rev)
+                        && active.query_retry != QueryRetry::Failed(active.session.revision())
                     {
                         active
                             .deferred_keys
                             .push_front(DeferredRequest::Key { request_id, route });
                         break;
                     }
-                    let mut key_step = self.apply_route_key(request_id, owner, route, false);
-                    step.replies.append(&mut key_step.replies);
-                    step.pushes.append(&mut key_step.pushes);
-                    step.close_connections
-                        .append(&mut key_step.close_connections);
-                    step.spawn_ui = step.spawn_ui.or(key_step.spawn_ui);
-                    step.shutdown |= key_step.shutdown;
+                    self.apply_route_key(request_id, owner, route, event, left_context, step)
                 }
                 DeferredRequest::Cancel { request_id } => {
-                    let mut cancel_step = self.apply_cancel(request_id, owner, false);
-                    step.replies.append(&mut cancel_step.replies);
-                    step.pushes.append(&mut cancel_step.pushes);
+                    self.apply_text_action(request_id, owner, step, |session| {
+                        session.handle(Action::Cancel)
+                    })
                 }
+                DeferredRequest::CommitCandidate {
+                    request_id,
+                    candidate_id,
+                } => self.apply_text_action(request_id, owner, step, |session| {
+                    session.select_candidate_deferred(candidate_id)
+                }),
+            };
+            if composition_ended == Some(true) {
+                self.flush_composition_end(step);
             }
         }
     }
@@ -981,76 +980,59 @@ impl EngineHost {
         connection: ConnectionId,
         mut route: KeyRouteRequest,
     ) -> HostStep {
-        // Host text describes this physical key only; never retain it on a deferred key.
-        let left_context = route
-            .left_context
-            .take()
-            .filter(|_| self.client_role(connection) == Some(ClientRole::Tsf));
+        let role = self.client_role(connection);
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
             return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
-
         if !active.deferred_keys.is_empty() {
+            route.left_context = None;
             active
                 .deferred_keys
                 .push_back(DeferredRequest::Key { request_id, route });
             return HostStep::default();
         }
-
-        if route.context.viewport.is_none() && active.custom_ui() {
-            route.context.viewport = active.projection.key_context(
-                active.session.snapshot(),
-                active.session.candidates_current(),
-            );
-        }
-
-        let event = KeyInputEvent {
-            phase: route.phase,
-            stroke: route.stroke,
-        };
-        let current_rev = active.session.revision();
+        let (left_context, event) = prepare_route_key(active, role, &mut route);
+        let mut step = HostStep::default();
         if active
             .session
             .event_requires_candidates(event, &route.context)
-            && active.failed_query_revision != Some(current_rev)
+            && active.query_retry != QueryRetry::Failed(active.session.revision())
         {
             active
                 .deferred_keys
                 .push_back(DeferredRequest::Key { request_id, route });
-            let mut step = HostStep::default();
             self.reconcile_active_session(&mut step);
             return step;
         }
-
-        route.left_context = left_context;
-        self.apply_route_key(request_id, connection, route, true)
+        if let Some(ended) = self.apply_route_key(
+            request_id,
+            connection,
+            route,
+            event,
+            left_context,
+            &mut step,
+        ) {
+            self.reconcile_after_snapshot(ended, &mut step);
+        }
+        step
     }
 
     fn apply_route_key(
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        mut route: KeyRouteRequest,
-        reconcile: bool,
-    ) -> HostStep {
-        let left_context = route
-            .left_context
-            .take()
-            .filter(|_| self.client_role(connection) == Some(ClientRole::Tsf));
+        route: KeyRouteRequest,
+        event: KeyInputEvent,
+        left_context: Option<String>,
+        step: &mut HostStep,
+    ) -> Option<bool> {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
-        };
-
-        if route.context.viewport.is_none() && active.custom_ui() {
-            route.context.viewport = active.projection.key_context(
-                active.session.snapshot(),
-                active.session.candidates_current(),
+            step.push_reply(
+                connection,
+                request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
             );
-        }
-
-        let event = KeyInputEvent {
-            phase: route.phase,
-            stroke: route.stroke,
+            return None;
         };
 
         let custom_ui = active.custom_ui();
@@ -1071,18 +1053,26 @@ impl EngineHost {
                 text
             };
             if let Err(failure) = active.session.set_left_context(LeftContext::Host(text)) {
-                return HostStep::error(connection, request_id, failure.code().as_u32());
+                step.push_reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
+                return None;
             }
         }
         let mut decision = match active.session.route_key_event(event, &route.context) {
             Ok(decision) => decision,
             Err(failure) => {
-                return HostStep::error(connection, request_id, failure.code().as_u32());
+                step.push_reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
+                return None;
             }
         };
-        active.reset_failure_if_revision_changed();
 
-        let mut step = HostStep::default();
         let entered_composition = self.needs_dictionary_guide
             && !self.guide_prompted
             && !was_composing
@@ -1095,10 +1085,14 @@ impl EngineHost {
             let cancelled = match active.session.handle(Action::Cancel) {
                 Ok(result) => result,
                 Err(failure) => {
-                    return HostStep::error(connection, request_id, failure.code().as_u32());
+                    step.push_reply(
+                        connection,
+                        request_id,
+                        error_response(failure.code().as_u32()),
+                    );
+                    return None;
                 }
             };
-            active.reset_failure_if_revision_changed();
             let (edit, composition_ended) =
                 active.apply_text_update(&cancelled, &mut self.next_snapshot_revision);
             step.push_reply(
@@ -1112,14 +1106,8 @@ impl EngineHost {
                     guide_triggered: true,
                 }),
             );
-            if reconcile {
-                self.reconcile_after_snapshot(composition_ended, &mut step);
-            } else if composition_ended {
-                active.sync_presentation(self.ui_connection, &mut step.pushes);
-                active.presentation = None;
-            }
-            self.queue_open_ui(UiOpenTarget::Guide, &mut step);
-            return step;
+            self.queue_open_ui(UiOpenTarget::Guide, step);
+            return Some(composition_ended);
         }
 
         let mut response = key_decision_response(&active.session, &mut decision);
@@ -1151,36 +1139,39 @@ impl EngineHost {
                 &mut self.next_snapshot_revision,
             )
         });
-
-        if reconcile {
-            self.reconcile_after_snapshot(composition_ended, &mut step);
-        } else if composition_ended {
-            active.sync_presentation(self.ui_connection, &mut step.pushes);
-            active.presentation = None;
-        }
-        step
+        Some(composition_ended)
     }
 
-    fn update_session_text(
+    fn apply_text_action(
         &mut self,
         request_id: u64,
         connection: ConnectionId,
+        step: &mut HostStep,
         operation: impl FnOnce(&mut Session) -> Result<Arc<Snapshot>, YivacyError>,
-    ) -> HostStep {
+    ) -> Option<bool> {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
+            step.push_reply(
+                connection,
+                request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
+            );
+            return None;
         };
         let snapshot = match operation(&mut active.session) {
             Ok(snapshot) => snapshot,
             Err(failure) => {
-                return HostStep::error(connection, request_id, failure.code().as_u32());
+                step.push_reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
+                return None;
             }
         };
         let (edit, composition_ended) =
             active.apply_text_update(&snapshot, &mut self.next_snapshot_revision);
-        let mut step = HostStep::reply(connection, request_id, EngineResponse::Update(edit));
-        self.reconcile_after_snapshot(composition_ended, &mut step);
-        step
+        step.push_reply(connection, request_id, EngineResponse::Update(edit));
+        Some(composition_ended)
     }
 
     fn update_presentation(
@@ -1388,6 +1379,29 @@ impl EngineHost {
             Err(_) => error_response(error_code::INTERNAL),
         }
     }
+}
+
+fn prepare_route_key(
+    active: &ActiveSession,
+    role: Option<ClientRole>,
+    route: &mut KeyRouteRequest,
+) -> (Option<String>, KeyInputEvent) {
+    // Host text describes this physical key only; never retain it on a deferred key.
+    let left_context = route
+        .left_context
+        .take()
+        .filter(|_| role == Some(ClientRole::Tsf));
+    if route.context.viewport.is_none() && active.custom_ui() {
+        route.context.viewport = active.projection.key_context(
+            active.session.snapshot(),
+            active.session.candidates_current(),
+        );
+    }
+    let event = KeyInputEvent {
+        phase: route.phase,
+        stroke: route.stroke,
+    };
+    (left_context, event)
 }
 
 fn owned_session_mut(

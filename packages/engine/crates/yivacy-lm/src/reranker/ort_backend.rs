@@ -206,6 +206,7 @@ impl<S: BuildHasher + Clone> LmScoreCache<S> {
         ctx_slot: usize,
         text: &str,
         score: LmTextScore,
+        #[cfg(feature = "evaluation-diagnostics")] details: crate::diagnostics::TokenLoss,
     ) -> usize {
         if let Some(&index) = self.context_slots[ctx_slot]
             .as_ref()
@@ -214,6 +215,10 @@ impl<S: BuildHasher + Clone> LmScoreCache<S> {
             .get(text)
         {
             self.entries[index].score = score;
+            #[cfg(feature = "evaluation-diagnostics")]
+            {
+                self.entries[index].details = details;
+            }
             self.touch(index);
             return index;
         }
@@ -223,7 +228,7 @@ impl<S: BuildHasher + Clone> LmScoreCache<S> {
             text: Arc::clone(&text_key),
             score,
             #[cfg(feature = "evaluation-diagnostics")]
-            details: Default::default(),
+            details,
             last_used: 0,
         };
         let index = if self.entries.len() == MAX_NLL_CACHE_ENTRIES {
@@ -257,7 +262,13 @@ impl<S: BuildHasher + Clone> LmScoreCache<S> {
     #[cfg(test)]
     pub(super) fn insert(&mut self, left_context: &str, text: &str, score: LmTextScore) -> usize {
         let ctx_slot = self.get_or_create_context(left_context);
-        self.insert_in_context(ctx_slot, text, score)
+        self.insert_in_context(
+            ctx_slot,
+            text,
+            score,
+            #[cfg(feature = "evaluation-diagnostics")]
+            Default::default(),
+        )
     }
 }
 
@@ -315,120 +326,52 @@ impl<'a> UncachedBatch<'a> {
             self.map.insert(text, unique_idx);
         }
     }
-}
 
-/// Deduplicates `texts`, returning `None` when every slice is already unique.
-fn deduplicate_batch<'a>(texts: &[&'a str]) -> Option<(Vec<&'a str>, Vec<usize>)> {
-    if texts.len() <= 1 {
-        return None;
-    }
-    if texts.len() <= INLINE_DEDUP_LIMIT {
-        for i in 1..texts.len() {
-            let text = texts[i];
-            if let Some(first) = texts[..i].iter().position(|&existing| existing == text) {
-                let mut unique = Vec::with_capacity(texts.len() - 1);
-                let mut mapping = Vec::with_capacity(texts.len());
-                unique.extend_from_slice(&texts[..i]);
-                mapping.extend(0..i);
-                mapping.push(first);
-                for &later in &texts[i + 1..] {
-                    if let Some(pos) = unique.iter().position(|&existing| existing == later) {
-                        mapping.push(pos);
+    /// Deduplicates `texts` into `self`, returning `false` when every slice is already unique.
+    fn deduplicate(&mut self, texts: &[&'a str]) -> bool {
+        if texts.len() <= 1 {
+            return false;
+        }
+        let mut map: HashMap<&'a str, usize> = HashMap::default();
+        for (index, &text) in texts.iter().enumerate() {
+            let duplicate = if !map.is_empty() {
+                map.get(text).copied()
+            } else {
+                texts[..index].iter().position(|&existing| existing == text)
+            };
+            if let Some(first) = duplicate {
+                self.map = map;
+                self.texts.reserve(texts.len() - 1);
+                self.indices.reserve(texts.len());
+                self.texts.extend_from_slice(&texts[..index]);
+                self.indices.extend((0..index).map(|i| (i, i)));
+                self.record_duplicate(index, first);
+                for (later_idx, &later) in texts.iter().enumerate().skip(index + 1) {
+                    if let Some(pos) = self.find(later) {
+                        self.record_duplicate(later_idx, pos);
                     } else {
-                        let pos = unique.len();
-                        unique.push(later);
-                        mapping.push(pos);
+                        self.push_unique(later_idx, later, texts.len() - later_idx);
                     }
                 }
-                return Some((unique, mapping));
+                return true;
+            }
+            if index == INLINE_DEDUP_LIMIT {
+                map.reserve(texts.len());
+                for (prev, &existing) in texts[..index].iter().enumerate() {
+                    map.insert(existing, prev);
+                }
+            }
+            if !map.is_empty() {
+                map.insert(text, index);
             }
         }
-        return None;
-    }
-    let mut map: HashMap<&'a str, usize> =
-        HashMap::with_capacity_and_hasher(texts.len(), Default::default());
-    for i in 0..texts.len() {
-        let text = texts[i];
-        if let Some(&first) = map.get(text) {
-            let mut unique = Vec::with_capacity(texts.len() - 1);
-            let mut mapping = Vec::with_capacity(texts.len());
-            unique.extend_from_slice(&texts[..i]);
-            mapping.extend(0..i);
-            mapping.push(first);
-            for &later in &texts[i + 1..] {
-                let pos = *map.entry(later).or_insert_with(|| {
-                    let next = unique.len();
-                    unique.push(later);
-                    next
-                });
-                mapping.push(pos);
-            }
-            return Some((unique, mapping));
-        }
-        map.insert(text, i);
-    }
-    None
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) enum ContextSource {
-    Session,
-    Host,
-}
-
-impl From<super::TextScoringContext<&str>> for ContextSource {
-    fn from(context: super::TextScoringContext<&str>) -> Self {
-        match context {
-            super::TextScoringContext::Session(_) => Self::Session,
-            super::TextScoringContext::Host(_) => Self::Host,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) struct SpecialTokens {
-    pub(super) pad_id: i64,
-    pub(super) unk_id: i64,
-    pub(super) bos_id: i64,
-    pub(super) eos_id: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub(super) struct LastLogitsCacheKey {
-    pub(super) model_id: u64,
-    pub(super) context_source: ContextSource,
-    pub(super) special_tokens: SpecialTokens,
-    pub(super) prefix_tokens: Box<[i64]>,
-}
-
-impl LastLogitsCacheKey {
-    fn matches(
-        &self,
-        model_id: u64,
-        context_source: ContextSource,
-        special_tokens: SpecialTokens,
-        prefix_tokens: &[i64],
-    ) -> bool {
-        self.model_id == model_id
-            && self.context_source == context_source
-            && self.special_tokens == special_tokens
-            && self.prefix_tokens.as_ref() == prefix_tokens
+        false
     }
 }
 
 struct LastLogitsEntry {
-    key: LastLogitsCacheKey,
+    prefix_tokens: Box<[i64]>,
     logits: Vec<f32>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct LastLogitsCacheStats {
-    pub(super) hits: u64,
-    pub(super) misses: u64,
-    pub(super) evictions: u64,
-    pub(super) bypasses: u64,
-    pub(super) entries: usize,
 }
 
 /// Bounded in-memory LRU cache for last-position raw logits vectors.
@@ -438,10 +381,9 @@ pub(super) struct LastLogitsCacheStats {
 /// directly without cloning the logits vector.
 pub(super) struct LastLogitsCache {
     max_entries: usize,
+    model_id: u64,
     generation: u64,
     entries: Vec<LastLogitsEntry>,
-    #[cfg(test)]
-    stats: LastLogitsCacheStats,
 }
 
 impl Default for LastLogitsCache {
@@ -454,10 +396,9 @@ impl LastLogitsCache {
     pub(super) fn with_capacity(max_entries: usize) -> Self {
         Self {
             max_entries,
+            model_id: 0,
             generation: 0,
             entries: Vec::new(),
-            #[cfg(test)]
-            stats: LastLogitsCacheStats::default(),
         }
     }
 
@@ -476,77 +417,24 @@ impl LastLogitsCache {
 
     pub(super) fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.model_id = 0;
         self.entries.clear();
         self.entries.shrink_to_fit();
-        #[cfg(test)]
-        {
-            self.stats.entries = 0;
+    }
+
+    /// Looks up `(model_id, prefix_tokens)` without allocating and promotes a hit to MRU.
+    /// Returns the borrowed logits slice on hit, or `None` on miss.
+    pub(super) fn get(&mut self, model_id: u64, prefix_tokens: &[i64]) -> Option<&[f32]> {
+        if self.model_id != model_id {
+            return None;
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn record_bypass(&mut self) {
-        self.stats.bypasses += 1;
-    }
-
-    #[cfg(test)]
-    pub(super) fn stats(&self) -> LastLogitsCacheStats {
-        LastLogitsCacheStats {
-            entries: self.entries.len(),
-            ..self.stats
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reset_stats(&mut self) {
-        self.stats = LastLogitsCacheStats {
-            entries: self.entries.len(),
-            ..Default::default()
-        };
-    }
-
-    #[cfg(test)]
-    pub(super) fn allocated_bytes(&self) -> usize {
-        let vec_shell = self.entries.capacity() * std::mem::size_of::<LastLogitsEntry>();
-        let payloads: usize = self
+        let pos = self
             .entries
             .iter()
-            .map(|entry| {
-                entry.logits.capacity() * std::mem::size_of::<f32>()
-                    + entry.key.prefix_tokens.len() * std::mem::size_of::<i64>()
-            })
-            .sum();
-        vec_shell + payloads
-    }
-
-    /// Looks up `key` parts without allocating and promotes a hit to MRU.
-    /// Returns the borrowed logits slice on hit, or `None` on miss.
-    pub(super) fn get(
-        &mut self,
-        model_id: u64,
-        context_source: ContextSource,
-        special_tokens: SpecialTokens,
-        prefix_tokens: &[i64],
-    ) -> Option<&[f32]> {
-        let pos = self.entries.iter().rposition(|entry| {
-            entry
-                .key
-                .matches(model_id, context_source, special_tokens, prefix_tokens)
-        });
-        let Some(pos) = pos else {
-            #[cfg(test)]
-            {
-                self.stats.misses += 1;
-            }
-            return None;
-        };
+            .rposition(|entry| entry.prefix_tokens.as_ref() == prefix_tokens)?;
         let last = self.entries.len() - 1;
         if pos != last {
             self.entries[pos..].rotate_left(1);
-        }
-        #[cfg(test)]
-        {
-            self.stats.hits += 1;
         }
         Some(
             self.entries
@@ -560,53 +448,42 @@ impl LastLogitsCache {
     pub(super) fn insert(
         &mut self,
         expected_generation: u64,
-        key: LastLogitsCacheKey,
+        model_id: u64,
+        prefix_tokens: Box<[i64]>,
         logits: &[f32],
     ) {
         if expected_generation != self.generation || self.max_entries == 0 {
             return;
         }
         // Drop entries produced by an earlier model instance when switching models.
-        if self
+        if self.model_id != model_id {
+            self.entries.clear();
+            self.model_id = model_id;
+        }
+        if let Some(pos) = self
             .entries
             .iter()
-            .any(|entry| entry.key.model_id != key.model_id)
+            .rposition(|entry| entry.prefix_tokens.as_ref() == prefix_tokens.as_ref())
         {
-            self.entries.clear();
-        }
-        if let Some(pos) = self.entries.iter().rposition(|entry| entry.key == key) {
-            let target = &mut self.entries[pos].logits;
-            copy_logits_into(target, logits);
+            copy_logits_into(&mut self.entries[pos].logits, logits);
             let last = self.entries.len() - 1;
             if pos != last {
                 self.entries[pos..].rotate_left(1);
-            }
-            #[cfg(test)]
-            {
-                self.stats.entries = self.entries.len();
             }
             return;
         }
         if self.entries.len() < self.max_entries {
             self.entries.push(LastLogitsEntry {
-                key,
+                prefix_tokens,
                 logits: logits.to_vec(),
             });
         } else {
             let victim = &mut self.entries[0];
-            victim.key = key;
+            victim.prefix_tokens = prefix_tokens;
             copy_logits_into(&mut victim.logits, logits);
             if self.entries.len() > 1 {
                 self.entries.rotate_left(1);
             }
-            #[cfg(test)]
-            {
-                self.stats.evictions += 1;
-            }
-        }
-        #[cfg(test)]
-        {
-            self.stats.entries = self.entries.len();
         }
     }
 }
@@ -638,12 +515,12 @@ impl EncodedRow {
     }
 }
 
-pub(super) struct PreparedBatch<'a> {
+pub(super) struct PreparedBatch {
     pub(super) input_data: Vec<i64>,
     pub(super) batch_size: usize,
     pub(super) seq_len: usize,
     pub(super) rows: Vec<EncodedRow>,
-    pub(super) token_cache: ScopedTokenCache<'a>,
+    pub(super) token_cache: ScopedTokenCache,
 }
 
 thread_local! {
@@ -674,7 +551,6 @@ fn current_thread_cancel_token() -> Option<Arc<AtomicBool>> {
 }
 
 struct ActiveCancellableRun {
-    run_id: u64,
     token: Option<Arc<AtomicBool>>,
     run_options: Arc<ort::session::RunOptions>,
     terminated: bool,
@@ -682,7 +558,6 @@ struct ActiveCancellableRun {
 
 #[derive(Default)]
 struct CancellableRunState {
-    next_run_id: u64,
     active: Option<ActiveCancellableRun>,
     reusable_run_options: Option<Arc<ort::session::RunOptions>>,
 }
@@ -700,7 +575,6 @@ pub(crate) struct OrtLmScorer {
 
 struct ActiveRunGuard<'a> {
     state: &'a Mutex<CancellableRunState>,
-    run_id: u64,
     run_options: Option<Arc<ort::session::RunOptions>>,
 }
 
@@ -710,19 +584,11 @@ impl Drop for ActiveRunGuard<'_> {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let terminated = if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.run_id == self.run_id)
-        {
-            state.active.take().is_some_and(|active| active.terminated)
-        } else {
-            false
-        };
+        let terminated = state.active.take().is_some_and(|active| active.terminated);
         if let Some(opts) = self.run_options.take() {
-            // Reset termination state while holding the lock so no other thread can
-            // hold a reference or observe a stale terminated flag on the next run.
-            if Arc::strong_count(&opts) == 1 && (!terminated || opts.unterminate().is_ok()) {
+            // Reset termination state while holding the lock so the next run
+            // cannot observe a stale terminated flag.
+            if !terminated || opts.unterminate().is_ok() {
                 state.reusable_run_options = Some(opts);
             }
         }
@@ -791,27 +657,18 @@ impl OrtLmScorer {
         self.model_id
     }
 
-    fn special_tokens(&self) -> SpecialTokens {
-        SpecialTokens {
-            pad_id: self.tokenizer.pad_id,
-            unk_id: self.tokenizer.unk_id,
-            bos_id: self.tokenizer.bos_id,
-            eos_id: self.tokenizer.eos_id,
-        }
-    }
-
-    pub(super) fn terminate_cancellable_run_for(&self, target: Option<&Arc<AtomicBool>>) {
+    pub(super) fn terminate_cancellable_run_for(&self, target: &Arc<AtomicBool>) {
         let mut state = self
             .cancellable_run
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(active) = state.active.as_mut() {
-            let matches = match (target, active.token.as_ref()) {
-                (Some(tgt), Some(act)) => Arc::ptr_eq(tgt, act),
-                (None, _) => true,
-                (Some(_), None) => false,
-            };
-            if matches && !active.terminated {
+            if active
+                .token
+                .as_ref()
+                .is_some_and(|act| Arc::ptr_eq(target, act))
+                && !active.terminated
+            {
                 active.terminated = true;
                 let _ = active.run_options.terminate();
             }
@@ -834,8 +691,7 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
-        let context_source = ContextSource::from(context);
-        let use_cache = context_source == ContextSource::Session;
+        let use_cache = matches!(context, super::TextScoringContext::Session(_));
         let mut prefix_buf = [0i64; 1 + super::RERANKER_CONTEXT_CHARS];
         let prefix_len = self.tokenizer.encode_context_prefix_into(
             context.text(),
@@ -843,7 +699,6 @@ impl OrtLmScorer {
             &mut prefix_buf,
         )?;
         let prefix = &prefix_buf[..prefix_len];
-        let special_tokens = self.special_tokens();
         let target_cache = cache.unwrap_or(&self.last_logits_cache);
         let lock_cache = || {
             target_cache
@@ -852,23 +707,13 @@ impl OrtLmScorer {
         };
         let captured_generation = if use_cache {
             let mut guard = lock_cache();
-            if let Some(last_position) =
-                guard.get(self.model_id, context_source, special_tokens, prefix)
-            {
+            if let Some(last_position) = guard.get(self.model_id, prefix) {
                 return score(last_position);
             }
             guard.generation()
         } else {
-            #[cfg(test)]
-            lock_cache().record_bypass();
             0
         };
-        let cache_key = use_cache.then(|| LastLogitsCacheKey {
-            model_id: self.model_id,
-            context_source,
-            special_tokens,
-            prefix_tokens: Box::from(prefix),
-        });
         self.with_logits(
             prefix.to_vec(),
             1,
@@ -876,8 +721,13 @@ impl OrtLmScorer {
             cancellation,
             |logits, vocab_size| {
                 let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
-                if let Some(key) = cache_key {
-                    lock_cache().insert(captured_generation, key, last_position);
+                if use_cache {
+                    lock_cache().insert(
+                        captured_generation,
+                        self.model_id,
+                        Box::from(prefix),
+                        last_position,
+                    );
                 }
                 score(last_position)
             },
@@ -906,14 +756,13 @@ impl OrtLmScorer {
         &self,
         context: super::TextScoringContext<&str>,
         top_k: usize,
-        cache: Option<&Mutex<LastLogitsCache>>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<CharPrediction>> {
         if top_k == 0 {
             return Some(Vec::new());
         }
         let char_ids = self.tokenizer.cjk_char_ids();
-        self.with_last_position_logits(context, cache, cancellation, |last_position| {
+        self.with_last_position_logits(context, None, cancellation, |last_position| {
             Some(select_top_k(last_position, char_ids, top_k))
         })
     }
@@ -942,12 +791,12 @@ impl OrtLmScorer {
 
         let mut results = Vec::new();
         let mut uncached = UncachedBatch::new();
-        let mut all_uncached_dedup: Option<(Vec<&str>, Vec<usize>)> = None;
-        let mut context_missed = !use_shared_cache;
+        let mut cache_hit_context = false;
 
         if use_shared_cache {
             let mut cache = lock_cache();
             if let Some(ctx_slot) = cache.prepare_context(left_context) {
+                cache_hit_context = true;
                 for (index, &text) in texts.iter().enumerate() {
                     if let Some(unique_idx) = uncached.find(text) {
                         uncached.record_duplicate(index, unique_idx);
@@ -963,24 +812,18 @@ impl OrtLmScorer {
                 if uncached.is_empty() {
                     return Some(results);
                 }
-            } else {
-                context_missed = true;
             }
         }
 
-        let uncached_slice: &[&str] = if context_missed {
-            all_uncached_dedup = deduplicate_batch(texts);
-            match all_uncached_dedup.as_ref() {
-                Some((unique, _)) => unique.as_slice(),
-                None => texts,
-            }
+        let uncached_slice = if !cache_hit_context && !uncached.deduplicate(texts) {
+            texts
         } else {
             uncached.texts.as_slice()
         };
 
         #[cfg(feature = "evaluation-diagnostics")]
         let mut details = Vec::new();
-        let computed = self.score_uncached_batch_unique(
+        let computed = self.score_uncached_batch(
             left_context,
             uncached_slice,
             cancellation,
@@ -992,26 +835,18 @@ impl OrtLmScorer {
         }
         if let Some(mut cache) = use_shared_cache.then(lock_cache) {
             let ctx_slot = cache.get_or_create_context(left_context);
-            for (row, (&text, &score)) in uncached_slice.iter().zip(&computed).enumerate() {
-                let index = cache.insert_in_context(ctx_slot, text, score);
-                #[cfg(feature = "evaluation-diagnostics")]
-                {
-                    let loss = details[row];
-                    cache.entries[index].details = loss;
-                    loss.record(text, (score.mean_nll, score.sum_nll));
-                }
-                #[cfg(not(feature = "evaluation-diagnostics"))]
-                let _ = (row, index);
+            #[cfg(feature = "evaluation-diagnostics")]
+            for ((&text, &score), loss) in uncached_slice.iter().zip(&computed).zip(details) {
+                cache.insert_in_context(ctx_slot, text, score, loss);
+                loss.record(text, (score.mean_nll, score.sum_nll));
+            }
+            #[cfg(not(feature = "evaluation-diagnostics"))]
+            for (&text, &score) in uncached_slice.iter().zip(&computed) {
+                cache.insert_in_context(ctx_slot, text, score);
             }
         }
 
-        if context_missed {
-            return Some(match all_uncached_dedup {
-                Some((_, mapping)) => mapping.into_iter().map(|idx| computed[idx]).collect(),
-                None => computed,
-            });
-        }
-        if results.is_empty() && uncached.texts.len() == texts.len() {
+        if results.is_empty() && uncached_slice.len() == texts.len() {
             return Some(computed);
         }
         if results.is_empty() {
@@ -1023,37 +858,17 @@ impl OrtLmScorer {
         Some(results)
     }
 
-    #[cfg(test)]
-    pub(super) fn tokenizer(&self) -> &BpeTokenizer {
-        &self.tokenizer
-    }
-
-    #[cfg(test)]
-    pub(super) fn prepare_batch<'a>(
+    pub(super) fn prepare_batch(
         &self,
         left_context: &str,
-        texts: &[&'a str],
-        deduplicate: bool,
-    ) -> Option<PreparedBatch<'a>> {
-        self.prepare_batch_cancellable(left_context, texts, deduplicate, None)
-    }
-
-    fn prepare_batch_cancellable<'a>(
-        &self,
-        left_context: &str,
-        texts: &[&'a str],
-        deduplicate: bool,
+        texts: &[&str],
         cancellation: Option<&AtomicBool>,
-    ) -> Option<PreparedBatch<'a>> {
+    ) -> Option<PreparedBatch> {
         if is_cancelled(cancellation) {
             return None;
         }
         let estimated_tokens: usize = texts.iter().map(|t| t.chars().count()).sum();
-        let mut token_cache = if deduplicate {
-            ScopedTokenCache::with_capacity(texts.len(), estimated_tokens)
-        } else {
-            ScopedTokenCache::with_token_capacity(estimated_tokens)
-        };
+        let mut token_cache = ScopedTokenCache::with_token_capacity(estimated_tokens);
         let mut context_buf = [0i64; super::RERANKER_CONTEXT_CHARS];
         let context_ids = (!left_context.is_empty()).then(|| {
             let count = self.tokenizer.encode_context_tail_into(
@@ -1071,11 +886,8 @@ impl OrtLmScorer {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let (cand_offset, cand_len) = if deduplicate {
-                token_cache.encode_candidate(&self.tokenizer, text)
-            } else {
-                token_cache.encode_candidate_unique(&self.tokenizer, text)
-            };
+            let (cand_offset, cand_len) =
+                token_cache.encode_candidate_unique(&self.tokenizer, text);
             let (_context_len, candidate_start, has_eos) =
                 context_layout(context_ids, cand_len, RERANKER_MAX_SEQUENCE_LENGTH)?;
             let row = EncodedRow {
@@ -1116,46 +928,10 @@ impl OrtLmScorer {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn score_uncached_batch(
         &self,
         left_context: &str,
         texts: &[&str],
-        cancellation: Option<&AtomicBool>,
-        #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
-    ) -> Option<Vec<LmTextScore>> {
-        self.score_uncached_batch_impl(
-            left_context,
-            texts,
-            true,
-            cancellation,
-            #[cfg(feature = "evaluation-diagnostics")]
-            details,
-        )
-    }
-
-    fn score_uncached_batch_unique(
-        &self,
-        left_context: &str,
-        texts: &[&str],
-        cancellation: Option<&AtomicBool>,
-        #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
-    ) -> Option<Vec<LmTextScore>> {
-        self.score_uncached_batch_impl(
-            left_context,
-            texts,
-            false,
-            cancellation,
-            #[cfg(feature = "evaluation-diagnostics")]
-            details,
-        )
-    }
-
-    fn score_uncached_batch_impl(
-        &self,
-        left_context: &str,
-        texts: &[&str],
-        deduplicate: bool,
         cancellation: Option<&AtomicBool>,
         #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
     ) -> Option<Vec<LmTextScore>> {
@@ -1168,7 +944,7 @@ impl OrtLmScorer {
             seq_len,
             rows,
             token_cache,
-        } = self.prepare_batch_cancellable(left_context, texts, deduplicate, cancellation)?;
+        } = self.prepare_batch(left_context, texts, cancellation)?;
 
         self.with_logits(
             input_data,
@@ -1206,12 +982,11 @@ impl OrtLmScorer {
                         let loss = token_nll(slice, target_id)?;
                         sum_nll += loss;
                         let is_eos = offset + 1 == target_count && target == self.tokenizer.eos_id;
-                        if !is_eos {
-                            sum_nll_no_eos += loss;
-                            count_no_eos += 1;
-                        }
                         if is_eos {
                             eos = Some(loss);
+                        } else {
+                            sum_nll_no_eos += loss;
+                            count_no_eos += 1;
                         }
                         if !sum_nll.is_finite() {
                             return None;
@@ -1286,27 +1061,21 @@ impl OrtLmScorer {
                     Some(opts) => opts,
                     None => Arc::new(ort::session::RunOptions::new().ok()?),
                 };
-                let run_id = state.next_run_id;
-                state.next_run_id = state.next_run_id.wrapping_add(1).max(1);
+                // Check cancellation while holding the lock so a concurrent cancel
+                // either sets this flag before we observe it or terminates `active`.
+                if is_cancelled(cancellation) {
+                    state.reusable_run_options = Some(run_options);
+                    return None;
+                }
                 state.active = Some(ActiveCancellableRun {
-                    run_id,
                     token: current_thread_cancel_token(),
                     run_options: Arc::clone(&run_options),
                     terminated: false,
                 });
-                let guard = ActiveRunGuard {
+                ActiveRunGuard {
                     state: &self.cancellable_run,
-                    run_id,
                     run_options: Some(run_options),
-                };
-                // Check cancellation while holding the lock so a concurrent cancel
-                // either cancels this flag before we observe it or terminates `active`.
-                if is_cancelled(cancellation) {
-                    drop(state);
-                    drop(guard);
-                    return None;
                 }
-                guard
             };
             _active_guard = Some(guard);
             let run_options = _active_guard

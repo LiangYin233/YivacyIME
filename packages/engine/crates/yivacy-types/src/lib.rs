@@ -46,11 +46,25 @@ pub fn is_valid_entry_text(text: &str) -> bool {
     !text.is_empty() && text.chars().nth(MAX_ENTRY_CHARS).is_none()
 }
 
+/// Returns the character if `text` is a single non-ASCII candidate character.
+#[inline]
+#[must_use]
+pub fn single_candidate_char(text: &str) -> Option<char> {
+    if text.len() > 4 {
+        return None;
+    }
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if !ch.is_ascii() => Some(ch),
+        _ => None,
+    }
+}
+
 /// Returns whether `text` is a single non-ASCII candidate character.
+#[inline]
 #[must_use]
 pub fn is_single_candidate_char(text: &str) -> bool {
-    let mut chars = text.chars();
-    matches!((chars.next(), chars.next()), (Some(ch), None) if !ch.is_ascii())
+    single_candidate_char(text).is_some()
 }
 
 /// Counts linguistic units in `text`, collapsing ASCII alphanumeric runs to one unit.

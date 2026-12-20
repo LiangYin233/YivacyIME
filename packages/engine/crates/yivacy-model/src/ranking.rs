@@ -20,8 +20,6 @@ use crate::scoring::{
     HistorySnapshot, OctagramHistory, PrefixScoreBounds,
 };
 use crate::timings::CandidateStageTimings;
-#[cfg(test)]
-use merge::merge_regular_and_corrections;
 use merge::merge_regular_and_corrections_indexed;
 use policy::{apply_incomplete_code_penalty, candidate_has_learning_preference, CandidateRole};
 use rerank::RerankChannel;

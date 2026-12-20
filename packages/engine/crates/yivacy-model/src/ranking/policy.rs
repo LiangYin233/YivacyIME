@@ -4,6 +4,7 @@
 //! it never scores or reranks them. [`CandidateRole`] is the single
 //! classification used by the quota, layout, and post-rerank trim stages.
 
+use super::merge::gather_entries;
 use super::{
     CandidateRanker, MAX_MIXED_CASE_VARIANTS, MAX_MIXED_TAIL_STEM_VARIANTS,
     MAX_RESERVED_FRONT_ASCII_WORDS, MIXED_TAIL_HOMOPHONE_MARGIN_Q16,
@@ -15,9 +16,6 @@ use std::borrow::Cow;
 use std::ops::Range;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
-
-const DISPLAY_TIER_COUNT: usize = 6;
-const SINGLE_SYLLABLE_TIER_COUNT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CandidateRole {
@@ -274,32 +272,34 @@ impl MixedSentenceDedup {
 
     fn record(&mut self, key: MixedSentenceKey<'_>, score_q16: i32) {
         let MixedSentenceKey { folded, tail } = key;
-        let stem_id = if let Some((id, count)) = self.case_counts.get_mut(folded.as_ref()) {
+        if let Some((id, count)) = self.case_counts.get_mut(folded.as_ref()) {
             *count += 1;
-            *id
+            let stem_id = *id;
+            if let Some(range) = tail {
+                self.record_tail(&folded[range], stem_id, score_q16);
+            }
         } else {
             let id = self.next_stem_id;
             self.next_stem_id += 1;
-            self.case_counts
-                .insert(folded.clone().into_owned(), (id, 1));
-            id
-        };
-        if let Some(range) = tail {
-            let tail_str = &folded[range];
-            if let Some((_, stems, len)) = self.tails.get_mut(tail_str) {
-                let len_usize = usize::from(*len);
-                if !stems[..len_usize].contains(&stem_id)
-                    && len_usize < MAX_MIXED_TAIL_STEM_VARIANTS
-                {
-                    stems[len_usize] = stem_id;
-                    *len += 1;
-                }
-            } else {
-                let mut stems = [0u32; MAX_MIXED_TAIL_STEM_VARIANTS];
-                stems[0] = stem_id;
-                self.tails
-                    .insert(tail_str.to_owned(), (score_q16, stems, 1));
+            if let Some(range) = tail {
+                self.record_tail(&folded[range], id, score_q16);
             }
+            self.case_counts.insert(folded.into_owned(), (id, 1));
+        }
+    }
+
+    fn record_tail(&mut self, tail_str: &str, stem_id: u32, score_q16: i32) {
+        if let Some((_, stems, len)) = self.tails.get_mut(tail_str) {
+            let len_usize = usize::from(*len);
+            if !stems[..len_usize].contains(&stem_id) && len_usize < MAX_MIXED_TAIL_STEM_VARIANTS {
+                stems[len_usize] = stem_id;
+                *len += 1;
+            }
+        } else {
+            let mut stems = [0u32; MAX_MIXED_TAIL_STEM_VARIANTS];
+            stems[0] = stem_id;
+            self.tails
+                .insert(tail_str.to_owned(), (score_q16, stems, 1));
         }
     }
 }
@@ -312,7 +312,11 @@ fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usi
         && is_ascii_word_text(&candidate.text)
 }
 
-fn is_exact_ascii_word(candidate: &Candidate, role: CandidateRole, input_code_len: usize) -> bool {
+pub(super) fn is_exact_ascii_word(
+    candidate: &Candidate,
+    role: CandidateRole,
+    input_code_len: usize,
+) -> bool {
     role == CandidateRole::ExactWord
         && is_full_ascii_dictionary_candidate(candidate, input_code_len)
 }
@@ -345,18 +349,13 @@ pub(super) fn promote_exact_ascii_words_by<T>(
     if needed == 0 {
         return;
     }
-    let mut promote_indices = Vec::new();
-    for (index, (item, role)) in arranged.iter().enumerate().skip(front_end) {
-        if is_promoted(item, *role) {
-            if promote_indices.is_empty() {
-                promote_indices.reserve(needed);
-            }
-            promote_indices.push(index);
-            if promote_indices.len() == needed {
-                break;
-            }
-        }
-    }
+    let promote_indices: Vec<usize> = arranged
+        .iter()
+        .enumerate()
+        .skip(front_end)
+        .filter_map(|(index, (item, role))| is_promoted(item, *role).then_some(index))
+        .take(needed)
+        .collect();
     if promote_indices.is_empty() {
         return;
     }
@@ -372,19 +371,6 @@ pub(super) fn promote_exact_ascii_words_by<T>(
     // Promoted words take the last front slots; displaced entries follow them.
     let insert_at = front_end - displaced.len();
     arranged.splice(insert_at..insert_at, promoted.into_iter().chain(displaced));
-}
-
-#[cfg(test)]
-pub(super) fn promote_exact_ascii_words<T>(
-    arranged: &mut Vec<(T, CandidateRole)>,
-    front_limit: usize,
-    input_code_len: usize,
-    max_reserved: usize,
-    as_candidate: impl Fn(&T) -> &Candidate,
-) {
-    promote_exact_ascii_words_by(arranged, front_limit, max_reserved, |item, role| {
-        is_exact_ascii_word(as_candidate(item), role, input_code_len)
-    });
 }
 
 /// Removes the items at the ascending `indices`, returning them in order.
@@ -621,30 +607,6 @@ impl<'a> CandidateRanker<'a> {
         (tagged, sentence_limit)
     }
 
-    #[cfg(test)]
-    pub(super) fn apply_bucket_quotas(
-        &self,
-        candidates: Vec<RankedEntry>,
-        min_sentence_limit: Option<usize>,
-        defer_stem_dedup: bool,
-    ) -> (Vec<RankedEntry>, Vec<CandidateRole>, usize) {
-        let heads: Vec<u32> = (0..u32::try_from(candidates.len()).expect("fits u32")).collect();
-        let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
-            &candidates,
-            &heads,
-            min_sentence_limit,
-            defer_stem_dedup,
-        );
-        let mut slots: Vec<Option<RankedEntry>> = candidates.into_iter().map(Some).collect();
-        let mut out_entries = Vec::with_capacity(tagged.len());
-        let mut out_roles = Vec::with_capacity(tagged.len());
-        for (idx, role) in tagged {
-            out_entries.push(slots[idx as usize].take().expect("index appears once"));
-            out_roles.push(role);
-        }
-        (out_entries, out_roles, sentence_limit)
-    }
-
     fn is_complete_exact_non_abbr(&self, entry: &RankedEntry, role: CandidateRole) -> bool {
         matches!(
             role,
@@ -746,13 +708,11 @@ impl<'a> CandidateRanker<'a> {
     ) -> Vec<RankedEntry> {
         let len = tagged.len();
         let mut arranged: Vec<(u32, CandidateRole)> = if self.single_canonical_syllable {
-            let mut counts = [0usize; SINGLE_SYLLABLE_TIER_COUNT];
-            let mut tiers = Vec::with_capacity(len);
-            for &(idx, role) in &tagged {
-                let entry = &candidates[idx as usize];
-                let tier = if self.is_exact_single_syllable_match(&entry.candidate, role) {
+            tagged.sort_by_key(|&(idx, role)| {
+                let candidate = &candidates[idx as usize].candidate;
+                if self.is_exact_single_syllable_match(candidate, role) {
                     0u8
-                } else if !entry.candidate.is_correction() && entry.candidate.is_abbreviation() {
+                } else if !candidate.is_correction() && candidate.is_abbreviation() {
                     1
                 } else if role == CandidateRole::PrefixCompletion {
                     3
@@ -760,23 +720,27 @@ impl<'a> CandidateRanker<'a> {
                     4
                 } else {
                     2
-                };
-                tiers.push(tier);
-                counts[usize::from(tier)] += 1;
-            }
-            let mut buckets: [Vec<(u32, CandidateRole)>; SINGLE_SYLLABLE_TIER_COUNT] =
-                std::array::from_fn(|tier| Vec::with_capacity(counts[tier]));
-            for (item, tier) in tagged.into_iter().zip(tiers) {
-                buckets[usize::from(tier)].push(item);
-            }
-            let [exact_matches, abbrs, others, prefixes, corrections] = buckets;
-            let mut out = Vec::with_capacity(len);
-            if exact_matches.len() > SINGLE_SYLLABLE_LEADING_EXACT {
-                let mut exact_iter = exact_matches.into_iter();
-                out.extend(exact_iter.by_ref().take(SINGLE_SYLLABLE_LEADING_EXACT));
+                }
+            });
+            let exact_len = tagged
+                .iter()
+                .take_while(|&&(idx, role)| {
+                    self.is_exact_single_syllable_match(&candidates[idx as usize].candidate, role)
+                })
+                .count();
+            if exact_len > SINGLE_SYLLABLE_LEADING_EXACT {
+                let abbr_len = tagged[exact_len..]
+                    .iter()
+                    .take_while(|&&(idx, _)| {
+                        let candidate = &candidates[idx as usize].candidate;
+                        !candidate.is_correction() && candidate.is_abbreviation()
+                    })
+                    .count();
+                let mut out = Vec::with_capacity(len);
+                out.extend_from_slice(&tagged[..SINGLE_SYLLABLE_LEADING_EXACT]);
                 let mut promoted_abbrs = 0usize;
-                let mut rest_abbrs = Vec::with_capacity(abbrs.len());
-                for item in abbrs {
+                let mut rest_abbrs = Vec::with_capacity(abbr_len);
+                for &item in &tagged[exact_len..exact_len + abbr_len] {
                     let is_abbr_word = !yivacy_types::is_single_candidate_char(
                         &candidates[item.0 as usize].candidate.text,
                     );
@@ -787,53 +751,27 @@ impl<'a> CandidateRanker<'a> {
                         rest_abbrs.push(item);
                     }
                 }
-                out.extend(exact_iter);
+                out.extend_from_slice(&tagged[SINGLE_SYLLABLE_LEADING_EXACT..exact_len]);
                 out.extend(rest_abbrs);
+                out.extend_from_slice(&tagged[exact_len + abbr_len..]);
+                out
             } else {
-                out.extend(exact_matches);
-                out.extend(abbrs);
+                tagged
             }
-            out.extend(others);
-            out.extend(prefixes);
-            out.extend(corrections);
-            out
         } else if self.single_syllable_query {
             tagged
         } else {
             let (has_complete_exact_non_abbr, demote_corrections) =
                 self.display_tier_gates_indexed(&candidates, &tagged);
-            let mut counts = [0usize; DISPLAY_TIER_COUNT];
-            let mut tiers = Vec::with_capacity(len);
-            let mut prev = 0u8;
-            let mut already_sorted = true;
-            for &(idx, role) in &tagged {
-                let tier = self.display_tier(
+            tagged.sort_by_key(|&(idx, role)| {
+                self.display_tier(
                     &candidates[idx as usize],
                     role,
                     has_complete_exact_non_abbr,
                     demote_corrections,
-                );
-                if tier < prev {
-                    already_sorted = false;
-                }
-                prev = tier;
-                tiers.push(tier);
-                counts[usize::from(tier)] += 1;
-            }
-            if already_sorted {
-                tagged
-            } else {
-                let mut buckets: [Vec<(u32, CandidateRole)>; DISPLAY_TIER_COUNT] =
-                    std::array::from_fn(|tier| Vec::with_capacity(counts[tier]));
-                for (item, tier) in tagged.into_iter().zip(tiers) {
-                    buckets[usize::from(tier)].push(item);
-                }
-                tagged = Vec::with_capacity(len);
-                for bucket in buckets {
-                    tagged.extend(bucket);
-                }
-                tagged
-            }
+                )
+            });
+            tagged
         };
         if self.input_code_len >= 2 {
             let max_reserved = if self.single_canonical_syllable {
@@ -851,16 +789,7 @@ impl<'a> CandidateRanker<'a> {
                 },
             );
         }
-        let mut slots: Vec<Option<RankedEntry>> = candidates.into_iter().map(Some).collect();
-        let mut out = Vec::with_capacity(arranged.len());
-        for (idx, _) in arranged {
-            out.push(
-                slots[idx as usize]
-                    .take()
-                    .expect("arranged candidate index appears once"),
-            );
-        }
-        out
+        gather_entries(candidates, arranged.into_iter().map(|(idx, _)| idx))
     }
 
     fn is_exact_single_syllable_match(&self, candidate: &Candidate, role: CandidateRole) -> bool {

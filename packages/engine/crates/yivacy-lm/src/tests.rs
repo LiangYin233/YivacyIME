@@ -241,8 +241,11 @@ macro_rules! yivacy_tests {
             let empty_ctx = split_model.prepare_context_history(&[]);
             assert!(!empty_ctx.has_live_context());
             assert!(split_ctx.has_live_context());
-            assert_eq!(split_model.max_context_collocation_score_q16(&empty_ctx, 2_560.0), 0);
-            let coll_upper = split_model.max_context_collocation_score_q16(&split_ctx, 2_560.0);
+            assert_eq!(
+                split_model.collocation_upper_bounds_q16(&empty_ctx, 2_560.0).any,
+                0
+            );
+            let coll_upper = split_model.collocation_upper_bounds_q16(&split_ctx, 2_560.0).any;
             let xiaoye_word = split_model.prepare_word("宵夜");
             let weak_rear_word = split_model.prepare_word("弱尾");
             for (ctx, word) in [
@@ -251,7 +254,11 @@ macro_rules! yivacy_tests {
                 (&empty_ctx, &xiaoye_word),
                 (&empty_ctx, &weak_rear_word),
             ] {
-                let ctx_only = split_model.score_prepared_word_context_only(ctx, word);
+                let ctx_only = OctagramModel::score_prepared_word_context_in(
+                    split_model.raw_array_view(),
+                    ctx,
+                    word,
+                );
                 let combined = match split_model.rear_score_raw(word) {
                     Some(rear) => ctx_only.max(rear),
                     None => ctx_only,
@@ -299,10 +306,22 @@ macro_rules! yivacy_tests {
                 full_bounds.single_char
             );
             assert_eq!(partial_bounds.multi_char, full_bounds.multi_char);
+            assert_eq!(
+                partial_bounds.any,
+                partial_bounds.single_char.max(partial_bounds.multi_char)
+            );
+            assert_eq!(
+                full_bounds.any,
+                full_bounds.single_char.max(full_bounds.multi_char)
+            );
 
             // Actual score stays <= computed bound.
             let yi = model.prepare_word("乙");
-            let yi_raw = model.score_prepared_word_context_only(&partial_live, &yi);
+            let yi_raw = OctagramModel::score_prepared_word_context_in(
+                model.raw_array_view(),
+                &partial_live,
+                &yi,
+            );
             let yi_q16 = ((yi_raw - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
                 * q16)
                 .round() as i32;

@@ -1070,13 +1070,12 @@ fn append_cross_boundary_transposition_edges(
     edges: &mut Vec<SegmentEdge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
-    let base_len = edges.len();
-    let mut updates: Vec<(usize, SegmentEdge)> = Vec::new();
-    let mut extra: Vec<SegmentEdge> = Vec::new();
     let mut best_by_key: HashMap<(usize, usize, &str), (usize, i32, u8)> = HashMap::default();
-    let mut new_best: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::default();
     for (index, edge) in edges.iter().enumerate() {
-        let key = (edge.start, edge.end, edge.code_str(dictionary));
+        let key_id = edge
+            .key_id()
+            .expect("correction edges are dictionary-backed");
+        let key = (edge.start, edge.end, dictionary.key_code(key_id));
         let score = (edge.penalty_q16, edge.correction_edits);
         best_by_key
             .entry(key)
@@ -1096,13 +1095,7 @@ fn append_cross_boundary_transposition_edges(
                 return None;
             }
             let code = format!("{first}{second}");
-            let key_ref = (start, end, code.as_str());
-            let existing = if new_best.is_empty() {
-                None
-            } else {
-                new_best.get(&(start, end, code.clone())).copied()
-            }
-            .or_else(|| best_by_key.get(&key_ref).copied());
+            let existing = best_by_key.get(&(start, end, code.as_str())).copied();
             if existing.is_some_and(|(_, pen, edits)| (pen, edits) <= (penalty_q16, 1)) {
                 continue;
             }
@@ -1131,27 +1124,22 @@ fn append_cross_boundary_transposition_edges(
                 reserve_embedded_ascii: false,
             };
             let target_idx = match existing {
-                Some((idx, _, _)) if idx < base_len => {
-                    updates.push((idx, edge));
-                    idx
-                }
                 Some((idx, _, _)) => {
-                    extra[idx - base_len] = edge;
+                    edges[idx] = edge;
                     idx
                 }
                 None => {
-                    let idx = base_len + extra.len();
-                    extra.push(edge);
+                    let idx = edges.len();
+                    edges.push(edge);
                     idx
                 }
             };
-            new_best.insert((start, end, code), (target_idx, penalty_q16, 1));
+            best_by_key.insert(
+                (start, end, dictionary.key_code(key_id)),
+                (target_idx, penalty_q16, 1),
+            );
         }
     }
-    for (idx, edge) in updates {
-        edges[idx] = edge;
-    }
-    edges.extend(extra);
     Some(())
 }
 

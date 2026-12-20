@@ -119,7 +119,7 @@ impl BeamLattice {
             .iter()
             .find_map(|(item, prefix_key)| (item == &best).then_some(*prefix_key))
             .expect("highest-scoring complete path is a structural item");
-        let best_text = best.text(&self.arena).to_owned();
+        let best_text = best.text.as_ref().to_owned();
         sink.emit(&best, best_text, edges_by_start, scoring);
         let mut branch_alternatives: Vec<Vec<KBestDecodedItem>> = Vec::new();
         for index in 0..best.branch_limit {
@@ -160,7 +160,7 @@ impl BeamLattice {
                 let Some(item) = group.get(rank) else {
                     continue;
                 };
-                let text = item.text(&self.arena).to_owned();
+                let text = item.text.as_ref().to_owned();
                 if sink.emit(item, text, edges_by_start, scoring) {
                     forks_emitted += 1;
                 }
@@ -183,7 +183,7 @@ impl BeamLattice {
             {
                 break;
             }
-            let text = item.text(&self.arena).to_owned();
+            let text = item.text.as_ref().to_owned();
             if !seen_structural_texts.insert(text.clone()) {
                 continue;
             }
@@ -207,7 +207,7 @@ impl BeamLattice {
             {
                 break;
             }
-            let text = item.text(&self.arena).to_owned();
+            let text = item.text.as_ref().to_owned();
             if !seen_prefix_texts.insert(text.clone()) {
                 continue;
             }
@@ -259,7 +259,7 @@ impl BeamLattice {
             } else {
                 push_recombined_children(&self.arena, &item, &mut deep_heap);
             }
-            let text = item.text(&self.arena).to_owned();
+            let text = item.text.as_ref().to_owned();
             if sink.seen_texts.contains(&text) {
                 continue;
             }
@@ -286,7 +286,7 @@ impl BeamLattice {
                 if sink.is_full() {
                     break;
                 }
-                let text = item.text(&self.arena).to_owned();
+                let text = item.text.as_ref().to_owned();
                 sink.emit(&item, text, edges_by_start, scoring);
             }
         }
@@ -297,7 +297,7 @@ impl BeamLattice {
             if sink.candidates.len() >= candidate_limit {
                 break;
             }
-            let text = item.text(&self.arena).to_owned();
+            let text = item.text.as_ref().to_owned();
             sink.emit(&item, text, edges_by_start, scoring);
         }
         Some(sink.candidates)
@@ -534,16 +534,10 @@ struct KBestDecodedItem {
     octagram_score_q16: i64,
     flags: PathFlags,
     nodes: Vec<u32>,
-    token_key: Box<[u32]>,
+    token_key: Rc<[u32]>,
     branch_limit: usize,
     deviation_depth: u8,
     text: Rc<str>,
-}
-
-impl KBestDecodedItem {
-    fn text(&self, _arena: &PathArena) -> &str {
-        &self.text
-    }
 }
 
 impl PartialEq for KBestDecodedItem {

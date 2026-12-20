@@ -81,41 +81,88 @@ macro_rules! yivacy_tests {
             assert!((actual - expected).abs() <= tol, "{label}: actual={actual} expected={expected} diff={}", (actual - expected).abs());
         }
 
+        fn encode_raw(tok: &BpeTokenizer, text: &str) -> Vec<i64> {
+            let mut cache = tokenizer::ScopedTokenCache::with_token_capacity(text.chars().count());
+            let (offset, len) = cache.encode_candidate_unique(tok, text);
+            cache.tokens(offset, len).to_vec()
+        }
+
+        fn encode_with_context_ids(
+            tok: &BpeTokenizer,
+            context_ids: Option<&[i64]>,
+            candidate: &str,
+            max_seq_len: usize,
+        ) -> Option<(Vec<i64>, usize)> {
+            let candidate_ids = encode_raw(tok, candidate);
+            let (context_len, candidate_start, has_eos) =
+                tokenizer::context_layout(context_ids, candidate_ids.len(), max_seq_len)?;
+            let context_slice = context_ids.unwrap_or(&[]);
+            let mut ids =
+                Vec::with_capacity(candidate_start + candidate_ids.len() + usize::from(has_eos));
+            ids.push(tok.bos_id);
+            ids.extend_from_slice(&context_slice[context_slice.len() - context_len..]);
+            ids.extend_from_slice(&candidate_ids);
+            if has_eos {
+                ids.push(tok.eos_id);
+            }
+            Some((ids, candidate_start))
+        }
+
+        fn encode_with_context(
+            tok: &BpeTokenizer,
+            left_context: &str,
+            candidate: &str,
+            max_seq_len: usize,
+        ) -> Option<(Vec<i64>, usize)> {
+            if max_seq_len == 0 {
+                return None;
+            }
+            let mut context_buf = [0i64; RERANKER_CONTEXT_CHARS];
+            let mut scratch = tokenizer::BpeScratch::default();
+            let context_ids = (!left_context.is_empty()).then(|| {
+                let count = tok.encode_context_tail_into(
+                    left_context,
+                    RERANKER_CONTEXT_CHARS,
+                    &mut context_buf,
+                    &mut scratch,
+                );
+                &context_buf[..count]
+            });
+            encode_with_context_ids(tok, context_ids, candidate, max_seq_len)
+        }
+
         #[test]
         fn tokenizer_encodes_golden_ids_context_windows_and_cjk_vocabulary() {
             let assets = reranker_test_assets();
             let tok = BpeTokenizer::from_bytes(&assets.tokenizer_bytes).unwrap();
             // The bundled character-level vocabulary ships without BPE merges, so
             // every segment maps one token per character.
-            assert_eq!(tok.encode_raw("不好意思"), vec![7, 15, 115, 359]);
-            assert_eq!(tok.encode_raw("Hello世界123!"), vec![7301, 7272, 7279, 7279, 7282, 310, 432, 7259, 7260, 7261, 7226]);
-            assert_eq!(tok.encode_raw("人工智能的发展非常迅速"), vec![12, 79, 752, 34, 4, 62, 282, 376, 185, 1731, 617]);
+            assert_eq!(encode_raw(&tok, "不好意思"), vec![7, 15, 115, 359]);
+            assert_eq!(encode_raw(&tok, "Hello世界123!"), vec![7301, 7272, 7279, 7279, 7282, 310, 432, 7259, 7260, 7261, 7226]);
+            assert_eq!(encode_raw(&tok, "人工智能的发展非常迅速"), vec![12, 79, 752, 34, 4, 62, 282, 376, 185, 1731, 617]);
 
-            assert_eq!(tok.encode_with_context("", "你好", 0), None);
-            assert_eq!(tok.encode_with_context("上文", "你好", 0), None);
-            let (ids, start) = tok
-                .encode_with_context("", "你好", 128)
+            assert_eq!(encode_with_context(&tok, "", "你好", 0), None);
+            assert_eq!(encode_with_context(&tok, "上文", "你好", 0), None);
+            let (ids, start) = encode_with_context(&tok, "", "你好", 128)
                 .expect("candidate should fit");
             let mut expected = vec![tok.bos_id];
-            expected.extend(tok.encode_raw("你好"));
+            expected.extend(encode_raw(&tok, "你好"));
             expected.push(tok.eos_id);
             assert_eq!(ids, expected);
             assert_eq!(start, 1);
 
             let context = "我们下午去了图书馆然后";
             let candidate = "看书";
-            let (ids, start) = tok
-                .encode_with_context(context, candidate, 128)
+            let (ids, start) = encode_with_context(&tok, context, candidate, 128)
                 .expect("candidate should fit");
             assert_eq!(ids[0], tok.bos_id);
             assert_eq!(ids.last().copied(), Some(tok.eos_id));
-            let candidate_ids = tok.encode_raw(candidate);
+            let candidate_ids = encode_raw(&tok, candidate);
             assert_eq!(start, 1 + context.chars().count());
             assert_eq!(&ids[start..start + candidate_ids.len()], candidate_ids.as_slice());
 
             // A tight window keeps the candidate whole and only trims the context tail.
-            let (tight, tight_start) = tok
-                .encode_with_context(context, candidate, 8)
+            let (tight, tight_start) = encode_with_context(&tok, context, candidate, 8)
                 .expect("candidate should fit");
             assert_eq!(tight.len(), 8);
             assert_eq!(tight_start, 5);
@@ -124,17 +171,17 @@ macro_rules! yivacy_tests {
             // Empty left_context (`None`) allows `max_seq_len - 1` candidate tokens,
             // whereas non-empty context (`Some(...)`) reserves EOS (`max_seq_len - 2`)
             // even if `context_ids` is empty.
-            assert_eq!(tok.encode_with_context_ids(None, "你好", 0), None);
-            assert_eq!(tok.encode_with_context_ids(Some(&[]), "你好", 0), None);
-            assert_eq!(tok.encode_with_context_ids(None, "你好", 3), tok.encode_with_context("", "你好", 3));
-            assert!(tok.encode_with_context_ids(None, "你好", 3).is_some());
-            assert_eq!(tok.encode_with_context_ids(Some(&[]), "你好", 3), None);
-            let context_ids = tok.encode_raw("上文");
-            assert_eq!(tok.encode_with_context_ids(Some(&context_ids), "今天天气真好", 64), tok.encode_with_context("上文", "今天天气真好", 64));
+            assert_eq!(encode_with_context_ids(&tok, None, "你好", 0), None);
+            assert_eq!(encode_with_context_ids(&tok, Some(&[]), "你好", 0), None);
+            assert_eq!(encode_with_context_ids(&tok, None, "你好", 3), encode_with_context(&tok, "", "你好", 3));
+            assert!(encode_with_context_ids(&tok, None, "你好", 3).is_some());
+            assert_eq!(encode_with_context_ids(&tok, Some(&[]), "你好", 3), None);
+            let context_ids = encode_raw(&tok, "上文");
+            assert_eq!(encode_with_context_ids(&tok, Some(&context_ids), "今天天气真好", 64), encode_with_context(&tok, "上文", "今天天气真好", 64));
 
-            assert!(tok.encode_with_context("", "你好", 2).is_none());
-            assert!(tok.encode_with_context("上文", "你好", 3).is_none());
-            assert!(tok.encode_with_context("上文", "你", 3).is_some());
+            assert!(encode_with_context(&tok, "", "你好", 2).is_none());
+            assert!(encode_with_context(&tok, "上文", "你好", 3).is_none());
+            assert!(encode_with_context(&tok, "上文", "你", 3).is_some());
 
             // Single-character CJK vocabulary entries are ordered by id and map back to it.
             let ids = tok.cjk_char_ids();
@@ -794,7 +841,7 @@ macro_rules! yivacy_tests {
                 assert!(scorer.cache_for_test().get(host_ctx, cand).is_none());
             }
 
-            // Large all-unique batch (> INLINE_DEDUP_LIMIT) hits the `None` branch of `deduplicate_batch`.
+            // Large all-unique batch (> INLINE_DEDUP_LIMIT) hits the `false` branch of `UncachedBatch::deduplicate`.
             let unique_large = &large_cands[..18];
             let unique_out = scorer
                 .score_texts(TextScoringContext::Host(host_ctx), unique_large, None)
@@ -974,114 +1021,50 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn last_logits_cache_lru_key_matching_and_lifecycle() {
-            use ort_backend::{
-                ContextSource, LastLogitsCache, LastLogitsCacheKey, SpecialTokens,
-            };
+            use ort_backend::LastLogitsCache;
 
-            let special_a = SpecialTokens {
-                pad_id: 0,
-                unk_id: 1,
-                bos_id: 2,
-                eos_id: 3,
-            };
-            let special_b = SpecialTokens {
-                eos_id: 4,
-                ..special_a
-            };
-            let key = |model_id, context_source, special_tokens, tokens: &[i64]| {
-                LastLogitsCacheKey {
-                    model_id,
-                    context_source,
-                    special_tokens,
-                    prefix_tokens: tokens.to_vec().into_boxed_slice(),
-                }
-            };
+            let prefix = |tokens: &[i64]| tokens.to_vec().into_boxed_slice();
 
             // Zero-capacity cache never retains entries.
             let mut disabled = LastLogitsCache::with_capacity(0);
-            disabled.insert(
-                disabled.generation(),
-                key(1, ContextSource::Session, special_a, &[2, 10]),
-                &[1.0, 2.0],
-            );
+            disabled.insert(disabled.generation(), 1, prefix(&[2, 10]), &[1.0, 2.0]);
             assert!(disabled.is_empty());
 
             // Single-entry MRU retains only the most recent context.
             let mut mru = LastLogitsCache::with_capacity(1);
             let g0 = mru.generation();
-            mru.insert(g0, key(1, ContextSource::Session, special_a, &[2, 10]), &[1.0, 2.0]);
-            mru.insert(g0, key(1, ContextSource::Session, special_a, &[2, 20]), &[3.0, 4.0]);
+            mru.insert(g0, 1, prefix(&[2, 10]), &[1.0, 2.0]);
+            mru.insert(g0, 1, prefix(&[2, 20]), &[3.0, 4.0]);
             assert_eq!(mru.len(), 1);
-            assert_eq!(
-                mru.get(1, ContextSource::Session, special_a, &[2, 10]),
-                None
-            );
-            assert_eq!(
-                mru.get(1, ContextSource::Session, special_a, &[2, 20]),
-                Some([3.0, 4.0].as_slice())
-            );
+            assert_eq!(mru.get(1, &[2, 10]), None);
+            assert_eq!(mru.get(1, &[2, 20]), Some([3.0, 4.0].as_slice()));
 
-            // Key distinguishes model_id, context_source, special_tokens, and prefix_tokens.
-            assert_eq!(
-                mru.get(2, ContextSource::Session, special_a, &[2, 20]),
-                None
-            );
-            assert_eq!(
-                mru.get(1, ContextSource::Host, special_a, &[2, 20]),
-                None
-            );
-            assert_eq!(
-                mru.get(1, ContextSource::Session, special_b, &[2, 20]),
-                None
-            );
+            // Key distinguishes model_id and prefix_tokens.
+            assert_eq!(mru.get(2, &[2, 20]), None);
 
             // Bounded LRU evicts only the least recently used entry.
             let mut lru = LastLogitsCache::with_capacity(2);
             let gl = lru.generation();
-            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 1]), &[1.0]);
-            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 2]), &[2.0]);
+            lru.insert(gl, 1, prefix(&[2, 1]), &[1.0]);
+            lru.insert(gl, 1, prefix(&[2, 2]), &[2.0]);
             // Touch [2, 1] so [2, 2] becomes LRU.
-            assert_eq!(
-                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
-                Some([1.0].as_slice())
-            );
-            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 3]), &[3.0]);
-            assert_eq!(lru.stats().evictions, 1);
-            assert_eq!(
-                lru.get(1, ContextSource::Session, special_a, &[2, 2]),
-                None
-            );
-            assert_eq!(
-                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
-                Some([1.0].as_slice())
-            );
-            assert_eq!(
-                lru.get(1, ContextSource::Session, special_a, &[2, 3]),
-                Some([3.0].as_slice())
-            );
+            assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
+            lru.insert(gl, 1, prefix(&[2, 3]), &[3.0]);
+            assert_eq!(lru.get(1, &[2, 2]), None);
+            assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
+            assert_eq!(lru.get(1, &[2, 3]), Some([3.0].as_slice()));
 
             // Switching model_id drops prior model entries.
-            lru.insert(gl, key(2, ContextSource::Session, special_a, &[2, 9]), &[9.0]);
+            lru.insert(gl, 2, prefix(&[2, 9]), &[9.0]);
             assert_eq!(lru.len(), 1);
-            assert_eq!(
-                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
-                None
-            );
-            assert_eq!(
-                lru.get(2, ContextSource::Session, special_a, &[2, 9]),
-                Some([9.0].as_slice())
-            );
+            assert_eq!(lru.get(1, &[2, 1]), None);
+            assert_eq!(lru.get(2, &[2, 9]), Some([9.0].as_slice()));
 
-            // Clearing invalidates stale-generation inserts and releases allocated memory.
+            // Clearing invalidates stale-generation inserts.
             let stale_gen = lru.generation();
             lru.clear();
             assert!(lru.is_empty());
-            assert_eq!(lru.allocated_bytes(), 0);
-            lru.insert(
-                stale_gen,
-                key(2, ContextSource::Session, special_a, &[2, 9]),
-                &[9.0],
-            );
+            lru.insert(stale_gen, 2, prefix(&[2, 9]), &[9.0]);
             assert!(lru.is_empty());
         }
 
@@ -1095,7 +1078,6 @@ macro_rules! yivacy_tests {
 
             // Uncached baseline via Host context (must bypass cache completely).
             scorer.reset_onnx_call_count();
-            scorer.last_logits_cache_for_test().reset_stats();
             let baseline_preds = reranker
                 .predict_next(TextScoringContext::Host(ctx), 16, None)
                 .expect("host prediction");
@@ -1117,11 +1099,9 @@ macro_rules! yivacy_tests {
                 .expect("host score b");
             assert_eq!(scorer.onnx_call_count(), 3);
             assert!(scorer.last_logits_cache_for_test().is_empty());
-            assert_eq!(scorer.last_logits_cache_for_test().stats().bypasses, 3);
 
             // Repeated refresh, predict-then-input, and different candidate sets share 1 ONNX call.
             scorer.reset_onnx_call_count();
-            scorer.last_logits_cache_for_test().reset_stats();
             let preds_first = reranker
                 .predict_next(ctx, 16, None)
                 .expect("cached prediction first");
@@ -1135,8 +1115,7 @@ macro_rules! yivacy_tests {
                 .score_next_characters(ctx.into(), cands_b.iter().copied(), None, None)
                 .expect("cached score b");
             assert_eq!(scorer.onnx_call_count(), 1, "all 4 calls must share 1 forward pass");
-            let stats = scorer.last_logits_cache_for_test().stats();
-            assert_eq!((stats.hits, stats.misses, stats.entries), (3, 1, 1));
+            assert_eq!(scorer.last_logits_cache_for_test().len(), 1);
 
             // Bitwise equality of logits and predictions.
             assert_eq!(preds_first.len(), baseline_preds.len());
@@ -1164,10 +1143,10 @@ macro_rules! yivacy_tests {
             let cand_refs_a: Vec<(&Candidate, Option<(f64, i32)>)> =
                 cand_structs_a.iter().map(|c| (c, None)).collect();
             let order_cached = reranker
-                .rerank_characters(ctx, &cand_refs_a, None)
+                .rerank_characters(ctx, &cand_refs_a, None, None)
                 .expect("cached rerank");
             let order_host = reranker
-                .rerank_characters(TextScoringContext::Host(ctx), &cand_refs_a, None)
+                .rerank_characters(TextScoringContext::Host(ctx), &cand_refs_a, None, None)
                 .expect("host rerank");
             assert_eq!(order_cached, order_host);
             assert_eq!(scorer.onnx_call_count(), 2, "only Host call should run ONNX");
@@ -1200,13 +1179,13 @@ macro_rules! yivacy_tests {
             let cache_b = CharLogitsCache::new();
             scorer.reset_onnx_call_count();
             let order_a = reranker
-                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_a, None)
+                .rerank_characters(ctx, &cand_refs_a, Some(&cache_a), None)
                 .unwrap();
             assert_eq!(scorer.onnx_call_count(), 1);
             assert_eq!(cache_a.len(), 1);
             assert!(cache_b.is_empty());
             let order_b = reranker
-                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_b, None)
+                .rerank_characters(ctx, &cand_refs_a, Some(&cache_b), None)
                 .unwrap();
             assert_eq!(scorer.onnx_call_count(), 2, "separate session caches must not share");
             assert_eq!(order_a, order_b);
@@ -1219,7 +1198,7 @@ macro_rules! yivacy_tests {
             );
             reranker_v2.inner.scorer.reset_onnx_call_count();
             let order_v2 = reranker_v2
-                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_a, None)
+                .rerank_characters(ctx, &cand_refs_a, Some(&cache_a), None)
                 .unwrap();
             assert_eq!(
                 reranker_v2.inner.scorer.onnx_call_count(),
@@ -1228,481 +1207,6 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(cache_a.len(), 1);
             assert_eq!(order_v2, order_a);
-        }
-
-        #[test]
-        #[ignore = "release benchmark measuring LmScoreCache latency, hit rate, and per-keystroke refresh"]
-        fn benchmark_lm_score_cache_release() {
-            use std::hint::black_box;
-            use std::time::Instant;
-
-            fn percentile_us(samples: &[u128], p: f64) -> f64 {
-                let mut sorted = samples.to_vec();
-                sorted.sort_unstable();
-                let idx = ((sorted.len().saturating_sub(1)) as f64 * p).round() as usize;
-                sorted[idx] as f64 / 1000.0
-            }
-
-            let score = |v: f32| ort_backend::LmTextScore {
-                mean_nll: v,
-                sum_nll: v * 2.0,
-                mean_nll_no_eos: v * 0.9,
-                sum_nll_no_eos: v * 1.8,
-                eos_nll: v * 0.2,
-            };
-
-            let contexts = [
-                "今天天气真不错我们下午去",
-                "小红对小明说下周一起去",
-                "这份技术方案预计在下个月",
-                "这条河里有很多漂亮的小鱼",
-                "",
-            ];
-            let batch_cands: [&str; 12] = [
-                "图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西",
-                "喝咖啡", "写代码", "开会议", "做实验", "去机场", "回家去",
-            ];
-            let dup_cands: [&str; 12] = [
-                "图书馆", "公园里", "图书馆", "吃晚饭", "公园里", "图书馆",
-                "看电影", "吃晚饭", "打篮球", "图书馆", "公园里", "看电影",
-            ];
-
-            // 1. Direct LmScoreCache micro-benchmarks (lookup hit, lookup miss, batch insert, eviction)
-            let mut cache = ort_backend::LmScoreCache::default();
-            for (ci, &ctx) in contexts.iter().enumerate() {
-                for (ti, &text) in batch_cands.iter().enumerate() {
-                    cache.insert(ctx, text, score((ci * 100 + ti) as f32));
-                }
-            }
-            // Add extra entries so cache is full (MAX_NLL_CACHE_ENTRIES) for eviction bench.
-            let extra = ort_backend::MAX_NLL_CACHE_ENTRIES - contexts.len() * batch_cands.len();
-            for i in 0..extra {
-                cache.insert(
-                    &format!("预热上下文_{}", i % 20),
-                    &format!("填充词_{i}"),
-                    score(i as f32),
-                );
-            }
-
-            let lookup_iters = 50_000usize;
-            // Warmup + hit lookup
-            let mut sum = 0.0f32;
-            for i in 0..1000 {
-                let ctx = contexts[i % contexts.len()];
-                if let Some(ctx_slot) = cache.prepare_context(ctx) {
-                    for &text in &batch_cands {
-                        if let Some(s) = cache.get_with_prepared_context(ctx_slot, text) {
-                            sum += s.mean_nll;
-                        }
-                    }
-                }
-            }
-            black_box(sum);
-            let t0 = Instant::now();
-            let mut sum = 0.0f32;
-            for i in 0..lookup_iters {
-                let ctx = contexts[i % contexts.len()];
-                if let Some(ctx_slot) = cache.prepare_context(ctx) {
-                    for &text in &batch_cands {
-                        if let Some(s) = cache.get_with_prepared_context(ctx_slot, text) {
-                            sum += s.mean_nll;
-                        }
-                    }
-                }
-            }
-            let hit_ns = t0.elapsed().as_nanos() as f64;
-            black_box(sum);
-            println!(
-                "CACHE_HIT_BATCH: batches={lookup_iters} lookups={} avg_batch_ns={:.1} avg_lookup_ns={:.1}",
-                lookup_iters * batch_cands.len(),
-                hit_ns / lookup_iters as f64,
-                hit_ns / (lookup_iters * batch_cands.len()) as f64,
-            );
-
-            // Miss lookup (existing context, missing candidates)
-            let miss_cands = [
-                "未命中一", "未命中二", "未命中三", "未命中四",
-                "未命中五", "未命中六", "未命中七", "未命中八",
-            ];
-            let t0 = Instant::now();
-            let mut hits = 0usize;
-            for i in 0..lookup_iters {
-                let ctx = contexts[i % contexts.len()];
-                if let Some(ctx_slot) = cache.prepare_context(ctx) {
-                    for &text in &miss_cands {
-                        if cache.get_with_prepared_context(ctx_slot, text).is_some() {
-                            hits += 1;
-                        }
-                    }
-                }
-            }
-            let miss_ns = t0.elapsed().as_nanos() as f64;
-            black_box(hits);
-            println!(
-                "CACHE_MISS_EXISTING_CTX: batches={lookup_iters} avg_batch_ns={:.1} avg_lookup_ns={:.1}",
-                miss_ns / lookup_iters as f64,
-                miss_ns / (lookup_iters * miss_cands.len()) as f64,
-            );
-
-            // Miss lookup (short new context not in cache)
-            let new_ctx = "今天天气很好";
-            let t0 = Instant::now();
-            let mut hits = 0usize;
-            for _ in 0..lookup_iters {
-                if let Some(ctx_slot) = cache.prepare_context(black_box(new_ctx)) {
-                    for &text in &batch_cands {
-                        if cache.get_with_prepared_context(ctx_slot, text).is_some() {
-                            hits += 1;
-                        }
-                    }
-                }
-            }
-            let new_ctx_ns = t0.elapsed().as_nanos() as f64;
-            black_box(hits);
-            println!(
-                "CACHE_MISS_NEW_CTX: batches={lookup_iters} avg_batch_ns={:.1}",
-                new_ctx_ns / lookup_iters as f64,
-            );
-
-            // Eviction + insert into existing context
-            let evict_iters = 5_000usize;
-            let insert_keys: Vec<String> = (0..evict_iters).map(|i| format!("新词_{i}")).collect();
-            let existing_ctx = contexts[0];
-            let ctx_slot = cache.get_or_create_context(existing_ctx);
-            let t0 = Instant::now();
-            for (i, text) in insert_keys.iter().enumerate() {
-                cache.insert_in_context(ctx_slot, text, score(i as f32));
-            }
-            let evict_ns = t0.elapsed().as_nanos() as f64;
-            println!(
-                "CACHE_EVICT_INSERT_EXISTING_CTX: ops={evict_iters} avg_ns={:.1}",
-                evict_ns / evict_iters as f64,
-            );
-
-            // Update already-resident key
-            let t0 = Instant::now();
-            for (i, text) in insert_keys.iter().rev().take(1000).enumerate() {
-                cache.insert_in_context(ctx_slot, text, score(i as f32 + 1.0));
-            }
-            let upd_ns = t0.elapsed().as_nanos() as f64;
-            println!(
-                "CACHE_UPDATE_EXISTING_KEY: ops=1000 avg_ns={:.1}",
-                upd_ns / 1000.0,
-            );
-
-            // 2. End-to-end OrtLmScorer::score_texts keystroke refresh simulation
-            let reranker = open_test_reranker();
-            let scorer = &reranker.inner.scorer;
-            // Warm up ONNX runtime.
-            let _ = scorer.score_texts(TextScoringContext::Host("预热"), &["测试"], None);
-
-            // Simulate typing with repeated refreshes, partial candidate shifts, duplicates, and Host calls.
-            let mut keystroke_steps: Vec<(&str, &[&str], bool)> = Vec::new();
-            let step_a: &[&str] = &["图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西", "喝咖啡", "写代码"];
-            let step_b: &[&str] = &["图书馆", "公园里", "吃晚饭", "开会议", "做实验", "去机场", "回家去", "写代码"];
-            for &ctx in &contexts[..3] {
-                keystroke_steps.push((ctx, step_a, true)); // cold miss (8)
-                keystroke_steps.push((ctx, step_a, true)); // full hit (8)
-                keystroke_steps.push((ctx, step_b, true)); // partial hit (4 hit, 4 miss)
-                keystroke_steps.push((ctx, &dup_cands, true)); // duplicates (partial hit)
-                keystroke_steps.push((ctx, step_a, true)); // backspace/retype full hit (8)
-                keystroke_steps.push((ctx, &dup_cands, false)); // Host bypass with duplicates
-            }
-
-            scorer.reset_onnx_call_count();
-            let mut checksum_bits = 0u64;
-            let mut total_cands = 0usize;
-            let mut samples_ns = Vec::with_capacity(keystroke_steps.len());
-            let mut hit_step_ns = Vec::new();
-
-            for (step_idx, &(ctx, cands, use_session)) in keystroke_steps.iter().enumerate() {
-                let text_ctx = if use_session {
-                    TextScoringContext::Session(ctx)
-                } else {
-                    TextScoringContext::Host(ctx)
-                };
-                let t0 = Instant::now();
-                let scores = scorer.score_texts(text_ctx, cands, None).unwrap();
-                let elapsed = t0.elapsed().as_nanos();
-                samples_ns.push(elapsed);
-                if use_session && (step_idx % 6 == 1 || step_idx % 6 == 4) {
-                    hit_step_ns.push(elapsed);
-                }
-                total_cands += scores.len();
-                for s in scores {
-                    checksum_bits = checksum_bits
-                        .wrapping_mul(31)
-                        .wrapping_add(u64::from(s.mean_nll.to_bits()));
-                    checksum_bits = checksum_bits
-                        .wrapping_mul(31)
-                        .wrapping_add(u64::from(s.sum_nll.to_bits()));
-                    checksum_bits = checksum_bits
-                        .wrapping_mul(31)
-                        .wrapping_add(u64::from(s.mean_nll_no_eos.to_bits()));
-                    checksum_bits = checksum_bits
-                        .wrapping_mul(31)
-                        .wrapping_add(u64::from(s.sum_nll_no_eos.to_bits()));
-                    checksum_bits = checksum_bits
-                        .wrapping_mul(31)
-                        .wrapping_add(u64::from(s.eos_nll.to_bits()));
-                }
-            }
-            let onnx_calls = scorer.onnx_call_count();
-            let session_cands = 3 * (8 + 8 + 8 + 12 + 8);
-            let session_unique_misses = 3 * (8 + 4);
-            let session_hit_rate =
-                (session_cands - session_unique_misses) as f64 / session_cands as f64 * 100.0;
-            println!(
-                "KEYSTROKE_REFRESH: steps={} total_cands={total_cands} session_hit_rate={session_hit_rate:.1}% onnx_calls={onnx_calls} p50={:.3}us p95={:.3}us p99={:.3}us hit_p50={:.3}us checksum={checksum_bits:#x}",
-                keystroke_steps.len(),
-                percentile_us(&samples_ns, 0.50),
-                percentile_us(&samples_ns, 0.95),
-                percentile_us(&samples_ns, 0.99),
-                percentile_us(&hit_step_ns, 0.50),
-            );
-            assert_eq!(
-                checksum_bits, 0x2328d97e1af44c5f,
-                "NLL bit checksum must match baseline exactly"
-            );
-        }
-
-        #[test]
-        #[ignore = "release benchmark measuring last-logits cache latency, hit rate, and memory"]
-        fn benchmark_last_logits_cache_release() {
-            use std::time::Instant;
-
-            fn percentile_us(samples: &[u128], p: f64) -> f64 {
-                let mut sorted = samples.to_vec();
-                sorted.sort_unstable();
-                let idx = ((sorted.len().saturating_sub(1)) as f64 * p).round() as usize;
-                sorted[idx] as f64 / 1000.0
-            }
-
-            let reranker = open_test_reranker();
-            let scorer = &reranker.inner.scorer;
-            let cands_a: Vec<Candidate> = ["好", "坏", "热", "冷", "雨", "雪", "晴", "风"]
-                .iter()
-                .enumerate()
-                .map(|(i, text)| make_candidate(i as u32 + 1, text, "a", -10_000, Vec::new()))
-                .collect();
-            let refs_a: Vec<(&Candidate, Option<(f64, i32)>)> =
-                cands_a.iter().map(|c| (c, None)).collect();
-            let cands_b: Vec<Candidate> = ["你", "我", "他", "她", "它", "们", "的", "了"]
-                .iter()
-                .enumerate()
-                .map(|(i, text)| make_candidate(i as u32 + 1, text, "b", -10_000, Vec::new()))
-                .collect();
-            let refs_b: Vec<(&Candidate, Option<(f64, i32)>)> =
-                cands_b.iter().map(|c| (c, None)).collect();
-
-            // Warm up ONNX Runtime once before timing.
-            let _ = reranker.predict_next(TextScoringContext::Host("预热上下文"), 8, None);
-
-            // Realistic workload: sequence of (context, op) covering repeated refresh,
-            // backspace/retype, predict-then-input, different candidate sets, and context toggles.
-            let contexts = [
-                "今天天气真",
-                "小红对小明说",
-                "这份方案下月",
-                "今天天气真",
-                "这条河里有很多",
-            ];
-            let mut workload: Vec<(&str, u8)> = Vec::new();
-            for &ctx in &contexts {
-                workload.push((ctx, 0)); // predict_next
-                workload.push((ctx, 1)); // rerank_characters set A (after predict)
-                workload.push((ctx, 1)); // repeated refresh set A
-                workload.push((ctx, 2)); // different candidate set B
-                workload.push((ctx, 1)); // backspace & retype set A
-            }
-            // Add context-toggle sequence (A -> B -> A -> B).
-            for _ in 0..5 {
-                workload.push(("今天天气真", 1));
-                workload.push(("小红对小明说", 1));
-            }
-
-            let run_pass = |label: &str, mode: u8| {
-                let mut latencies_ns = Vec::with_capacity(workload.len());
-                scorer.reset_onnx_call_count();
-                let cache_mru = CharLogitsCache::with_capacity(1);
-                let cache_lru = CharLogitsCache::with_capacity(4);
-                let (hits, misses, alloc_bytes) = {
-                    for &(ctx, op) in &workload {
-                        let start = Instant::now();
-                        match (mode, op) {
-                            (0, 0) => {
-                                let _ = reranker.predict_next(TextScoringContext::Host(ctx), 32, None);
-                            }
-                            (0, 1) => {
-                                let _ = reranker.rerank_characters(TextScoringContext::Host(ctx), &refs_a, None);
-                            }
-                            (0, _) => {
-                                let _ = reranker.rerank_characters(TextScoringContext::Host(ctx), &refs_b, None);
-                            }
-                            (1, 0) => {
-                                let _ = scorer.predict_next_characters(ctx.into(), 32, Some(&cache_mru.inner), None);
-                            }
-                            (1, 1) => {
-                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_a, &cache_mru, None);
-                            }
-                            (1, _) => {
-                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_b, &cache_mru, None);
-                            }
-                            (_, 0) => {
-                                let _ = scorer.predict_next_characters(ctx.into(), 32, Some(&cache_lru.inner), None);
-                            }
-                            (_, 1) => {
-                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_a, &cache_lru, None);
-                            }
-                            (_, _) => {
-                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_b, &cache_lru, None);
-                            }
-                        }
-                        latencies_ns.push(start.elapsed().as_nanos());
-                    }
-                    match mode {
-                        0 => (0, workload.len() as u64, 0),
-                        1 => {
-                            let guard = cache_mru.inner.lock().unwrap();
-                            (guard.stats().hits, guard.stats().misses, guard.allocated_bytes())
-                        }
-                        _ => {
-                            let guard = cache_lru.inner.lock().unwrap();
-                            (guard.stats().hits, guard.stats().misses, guard.allocated_bytes())
-                        }
-                    }
-                };
-                let onnx_calls = scorer.onnx_call_count();
-                let hit_rate = if hits + misses > 0 {
-                    hits as f64 / (hits + misses) as f64 * 100.0
-                } else {
-                    0.0
-                };
-                println!(
-                    "{label}: ops={} onnx_calls={onnx_calls} hits={hits} misses={misses} hit_rate={hit_rate:.1}% p50={:.3}us p95={:.3}us p99={:.3}us cache_bytes={alloc_bytes}",
-                    workload.len(),
-                    percentile_us(&latencies_ns, 0.50),
-                    percentile_us(&latencies_ns, 0.95),
-                    percentile_us(&latencies_ns, 0.99),
-                );
-            };
-
-            run_pass("uncached(Host)", 0);
-            run_pass("cache(cap=1)", 1);
-            run_pass("cache(cap=4)", 2);
-        }
-
-        #[test]
-        #[ignore = "release micro-benchmark for tokenizer encoding counts and latency"]
-        fn benchmark_tokenizer_encoding_release() {
-            use std::hint::black_box;
-            use std::time::Instant;
-
-            let reranker = open_test_reranker();
-            let scorer = &reranker.inner.scorer;
-            let tok = scorer.tokenizer();
-            let long_ctx = "今天天气真的非常好我们下午打算一起去图书馆看书学习然后再去吃饭".repeat(2);
-            let long_cand = "人工智能和自然语言处理技术在中文输入法重排中的应用正在快速发展并且效果越来越好";
-            let mixed_cand = "Hello世界123!使用Rust和ONNXRuntime进行推理🚀未知𐐷测试";
-            let short_cands = [
-                "你好",
-                "今天",
-                "天气",
-                "真好",
-                "不错",
-                "谢谢",
-                "再见",
-                "晚上",
-            ];
-            let dup_cands = [
-                "今天天气",
-                "今天天气",
-                "明天天气",
-                "今天天气",
-                "明天天气",
-                "后天天气",
-                "今天天气",
-                "后天天气",
-            ];
-            let long_cands = [
-                long_cand,
-                "我们明天早上八点出发去机场记得带上身份证和登机牌不要迟到",
-                "这套系统能够在本地低延迟环境下完成候选词排序和上下文预测",
-                "请确认所有测试用例在优化前后输出的词元编号和得分完全一致",
-            ];
-            let mixed_cands = [
-                mixed_cand,
-                "GitHub Actions CI/CD 自动化测试v1.2.3!",
-                "OpenAI GPT-4 与 YivacyIME 混合输入测试@2026",
-                "特殊符号：<>[]{}()!@#$%^&*_+=-~`\\|;:'\",./?",
-            ];
-
-            let scenarios: [(&str, &str, &[&str]); 5] = [
-                ("short", "我们下午", &short_cands),
-                ("long", "这是一个用于测试长句编码性能的左侧上下文", &long_cands),
-                ("duplicate", "今天天气", &dup_cands),
-                ("truncated", long_ctx.as_str(), &short_cands),
-                ("mixed", "Testing中英文混合123!", &mixed_cands),
-            ];
-
-            let iters = 2000usize;
-            for (name, ctx, cands) in scenarios {
-                for _ in 0..50 {
-                    let out = scorer.prepare_batch(black_box(ctx), black_box(cands), true);
-                    black_box(out);
-                }
-                tok.reset_encode_counts();
-                let start = Instant::now();
-                let mut checksum = 0usize;
-                for _ in 0..iters {
-                    let batch = scorer
-                        .prepare_batch(black_box(ctx), black_box(cands), true)
-                        .unwrap();
-                    checksum += batch
-                        .rows
-                        .iter()
-                        .map(|r| r.total_len() + r.candidate_start)
-                        .sum::<usize>();
-                    black_box(batch.input_data);
-                }
-                let elapsed = start.elapsed();
-                let (ctx_enc, cand_enc) = tok.encode_counts();
-                println!(
-                    "BATCH {name}: iters={iters} ctx_enc={ctx_enc} cand_enc={cand_enc} total_enc={} avg_us={:.3} checksum={checksum}",
-                    ctx_enc + cand_enc,
-                    elapsed.as_secs_f64() * 1e6 / iters as f64,
-                );
-            }
-
-            for (name, ctx) in [
-                ("short_prefix", "今天天气"),
-                ("trunc_prefix", long_ctx.as_str()),
-                ("mixed_prefix", "Hello世界123!"),
-            ] {
-                let mut buf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
-                for _ in 0..50 {
-                    let plen = tok
-                        .encode_context_prefix_into(black_box(ctx), RERANKER_MAX_SEQUENCE_LENGTH, &mut buf)
-                        .unwrap();
-                    black_box(&buf[..plen]);
-                }
-                tok.reset_encode_counts();
-                let start = Instant::now();
-                let mut checksum = 0usize;
-                for _ in 0..iters {
-                    let plen = tok
-                        .encode_context_prefix_into(black_box(ctx), RERANKER_MAX_SEQUENCE_LENGTH, &mut buf)
-                        .unwrap();
-                    checksum += plen;
-                    black_box(&buf[..plen]);
-                }
-                let elapsed = start.elapsed();
-                let (ctx_enc, _) = tok.encode_counts();
-                println!(
-                    "PREFIX {name}: iters={iters} ctx_enc={ctx_enc} avg_us={:.3} checksum={checksum}",
-                    elapsed.as_secs_f64() * 1e6 / iters as f64,
-                );
-            }
         }
 
         #[test]
@@ -1722,29 +1226,27 @@ macro_rules! yivacy_tests {
 
             for &(ctx, cands) in cases {
                 // Verify prepare_batch produces exact token IDs, candidate_start, EOS, and padding.
-                for deduplicate in [false, true] {
-                    let batch = scorer
-                        .prepare_batch(ctx, cands, deduplicate)
-                        .expect("batch should encode");
-                    assert_eq!(batch.batch_size, cands.len());
-                    let expected_rows: Vec<(Vec<i64>, usize)> = cands
-                        .iter()
-                        .map(|cand| {
-                            tok.encode_with_context(ctx, cand, RERANKER_MAX_SEQUENCE_LENGTH)
-                                .expect("candidate should fit")
-                        })
-                        .collect();
-                    let expected_seq_len = expected_rows.iter().map(|(ids, _)| ids.len()).max().unwrap();
-                    assert_eq!(batch.seq_len, expected_seq_len);
-                    for (row_idx, ((expected_ids, expected_start), row)) in
-                        expected_rows.iter().zip(&batch.rows).enumerate()
-                    {
-                        let offset = row_idx * batch.seq_len;
-                        let actual_slice = &batch.input_data[offset..offset + batch.seq_len];
-                        assert_eq!(row.candidate_start, *expected_start);
-                        assert_eq!(&actual_slice[..expected_ids.len()], expected_ids.as_slice());
-                        assert!(actual_slice[expected_ids.len()..].iter().all(|&id| id == tok.pad_id));
-                    }
+                let batch = scorer
+                    .prepare_batch(ctx, cands, None)
+                    .expect("batch should encode");
+                assert_eq!(batch.batch_size, cands.len());
+                let expected_rows: Vec<(Vec<i64>, usize)> = cands
+                    .iter()
+                    .map(|cand| {
+                        encode_with_context(&tok, ctx, cand, RERANKER_MAX_SEQUENCE_LENGTH)
+                            .expect("candidate should fit")
+                    })
+                    .collect();
+                let expected_seq_len = expected_rows.iter().map(|(ids, _)| ids.len()).max().unwrap();
+                assert_eq!(batch.seq_len, expected_seq_len);
+                for (row_idx, ((expected_ids, expected_start), row)) in
+                    expected_rows.iter().zip(&batch.rows).enumerate()
+                {
+                    let offset = row_idx * batch.seq_len;
+                    let actual_slice = &batch.input_data[offset..offset + batch.seq_len];
+                    assert_eq!(row.candidate_start, *expected_start);
+                    assert_eq!(&actual_slice[..expected_ids.len()], expected_ids.as_slice());
+                    assert!(actual_slice[expected_ids.len()..].iter().all(|&id| id == tok.pad_id));
                 }
 
                 // Verify prefix helper matches encode_with_context(ctx, "", max_seq_len).
@@ -1752,21 +1254,14 @@ macro_rules! yivacy_tests {
                 let prefix_len = tok
                     .encode_context_prefix_into(ctx, RERANKER_MAX_SEQUENCE_LENGTH, &mut prefix_buf)
                     .unwrap();
-                let (expected_prefix, expected_prefix_len) = tok
-                    .encode_with_context(ctx, "", RERANKER_MAX_SEQUENCE_LENGTH)
-                    .unwrap();
+                let (expected_prefix, expected_prefix_len) =
+                    encode_with_context(&tok, ctx, "", RERANKER_MAX_SEQUENCE_LENGTH).unwrap();
                 assert_eq!(prefix_len, expected_prefix_len);
                 assert_eq!(&prefix_buf[..prefix_len], &expected_prefix[..expected_prefix_len]);
             }
 
-            // Verify duplicate candidates encode only once in prepare_batch(deduplicate=true),
-            // and left_context encodes at most once per batch.
-            let dup_cands = ["今天天气", "今天天气", "明天天气", "今天天气", "后天天气"];
-            scorer.tokenizer().reset_encode_counts();
-            let _ = scorer.prepare_batch("我们下午", &dup_cands, true).unwrap();
-            assert_eq!(scorer.tokenizer().encode_counts(), (1, 3));
-
             // Verify score_uncached_batch matches score_texts (with duplicates and Host context).
+            let dup_cands = ["今天天气", "今天天气", "明天天气", "今天天气", "后天天气"];
             let direct = scorer
                 .score_uncached_batch(
                     "今天天气",
@@ -1828,16 +1323,16 @@ macro_rules! yivacy_tests {
             }))
             .unwrap();
             let bpe = BpeTokenizer::from_bytes(&bpe_json).unwrap();
-            assert_eq!(bpe.encode_raw("abc"), vec![8]); // a+b -> ab, ab+c -> abc
-            assert_eq!(bpe.encode_raw("aaa"), vec![9, 4]); // left-to-right aa + a
-            assert_eq!(bpe.encode_raw("你好abc世界!"), vec![12, 8, 13, 14, 1]);
-            assert_eq!(bpe.encode_raw("a你b好"), vec![4, 10, 5, 11]); // isolated by CJK split
+            assert_eq!(encode_raw(&bpe, "abc"), vec![8]); // a+b -> ab, ab+c -> abc
+            assert_eq!(encode_raw(&bpe, "aaa"), vec![9, 4]); // left-to-right aa + a
+            assert_eq!(encode_raw(&bpe, "你好abc世界!"), vec![12, 8, 13, 14, 1]);
+            assert_eq!(encode_raw(&bpe, "a你b好"), vec![4, 10, 5, 11]); // isolated by CJK split
             assert_eq!(bpe.token_id("ab"), Some(7));
             assert_eq!(bpe.token_id("你"), Some(10));
             assert_eq!(bpe.token_id("a"), Some(4));
             assert_eq!(bpe.token_id("z"), None);
             assert_eq!(bpe.token_id(""), None);
-            let (ids, start) = bpe.encode_with_context("你好abc", "你好", 6).unwrap();
+            let (ids, start) = encode_with_context(&bpe, "你好abc", "你好", 6).unwrap();
             assert_eq!(ids, vec![2, 12, 8, 12, 3]);
             assert_eq!(start, 3);
             let mut pbuf = [0i64; 1 + RERANKER_CONTEXT_CHARS];

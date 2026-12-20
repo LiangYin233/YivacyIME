@@ -53,13 +53,15 @@ pub struct CandidateInput<'a> {
 
 /// Incremental analysis and decoding state from a completed refresh.
 pub struct RefreshCache {
-    #[cfg(test)]
-    pub(super) analysis: Arc<SegmentationAnalysis>,
     analysis_history: Vec<Arc<SegmentationAnalysis>>,
     beam: Option<BeamPrefixCache>,
 }
 
 impl RefreshCache {
+    #[cfg(test)]
+    pub(super) fn analysis(&self) -> &Arc<SegmentationAnalysis> {
+        &self.analysis_history[0]
+    }
     fn find_exact_analysis(
         &self,
         dictionary: &MemoryDictionary,
@@ -386,8 +388,6 @@ pub fn refresh(
     );
     Ok(Some(CandidateOutput {
         cache: RefreshCache {
-            #[cfg(test)]
-            analysis,
             analysis_history,
             beam: beam_cache,
         },

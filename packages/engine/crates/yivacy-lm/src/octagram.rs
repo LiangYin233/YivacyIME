@@ -372,22 +372,12 @@ impl OctagramModel {
             .max(rear_upper)
     }
 
-    /// Upper bound in Q16 for live collocation matches only (excluding static `$` rear scores).
-    pub fn max_context_collocation_score_q16(
-        &self,
-        context: &PreparedOctagramContext,
-        q16_per_score_point: f64,
-    ) -> i32 {
-        self.collocation_upper_bounds_q16(context, q16_per_score_point)
-            .any
-    }
-
     /// Computes exact collocation upper bounds split by candidate word length.
     ///
     /// Uses the model's global maximum leaf value with the tightest applicable
     /// penalty per live context suffix so bound evaluation is O(1) without
     /// scanning Darts subtrees on the hot decode path.
-    pub fn collocation_upper_bounds_q16(
+    fn collocation_upper_bounds_q16(
         &self,
         context: &PreparedOctagramContext,
         q16_per_score_point: f64,
@@ -420,34 +410,33 @@ impl OctagramModel {
             };
         }
         let max_val = self.max_leaf_value();
-        let multi_penalty = octagram_defaults::COLLOCATION_PENALTY;
-        let weak_penalty = octagram_defaults::WEAK_COLLOCATION_PENALTY;
-        let mut single_char = 0i32;
-        let mut multi_char = 0i32;
-        let mut any = 0i32;
-        for suffix in live_suffixes {
-            let len1_penalty = if usize::from(suffix.suffix_length) >= 2 || suffix.is_full_context {
-                multi_penalty
-            } else {
-                weak_penalty
-            };
-            let q1 = collocation_value_upper_q16(max_val, len1_penalty, q16_per_score_point);
-            let qm = collocation_value_upper_q16(max_val, multi_penalty, q16_per_score_point);
-            single_char = single_char.max(q1);
-            multi_char = multi_char.max(qm);
-            if usize::from(suffix.suffix_length) == 1 {
-                multi_char = multi_char.max(collocation_value_upper_q16(
-                    max_val,
-                    weak_penalty,
-                    q16_per_score_point,
-                ));
-            }
-            any = any.max(q1).max(qm);
-        }
+        let strong_q = collocation_value_upper_q16(
+            max_val,
+            octagram_defaults::COLLOCATION_PENALTY,
+            q16_per_score_point,
+        );
+        let weak_q = collocation_value_upper_q16(
+            max_val,
+            octagram_defaults::WEAK_COLLOCATION_PENALTY,
+            q16_per_score_point,
+        );
+        let strong_single_min = octagram_defaults::COLLOCATION_MIN_LENGTH.saturating_sub(1);
+        let has_strong_single = live_suffixes.iter().any(|suffix| {
+            usize::from(suffix.suffix_length) >= strong_single_min || suffix.is_full_context
+        });
+        let has_len1_suffix = live_suffixes
+            .iter()
+            .any(|suffix| usize::from(suffix.suffix_length) == 1);
+        let single_char = if has_strong_single { strong_q } else { weak_q };
+        let multi_char = if has_len1_suffix {
+            strong_q.max(weak_q)
+        } else {
+            strong_q
+        };
         CollocationUpperQ16 {
             single_char,
             multi_char,
-            any,
+            any: single_char.max(multi_char),
         }
     }
 
@@ -525,15 +514,6 @@ impl OctagramModel {
             .rear_value
             .get_or_init(|| rear_value_in(self.array_bytes(), word.encoded_prefix.as_slice()));
         rear_value.map(|value| value as f64 / STORED_VALUE_SCALE + octagram_defaults::REAR_PENALTY)
-    }
-
-    /// Evaluates only the history-dependent collocation score against `context`.
-    pub fn score_prepared_word_context_only(
-        &self,
-        context: &PreparedOctagramContext,
-        word: &PreparedOctagramWord,
-    ) -> f64 {
-        score_prepared_word_context_in(self.array_bytes(), context, word)
     }
 
     /// Returns the raw Darts array slice for batch scoring without repeated vtable dispatch.

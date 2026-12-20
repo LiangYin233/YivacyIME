@@ -112,7 +112,7 @@ struct QueryComplete {
 
 struct QueryWorkerState {
     pending: Option<HostWork>,
-    latest_submitted: HashMap<ConnectionId, (QueryId, u64)>,
+    latest: Option<(ConnectionId, QueryId)>,
     shutdown: bool,
 }
 
@@ -122,6 +122,12 @@ struct QueryWorker {
     waker: OnceLock<ReactorWaker>,
 }
 
+fn cancel(work: HostWork) {
+    work.query
+        .cancellation_token()
+        .store(true, AtomicOrdering::Release);
+}
+
 impl QueryWorker {
     fn spawn(
         completions: Arc<Mutex<VecDeque<QueryComplete>>>,
@@ -129,7 +135,7 @@ impl QueryWorker {
         let worker = Arc::new(Self {
             state: Mutex::new(QueryWorkerState {
                 pending: None,
-                latest_submitted: HashMap::new(),
+                latest: None,
                 shutdown: false,
             }),
             notify: Condvar::new(),
@@ -162,10 +168,7 @@ impl QueryWorker {
                 };
                 let should_deliver = {
                     let state = worker_ref.state.lock().expect("query worker lock poisoned");
-                    state
-                        .latest_submitted
-                        .get(&owner)
-                        .is_some_and(|&(latest_id, _)| latest_id == query_id)
+                    state.latest == Some((owner, query_id))
                 };
                 if !should_deliver {
                     continue;
@@ -193,19 +196,12 @@ impl QueryWorker {
     fn submit(&self, work: HostWork) -> bool {
         let mut state = self.state.lock().expect("query worker lock poisoned");
         if state.shutdown {
-            work.query
-                .cancellation_token()
-                .store(true, AtomicOrdering::Release);
+            cancel(work);
             return false;
         }
-        state
-            .latest_submitted
-            .insert(work.owner, (work.query_id, work.query.revision()));
+        state.latest = Some((work.owner, work.query_id));
         if let Some(replaced) = state.pending.replace(work) {
-            replaced
-                .query
-                .cancellation_token()
-                .store(true, AtomicOrdering::Release);
+            cancel(replaced);
         }
         self.notify.notify_one();
         true
@@ -213,17 +209,19 @@ impl QueryWorker {
 
     fn cancel_pending_for(&self, owner: ConnectionId) {
         let mut state = self.state.lock().expect("query worker lock poisoned");
-        state.latest_submitted.remove(&owner);
+        if state
+            .latest
+            .is_some_and(|(latest_owner, _)| latest_owner == owner)
+        {
+            state.latest = None;
+        }
         if state
             .pending
             .as_ref()
             .is_some_and(|work| work.owner == owner)
         {
             if let Some(pending) = state.pending.take() {
-                pending
-                    .query
-                    .cancellation_token()
-                    .store(true, AtomicOrdering::Release);
+                cancel(pending);
             }
         }
     }
@@ -231,12 +229,9 @@ impl QueryWorker {
     fn shutdown(&self) {
         let mut state = self.state.lock().expect("query worker lock poisoned");
         state.shutdown = true;
-        state.latest_submitted.clear();
+        state.latest = None;
         if let Some(pending) = state.pending.take() {
-            pending
-                .query
-                .cancellation_token()
-                .store(true, AtomicOrdering::Release);
+            cancel(pending);
         }
         self.notify.notify_all();
     }

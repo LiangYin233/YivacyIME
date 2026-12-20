@@ -15,8 +15,6 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, LearningToken};
 
-const NO_NEXT: u32 = u32::MAX;
-
 struct MergeContext<'a> {
     input_code: &'a str,
     canonical_code: &'a str,
@@ -30,10 +28,7 @@ impl<'a> MergeContext<'a> {
     fn new(input_code: &'a str, canonical_code: &'a str) -> Self {
         let flattened_input_code = flatten_code(input_code);
         let flattened_canonical_code = if canonical_code == input_code {
-            match &flattened_input_code {
-                Cow::Borrowed(s) => Cow::Borrowed(*s),
-                Cow::Owned(s) => Cow::Owned(s.clone()),
-            }
+            flattened_input_code.clone()
         } else {
             flatten_code(canonical_code)
         };
@@ -157,94 +152,105 @@ fn finalize_merged_entry(
     }
 }
 
+fn compare_merged(left: &Candidate, right: &Candidate) -> Ordering {
+    candidate_order(left, right).then_with(|| left.consumed_code_len.cmp(&right.consumed_code_len))
+}
+
 fn sort_merged_indices(entries: &[RankedEntry], indices: &mut [u32]) {
     indices.sort_by(|&left, &right| {
-        let left_cand = &entries[left as usize].candidate;
-        let right_cand = &entries[right as usize].candidate;
-        candidate_order(left_cand, right_cand).then_with(|| {
-            left_cand
-                .consumed_code_len
-                .cmp(&right_cand.consumed_code_len)
-        })
+        compare_merged(
+            &entries[left as usize].candidate,
+            &entries[right as usize].candidate,
+        )
     });
 }
 
-fn gather_indices(entries: Vec<RankedEntry>, indices: &[u32]) -> Vec<RankedEntry> {
+pub(super) fn gather_entries(
+    entries: Vec<RankedEntry>,
+    indices: impl IntoIterator<Item = u32>,
+) -> Vec<RankedEntry> {
     let mut slots: Vec<Option<RankedEntry>> = entries.into_iter().map(Some).collect();
-    let mut out = Vec::with_capacity(indices.len());
-    for &idx in indices {
-        out.push(
+    indices
+        .into_iter()
+        .map(|idx| {
             slots[idx as usize]
                 .take()
-                .expect("each merged index appears once"),
-        );
-    }
-    out
+                .expect("each selected index appears once")
+        })
+        .collect()
 }
 
-struct EntryGroups<'a> {
-    map: HashMap<(u16, &'a str), u32>,
-    heads: Vec<u32>,
-    next: Vec<u32>,
+struct GroupMeta {
+    head: u32,
+    can_commit: bool,
+    gram_score: Option<i32>,
 }
 
-fn build_groups(entries: &[RankedEntry]) -> EntryGroups<'_> {
-    let mut map: HashMap<(u16, &str), u32> =
+struct GroupedEntries<'a> {
+    map: HashMap<(u16, &'a str), usize>,
+    groups: Vec<GroupMeta>,
+    dups: Vec<(u32, u32)>,
+}
+
+fn group_entries<'a>(entries: &'a [RankedEntry], ctx: &MergeContext<'_>) -> GroupedEntries<'a> {
+    let mut map: HashMap<(u16, &'a str), usize> =
         HashMap::with_capacity_and_hasher(entries.len(), Default::default());
-    let mut heads = Vec::with_capacity(entries.len());
-    let mut next = vec![NO_NEXT; entries.len()];
+    let mut groups: Vec<GroupMeta> = Vec::with_capacity(entries.len());
+    let mut dups = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let idx = u32::try_from(i).expect("candidate count fits in u32");
+        let can_commit = is_committable(&entry.candidate, ctx);
+        let gram_score = initial_gram_score(&entry.candidate);
         let key = (
             entry.candidate.consumed_code_len,
             entry.candidate.text.as_str(),
         );
         match map.entry(key) {
             Entry::Vacant(slot) => {
-                slot.insert(idx);
-                heads.push(idx);
+                slot.insert(groups.len());
+                groups.push(GroupMeta {
+                    head: idx,
+                    can_commit,
+                    gram_score,
+                });
             }
-            Entry::Occupied(mut slot) => {
-                let tail = *slot.get();
-                next[tail as usize] = idx;
-                slot.insert(idx);
+            Entry::Occupied(slot) => {
+                let group = &mut groups[*slot.get()];
+                group.can_commit |= can_commit;
+                if let Some(score) = gram_score {
+                    group.gram_score = Some(group.gram_score.map_or(score, |best| best.max(score)));
+                }
+                dups.push((group.head, idx));
             }
         }
     }
-    EntryGroups { map, heads, next }
+    GroupedEntries { map, groups, dups }
 }
 
-fn merge_groups_from_lists(
+fn apply_merges_and_finalize(
     entries: &mut [RankedEntry],
-    heads: &[u32],
-    next: &[u32],
-    ctx: &MergeContext<'_>,
+    groups: Vec<GroupMeta>,
+    dups: Vec<(u32, u32)>,
+    input_code: &str,
     dictionary: Option<&MemoryDictionary>,
-) {
-    for &head_u32 in heads {
-        let head = head_u32 as usize;
-        let mut cursor = next[head];
-        if cursor == NO_NEXT {
-            let can_commit = is_committable(&entries[head].candidate, ctx);
-            let gram_score = initial_gram_score(&entries[head].candidate);
-            finalize_merged_entry(&mut entries[head], can_commit, gram_score, ctx.input_code);
-            continue;
-        }
-        let mut can_commit = is_committable(&entries[head].candidate, ctx);
-        let mut gram_score = initial_gram_score(&entries[head].candidate);
-        while cursor != NO_NEXT {
-            let idx = cursor as usize;
-            cursor = next[idx];
-            can_commit |= is_committable(&entries[idx].candidate, ctx);
-            if let Some(score) = initial_gram_score(&entries[idx].candidate) {
-                gram_score = Some(gram_score.map_or(score, |best| best.max(score)));
-            }
-            debug_assert!(head < idx, "group head must precede chained duplicate");
-            let (left, right) = entries.split_at_mut(idx);
-            merge_entry_winner(&mut left[head], &mut right[0], dictionary);
-        }
-        finalize_merged_entry(&mut entries[head], can_commit, gram_score, ctx.input_code);
+) -> Vec<u32> {
+    for (head, idx) in dups {
+        debug_assert!(head < idx, "group head must precede duplicate");
+        let (left, right) = entries.split_at_mut(idx as usize);
+        merge_entry_winner(&mut left[head as usize], &mut right[0], dictionary);
     }
+    groups
+        .into_iter()
+        .map(|group| {
+            finalize_merged_entry(
+                &mut entries[group.head as usize],
+                group.can_commit,
+                group.gram_score,
+                input_code,
+            );
+            group.head
+        })
+        .collect()
 }
 
 fn retain_correction_budget(corrections: &mut Vec<RankedEntry>, limit: usize) {
@@ -255,13 +261,7 @@ fn retain_correction_budget(corrections: &mut Vec<RankedEntry>, limit: usize) {
     if word_count <= limit {
         return;
     }
-    corrections.sort_by(|left, right| {
-        candidate_order(&left.candidate, &right.candidate).then_with(|| {
-            left.candidate
-                .consumed_code_len
-                .cmp(&right.candidate.consumed_code_len)
-        })
-    });
+    corrections.sort_by(|left, right| compare_merged(&left.candidate, &right.candidate));
     let mut remaining_words = limit;
     corrections.retain(|entry| {
         if yivacy_types::is_single_candidate_char(&entry.candidate.text) {
@@ -325,13 +325,10 @@ pub(super) fn merge_regular_and_corrections_indexed(
         .count();
     if correction_count == 0 {
         let mut regular = entries;
-        let EntryGroups {
-            map,
-            mut heads,
-            next,
-        } = build_groups(&regular);
+        let GroupedEntries { map, groups, dups } = group_entries(&regular, &ctx);
         drop(map);
-        merge_groups_from_lists(&mut regular, &heads, &next, &ctx, dictionary);
+        let mut heads =
+            apply_merges_and_finalize(&mut regular, groups, dups, ctx.input_code, dictionary);
         sort_merged_indices(&regular, &mut heads);
         return (regular, heads);
     }
@@ -346,24 +343,30 @@ pub(super) fn merge_regular_and_corrections_indexed(
         }
     }
 
-    let EntryGroups {
+    let GroupedEntries {
         map: corr_map,
-        heads: corr_heads,
-        next: corr_next,
-    } = build_groups(&corrections);
+        groups: corr_groups,
+        dups: corr_dups,
+    } = group_entries(&corrections, &ctx);
     drop(corr_map);
-    merge_groups_from_lists(&mut corrections, &corr_heads, &corr_next, &ctx, dictionary);
-    let mut corrections = gather_indices(corrections, &corr_heads);
+    let corr_heads = apply_merges_and_finalize(
+        &mut corrections,
+        corr_groups,
+        corr_dups,
+        ctx.input_code,
+        dictionary,
+    );
+    let mut corrections = gather_entries(corrections, corr_heads);
     retain_correction_budget(
         &mut corrections,
         decoder_defaults::MAX_CORRECTION_CANDIDATES,
     );
 
-    let EntryGroups {
+    let GroupedEntries {
         map: regular_map,
-        mut heads,
-        next,
-    } = build_groups(&regular);
+        groups: regular_groups,
+        dups: regular_dups,
+    } = group_entries(&regular, &ctx);
     let dup_flags: Vec<bool> = corrections
         .iter()
         .map(|entry| {
@@ -375,7 +378,13 @@ pub(super) fn merge_regular_and_corrections_indexed(
         .collect();
     drop(regular_map);
 
-    merge_groups_from_lists(&mut regular, &heads, &next, &ctx, dictionary);
+    let mut heads = apply_merges_and_finalize(
+        &mut regular,
+        regular_groups,
+        regular_dups,
+        ctx.input_code,
+        dictionary,
+    );
 
     let effective_full_best = full_spelling_best.filter(|_| !rerank_variants);
     let (ordinary_floor, ordinary_best) = if effective_full_best.is_some() {
@@ -411,28 +420,6 @@ pub(super) fn merge_regular_and_corrections_indexed(
     (regular, heads)
 }
 
-#[cfg(test)]
-pub(super) fn merge_regular_and_corrections(
-    entries: Vec<RankedEntry>,
-    input_code: &str,
-    canonical_code: &str,
-    correction_edit_penalty_q16: i32,
-    full_spelling_best: Option<i32>,
-    rerank_variants: bool,
-    dictionary: Option<&MemoryDictionary>,
-) -> Vec<RankedEntry> {
-    let (entries, heads) = merge_regular_and_corrections_indexed(
-        entries,
-        input_code,
-        canonical_code,
-        correction_edit_penalty_q16,
-        full_spelling_best,
-        rerank_variants,
-        dictionary,
-    );
-    gather_indices(entries, &heads)
-}
-
 /// Merges each recall source with the same score cutoffs and word budgets.
 #[cfg(test)]
 pub(super) fn rank_final_candidates(
@@ -461,7 +448,7 @@ pub(super) fn rank_final_candidates(
         .into_iter()
         .map(|candidate| RankedEntry::recalled(candidate, None, CandidateMatchKind::FullSpelling))
         .collect();
-    merge_regular_and_corrections(
+    let (entries, heads) = merge_regular_and_corrections_indexed(
         entries,
         input_code,
         input_code,
@@ -469,8 +456,9 @@ pub(super) fn rank_final_candidates(
         full_spelling_best,
         false,
         None,
-    )
-    .into_iter()
-    .map(|entry| entry.candidate)
-    .collect()
+    );
+    gather_entries(entries, heads)
+        .into_iter()
+        .map(|entry| entry.candidate)
+        .collect()
 }

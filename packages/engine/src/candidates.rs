@@ -114,14 +114,6 @@ impl CandidateQuery {
     }
 }
 
-impl CandidateQueryResult {
-    /// Returns the session revision that produced this result.
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateLearning {
     pub(super) by_id: BTreeMap<u32, CandidateMetadata>,

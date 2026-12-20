@@ -176,14 +176,6 @@ impl CharLogitsCache {
         Self::default()
     }
 
-    /// Creates an empty cache retaining at most `max_entries` contexts.
-    #[must_use]
-    pub fn with_capacity(max_entries: usize) -> Self {
-        Self {
-            inner: Mutex::new(LastLogitsCache::with_capacity(max_entries)),
-        }
-    }
-
     /// Drops every cached logits entry and releases its backing buffers.
     pub fn clear(&self) {
         self.inner
@@ -213,12 +205,6 @@ impl CharLogitsCache {
     /// Creates a no-op cache handle when compiled without `neural-reranker`.
     #[must_use]
     pub fn new() -> Self {
-        Self
-    }
-
-    /// Creates a no-op cache handle when compiled without `neural-reranker`.
-    #[must_use]
-    pub fn with_capacity(_max_entries: usize) -> Self {
         Self
     }
 
@@ -468,49 +454,26 @@ impl NeuralReranker {
 
     /// Ranks single-character candidates using one prediction after the shared left context.
     ///
-    /// Candidates must each consist of one vocabulary character. Returns `None`
-    /// if inference fails or the refresh is cancelled.
+    /// Candidates must each consist of one vocabulary character. When `cache` is
+    /// provided, [`TextScoringContext::Session`] reuses and updates it while
+    /// [`TextScoringContext::Host`] bypasses it without reading or writing.
+    /// Returns `None` if inference fails or the refresh is cancelled.
     pub fn rerank_characters<'a>(
         &self,
         left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[(&Candidate, Option<(f64, i32)>)],
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        self.rerank_characters_impl(left_context.into(), candidates, None, cancellation)
-    }
-
-    /// Ranks single-character candidates using a caller-owned session logits cache.
-    ///
-    /// [`TextScoringContext::Host`] bypasses `cache` without reading or writing it.
-    pub fn rerank_characters_with_cache<'a>(
-        &self,
-        left_context: impl Into<TextScoringContext<&'a str>>,
-        candidates: &[(&Candidate, Option<(f64, i32)>)],
-        cache: &CharLogitsCache,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        self.rerank_characters_impl(
-            left_context.into(),
-            candidates,
-            Some(&cache.inner),
-            cancellation,
-        )
-    }
-
-    fn rerank_characters_impl(
-        &self,
-        context: TextScoringContext<&str>,
-        candidates: &[(&Candidate, Option<(f64, i32)>)],
-        cache: Option<&Mutex<LastLogitsCache>>,
+        cache: Option<&CharLogitsCache>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         let texts = candidates
             .iter()
             .map(|(candidate, _)| candidate.text.as_str());
-        let logits =
-            self.inner
-                .scorer
-                .score_next_characters(context, texts, cache, cancellation)?;
+        let logits = self.inner.scorer.score_next_characters(
+            left_context.into(),
+            texts,
+            cache.map(|cache| &cache.inner),
+            cancellation,
+        )?;
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("char_logit", &logits);
         let scores: Vec<f32> = candidates
@@ -530,14 +493,9 @@ impl NeuralReranker {
         features::stable_rank_indices(&scores)
     }
 
-    /// Signals any in-flight cancellable ONNX Runtime inference to terminate early.
-    pub fn terminate_cancellable_run(&self) {
-        self.inner.scorer.terminate_cancellable_run_for(None);
-    }
-
     /// Signals an in-flight cancellable ONNX Runtime inference bound to `token` to terminate early.
     pub fn terminate_cancellable_run_for(&self, token: &Arc<AtomicBool>) {
-        self.inner.scorer.terminate_cancellable_run_for(Some(token));
+        self.inner.scorer.terminate_cancellable_run_for(token);
     }
 
     /// Predicts the `top_k` most likely next characters after `left_context`.
@@ -551,7 +509,7 @@ impl NeuralReranker {
     ) -> Option<Vec<CharPrediction>> {
         self.inner
             .scorer
-            .predict_next_characters(left_context.into(), top_k, None, cancellation)
+            .predict_next_characters(left_context.into(), top_k, cancellation)
     }
 }
 
@@ -643,24 +601,11 @@ impl NeuralReranker {
         &self,
         _left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[(&Candidate, Option<(f64, i32)>)],
+        _cache: Option<&CharLogitsCache>,
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())
     }
-
-    /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_characters_with_cache<'a>(
-        &self,
-        _left_context: impl Into<TextScoringContext<&'a str>>,
-        candidates: &[(&Candidate, Option<(f64, i32)>)],
-        _cache: &CharLogitsCache,
-        _cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        Some((0..candidates.len()).collect())
-    }
-
-    /// No-op when compiled without `neural-reranker`.
-    pub fn terminate_cancellable_run(&self) {}
 
     /// No-op when compiled without `neural-reranker`.
     pub fn terminate_cancellable_run_for(&self, _token: &std::sync::Arc<AtomicBool>) {}

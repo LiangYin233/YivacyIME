@@ -1358,7 +1358,8 @@ macro_rules! yivacy_tests {
             // The embedded literal edge ("sale") is flagged for embedded ASCII penalty.
             let basale = run("basale", &params);
             assert!(basale
-                .cache.analysis
+                .cache
+                .analysis()
                 .edges
                 .iter()
                 .any(|edge| edge.code_str(&dict) == "sale" && edge.penalize_embedded_ascii));
@@ -1372,7 +1373,8 @@ macro_rules! yivacy_tests {
             let mixed_blue = run("woxiangblue", &params);
             assert_eq!(mixed_blue.candidates[0].0.text, "我想blue");
             assert!(mixed_blue
-                .cache.analysis
+                .cache
+                .analysis()
                 .edges
                 .iter()
                 .any(|edge| edge.code_str(&dict) == "blue" && !edge.penalize_embedded_ascii));
@@ -1442,7 +1444,7 @@ macro_rules! yivacy_tests {
 
             let high_boundary = beam_candidates_with_analysis(
                 &dict,
-                &run(Some(&model), &defaults).cache.analysis,
+                run(Some(&model), &defaults).cache.analysis(),
                 BeamSearchSettings::new(
                     yivacy_rules::decoder_defaults::BEAM_WIDTH,
                     yivacy_rules::decoder_defaults::MAX_BEAM_CANDIDATES,
@@ -2032,7 +2034,7 @@ macro_rules! yivacy_tests {
             assert!(!pure_zh.candidates.iter().any(|c| c.0.text.contains("Ni")));
             assert!(pure_zh
                 .cache
-                .analysis
+                .analysis()
                 .edges
                 .iter()
                 .any(|e| e.code_str(&dict) == "ni" && e.penalize_embedded_ascii && !e.reserve_embedded_ascii));
@@ -2044,7 +2046,7 @@ macro_rules! yivacy_tests {
                 .any(|c| c.0.text == "我真的特别爱Ni"));
             assert!(explicit
                 .cache
-                .analysis
+                .analysis()
                 .edges
                 .iter()
                 .any(|e| e.code_str(&dict) == "ni" && !e.penalize_embedded_ascii && e.reserve_embedded_ascii));
@@ -2065,7 +2067,7 @@ macro_rules! yivacy_tests {
             assert_eq!(typo_in.candidates[0].0.text, "进度通知");
 
             let typo_jinf = run("jinfyingfanwei");
-            assert!(!typo_jinf.cache.analysis.full_spelling_coverage);
+            assert!(!typo_jinf.cache.analysis().full_spelling_coverage);
             assert_eq!(typo_jinf.candidates[0].0.text, "经营范围");
         }
     };

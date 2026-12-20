@@ -265,6 +265,22 @@ pub(super) struct BeamScoringContext<'a> {
     pub(super) user_context_word: Option<&'a str>,
 }
 
+pub(super) fn entry_shape_flags(text: &str, has_octagram: bool) -> u8 {
+    let mut flags = if text.is_ascii() {
+        BUCKET_HAS_ASCII
+    } else {
+        BUCKET_HAS_NON_ASCII
+    };
+    if has_octagram {
+        flags |= if is_single_char(text) {
+            BUCKET_HAS_SINGLE_CHAR
+        } else {
+            BUCKET_HAS_MULTI_CHAR
+        };
+    }
+    flags
+}
+
 pub(super) fn is_single_char(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some() && chars.next().is_none()
@@ -636,18 +652,7 @@ impl PreparedEntryCache {
                 entry.code(),
                 has_octagram,
             ));
-            if text.is_ascii() {
-                shape_flags |= BUCKET_HAS_ASCII;
-            } else {
-                shape_flags |= BUCKET_HAS_NON_ASCII;
-            }
-            if has_octagram {
-                if is_single_char(text) {
-                    shape_flags |= BUCKET_HAS_SINGLE_CHAR;
-                } else {
-                    shape_flags |= BUCKET_HAS_MULTI_CHAR;
-                }
-            }
+            shape_flags |= entry_shape_flags(text, has_octagram);
         }
         #[cfg(feature = "benchmark-timings")]
         {
@@ -822,20 +827,14 @@ impl<'model> BeamScoringContext<'model> {
             .filter(|_| edge_count > 0 || self.has_initial_octagram_context())
     }
 
-    pub(super) fn constant_octagram_score_q16(
+    pub(super) fn is_zero_octagram(
         &self,
         edge_count: u16,
         ends_input: bool,
         prepared_context: Option<&PreparedOctagramContext>,
-    ) -> Option<i32> {
-        if self.octagram_for(edge_count).is_none() {
-            return Some(0);
-        }
-        prepared_context?
-            .constant_score(ends_input)
-            .map(|raw_score| {
-                octagram_net_score_q16(raw_score, octagram_defaults::Q16_PER_SCORE_POINT)
-            })
+    ) -> bool {
+        self.octagram_for(edge_count).is_none()
+            || prepared_context.is_some_and(|context| context.constant_score(ends_input).is_some())
     }
 
     pub(super) fn prepared_octagram_context(

@@ -2,8 +2,6 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_types::{ErrorCode, YivacyError};
 
 const PAD_TOKEN: &str = "<pad>";
@@ -37,60 +35,30 @@ pub(crate) struct BpeScratch {
     context_tmp: Vec<i64>,
 }
 
-/// Batch-scoped token cache borrowing candidate slices without retaining user text.
+/// Batch-scoped token arena holding encoded unique candidates for one forward pass.
 #[derive(Default)]
-pub(crate) struct ScopedTokenCache<'a> {
+pub(crate) struct ScopedTokenCache {
     tokens: Vec<i64>,
-    entries: HashMap<&'a str, (usize, usize)>,
     scratch: BpeScratch,
 }
 
-impl<'a> ScopedTokenCache<'a> {
-    pub(crate) fn with_capacity(candidate_count: usize, token_capacity: usize) -> Self {
-        Self {
-            tokens: Vec::with_capacity(token_capacity),
-            entries: HashMap::with_capacity_and_hasher(candidate_count, Default::default()),
-            scratch: BpeScratch::default(),
-        }
-    }
-
+impl ScopedTokenCache {
     /// Creates an arena for callers that have already deduplicated candidate slices.
     pub(crate) fn with_token_capacity(token_capacity: usize) -> Self {
         Self {
             tokens: Vec::with_capacity(token_capacity),
-            entries: HashMap::default(),
             scratch: BpeScratch::default(),
         }
-    }
-
-    /// Returns the arena `(offset, len)` for `text`, encoding it at most once in this scope.
-    pub(crate) fn encode_candidate(
-        &mut self,
-        tokenizer: &BpeTokenizer,
-        text: &'a str,
-    ) -> (usize, usize) {
-        if let Some(&range) = self.entries.get(text) {
-            return range;
-        }
-        let range = self.push_encoded(tokenizer, text);
-        self.entries.insert(text, range);
-        range
     }
 
     /// Encodes a candidate guaranteed to be unique within the current batch.
     pub(crate) fn encode_candidate_unique(
         &mut self,
         tokenizer: &BpeTokenizer,
-        text: &'a str,
+        text: &str,
     ) -> (usize, usize) {
-        self.push_encoded(tokenizer, text)
-    }
-
-    fn push_encoded(&mut self, tokenizer: &BpeTokenizer, text: &'a str) -> (usize, usize) {
         let start = self.tokens.len();
-        tokenizer.append_raw_reserved(text, &mut self.tokens, &mut self.scratch);
-        #[cfg(test)]
-        tokenizer.record_candidate_encode();
+        tokenizer.append_raw(text, &mut self.tokens, &mut self.scratch);
         (start, self.tokens.len() - start)
     }
 
@@ -144,10 +112,6 @@ pub(crate) struct BpeTokenizer {
     pub(crate) unk_id: i64,
     pub(crate) bos_id: i64,
     pub(crate) eos_id: i64,
-    #[cfg(test)]
-    context_encodes: AtomicU64,
-    #[cfg(test)]
-    candidate_encodes: AtomicU64,
 }
 
 impl BpeTokenizer {
@@ -249,35 +213,7 @@ impl BpeTokenizer {
             unk_id,
             bos_id,
             eos_id,
-            #[cfg(test)]
-            context_encodes: AtomicU64::new(0),
-            #[cfg(test)]
-            candidate_encodes: AtomicU64::new(0),
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn encode_counts(&self) -> (u64, u64) {
-        (
-            self.context_encodes.load(Ordering::Relaxed),
-            self.candidate_encodes.load(Ordering::Relaxed),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reset_encode_counts(&self) {
-        self.context_encodes.store(0, Ordering::Relaxed);
-        self.candidate_encodes.store(0, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn record_context_encode(&self) {
-        self.context_encodes.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn record_candidate_encode(&self) {
-        self.candidate_encodes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn min_vocab_size(&self) -> usize {
@@ -314,8 +250,8 @@ impl BpeTokenizer {
         usize::try_from(*self.vocab.get(token)?).ok()
     }
 
-    /// Appends raw token IDs into a caller buffer already reserved for `text`.
-    fn append_raw_reserved(&self, text: &str, out: &mut Vec<i64>, scratch: &mut BpeScratch) {
+    /// Appends raw token IDs for `text` into `out`.
+    fn append_raw(&self, text: &str, out: &mut Vec<i64>, scratch: &mut BpeScratch) {
         if text.is_empty() {
             return;
         }
@@ -324,15 +260,6 @@ impl BpeTokenizer {
             return;
         }
         self.append_raw_with_merges(text, out, &mut scratch.symbols, &mut scratch.next);
-    }
-
-    /// Encodes `text` without special tokens, matching the training tokenizer's pre-tokenizer.
-    #[cfg(test)]
-    pub(crate) fn encode_raw(&self, text: &str) -> Vec<i64> {
-        let mut ids = Vec::with_capacity(text.chars().count());
-        let mut scratch = BpeScratch::default();
-        self.append_raw_reserved(text, &mut ids, &mut scratch);
-        ids
     }
 
     /// Writes at most the trailing `max_context_tokens` IDs of `left_context` into `out`.
@@ -347,15 +274,11 @@ impl BpeTokenizer {
         if limit == 0 || left_context.is_empty() {
             return 0;
         }
-        #[cfg(test)]
-        self.record_context_encode();
         if self.merges.is_empty() {
             return self.encode_char_tail_into(left_context, limit, out);
         }
         scratch.context_tmp.clear();
-        if scratch.context_tmp.capacity() < left_context.len() {
-            scratch.context_tmp.reserve(left_context.chars().count());
-        }
+        scratch.context_tmp.reserve(left_context.chars().count());
         self.append_raw_with_merges(
             left_context,
             &mut scratch.context_tmp,
@@ -393,76 +316,6 @@ impl BpeTokenizer {
             &mut scratch,
         );
         Some(1 + count)
-    }
-
-    /// Encodes `[BOS, ...left_context_tail, ...candidate, EOS]`, keeping the
-    /// candidate whole and truncating the context from its left.
-    ///
-    /// Returns the token ids and the index where the candidate starts.
-    #[cfg(test)]
-    pub(crate) fn encode_with_context(
-        &self,
-        left_context: &str,
-        candidate: &str,
-        max_seq_len: usize,
-    ) -> Option<(Vec<i64>, usize)> {
-        if max_seq_len == 0 {
-            return None;
-        }
-        let mut context_buf = [0i64; super::RERANKER_CONTEXT_CHARS];
-        let mut scratch = BpeScratch::default();
-        let context_ids = (!left_context.is_empty()).then(|| {
-            let count = self.encode_context_tail_into(
-                left_context,
-                super::RERANKER_CONTEXT_CHARS,
-                &mut context_buf,
-                &mut scratch,
-            );
-            &context_buf[..count]
-        });
-        self.encode_with_context_ids_scratch(context_ids, candidate, max_seq_len, &mut scratch)
-    }
-
-    /// Encodes `[BOS, ...context_tail, ...candidate, EOS]` using pre-encoded
-    /// `context_ids` (`None` when `left_context` is empty).
-    #[cfg(test)]
-    pub(crate) fn encode_with_context_ids(
-        &self,
-        context_ids: Option<&[i64]>,
-        candidate: &str,
-        max_seq_len: usize,
-    ) -> Option<(Vec<i64>, usize)> {
-        let mut scratch = BpeScratch::default();
-        self.encode_with_context_ids_scratch(context_ids, candidate, max_seq_len, &mut scratch)
-    }
-
-    #[cfg(test)]
-    fn encode_with_context_ids_scratch(
-        &self,
-        context_ids: Option<&[i64]>,
-        candidate: &str,
-        max_seq_len: usize,
-        scratch: &mut BpeScratch,
-    ) -> Option<(Vec<i64>, usize)> {
-        if max_seq_len == 0 {
-            return None;
-        }
-        let mut candidate_ids = Vec::with_capacity(candidate.chars().count());
-        self.append_raw_reserved(candidate, &mut candidate_ids, scratch);
-        #[cfg(test)]
-        self.record_candidate_encode();
-        let (context_len, candidate_start, has_eos) =
-            context_layout(context_ids, candidate_ids.len(), max_seq_len)?;
-        let context_slice = context_ids.unwrap_or(&[]);
-        let mut ids =
-            Vec::with_capacity(candidate_start + candidate_ids.len() + usize::from(has_eos));
-        ids.push(self.bos_id);
-        ids.extend_from_slice(&context_slice[context_slice.len() - context_len..]);
-        ids.extend_from_slice(&candidate_ids);
-        if has_eos {
-            ids.push(self.eos_id);
-        }
-        Some((ids, candidate_start))
     }
 
     fn encode_char_tail_into(&self, text: &str, limit: usize, out: &mut [i64]) -> usize {
@@ -523,55 +376,47 @@ impl BpeTokenizer {
         if symbols.is_empty() {
             return;
         }
-        if symbols.len() == 1 {
-            let sym = symbols[0];
-            out.push(
-                self.vocab
-                    .get(&segment[sym.start..sym.end])
-                    .copied()
-                    .unwrap_or(self.unk_id),
-            );
-            return;
-        }
-        loop {
-            let mut best_rank = usize::MAX;
-            let mut best_pair: Option<(u32, u32, Option<u32>)> = None;
-            for window in symbols.windows(2) {
-                let (Some(left_id), Some(right_id)) = (window[0].merge_id, window[1].merge_id)
-                else {
-                    continue;
-                };
-                if let Some(&(rank, merged_id)) = self.merges.get(&(left_id, right_id)) {
-                    if rank < best_rank {
-                        best_rank = rank;
-                        best_pair = Some((left_id, right_id, merged_id));
+        if symbols.len() >= 2 {
+            loop {
+                let mut best_rank = usize::MAX;
+                let mut best_pair: Option<(u32, u32, Option<u32>)> = None;
+                for window in symbols.windows(2) {
+                    let (Some(left_id), Some(right_id)) = (window[0].merge_id, window[1].merge_id)
+                    else {
+                        continue;
+                    };
+                    if let Some(&(rank, merged_id)) = self.merges.get(&(left_id, right_id)) {
+                        if rank < best_rank {
+                            best_rank = rank;
+                            best_pair = Some((left_id, right_id, merged_id));
+                        }
                     }
                 }
-            }
-            let Some((best_left, best_right, best_merged)) = best_pair else {
-                break;
-            };
-            next.clear();
-            let mut idx = 0;
-            while idx < symbols.len() {
-                if idx + 1 < symbols.len()
-                    && symbols[idx].merge_id == Some(best_left)
-                    && symbols[idx + 1].merge_id == Some(best_right)
-                {
-                    next.push(BpeSymbol {
-                        start: symbols[idx].start,
-                        end: symbols[idx + 1].end,
-                        merge_id: best_merged,
-                    });
-                    idx += 2;
-                } else {
-                    next.push(symbols[idx]);
-                    idx += 1;
+                let Some((best_left, best_right, best_merged)) = best_pair else {
+                    break;
+                };
+                next.clear();
+                let mut idx = 0;
+                while idx < symbols.len() {
+                    if idx + 1 < symbols.len()
+                        && symbols[idx].merge_id == Some(best_left)
+                        && symbols[idx + 1].merge_id == Some(best_right)
+                    {
+                        next.push(BpeSymbol {
+                            start: symbols[idx].start,
+                            end: symbols[idx + 1].end,
+                            merge_id: best_merged,
+                        });
+                        idx += 2;
+                    } else {
+                        next.push(symbols[idx]);
+                        idx += 1;
+                    }
                 }
-            }
-            std::mem::swap(symbols, next);
-            if symbols.len() < 2 {
-                break;
+                std::mem::swap(symbols, next);
+                if symbols.len() < 2 {
+                    break;
+                }
             }
         }
         for sym in symbols.iter() {

@@ -145,17 +145,12 @@ impl<'a> CandidateRanker<'a> {
                     )
                 })
                 .collect();
-            return match binding.char_logits_cache {
-                Some(cache) => binding.model.rerank_characters_with_cache(
-                    context,
-                    &characters,
-                    cache,
-                    cancellation,
-                ),
-                None => binding
-                    .model
-                    .rerank_characters(context, &characters, cancellation),
-            };
+            return binding.model.rerank_characters(
+                context,
+                &characters,
+                binding.char_logits_cache,
+                cancellation,
+            );
         }
         for &index in indices {
             let entry = &mut entries[index];

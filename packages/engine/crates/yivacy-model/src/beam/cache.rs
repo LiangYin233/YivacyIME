@@ -7,14 +7,14 @@
 
 use super::learned::BeamEdge;
 use super::path::{BeamPathReserve, PartialPath, PathArena};
-use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification};
+use super::{beam_path_reserve, BeamDecodeEnv, BeamSearchSettings, StartDiversification};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::entry::RankedEntry;
 use crate::scoring::{BeamModelSettings, PreparedEntryCache};
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 use yivacy_lm::{OctagramContextCache, OctagramModel};
-use yivacy_rules::cache_defaults;
+use yivacy_rules::{cache_defaults, decoder_defaults};
 use yivacy_types::{LearnedWord, LearningToken};
 
 /// Immutable scoring/budget settings signature that governs beam decoding results.
@@ -41,10 +41,41 @@ impl BeamModelSignature {
     }
 }
 
+/// Borrowed identity of the session and scoring inputs that govern snapshot reuse.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct SessionEnvKey<'a> {
+    pub(super) dictionary_owner_id: u64,
+    pub(super) octagram_owner_id: Option<u64>,
+    pub(super) user_context_owner_id: Option<u64>,
+    pub(super) settings_signature: BeamModelSignature,
+    pub(super) initial_context: &'a [LearningToken],
+    pub(super) octagram_context: &'a str,
+    pub(super) user_context_word: Option<&'a str>,
+}
+
+impl<'a> SessionEnvKey<'a> {
+    pub(super) fn from_env(env: BeamDecodeEnv<'a, '_, '_>) -> Self {
+        Self {
+            dictionary_owner_id: env.dictionary.owner_id(),
+            octagram_owner_id: octagram_identity(env.scoring.octagram),
+            user_context_owner_id: user_context_identity(env.scoring.user_context),
+            settings_signature: BeamModelSignature::from_settings(env.settings),
+            initial_context: env.scoring.initial_context,
+            octagram_context: env.scoring.octagram_context,
+            user_context_word: env.scoring.user_context_word,
+        }
+    }
+}
+
 /// Immutable per-start edge bucket shared across prefix snapshots.
 pub(super) struct SnapshotEdgeBucket {
     pub(super) edges: Box<[SegmentEdge]>,
     /// Parallel to `edges` when any edge carries learned words; empty otherwise.
+    ///
+    /// Stores raw `LearnedWord` pointer addresses as `usize` rather than borrowing
+    /// from the `ContextScoreSnapshot`. Comparisons are only meaningful when
+    /// `BeamPrefixSnapshot::user_context_owner_id` matches the active snapshot,
+    /// which rules out ABA reuse after a snapshot swap.
     pub(super) learned_ptrs: Box<[Option<Box<[usize]>>]>,
     pub(super) max_end: usize,
     bytes: usize,
@@ -152,46 +183,45 @@ pub(super) struct BeamPrefixSnapshot {
     pub(super) search: BeamSearchSettings,
     pub(super) full_spelling_coverage: bool,
     pub(super) max_correction_edits: u8,
-    pub(super) reserve: BeamPathReserve,
-    pub(super) long_sentence_diversity: bool,
-    pub(super) allow_recombination: bool,
     pub(super) start_beam_width: usize,
     pub(super) start_positions: Arc<[bool]>,
-    pub(super) prev_code_len: usize,
     pub(super) can_reach_end: Arc<[bool]>,
     pub(super) edges_by_start: Vec<Arc<SnapshotEdgeBucket>>,
     pub(super) finalized_beams: Vec<Arc<[PartialPath]>>,
     pub(super) arena_len_before_pos: Vec<usize>,
     pub(super) word_pool_len_before_pos: Vec<usize>,
     pub(super) arena: PathArena,
-    pub(super) decoded_candidates: Option<Arc<[RankedEntry]>>,
+    pub(super) decoded_candidates: Arc<[RankedEntry]>,
 }
 
 impl BeamPrefixSnapshot {
-    fn same_session_env(
-        &self,
-        env: BeamDecodeEnv<'_, '_, '_>,
-        octagram_owner_id: Option<u64>,
-        user_context_owner_id: Option<u64>,
-        settings_signature: BeamModelSignature,
-    ) -> bool {
-        self.dictionary_owner_id == env.dictionary.owner_id()
-            && self.octagram_owner_id == octagram_owner_id
-            && self.user_context_owner_id == user_context_owner_id
-            && self.settings_signature == settings_signature
-            && self.initial_context.as_ref() == env.scoring.initial_context
-            && self.octagram_context.as_ref() == env.scoring.octagram_context
-            && self.user_context_word.as_deref() == env.scoring.user_context_word
+    fn code_len(&self) -> usize {
+        self.edges_by_start.len()
     }
 
-    fn same_session_env_as(&self, other: &Self) -> bool {
-        self.dictionary_owner_id == other.dictionary_owner_id
-            && self.octagram_owner_id == other.octagram_owner_id
-            && self.user_context_owner_id == other.user_context_owner_id
-            && self.settings_signature == other.settings_signature
-            && self.initial_context == other.initial_context
-            && self.octagram_context == other.octagram_context
-            && self.user_context_word == other.user_context_word
+    fn long_sentence_diversity(&self) -> bool {
+        self.code_len() >= decoder_defaults::LONG_SENTENCE_BEAM_MIN_CODE_LEN
+    }
+
+    fn reserve_for_width(&self, beam_width: usize) -> BeamPathReserve {
+        beam_path_reserve(
+            self.full_spelling_coverage,
+            self.max_correction_edits,
+            beam_width,
+            self.code_len() <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
+        )
+    }
+
+    fn session_env_key(&self) -> SessionEnvKey<'_> {
+        SessionEnvKey {
+            dictionary_owner_id: self.dictionary_owner_id,
+            octagram_owner_id: self.octagram_owner_id,
+            user_context_owner_id: self.user_context_owner_id,
+            settings_signature: self.settings_signature,
+            initial_context: &self.initial_context,
+            octagram_context: &self.octagram_context,
+            user_context_word: self.user_context_word.as_deref(),
+        }
     }
 
     fn add_unique_bytes(&self, seen: &mut FxHashSet<usize>, total: &mut usize) {
@@ -221,10 +251,8 @@ impl BeamPrefixSnapshot {
             }
         }
         self.arena.add_unique_bytes(seen, total);
-        if let Some(cands) = &self.decoded_candidates {
-            if seen.insert(Arc::as_ptr(cands) as *const () as usize) {
-                *total += cands.len() * std::mem::size_of::<RankedEntry>();
-            }
+        if seen.insert(Arc::as_ptr(&self.decoded_candidates) as *const () as usize) {
+            *total += self.decoded_candidates.len() * std::mem::size_of::<RankedEntry>();
         }
     }
 }
@@ -258,13 +286,11 @@ impl BeamPrefixCache {
     }
 
     pub(super) fn with_promoted(previous: &Self, promoted: &Arc<BeamPrefixSnapshot>) -> Self {
-        let mut snapshots = Vec::with_capacity(previous.snapshots.len());
-        snapshots.push(Arc::clone(promoted));
-        for snapshot in &previous.snapshots {
-            if !Arc::ptr_eq(snapshot, promoted) {
-                snapshots.push(Arc::clone(snapshot));
-            }
-        }
+        let snapshots = push_mru(
+            Some(&previous.snapshots),
+            Arc::clone(promoted),
+            |existing, head| !Arc::ptr_eq(existing, head),
+        );
         Self {
             octagram_owner_id: previous.octagram_owner_id,
             octagram_contexts: Arc::clone(&previous.octagram_contexts),
@@ -278,30 +304,15 @@ impl BeamPrefixCache {
         previous: Option<&Self>,
         snapshot: Arc<BeamPrefixSnapshot>,
     ) -> Vec<Arc<BeamPrefixSnapshot>> {
-        let mut snapshots = Vec::with_capacity(previous.map_or(1, |prev| {
-            (prev.snapshots.len() + 1).min(cache_defaults::MAX_PREFIX_SNAPSHOTS)
-        }));
-        let head = Arc::clone(&snapshot);
-        let new_code = head.code.as_ref();
-        let new_coverage = head.full_spelling_coverage;
-        snapshots.push(snapshot);
-        if let Some(prev) = previous {
-            for existing in &prev.snapshots {
-                if snapshots.len() >= cache_defaults::MAX_PREFIX_SNAPSHOTS {
-                    break;
-                }
-                if !existing.same_session_env_as(&head) {
-                    continue;
-                }
-                if existing.code.as_ref() == new_code
-                    && existing.full_spelling_coverage == new_coverage
-                {
-                    continue;
-                }
-                snapshots.push(Arc::clone(existing));
-            }
-        }
-        snapshots
+        push_mru(
+            previous.map(|prev| prev.snapshots.as_slice()),
+            snapshot,
+            |existing, head| {
+                existing.session_env_key() == head.session_env_key()
+                    && !(existing.code == head.code
+                        && existing.full_spelling_coverage == head.full_spelling_coverage)
+            },
+        )
     }
 
     fn enforce_limits(&mut self) {
@@ -315,48 +326,28 @@ impl BeamPrefixCache {
         self.estimated_bytes = total;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn find_exact_hit(
         &self,
-        env: BeamDecodeEnv<'_, '_, '_>,
+        env_key: SessionEnvKey<'_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
-        reserve: BeamPathReserve,
-        long_sentence_diversity: bool,
-        allow_recombination: bool,
     ) -> Option<&Arc<BeamPrefixSnapshot>> {
-        let octagram_owner_id = octagram_identity(env.scoring.octagram);
-        let user_context_owner_id = user_context_identity(env.scoring.user_context);
-        let settings_signature = BeamModelSignature::from_settings(env.settings);
         let analysis_id = analysis.analysis_id();
         self.snapshots.iter().find(|prev| {
-            prev.decoded_candidates.is_some()
-                && prev.analysis_id == analysis_id
-                && prev.code.as_ref() == analysis.code()
+            prev.analysis_id == analysis_id
                 && prev.search == search
-                && prev.full_spelling_coverage == analysis.full_spelling_coverage
-                && prev.max_correction_edits == analysis.max_sentence_correction_edits
-                && prev.reserve == reserve
-                && prev.long_sentence_diversity == long_sentence_diversity
-                && prev.allow_recombination == allow_recombination
-                && prev.same_session_env(
-                    env,
-                    octagram_owner_id,
-                    user_context_owner_id,
-                    settings_signature,
-                )
+                && prev.session_env_key() == env_key
         })
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn select_best_snapshot(
         &self,
-        env: BeamDecodeEnv<'_, '_, '_>,
+        env_key: SessionEnvKey<'_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
         reserve: BeamPathReserve,
         long_sentence_diversity: bool,
-        allow_recombination: bool,
         start: &StartDiversification,
         edges_by_start: &[Vec<BeamEdge<'_>>],
         can_reach_end: &[bool],
@@ -364,17 +355,16 @@ impl BeamPrefixCache {
         let mut best_snapshot = None;
         let mut best_horizon = 0usize;
         for candidate in &self.snapshots {
-            if candidate.prev_code_len <= best_horizon {
+            if candidate.code_len() <= best_horizon {
                 continue;
             }
             let horizon = compute_reusable_horizon(
                 Some(candidate.as_ref()),
-                env,
+                env_key,
                 analysis,
                 search,
                 reserve,
                 long_sentence_diversity,
-                allow_recombination,
                 start,
                 edges_by_start,
                 can_reach_end,
@@ -398,6 +388,28 @@ impl BeamPrefixCache {
     }
 }
 
+fn push_mru(
+    previous: Option<&[Arc<BeamPrefixSnapshot>]>,
+    head: Arc<BeamPrefixSnapshot>,
+    keep: impl Fn(&Arc<BeamPrefixSnapshot>, &Arc<BeamPrefixSnapshot>) -> bool,
+) -> Vec<Arc<BeamPrefixSnapshot>> {
+    let limit = cache_defaults::MAX_PREFIX_SNAPSHOTS;
+    let mut snapshots = Vec::with_capacity(previous.map_or(1, |prev| (prev.len() + 1).min(limit)));
+    let head_ref = Arc::clone(&head);
+    snapshots.push(head);
+    if let Some(prev) = previous {
+        for existing in prev {
+            if snapshots.len() >= limit {
+                break;
+            }
+            if keep(existing, &head_ref) {
+                snapshots.push(Arc::clone(existing));
+            }
+        }
+    }
+    snapshots
+}
+
 fn deduplicated_snapshot_bytes(snapshots: &[Arc<BeamPrefixSnapshot>]) -> usize {
     let mut seen = FxHashSet::default();
     let mut total = 0usize;
@@ -409,11 +421,11 @@ fn deduplicated_snapshot_bytes(snapshots: &[Arc<BeamPrefixSnapshot>]) -> usize {
     total
 }
 
-pub(super) fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<u64> {
+fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<u64> {
     octagram.map(OctagramModel::owner_id)
 }
 
-pub(super) fn user_context_identity(
+fn user_context_identity(
     user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
 ) -> Option<u64> {
     user_context.map(yivacy_types::ContextScoreSnapshot::owner_id)
@@ -422,12 +434,11 @@ pub(super) fn user_context_identity(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_reusable_horizon(
     previous: Option<&BeamPrefixSnapshot>,
-    env: BeamDecodeEnv<'_, '_, '_>,
+    env_key: SessionEnvKey<'_>,
     analysis: &SegmentationAnalysis,
     search: BeamSearchSettings,
     reserve: BeamPathReserve,
     long_sentence_diversity: bool,
-    allow_recombination: bool,
     start: &StartDiversification,
     edges_by_start: &[Vec<BeamEdge<'_>>],
     can_reach_end: &[bool],
@@ -435,26 +446,20 @@ pub(super) fn compute_reusable_horizon(
     let Some(prev) = previous else {
         return 0;
     };
-    let octagram_owner_id = octagram_identity(env.scoring.octagram);
-    let user_context_owner_id = user_context_identity(env.scoring.user_context);
-    let settings_signature = BeamModelSignature::from_settings(env.settings);
-    if !prev.same_session_env(
-        env,
-        octagram_owner_id,
-        user_context_owner_id,
-        settings_signature,
-    ) || prev.search != search
+    if prev.session_env_key() != env_key
+        || prev.search != search
         || prev.full_spelling_coverage != analysis.full_spelling_coverage
         || prev.max_correction_edits != analysis.max_sentence_correction_edits
-        || prev.reserve != reserve
-        || prev.long_sentence_diversity != long_sentence_diversity
-        || prev.allow_recombination != allow_recombination
+        || prev.reserve_for_width(prev.search.beam_width) != reserve
+        || prev.long_sentence_diversity() != long_sentence_diversity
         || prev.start_beam_width != start.beam_width
+        || prev.reserve_for_width(prev.start_beam_width) != start.reserve
     {
         return 0;
     }
     let code_len = edges_by_start.len();
-    let limit = code_len.min(prev.prev_code_len);
+    let prev_code_len = prev.code_len();
+    let limit = code_len.min(prev_code_len);
     let mut horizon = 0;
     for (pos, curr_edges) in edges_by_start.iter().enumerate().take(limit) {
         if prev.start_positions[pos] != start.positions[pos]
@@ -463,7 +468,7 @@ pub(super) fn compute_reusable_horizon(
             break;
         }
         let prev_bucket = &prev.edges_by_start[pos];
-        if prev_bucket.max_end >= prev.prev_code_len
+        if prev_bucket.max_end >= prev_code_len
             || !prev_bucket.matches_beam_edges(curr_edges)
             || curr_edges.iter().any(|edge| edge.edge.end >= code_len)
         {

@@ -1,7 +1,7 @@
 macro_rules! yivacy_tests {
     (ranking) => {
-        use super::merge::rank_final_candidates;
-        use super::policy::{promote_exact_ascii_words, CandidateRole};
+        use super::merge::{gather_entries, rank_final_candidates};
+        use super::policy::{is_exact_ascii_word, promote_exact_ascii_words_by, CandidateRole};
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::entry::candidate_order;
@@ -74,7 +74,9 @@ macro_rules! yivacy_tests {
             arranged.push(make_candidate("make".into(), "make", 100, CandidateRole::ExactWord));
             arranged.push(make_candidate("Make".into(), "make", 50, CandidateRole::ExactWord));
 
-            promote_exact_ascii_words(&mut arranged, 5, 4, 2, |candidate| candidate);
+            promote_exact_ascii_words_by(&mut arranged, 5, 2, |candidate, role| {
+                is_exact_ascii_word(candidate, role, 4)
+            });
             let front: Vec<_> = arranged[..5].iter().map(|(c, _)| c.text.as_str()).collect();
             assert_eq!(front, vec!["中文词0", "中文词1", "中文词2", "make", "Make"]);
             let tail: Vec<_> = arranged[5..].iter().map(|(c, _)| c.text.as_str()).collect();
@@ -96,7 +98,9 @@ macro_rules! yivacy_tests {
             for (text, score) in [("AI", 200), ("ai", 100)] {
                 single_syl.push(make_candidate(text.into(), "ai", score, CandidateRole::ExactWord));
             }
-            promote_exact_ascii_words(&mut single_syl, 5, 2, 1, |candidate| candidate);
+            promote_exact_ascii_words_by(&mut single_syl, 5, 1, |candidate, role| {
+                is_exact_ascii_word(candidate, role, 2)
+            });
             let single_front: Vec<_> = single_syl[..5]
                 .iter()
                 .map(|(c, _)| c.text.as_str())
@@ -363,7 +367,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn merge_preserves_winner_fields_and_only_backfills_matching_reading() {
             let merge = |regular: Vec<RankedEntry>, code: &str, dict: Option<&MemoryDictionary>| {
-                merge_regular_and_corrections(regular, code, code, 0, None, false, dict)
+                let (entries, heads) =
+                    merge_regular_and_corrections_indexed(regular, code, code, 0, None, false, dict);
+                gather_entries(entries, heads)
             };
             let mut incumbent = RankedEntry::recalled(
                 merge_candidate("甲乙", "jia", 500),
@@ -538,7 +544,7 @@ macro_rules! yivacy_tests {
             dup_long_ann.consumed_code_len = 4;
             dup_long_ann.annotation = Some("注".to_owned());
 
-            let merged = merge_regular_and_corrections(
+            let (merged_entries, merged_heads) = merge_regular_and_corrections_indexed(
                 vec![
                     RankedEntry::recalled(long_span, Some(1), CandidateMatchKind::FullSpelling),
                     RankedEntry::recalled(short_span, Some(2), CandidateMatchKind::FullSpelling),
@@ -552,6 +558,7 @@ macro_rules! yivacy_tests {
                 false,
                 None,
             );
+            let merged = gather_entries(merged_entries, merged_heads);
             assert_eq!(merged.len(), 2);
             assert_eq!(merged[0].candidate.consumed_code_len, 2);
             assert_eq!(merged[1].candidate.consumed_code_len, 4);
@@ -574,7 +581,7 @@ macro_rules! yivacy_tests {
                 CandidateMatchKind::Abbreviation,
             );
             abbr_entry.preserve_lookup_code = true;
-            let abbr_merged = merge_regular_and_corrections(
+            let (abbr_entries, abbr_heads) = merge_regular_and_corrections_indexed(
                 vec![abbr_entry],
                 "nh",
                 "nh",
@@ -583,6 +590,7 @@ macro_rules! yivacy_tests {
                 false,
                 None,
             );
+            let abbr_merged = gather_entries(abbr_entries, abbr_heads);
             assert_eq!(abbr_merged[0].candidate.code, "nh");
             assert_eq!(abbr_merged[0].lookup_code.as_deref(), Some("nihao"));
 
@@ -627,24 +635,39 @@ macro_rules! yivacy_tests {
                     false,
                 )
             };
-            let (retained, roles, _) = ranker.apply_bucket_quotas(
-                vec![
-                    make_sentence("你好APP", 1000),
-                    make_sentence("你好App", 999),
-                    make_sentence("你好app", 998),
-                    make_sentence("我们出发吧", 900),
-                    make_sentence("我们出发啦", 899),
-                    make_sentence("我们出发呢", 898),
-                ],
-                None,
-                false,
-            );
+            let quota_inputs = vec![
+                make_sentence("你好APP", 1000),
+                make_sentence("你好App", 999),
+                make_sentence("你好app", 998),
+                make_sentence("我们出发吧", 900),
+                make_sentence("我们出发啦", 899),
+                make_sentence("我们出发呢", 898),
+            ];
+            let heads: Vec<u32> = (0..quota_inputs.len() as u32).collect();
+            let (tagged, _) = ranker.apply_bucket_quotas_indexed(&quota_inputs, &heads, None, false);
+            let roles: Vec<CandidateRole> = tagged.iter().map(|&(_, role)| role).collect();
+            let retained = gather_entries(quota_inputs, tagged.into_iter().map(|(idx, _)| idx));
             let texts: Vec<&str> = retained
                 .iter()
                 .map(|entry| entry.candidate.text.as_str())
                 .collect();
             assert_eq!(texts, ["你好APP", "你好App", "我们出发吧", "我们出发啦"]);
             assert!(roles.iter().all(|&role| role == CandidateRole::ComposedSentence));
+
+            // Tail-less mixed-case variants still cap at MAX_MIXED_CASE_VARIANTS without cloning folded on None tail.
+            let tailless = vec![
+                make_sentence("你好APP尾", 997),
+                make_sentence("你好app尾", 996),
+                make_sentence("你好App尾", 995),
+            ];
+            let (tagged, _) =
+                ranker.apply_bucket_quotas_indexed(&tailless, &[0, 1, 2], None, false);
+            let retained = gather_entries(tailless, tagged.into_iter().map(|(idx, _)| idx));
+            let texts: Vec<&str> = retained
+                .iter()
+                .map(|entry| entry.candidate.text.as_str())
+                .collect();
+            assert_eq!(texts, ["你好APP尾", "你好app尾"]);
         }
     };
     (rerank) => {
@@ -757,8 +780,13 @@ macro_rules! yivacy_tests {
                 false,
             );
 
-            let (retained, roles, _) =
-                ranker.apply_bucket_quotas(vec![exact, composed], None, false);
+            let quota_inputs = vec![exact, composed];
+            let (tagged, _) = ranker.apply_bucket_quotas_indexed(&quota_inputs, &[0, 1], None, false);
+            let roles: Vec<CandidateRole> = tagged.iter().map(|&(_, role)| role).collect();
+            let retained = crate::ranking::merge::gather_entries(
+                quota_inputs,
+                tagged.into_iter().map(|(idx, _)| idx),
+            );
             assert!(
                 retained
                     .iter()

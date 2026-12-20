@@ -15,7 +15,10 @@ use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, Prefix
 use yivacy_pinyin::SpellingRules;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 
-use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
+use yivacy_types::{
+    is_cancelled, single_candidate_char, Candidate, CandidateAttribute, CandidateSource,
+    SegmentKind,
+};
 
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
 /// syllable distinctions and each row's spelling penalty.
@@ -828,18 +831,6 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
     }
 }
 
-#[inline]
-fn single_candidate_char(text: &str) -> Option<char> {
-    if text.len() > 4 {
-        return None;
-    }
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(ch), None) if !ch.is_ascii() => Some(ch),
-        _ => None,
-    }
-}
-
 fn empty_candidate() -> Candidate {
     Candidate {
         id: 0,
@@ -899,14 +890,20 @@ fn recall_candidate(
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DedupAction {
+    Drop,
+    Keep,
+    NormalizeAttr,
+    PromoteAndNormalize,
+}
+
 fn sort_and_dedup_candidates(candidates: &mut Vec<RankedEntry>) {
     if candidates.len() <= 1 {
         return;
     }
     candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
-    // 0 = drop, 1 = keep untouched, 2 = keep & normalize Abbreviation attr,
-    // 3 = keep, promote Abbreviation -> FullSpelling, and normalize attr.
-    let mut states = vec![0u8; candidates.len()];
+    let mut actions = vec![DedupAction::Drop; candidates.len()];
     let mut identities: HashMap<(&str, u16), usize> =
         HashMap::with_capacity_and_hasher(candidates.len(), Default::default());
     for (idx, item) in candidates.iter().enumerate() {
@@ -917,30 +914,32 @@ fn sort_and_dedup_candidates(candidates: &mut Vec<RankedEntry>) {
         match identities.entry(key) {
             Entry::Vacant(entry) => {
                 entry.insert(idx);
-                states[idx] = 1;
+                actions[idx] = DedupAction::Keep;
             }
             Entry::Occupied(entry) => {
                 let kept_idx = *entry.get();
                 if item.match_kind == CandidateMatchKind::FullSpelling
                     && candidates[kept_idx].match_kind == CandidateMatchKind::Abbreviation
                 {
-                    states[kept_idx] = 3;
-                } else if states[kept_idx] == 1 {
-                    states[kept_idx] = 2;
+                    actions[kept_idx] = DedupAction::PromoteAndNormalize;
+                } else if actions[kept_idx] == DedupAction::Keep {
+                    actions[kept_idx] = DedupAction::NormalizeAttr;
                 }
             }
         }
     }
     drop(identities);
-    let mut idx = 0usize;
+    let mut actions = actions.into_iter();
     candidates.retain_mut(|item| {
-        let state = states[idx];
-        idx += 1;
-        if state == 0 {
+        let action = actions.next().expect("one dedup action per candidate");
+        if action == DedupAction::Drop {
             return false;
         }
-        if state >= 2 {
-            if state == 3 {
+        if matches!(
+            action,
+            DedupAction::NormalizeAttr | DedupAction::PromoteAndNormalize
+        ) {
+            if action == DedupAction::PromoteAndNormalize {
                 item.match_kind = CandidateMatchKind::FullSpelling;
             }
             item.candidate

@@ -565,7 +565,7 @@ macro_rules! yivacy_tests {
             let mut scratch = RankEdgeScratch::new();
             macro_rules! rank {
                 ($path:expr, $ends_input:expr, $prepared_context:expr) => {
-                    rank_edge_entries(
+                    ranking::rank_edge_entries_with_mode::<true>(
                         &EdgeRankRequest {
                             env,
                             path: $path,
@@ -689,7 +689,7 @@ macro_rules! yivacy_tests {
             };
             macro_rules! rank {
                 ($path:expr) => {
-                    rank_edge_entries(
+                    ranking::rank_edge_entries_with_mode::<true>(
                         &EdgeRankRequest {
                             path: $path,
                             ..req_a
@@ -1465,230 +1465,30 @@ macro_rules! yivacy_tests {
             assert_eq!(*shared.lock().expect("cache lock"), vec![1, 4]);
         }
 
-        #[test]
-        fn static_rank_cache_reuses_across_octagram_suffixes_with_exact_scores_and_order() {
-            let dict = make_dict(&[
-                ("de", "的", 10_000, &["de"]),
-                ("de", "得", 9_900, &["de"]),
-                ("de", "地", 9_800, &["de"]),
-                ("de", "德", 9_700, &["de"]),
-                ("de", "登", 9_600, &["de"]),
-                ("de", "等", 9_500, &["de"]),
-            ]);
-            let mut key_a = encode_unicode("甲");
-            key_a.extend_from_slice(&encode_unicode("德"));
-            let mut key_b = encode_unicode("乙");
-            key_b.extend_from_slice(&encode_unicode("等"));
-            let mut rear_key = encode_unicode("等");
-            rear_key.push(b'$');
-            let model = OctagramModel::from_bytes(build_gram_bytes(&[
-                (&key_a, 180_000),
-                (&key_b, 200_000),
-                (&rear_key, 260_000),
-            ]))
-            .unwrap();
-            let mut settings = BeamModelSettings::for_dictionary(
-                &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
-            );
-            settings.max_edge_entries = 3;
-            settings.max_octagram_single_syllable_entries = 6;
-
-            let seg_edge = SegmentEdge {
-                start: 0,
-                end: 2,
-                payload: crate::analysis::EdgePayload::Dictionary {
-                    key_id: dict.resolve_edge_key_id("de", Some(&["de".into()])).unwrap(),
-                    authoritative: true,
-                    syllable_len: 1,
-                },
-                kind: yivacy_types::SegmentKind::Exact,
-                penalty_q16: 0,
-                correction_edits: 0,
-                correction_syllables: 0,
-                is_abbreviation: false,
-                is_fuzzy: false,
-                penalize_embedded_ascii: false,
-                reserve_embedded_ascii: false,
-            };
-            let beam_edge = super::learned::BeamEdge {
-                edge: seg_edge.clone(),
-                learned_bucket: None,
-                length_changing_correction: false,
-            };
-            let mut prepared_cache = PreparedEntryCache::default();
-            let dict_bucket =
-                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, Some(&model), None);
-            let prepared_edge = super::learned::PreparedBeamEdgeData {
-                dictionary_entries: dict_bucket,
-                learned_metadata: Vec::new(),
-            };
-            let scoring = BeamScoringContext {
-                octagram: Some(&model),
-                initial_context: &[],
-                octagram_context: "",
-                user_context_word: None,
-                user_context: None,
-            };
-            let env = BeamDecodeEnv {
-                dictionary: &dict,
-                settings: &settings,
-                scoring: &scoring,
-                cancellation: None,
-            };
-            let mut score_cache = BeamScoreCache::default();
-            let mut rank_cache = BeamRankCache::default();
-            let mut scratch = RankEdgeScratch::new();
-            let mut arena = PathArena::default();
-            let path_a = test_path(&mut arena, &["甲"], "", "甲", 10_000);
-            let path_b = test_path(&mut arena, &["乙"], "", "乙", 10_000);
-            let ctx_a = model.prepare_context_history(&['甲']);
-            let ctx_b = model.prepare_context_history(&['乙']);
-            let path_ctx_a = path_ctx(&arena, &path_a, None);
-            let path_ctx_b = path_ctx(&arena, &path_b, None);
-
-            // First octagram suffix misses both full and static caches.
-            let first = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &path_ctx_a,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&ctx_a),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
-            assert!(!first.cache_hit);
-            assert!(first.static_cache_lookup);
-            assert!(!first.static_cache_hit);
-            assert!(first.dynamic_score_evals > 0);
-            assert_eq!(scratch.ranked_entries()[0].entry.text(), "德");
-            let expected_a: Vec<_> = scratch
-                .ranked_entries()
-                .iter()
-                .map(|item| (item.entry.text(), item.scores))
-                .collect();
-
-            // Distinct octagram suffix misses full cache (suffix stays in key) but hits static cache.
-            let second = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &path_ctx_b,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&ctx_b),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
-            assert!(!second.cache_hit);
-            assert!(second.static_cache_lookup);
-            assert!(second.static_cache_hit);
-            assert!(second.dynamic_score_evals > 0);
-            assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
-
-            // Repeating the first suffix hits the full cache and reproduces exact scores and order.
-            let repeat_a = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &path_ctx_a,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: false,
-                    prepared_context: Some(&ctx_a),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
-            assert!(repeat_a.cache_hit);
-            assert!(!repeat_a.static_cache_lookup);
-            assert_eq!(repeat_a.dynamic_score_evals, 0);
-            let actual_a: Vec<_> = scratch
-                .ranked_entries()
-                .iter()
-                .map(|item| (item.entry.text(), item.scores))
-                .collect();
-            assert_eq!(actual_a, expected_a);
-
-            // Unmatched context with ends_input=true reuses static bucket and evaluates rear with 0 dynamic evals.
-            let path_miss = test_path(&mut arena, &["无"], "", "无", 10_000);
-            let ctx_miss = model.prepare_context_history(&['无']);
-            let path_ctx_miss = path_ctx(&arena, &path_miss, None);
-            let rear_only = rank_edge_entries(
-                &EdgeRankRequest {
-                    env,
-                    path: &path_ctx_miss,
-                    edge: &beam_edge,
-                    prepared: &prepared_edge,
-                    ends_input: true,
-                    prepared_context: Some(&ctx_miss),
-                },
-                &mut score_cache,
-                &mut rank_cache,
-                &mut scratch,
-            )
-            .unwrap();
-            assert!(!rear_only.cache_hit);
-            assert!(rear_only.static_cache_hit);
-            assert_eq!(rear_only.dynamic_score_evals, 0);
-            assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
+        struct DeOctagramEdgeFixture {
+            dict: MemoryDictionary,
+            model: OctagramModel,
+            settings: BeamModelSettings,
+            beam_edge: super::learned::BeamEdge<'static>,
+            prepared_edge: super::learned::PreparedBeamEdgeData,
         }
 
-        #[test]
-        fn exact_pruning_matches_full_scan_for_ties_function_words_ascii_and_extremes() {
-            // Mix: function word '的' intentionally ranked low, tied weights, ASCII entry,
-            // CJK '两' (low byte 0x24), and a rear-scored terminal word.
-            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
-            let de_reading: &[&str] = &["de"];
-            for i in 0..8 {
-                rows.push(("de", format!("字{i:02}"), 50_000, de_reading));
-            }
-            rows.push(("de", "ab".into(), 49_000, de_reading));
-            for i in 8..18 {
-                rows.push(("de", format!("候{i:02}"), 40_000 - i * 100, de_reading));
-            }
-            // Place '的' past max_edge_entries so naive early-stop would drop it.
-            rows.push(("de", "的".into(), 30_000, de_reading));
-            rows.push(("de", "两".into(), 29_000, de_reading));
-            rows.push(("de", "尾词".into(), 28_000, de_reading));
-            let row_refs: Vec<_> = rows
-                .iter()
-                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
-                .collect();
-            let dict = make_dict(&row_refs);
-
-            let mut key_liang = encode_unicode("前");
-            key_liang.extend_from_slice(&encode_unicode("两"));
-            let mut key_huge = encode_unicode("巨");
-            key_huge.extend_from_slice(&encode_unicode("词"));
-            let mut rear_key = encode_unicode("尾词");
-            rear_key.push(b'$');
-            let model = OctagramModel::from_bytes(build_gram_bytes(&[
-                (&key_liang, 260_000),
-                (&key_huge, 500_000),
-                (&rear_key, 240_000),
-            ]))
-            .unwrap();
-
+        fn de_octagram_edge_fixture(
+            rows: &[(&str, &str, i32, &[&str])],
+            grams: &[(&[u8], u32)],
+            max_edge_entries: usize,
+            octagram_entry_limit: usize,
+        ) -> DeOctagramEdgeFixture {
+            let dict = make_dict(rows);
+            let model = OctagramModel::from_bytes(build_gram_bytes(grams)).unwrap();
             let mut settings = BeamModelSettings::for_dictionary(
                 &dict,
                 yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
                 yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
             );
-            settings.max_edge_entries = 6;
-            settings.max_octagram_single_syllable_entries = 32;
-            settings.max_octagram_multi_syllable_entries = 32;
-
+            settings.max_edge_entries = max_edge_entries;
+            settings.max_octagram_single_syllable_entries = octagram_entry_limit;
+            settings.max_octagram_multi_syllable_entries = octagram_entry_limit;
             let seg_edge = SegmentEdge {
                 start: 0,
                 end: 2,
@@ -1723,6 +1523,178 @@ macro_rules! yivacy_tests {
                 dictionary_entries: dict_bucket,
                 learned_metadata: Vec::new(),
             };
+            DeOctagramEdgeFixture {
+                dict,
+                model,
+                settings,
+                beam_edge,
+                prepared_edge,
+            }
+        }
+
+        #[test]
+        fn static_rank_cache_reuses_across_octagram_suffixes_with_exact_scores_and_order() {
+            let mut key_a = encode_unicode("甲");
+            key_a.extend_from_slice(&encode_unicode("德"));
+            let mut key_b = encode_unicode("乙");
+            key_b.extend_from_slice(&encode_unicode("等"));
+            let mut rear_key = encode_unicode("等");
+            rear_key.push(b'$');
+            let fixture = de_octagram_edge_fixture(
+                &[
+                    ("de", "的", 10_000, &["de"]),
+                    ("de", "得", 9_900, &["de"]),
+                    ("de", "地", 9_800, &["de"]),
+                    ("de", "德", 9_700, &["de"]),
+                    ("de", "登", 9_600, &["de"]),
+                    ("de", "等", 9_500, &["de"]),
+                ],
+                &[
+                    (&key_a, 180_000),
+                    (&key_b, 200_000),
+                    (&rear_key, 260_000),
+                ],
+                3,
+                6,
+            );
+            let scoring = BeamScoringContext {
+                octagram: Some(&fixture.model),
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &fixture.dict,
+                settings: &fixture.settings,
+                scoring: &scoring,
+                cancellation: None,
+            };
+            let rank_req = |path, ends_input, prepared_context| EdgeRankRequest {
+                env,
+                path,
+                edge: &fixture.beam_edge,
+                prepared: &fixture.prepared_edge,
+                ends_input,
+                prepared_context,
+            };
+            let mut score_cache = BeamScoreCache::default();
+            let mut rank_cache = BeamRankCache::default();
+            let mut scratch = RankEdgeScratch::new();
+            let mut arena = PathArena::default();
+            let path_a = test_path(&mut arena, &["甲"], "", "甲", 10_000);
+            let path_b = test_path(&mut arena, &["乙"], "", "乙", 10_000);
+            let path_miss = test_path(&mut arena, &["无"], "", "无", 10_000);
+            let ctx_a = fixture.model.prepare_context_history(&['甲']);
+            let ctx_b = fixture.model.prepare_context_history(&['乙']);
+            let ctx_miss = fixture.model.prepare_context_history(&['无']);
+            let path_ctx_a = path_ctx(&arena, &path_a, None);
+            let path_ctx_b = path_ctx(&arena, &path_b, None);
+            let path_ctx_miss = path_ctx(&arena, &path_miss, None);
+
+            // First octagram suffix misses both full and static caches.
+            let first = ranking::rank_edge_entries_with_mode::<true>(
+                &rank_req(&path_ctx_a, false, Some(&ctx_a)),
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+            )
+            .unwrap();
+            assert!(!first.cache_hit);
+            assert!(first.static_cache_lookup);
+            assert!(!first.static_cache_hit);
+            assert!(first.dynamic_score_evals > 0);
+            assert_eq!(scratch.ranked_entries()[0].entry.text(), "德");
+            let expected_a: Vec<_> = scratch
+                .ranked_entries()
+                .iter()
+                .map(|item| (item.entry.text(), item.scores))
+                .collect();
+
+            // Distinct octagram suffix misses full cache (suffix stays in key) but hits static cache.
+            let second = ranking::rank_edge_entries_with_mode::<true>(
+                &rank_req(&path_ctx_b, false, Some(&ctx_b)),
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+            )
+            .unwrap();
+            assert!(!second.cache_hit);
+            assert!(second.static_cache_lookup);
+            assert!(second.static_cache_hit);
+            assert!(second.dynamic_score_evals > 0);
+            assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
+
+            // Repeating the first suffix hits the full cache and reproduces exact scores and order.
+            let repeat_a = ranking::rank_edge_entries_with_mode::<true>(
+                &rank_req(&path_ctx_a, false, Some(&ctx_a)),
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+            )
+            .unwrap();
+            assert!(repeat_a.cache_hit);
+            assert!(!repeat_a.static_cache_lookup);
+            assert_eq!(repeat_a.dynamic_score_evals, 0);
+            let actual_a: Vec<_> = scratch
+                .ranked_entries()
+                .iter()
+                .map(|item| (item.entry.text(), item.scores))
+                .collect();
+            assert_eq!(actual_a, expected_a);
+
+            // Unmatched context with ends_input=true reuses static bucket and evaluates rear with 0 dynamic evals.
+            let rear_only = ranking::rank_edge_entries_with_mode::<true>(
+                &rank_req(&path_ctx_miss, true, Some(&ctx_miss)),
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+            )
+            .unwrap();
+            assert!(!rear_only.cache_hit);
+            assert!(rear_only.static_cache_hit);
+            assert_eq!(rear_only.dynamic_score_evals, 0);
+            assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
+        }
+
+        #[test]
+        fn exact_pruning_matches_full_scan_for_ties_function_words_ascii_and_extremes() {
+            // Mix: function word '的' intentionally ranked low, tied weights, ASCII entry,
+            // CJK '两' (low byte 0x24), and a rear-scored terminal word.
+            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            let de_reading: &[&str] = &["de"];
+            for i in 0..8 {
+                rows.push(("de", format!("字{i:02}"), 50_000, de_reading));
+            }
+            rows.push(("de", "ab".into(), 49_000, de_reading));
+            for i in 8..18 {
+                rows.push(("de", format!("候{i:02}"), 40_000 - i * 100, de_reading));
+            }
+            // Place '的' past max_edge_entries so naive early-stop would drop it.
+            rows.push(("de", "的".into(), 30_000, de_reading));
+            rows.push(("de", "两".into(), 29_000, de_reading));
+            rows.push(("de", "尾词".into(), 28_000, de_reading));
+            let row_refs: Vec<_> = rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+
+            let mut key_liang = encode_unicode("前");
+            key_liang.extend_from_slice(&encode_unicode("两"));
+            let mut key_huge = encode_unicode("巨");
+            key_huge.extend_from_slice(&encode_unicode("词"));
+            let mut rear_key = encode_unicode("尾词");
+            rear_key.push(b'$');
+            let fixture = de_octagram_edge_fixture(
+                &row_refs,
+                &[
+                    (&key_liang, 260_000),
+                    (&key_huge, 500_000),
+                    (&rear_key, 240_000),
+                ],
+                6,
+                32,
+            );
 
             let mut arena = PathArena::default();
             let paths = [
@@ -1734,15 +1706,15 @@ macro_rules! yivacy_tests {
             ];
             for use_gram in [false, true] {
                 let scoring = BeamScoringContext {
-                    octagram: use_gram.then_some(&model),
+                    octagram: use_gram.then_some(&fixture.model),
                     initial_context: &[],
                     octagram_context: "",
                     user_context_word: None,
                     user_context: None,
                 };
                 let env = BeamDecodeEnv {
-                    dictionary: &dict,
-                    settings: &settings,
+                    dictionary: &fixture.dict,
+                    settings: &fixture.settings,
                     scoring: &scoring,
                     cancellation: None,
                 };
@@ -1756,18 +1728,19 @@ macro_rules! yivacy_tests {
                         None,
                     );
                     for ends_input in [false, true] {
+                        let req = EdgeRankRequest {
+                            env,
+                            path: &pctx,
+                            edge: &fixture.beam_edge,
+                            prepared: &fixture.prepared_edge,
+                            ends_input,
+                            prepared_context: prep_ctx.as_ref(),
+                        };
                         let mut pruned_sc = BeamScoreCache::default();
                         let mut pruned_rc = BeamRankCache::default();
                         let mut pruned_scratch = RankEdgeScratch::new();
-                        let pruned_status = ranking::rank_edge_entries(
-                            &EdgeRankRequest {
-                                env,
-                                path: &pctx,
-                                edge: &beam_edge,
-                                prepared: &prepared_edge,
-                                ends_input,
-                                prepared_context: prep_ctx.as_ref(),
-                            },
+                        let pruned_status = ranking::rank_edge_entries_with_mode::<true>(
+                            &req,
                             &mut pruned_sc,
                             &mut pruned_rc,
                             &mut pruned_scratch,
@@ -1777,15 +1750,8 @@ macro_rules! yivacy_tests {
                         let mut full_sc = BeamScoreCache::default();
                         let mut full_rc = BeamRankCache::default();
                         let mut full_scratch = RankEdgeScratch::new();
-                        let full_status = ranking::rank_edge_entries_full_scan(
-                            &EdgeRankRequest {
-                                env,
-                                path: &pctx,
-                                edge: &beam_edge,
-                                prepared: &prepared_edge,
-                                ends_input,
-                                prepared_context: prep_ctx.as_ref(),
-                            },
+                        let full_status = ranking::rank_edge_entries_with_mode::<false>(
+                            &req,
                             &mut full_sc,
                             &mut full_rc,
                             &mut full_scratch,

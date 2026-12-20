@@ -22,10 +22,7 @@ use crate::scoring::{
 };
 use crate::unigram::DictionaryWeightScale;
 pub use cache::BeamPrefixCache;
-use cache::{
-    octagram_identity, user_context_identity, BeamModelSignature, BeamPrefixSnapshot,
-    SnapshotEdgeBucket,
-};
+use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket};
 use learned::{
     add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, PreparedBeamEdgeData,
 };
@@ -34,8 +31,6 @@ use path::{candidate_has_permanent_user_entry, PathFlags};
 use path::{
     prune_paths, BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch,
 };
-#[cfg(test)]
-use ranking::rank_edge_entries;
 use ranking::{
     edge_can_reach_floor, rank_edge_entries_with_mode, BeamRankCache, EdgeRankRequest,
     RankEdgeScratch,
@@ -411,14 +406,13 @@ impl BeamLattice {
         }
     }
 
-    fn accepts_score(
+    fn score_floor(
         &self,
         position: usize,
-        score_q16: i64,
         is_correction: bool,
         is_embedded_ascii: bool,
-    ) -> bool {
-        let floor = if is_correction {
+    ) -> Option<i64> {
+        if is_correction {
             self.retained_correction_score_floors[position]
         } else if is_embedded_ascii {
             match (
@@ -430,30 +424,6 @@ impl BeamLattice {
             }
         } else {
             self.retained_exact_score_floors[position]
-        };
-        floor.is_none_or(|floor| score_q16 >= floor)
-    }
-
-    fn edge_score_floor(
-        &self,
-        end: usize,
-        is_correction: bool,
-        path_has_embedded_ascii: bool,
-        edge_reserve_embedded_ascii: bool,
-        edge_has_ascii: bool,
-    ) -> Option<i64> {
-        if is_correction {
-            self.retained_correction_score_floors[end]
-        } else if path_has_embedded_ascii || (edge_reserve_embedded_ascii && edge_has_ascii) {
-            match (
-                self.retained_exact_score_floors[end],
-                self.retained_embedded_ascii_score_floors[end],
-            ) {
-                (Some(exact), Some(embedded)) => Some(exact.min(embedded)),
-                _ => None,
-            }
-        } else {
-            self.retained_exact_score_floors[end]
         }
     }
 
@@ -588,6 +558,7 @@ impl BeamLattice {
         if is_cancelled(env.cancellation) {
             return None;
         }
+        let env_key = SessionEnvKey::from_env(env);
         let code_len = code.chars().count();
         let max_correction_edits = analysis.max_sentence_correction_edits;
         let reserve = beam_path_reserve(
@@ -603,19 +574,8 @@ impl BeamLattice {
             .is_none_or(|model| model.max_context_history_window().is_some_and(|w| w <= 1));
         if PRUNE {
             if let Some(prev_cache) = previous_beam_cache {
-                if let Some(exact) = prev_cache.find_exact_hit(
-                    env,
-                    analysis,
-                    search,
-                    reserve,
-                    long_sentence_diversity,
-                    allow_recombination,
-                ) {
-                    let candidates = exact
-                        .decoded_candidates
-                        .as_ref()
-                        .expect("exact hit carries decoded candidates")
-                        .to_vec();
+                if let Some(exact) = prev_cache.find_exact_hit(env_key, analysis, search) {
+                    let candidates = exact.decoded_candidates.to_vec();
                     let cache = BeamPrefixCache::with_promoted(prev_cache, exact);
                     #[cfg(feature = "benchmark-timings")]
                     {
@@ -661,12 +621,11 @@ impl BeamLattice {
         );
         let (prev_slot, horizon) = previous_beam_cache.map_or((None, 0), |cache| {
             cache.select_best_snapshot(
-                env,
+                env_key,
                 analysis,
                 search,
                 reserve,
                 long_sentence_diversity,
-                allow_recombination,
                 &start,
                 &edges_by_start,
                 &can_reach_end,
@@ -689,8 +648,8 @@ impl BeamLattice {
             (PathArena::default(), 0, 0)
         };
         let mut initial_arena = initial_arena;
-        let octagram_owner_id = octagram_identity(env.scoring.octagram);
-        let user_context_owner_id = user_context_identity(env.scoring.user_context);
+        let octagram_owner_id = env_key.octagram_owner_id;
+        let user_context_owner_id = env_key.user_context_owner_id;
         let shared_octagram_contexts = previous_beam_cache
             .filter(|prev| prev.octagram_owner_id == octagram_owner_id)
             .map(|prev| Arc::clone(&prev.octagram_contexts));
@@ -767,6 +726,13 @@ impl BeamLattice {
             timings.arena_copied_nodes = _arena_copied_nodes as u64;
             timings.word_pool_copied_words = _word_pool_copied_words as u64;
         }
+        if !PRUNE {
+            yivacy_rules::measure_stage!(timings, cleanup_ns, {
+                drop(lattice);
+                drop(edges_by_start);
+            });
+            return Some((candidates, None));
+        }
         let mut snapshot_arena = std::mem::take(&mut lattice.arena);
         snapshot_arena.freeze_for_snapshot();
         #[cfg(feature = "benchmark-timings")]
@@ -786,26 +752,22 @@ impl BeamLattice {
                 }
             })
             .collect();
-        let decoded_candidates = PRUNE.then(|| Arc::from(candidates.as_slice()));
+        let decoded_candidates = Arc::from(candidates.as_slice());
         let snapshot = Arc::new(BeamPrefixSnapshot {
             code: Arc::from(code),
             analysis_id: analysis.analysis_id(),
-            dictionary_owner_id: env.dictionary.owner_id(),
+            dictionary_owner_id: env_key.dictionary_owner_id,
             octagram_owner_id,
             user_context_owner_id,
-            settings_signature: BeamModelSignature::from_settings(env.settings),
+            settings_signature: env_key.settings_signature,
             initial_context: env.scoring.initial_context.to_vec().into_boxed_slice(),
             octagram_context: env.scoring.octagram_context.into(),
             user_context_word: env.scoring.user_context_word.map(Box::from),
             search,
             full_spelling_coverage: analysis.full_spelling_coverage,
             max_correction_edits,
-            reserve,
-            long_sentence_diversity,
-            allow_recombination,
             start_beam_width: lattice.start.beam_width,
             start_positions: Arc::from(std::mem::take(&mut lattice.start.positions)),
-            prev_code_len: code_len,
             can_reach_end: Arc::from(can_reach_end),
             edges_by_start: snapshot_edges_by_start,
             finalized_beams,
@@ -1066,13 +1028,11 @@ impl BeamLattice {
                         let edge_has_ascii = prepared_data.dictionary_entries.shape_flags
                             & crate::scoring::BUCKET_HAS_ASCII
                             != 0;
-                        if let Some(floor) = self.edge_score_floor(
-                            search_edge.edge.end,
-                            is_correction,
-                            path_has_embedded,
-                            search_edge.edge.reserve_embedded_ascii,
-                            edge_has_ascii,
-                        ) {
+                        let is_embedded_ascii = path_has_embedded
+                            || (search_edge.edge.reserve_embedded_ascii && edge_has_ascii);
+                        if let Some(floor) =
+                            self.score_floor(search_edge.edge.end, is_correction, is_embedded_ascii)
+                        {
                             let prior_word_is_ascii =
                                 path.edge_count > 0 && path_ctx.last_word.is_ascii();
                             let reachable = yivacy_rules::measure_stage!(
@@ -1156,7 +1116,10 @@ impl BeamLattice {
                         || (edge.reserve_embedded_ascii && scored.entry.text().is_ascii()));
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
-                if !self.accepts_score(end, scored.scores.0, is_correction, is_embedded_ascii) {
+                if self
+                    .score_floor(end, is_correction, is_embedded_ascii)
+                    .is_some_and(|floor| scored.scores.0 < floor)
+                {
                     if can_early_break || is_embedded_ascii || is_correction {
                         break;
                     }

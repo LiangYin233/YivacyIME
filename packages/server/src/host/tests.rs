@@ -1119,7 +1119,10 @@ macro_rules! yivacy_tests {
 
             // Cancel and immediately retype "hao" before stale_n finishes.
             let cancel_step = host.handle_request(9, 1, pid(), EngineRequest::Cancel);
-            assert!(key_decision_or_update_ended(&cancel_step.replies));
+            assert!(matches!(
+                cancel_step.replies.as_slice(),
+                [(_, EngineResponse::Update(ref edit))] if edit.end_composition
+            ));
             let _ = host.handle(1, presentation(10, 20, true));
             for (req_id, ch) in [(10, 'h'), (11, 'a'), (12, 'o')] {
                 let s = host.handle_request(req_id, 1, pid(), route_text(ch));
@@ -1181,11 +1184,133 @@ macro_rules! yivacy_tests {
             assert!(matches!(fallback_step.replies[0].1, EngineResponse::KeyDecision(_)));
         }
 
-        fn key_decision_or_update_ended(replies: &[(ReplyTarget, EngineResponse)]) -> bool {
-            matches!(
-                replies,
-                [(_, EngineResponse::Update(ref edit))] if edit.end_composition
-            )
+        #[test]
+        fn commit_candidate_respects_deferred_fifo_order_and_disconnect() {
+            let mut host = attached_host("commit-fifo");
+            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let work1 = step.work.take().expect("initial query");
+            let stale_id = host.handle_request(2, 1, pid(), route_text('i'));
+            assert!(stale_id.work.is_none());
+            assert!(host
+                .handle_request(
+                    3,
+                    1,
+                    pid(),
+                    EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
+                )
+                .replies
+                .is_empty());
+
+            // CommitCandidate behind queued Space must wait in FIFO order instead of jumping ahead.
+            let commit_step = host.handle_request(
+                4,
+                1,
+                pid(),
+                EngineRequest::CommitCandidate { candidate_id: 1 },
+            );
+            assert!(commit_step.replies.is_empty());
+            assert!(commit_step.work.is_none());
+
+            let step = host.finish_query(work1.owner, work1.query_id, work1.query.run());
+            assert!(step.replies.is_empty());
+            let work2 = step.work.expect("fresh query for ni");
+            let done = host.finish_query(work2.owner, work2.query_id, work2.query.run());
+            assert_eq!(
+                done.replies.iter().map(|(t, _)| t.request_id).collect::<Vec<_>>(),
+                vec![3, 4]
+            );
+            assert_eq!(
+                decision(&done.replies[0].1).edit.as_ref().and_then(|e| e.commit.as_deref()),
+                Some("你")
+            );
+            assert_eq!(
+                done.replies[1].1,
+                error(ErrorCode::CandidateOutOfRange.as_u32())
+            );
+
+            // Disconnect fails a deferred CommitCandidate with NO_ACTIVE_SESSION.
+            let mut step = host.handle_request(10, 1, pid(), route_text('n'));
+            let _ = step.work.take().expect("query scheduled");
+            let _ = host.handle_request(
+                11,
+                1,
+                pid(),
+                EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
+            );
+            let _ = host.handle_request(
+                12,
+                1,
+                pid(),
+                EngineRequest::CommitCandidate { candidate_id: 1 },
+            );
+            let disconnected = host.disconnect(1);
+            assert_eq!(
+                disconnected.replies,
+                [
+                    (target(1, 11), error(error_code::NO_ACTIVE_SESSION)),
+                    (target(1, 12), error(error_code::NO_ACTIVE_SESSION)),
+                ]
+            );
+        }
+
+        #[test]
+        fn finish_query_hides_ui_when_composition_ends() {
+            let mut host = ui_host("finish-hide");
+            let _ = host.handle(1, presentation(10, 20, true));
+            let _ = host.handle(1, EngineRequest::Cancel);
+
+            let active = host.session.as_mut().unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let query = active.session.prepare_candidate_query(cancel).unwrap();
+            let revision = query.revision();
+            active.query_in_flight = Some(InFlightQuery { id: 99, revision });
+            active.presentation = Some(PresentationState {
+                anchor: anchor(10, 20),
+                custom_ui: true,
+            });
+            active.delivered_ui = Some(DeliveredUi {
+                snapshot_revision: 1,
+                visible: true,
+                selectable: true,
+                anchor: anchor(10, 20),
+            });
+
+            let step = host.finish_query(1, 99, query.run());
+            let state = ui_state(&step.pushes);
+            assert!(!state.visible && !state.selectable);
+            let active = host.session.as_ref().unwrap();
+            assert!(active.delivered_ui.is_none());
+            assert!(active.presentation.is_none());
+        }
+
+        #[test]
+        fn prepare_query_failure_marks_revision_failed_and_drains_deferred_keys() {
+            let mut host = attached_host("prepare-fail");
+            let _ = host.handle_request(1, 1, pid(), route_text('n'));
+            let active = host.session.as_mut().unwrap();
+            let rev = active.session.revision();
+            active.query_in_flight = None;
+            active.deferred_keys.push_back(DeferredRequest::Key {
+                request_id: 2,
+                route: key_event(VK_SPACE, Some(' ')),
+            });
+
+            // Move the session to another thread so prepare_candidate_query fails owner-thread check.
+            let step = std::thread::spawn(move || {
+                let mut step = HostStep::default();
+                host.reconcile_active_session(&mut step);
+                let active = host.session.as_ref().unwrap();
+                assert_eq!(active.query_retry, QueryRetry::Failed(rev));
+                assert!(active.query_in_flight.is_none());
+                assert!(active.deferred_keys.is_empty());
+                step
+            })
+            .join()
+            .unwrap();
+            assert_eq!(
+                step.replies,
+                [(target(1, 2), error(ErrorCode::InvalidHandle.as_u32()))]
+            );
         }
 
         #[test]

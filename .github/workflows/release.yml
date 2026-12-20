@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   RELEASE_BRANCH: release/next
   ONNXRUNTIME_VERSION: "1.23.2"
-  ONNXRUNTIME_DLL_SHA256: "2BC04B05EFBFF97049132939640963772CC16225BA1C7F1388993487C8775492"
+  ONNXRUNTIME_DLL_SHA256: "DEC964AB1EE36CC9B0AE247D13B376627992FC57DEC0454354017AB8FD84F1EA"
 
 jobs:
   plan:
@@ -44,7 +44,7 @@ jobs:
       pr_title: ${{ steps.plan.outputs.pr_title }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
@@ -56,7 +56,7 @@ jobs:
           cargo --version
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
 
@@ -106,7 +106,7 @@ jobs:
 
       - name: Upload release plan metadata
         if: steps.plan.outputs.mode == 'release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-plan
           path: |
@@ -156,7 +156,7 @@ jobs:
         if: steps.plan.outputs.mode == 'prepare_pr'
         env:
           PR_TITLE: ${{ steps.plan.outputs.pr_title }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           github-token: ${{ secrets.RELEASE_TOKEN || github.token }}
           script: |
@@ -231,7 +231,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -243,7 +243,7 @@ jobs:
           cargo --version
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
@@ -265,7 +265,7 @@ jobs:
           }
 
       - name: Cache ONNX Runtime DLL
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: build/onnxruntime
           key: onnxruntime-win-x64-${{ env.ONNXRUNTIME_VERSION }}-${{ env.ONNXRUNTIME_DLL_SHA256 }}
@@ -356,7 +356,7 @@ jobs:
           (($lines -join "`n") + "`n") | Set-Content -Path "artifacts\SHA256SUMS.txt" -Encoding ascii -NoNewline
 
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: windows-release-assets
           path: |
@@ -372,20 +372,20 @@ jobs:
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'release' && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
       - name: Download release plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-plan
           path: ${{ runner.temp }}/release-plan
 
       - name: Download Windows release assets
         if: needs.plan.outputs.publish_app_release == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: windows-release-assets
           path: ${{ runner.temp }}/release-assets
@@ -445,7 +445,7 @@ jobs:
           fi
 
       - name: Mark merged Release PR as tagged
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           github-token: ${{ secrets.RELEASE_TOKEN || github.token }}
           script: |

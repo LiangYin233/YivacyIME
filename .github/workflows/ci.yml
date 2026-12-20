@@ -17,7 +17,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   ONNXRUNTIME_VERSION: "1.23.2"
-  ONNXRUNTIME_DLL_SHA256: "2BC04B05EFBFF97049132939640963772CC16225BA1C7F1388993487C8775492"
+  ONNXRUNTIME_DLL_SHA256: "DEC964AB1EE36CC9B0AE247D13B376627992FC57DEC0454354017AB8FD84F1EA"
 
 jobs:
   verify:
@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Ensure Rust toolchain from rust-toolchain.toml
         run: |
@@ -37,7 +37,7 @@ jobs:
           cargo --version
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
@@ -59,7 +59,7 @@ jobs:
           }
 
       - name: Cache ONNX Runtime DLL
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: build/onnxruntime
           key: onnxruntime-win-x64-${{ env.ONNXRUNTIME_VERSION }}-${{ env.ONNXRUNTIME_DLL_SHA256 }}

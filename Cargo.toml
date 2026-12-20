@@ -8,13 +8,13 @@ members = [
     "app/windows/server",
     "app/windows/tsf",
     "tools/harness",
-    "app/windows/cli",
+    "app/windows/registration",
     "tools/xtask",
 ]
 exclude = ["engine"]
 
 [workspace.package]
-version = "0.40.11"
+version = "0.40.13"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -22,13 +22,12 @@ license = "MIT"
 [workspace.dependencies]
 yivacy-rules = { path = "engine/crates/rules" }
 yivacy-host = { path = "app/shared/host" }
-yivacy-types = { path = "engine/crates/types" }
 yivacy-dict = { path = "engine/crates/dict" }
-yivacy-lm = { path = "engine/crates/lm", default-features = false }
 yivacy-user = { path = "engine/crates/user" }
 yivacy-engine = { path = "engine" }
 yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
+yivacy-registration = { path = "app/windows/registration" }
 yivacy-winres = { path = "app/windows/winres" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "=4.6.7", features = ["derive"] }

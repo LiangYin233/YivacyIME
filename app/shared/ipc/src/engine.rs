@@ -1,5 +1,5 @@
 //! Engine channel: the single path connecting the TSF bridge, candidate/settings UI,
-//! and CLI/installer tools to the engine server process.
+//! and development and installer tools to the engine server process.
 //!
 //! Frames are length-prefixed compact binary payloads bounded by
 //! [`crate::MAX_REQUEST_BYTES`], multiplexed by `request_id` on one duplex

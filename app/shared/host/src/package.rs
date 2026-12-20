@@ -38,12 +38,11 @@ reranker_files!(
     ),
 );
 
-pub const REQUIRED_FILES: [&str; 16] = [
+pub const REQUIRED_FILES: [&str; 15] = [
     "yivacy-server.exe",
     "yivacy_tsf.dll",
     "yivacy_tsf_x86.dll",
     "yivacy-ui.exe",
-    "yivacy.exe",
     ONNXRUNTIME_DLL_NAME,
     "assets/logo.ico",
     "assets/yivacy-zh.ico",

@@ -8,6 +8,8 @@ mod candidate_window;
 mod diagnostics;
 mod engine_client;
 mod error;
+#[cfg(windows)]
+mod maintenance;
 mod settings;
 mod ui_preferences;
 
@@ -79,6 +81,10 @@ fn spawn_preview(app: tauri::AppHandle, state: CandidateState) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = maintenance::run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let preview_mode = std::env::args().any(|arg| arg == "--preview");
     let settings_mode = std::env::args().any(|arg| arg == "--settings");
     let guide_mode = std::env::args().any(|arg| arg == "--guide");

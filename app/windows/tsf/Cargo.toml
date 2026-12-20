@@ -19,6 +19,7 @@ yivacy-winpipe.workspace = true
 # `RegisterClassW`) the wake window needs, not a drawing dependency.
 windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_SystemInformation"] }
 windows-core.workspace = true
+yivacy-registration.workspace = true
 
 [build-dependencies]
 yivacy-winres.workspace = true

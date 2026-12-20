@@ -143,7 +143,7 @@ pub(super) fn request_settings_window() {
     }
 }
 
-fn current_module_path() -> Option<&'static Path> {
+pub(super) fn current_module_path() -> Option<&'static Path> {
     use std::os::windows::ffi::OsStringExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;

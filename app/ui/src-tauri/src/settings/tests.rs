@@ -105,6 +105,41 @@ macro_rules! yivacy_tests {
         use crate::settings::tests::TempDir;
         use std::fs;
 
+        #[test]
+        fn production_builder_compiles_a_snapshot_without_an_external_program() {
+            let temp = TempDir::new("in-process-builder");
+            let source = temp.0.join("sample.dict.yaml");
+            fs::write(
+                &source,
+                include_bytes!("../../../../../tests/fixtures/dictionary.dict.yaml"),
+            )
+            .unwrap();
+            run_builder(&temp.0, &temp.0).unwrap();
+            let image = fs::read(temp.0.join(DataRoot::DICTIONARY_CACHE)).unwrap();
+            let manifest = fs::read(temp.0.join(DataRoot::DICTIONARY_MANIFEST)).unwrap();
+            assert!(!image.is_empty());
+            assert_eq!(
+                serde_json::from_slice::<BuildManifest>(&manifest)
+                    .unwrap()
+                    .files
+                    .len(),
+                1
+            );
+            fs::write(source, [0xff, 0xfe]).unwrap();
+            assert_eq!(
+                run_builder(&temp.0, &temp.0).unwrap_err().code,
+                "invalid_dictionary_source"
+            );
+            assert_eq!(
+                fs::read(temp.0.join(DataRoot::DICTIONARY_CACHE)).unwrap(),
+                image
+            );
+            assert_eq!(
+                fs::read(temp.0.join(DataRoot::DICTIONARY_MANIFEST)).unwrap(),
+                manifest
+            );
+        }
+
         fn build_report(directory: &Path) -> yivacy_dict::importer::BuildReport {
             let loaded = yivacy_host::files::read_dictionary_sources(directory).unwrap();
             yivacy_dict::importer::build_sources(

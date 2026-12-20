@@ -29,7 +29,8 @@ const HOST_COMPONENTS: &[&str] = &[
     "app/ui/src-tauri",
     "app/shared/host",
     "app/windows/winres",
-    "app/windows/cli",
+    "app/windows/registration",
+    "tools/xtask",
     "tools/harness",
 ];
 /// Engine crates that must never enter the TSF bridge binary.
@@ -189,12 +190,16 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
     check_source_module_paths(&root.join("engine/ffi"))?;
 
-    // The window uses the wire contract and shared host services. Dictionary
-    // compilation runs in the CLI, so only test builds link the parser.
+    // The UI compiles dictionaries via host and verifies Windows registration.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
     // entries can be checked against the allowlist here.
     let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
-    const FRONTEND_ALLOWED: &[&str] = &["yivacy-host", "yivacy-ipc", "yivacy-winpipe"];
+    const FRONTEND_ALLOWED: &[&str] = &[
+        "yivacy-host",
+        "yivacy-ipc",
+        "yivacy-winpipe",
+        "yivacy-registration",
+    ];
     for (section, name) in manifest_dependencies(&frontend) {
         // Test-only dependencies never reach the packaged candidate window.
         if section.ends_with("dev-dependencies") {

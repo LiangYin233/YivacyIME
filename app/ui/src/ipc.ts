@@ -40,7 +40,6 @@ function friendlyErrorCode(code: string): string {
     dictionary_removed_cleanup_failed: "词库已移除，但原文件未完全清理，请检查数据目录下的 dictionary/removed-* 文件夹",
     dictionary_removed_refresh_failed: "词库已移除，但设置读取失败，请刷新设置",
     dictionary_removed_restart_failed: "词库已移除，但引擎重启失败，请手动重启引擎",
-    dictionary_builder_unavailable: "找不到词库构建工具",
     dictionary_file_too_large: `词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`,
     dictionary_file_unavailable: "无法读取词库文件",
     dictionary_file_read_failed: "无法读取词库文件",

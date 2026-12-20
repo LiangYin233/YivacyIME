@@ -1,6 +1,6 @@
 //! Flat dictionary imports, removals, and rebuilds.
 //!
-//! The CLI builds a private source snapshot while the engine serves the old image.
+//! The UI compiles a private source snapshot while the engine serves the old image.
 //! The engine is paused only for publication because it maps the image on Windows.
 
 use crate::error::UiError;
@@ -200,26 +200,24 @@ fn publish(
     result
 }
 
-/// Compiles through the packaged CLI, which owns Rime YAML parsing.
+/// Compile the private snapshot and publish the image before its manifest.
 pub(super) fn run_builder(source: &Path, out: &Path) -> Result<(), UiError> {
-    let cli = crate::settings::lifecycle::cli_path()?;
-    let status = yivacy_host::process::hidden_command(&cli)
-        .args(["dict", "build", "--source"])
-        .arg(source)
-        .arg("--out")
-        .arg(out)
-        .status()
-        .map_err(|_| UiError::new("dictionary_builder_unavailable"))?;
-    if status.code() == Some(3) {
+    use yivacy_host::files::{build_dictionary_directory, write_atomic, DictionaryBuildError};
+    let report = build_dictionary_directory(source).map_err(|error| match error {
+        DictionaryBuildError::Read(_) => UiError::new("dictionary_build_failed"),
+        DictionaryBuildError::Build(_) => UiError::new("invalid_dictionary_source"),
+    })?;
+    if report.error_count != 0 {
         return Err(UiError::new("invalid_dictionary_source"));
     }
-    if !status.success()
-        || !out.join(DataRoot::DICTIONARY_CACHE).is_file()
-        || !out.join(DataRoot::DICTIONARY_MANIFEST).is_file()
-    {
-        return Err(UiError::new("dictionary_build_failed"));
-    }
-    Ok(())
+    let manifest = serde_json::to_vec_pretty(&report.manifest)
+        .map_err(|_| UiError::new("dictionary_build_failed"))?;
+    write_atomic(
+        &out.join(DataRoot::DICTIONARY_CACHE),
+        report.dictionary.to_image_bytes(),
+    )
+    .and_then(|()| write_atomic(&out.join(DataRoot::DICTIONARY_MANIFEST), &manifest))
+    .map_err(|_| UiError::new("dictionary_build_failed"))
 }
 
 fn dictionary_write_failed(_error: io::Error) -> UiError {

@@ -1364,31 +1364,15 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "chrono",
  "semver",
  "serde_json",
  "toml_edit",
- "yivacy-host",
- "yivacy-ipc",
-]
-
-[[package]]
-name = "yivacy-cli"
-version = "0.40.11"
-dependencies = [
- "clap",
- "serde_json",
- "windows",
  "yivacy-dict",
  "yivacy-host",
  "yivacy-ipc",
- "yivacy-lm",
- "yivacy-types",
- "yivacy-user",
- "yivacy-winpipe",
- "yivacy-winres",
 ]
 
 [[package]]
@@ -1432,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "clap",
  "serde",
@@ -1444,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "chrono",
  "garde",
@@ -1462,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1505,6 +1489,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-registration"
+version = "0.40.13"
+dependencies = [
+ "windows",
+ "yivacy-ipc",
+]
+
+[[package]]
 name = "yivacy-rules"
 version = "0.44.28"
 dependencies = [
@@ -1513,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "serde_json",
  "yivacy-dict",
@@ -1527,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "serde",
  "serde_json",
@@ -1535,6 +1527,7 @@ dependencies = [
  "windows-core",
  "yivacy-host",
  "yivacy-ipc",
+ "yivacy-registration",
  "yivacy-winpipe",
  "yivacy-winres",
 ]
@@ -1561,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.40.11"
+version = "0.40.13"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1569,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.40.11"
+version = "0.40.13"
 
 [[package]]
 name = "zmij"

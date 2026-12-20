@@ -1,4 +1,6 @@
+mod benchmark;
 mod boundaries;
+mod dictionary;
 mod licenses;
 mod package;
 mod release;
@@ -26,10 +28,6 @@ const FRONTEND_LOCK_MARKER: &str = "app/ui/node_modules/.package-lock.json";
 const FRONTEND_DEPS_STAMP: &str = "app/ui/node_modules/.yivacy-deps-stamp.sha256";
 /// 32-bit Windows target triple for the WOW64 TSF bridge DLL.
 const X86_WINDOWS_TARGET: &str = "i686-pc-windows-msvc";
-/// Workspaces driven together by `run_workspace_cargo`. The window is its own
-/// workspace with its own feature set, so `check_workspace` runs it separately.
-const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
-
 type BranchTask<'a> = Box<dyn FnOnce() -> Result<i32, String> + Send + 'a>;
 
 fn main() -> ExitCode {
@@ -45,36 +43,14 @@ fn main() -> ExitCode {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let root = workspace_root()?;
     match args.as_slice() {
-        [command] if command == "default-config" => {
-            let config = serde_json::to_string(&yivacy_host::RuntimeConfig::default())
-                .map_err(|error| format!("could not serialize default configuration: {error}"))?;
-            println!("{config}");
-            Ok(0)
-        }
         [command] if command == "check" => check_workspace(&root),
         [command] if command == "licenses" => {
             licenses::run(&root, false)?;
             Ok(0)
         }
-        [command, flag] if command == "licenses" && flag == "--check" => {
-            licenses::run(&root, true)?;
-            Ok(0)
-        }
         [command] if command == "key-codes" => {
             ui_contracts::run(&root, false)?;
             Ok(0)
-        }
-        [command, flag] if command == "key-codes" && flag == "--check" => {
-            ui_contracts::run(&root, true)?;
-            Ok(0)
-        }
-        [command] if command == "check-boundaries" => {
-            check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: hosts share yivacy-host, source modules stay inside their crates, and the engine stays platform-neutral");
-            Ok(0)
-        }
-        [command] if command == "test-core" => {
-            run_workspace_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
         }
         [command, flag] if command == "test-core" && flag == "--golden" => run_cargo(
             &root,
@@ -86,132 +62,17 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "golden_fixture_matches_final_snapshot_contract",
             ],
         ),
-        [command, rest @ ..] if command == "build-dictionary" => build_dictionary(&root, rest),
-        [command] if command == "build-win" => {
-            let code = run_cargo(&root, &[
-                "build",
-                "--offline",
-                "--target",
-                "x86_64-pc-windows-msvc",
-                "-p",
-                "yivacy-tsf",
-            ])?;
-            if code != 0 {
-                return Ok(code);
-            }
-            run_cargo(&root, &[
-                "build",
-                "--offline",
-                "--target",
-                X86_WINDOWS_TARGET,
-                "-p",
-                "yivacy-tsf",
-            ])
-        }
-        [command, dev_flag] if command == "register" && dev_flag == "--dev" => {
-            ensure_windows("TSF registration")?;
-            let code = run_cargo(&root, &["build", "--offline", "-p", "yivacy-tsf"])?;
-            if code != 0 {
-                return Ok(code);
-            }
-            let code = run_cargo(&root, &[
-                "build",
-                "--offline",
-                "--target",
-                X86_WINDOWS_TARGET,
-                "-p",
-                "yivacy-tsf",
-            ])?;
-            if code != 0 {
-                return Ok(code);
-            }
-            let dll_path = root.join("target").join("debug").join("yivacy_tsf.dll");
-            let dll_x86_path = root
-                .join("target")
-                .join(X86_WINDOWS_TARGET)
-                .join("debug")
-                .join("yivacy_tsf.dll");
-            let dll_arg = dll_path.to_string_lossy().into_owned();
-            let dll_x86_arg = dll_x86_path.to_string_lossy().into_owned();
-            run_cargo(&root, &[
-                "run",
-                "--offline",
-                "--package",
-                "yivacy-cli",
-                "--",
-                "tsf",
-                "register",
-                &dll_arg,
-                "--dll-x86",
-                &dll_x86_arg,
-            ])
-        }
-        [command, dev_flag] if command == "unregister" && dev_flag == "--dev" => {
-            ensure_windows("TSF unregistration")?;
-            run_cargo(&root, &[
-                "run",
-                "--offline",
-                "--package",
-                "yivacy-cli",
-                "--",
-                "tsf",
-                "unregister",
-            ])
-        }
-        [command, flag, sizes] if command == "benchmark" && flag == "--sizes" => {
-            run_cargo(&root, &[
-                "run",
-                "--offline",
-                "--package",
-                "yivacy-cli",
-                "--",
-                "benchmark",
-                "--sizes",
-                sizes,
-            ])
-        }
-        [command] if command == "setup-frontend" => install_frontend_dependencies(&root),
+        [command, rest @ ..] if command == "build-dictionary" => dictionary::run(&root, rest),
+        [command, flag, sizes] if command == "benchmark" && flag == "--sizes" => benchmark::run(sizes),
         [command] if command == "package" => package(&root, false),
         [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
         [command] if command == "installer" => package::installer(&root),
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, key-codes [--check], licenses [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <dir>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task: check, verify, licenses, key-codes, test-core --golden, build-dictionary, benchmark --sizes, version, package, installer, release".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
-}
-
-/// Compiles a dictionary source directory or file through the CLI.
-///
-/// `cargo xtask build-dictionary` builds `tests/fixtures` into `build`.
-/// The explicit form compiles a merged directory of `*.dict.yaml` sources or a
-/// single source file, for example
-/// `--source "<dictionary-source>" --out build`.
-fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
-    let (source, out) = match args {
-        [] => ("tests/fixtures", "build"),
-        [flag, source, out_flag, out] if flag == "--source" && out_flag == "--out" => {
-            (source.as_str(), out.as_str())
-        }
-        _ => return Err("usage: build-dictionary [--source <dir|file> --out <dir>]".to_owned()),
-    };
-    run_cargo(
-        root,
-        &[
-            "run",
-            "--offline",
-            "--package",
-            "yivacy-cli",
-            "--",
-            "dict",
-            "build",
-            "--source",
-            source,
-            "--out",
-            out,
-        ],
-    )
 }
 
 /// Validates version ownership, key code constants, and crate boundaries before building.
@@ -301,16 +162,6 @@ fn run_cargo_for_manifest(root: &Path, manifest: &str, arguments: &[&str]) -> Re
     let mut cargo_arguments = vec![arguments[0], "--manifest-path", manifest];
     cargo_arguments.extend_from_slice(&arguments[1..]);
     run_cargo(root, &cargo_arguments)
-}
-
-fn run_workspace_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
-    for manifest in WORKSPACE_MANIFESTS {
-        let code = run_cargo_for_manifest(root, manifest, arguments)?;
-        if code != 0 {
-            return Ok(code);
-        }
-    }
-    Ok(0)
 }
 
 fn ensure_windows(task: &str) -> Result<(), String> {
@@ -414,11 +265,6 @@ fn ensure_frontend_dependencies(root: &Path) -> Result<i32, String> {
         println!("frontend dependencies are up to date; skipping npm ci");
         return Ok(0);
     }
-    install_frontend_dependencies_with_digest(root, &digest)
-}
-
-fn install_frontend_dependencies(root: &Path) -> Result<i32, String> {
-    let digest = frontend_dependency_digest(root)?;
     install_frontend_dependencies_with_digest(root, &digest)
 }
 

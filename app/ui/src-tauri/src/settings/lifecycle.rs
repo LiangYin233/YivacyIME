@@ -20,12 +20,6 @@ pub(crate) fn engine_server_path() -> Result<PathBuf, UiError> {
     )
 }
 
-/// The packaged CLI that compiles dictionary sources into the cache.
-pub(crate) fn cli_path() -> Result<PathBuf, UiError> {
-    let unavailable = "dictionary_builder_unavailable";
-    executable_path("yivacy.exe", unavailable, unavailable)
-}
-
 fn executable_path(name: &str, path_error: &str, missing_error: &str) -> Result<PathBuf, UiError> {
     let current = std::env::current_exe().map_err(|_| UiError::new(path_error))?;
     let development = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../artifacts"));

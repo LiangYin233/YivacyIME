@@ -224,18 +224,11 @@ fn prepare_artifacts_dir(root: &Path) -> io::Result<PathBuf> {
 
 fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
     let jobs = parallel_jobs(3)?;
-    println!("building server, CLI/TSF and UI in parallel ({jobs} Cargo jobs each)");
-    // Build the server separately so the CLI dictionary compiler stays out of it.
+    println!("building server, TSF and UI in parallel ({jobs} Cargo jobs each)");
     run_parallel_branches(vec![
         Box::new(|| build_rust(root, APP_MANIFEST, debug, &jobs, &["-p", "yivacy-server"])),
         Box::new(|| {
-            let code = build_rust(
-                root,
-                APP_MANIFEST,
-                debug,
-                &jobs,
-                &["-p", "yivacy-cli", "-p", "yivacy-tsf"],
-            )?;
+            let code = build_rust(root, APP_MANIFEST, debug, &jobs, &["-p", "yivacy-tsf"])?;
             if code != 0 {
                 return Ok(code);
             }
@@ -370,7 +363,6 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
                         .join(&target)
                         .join(name),
                 ),
-                "yivacy.exe" => ("tool", target.join(name)),
                 ONNXRUNTIME_DLL_NAME => ("reranker", ort_dylib_source.clone()),
                 _ => ("asset", PathBuf::from(name)),
             };

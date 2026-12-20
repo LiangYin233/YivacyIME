@@ -429,6 +429,37 @@ impl SharedState {
     }
 }
 
+/// Called by the native regsvr32 process, outside the text service lifecycle.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub extern "system" fn DllRegisterServer() -> windows::core::HRESULT {
+    let Some(dll) = runtime::current_module_path() else {
+        return windows::Win32::Foundation::E_FAIL;
+    };
+    yivacy_registration::register_privileged(dll, &dll.with_file_name("yivacy_tsf_x86.dll")).into()
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub extern "system" fn DllUnregisterServer() -> windows::core::HRESULT {
+    yivacy_registration::unregister_privileged().into()
+}
+
+/// regsvr32 /n /i changes only the calling user's enabled profile.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub extern "system" fn DllInstall(
+    install: windows::core::BOOL,
+    _: windows::core::PCWSTR,
+) -> windows::core::HRESULT {
+    if install.as_bool() {
+        yivacy_registration::enable_current_user()
+    } else {
+        yivacy_registration::disable_current_user()
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     include!("service/tests.rs");

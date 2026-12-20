@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Windows TSF COM class, language-profile, and category registration helpers.
 
 use std::ffi::OsString;
@@ -25,8 +26,6 @@ use windows::Win32::UI::TextServices::{
     ITfInputProcessorProfileMgr, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
-    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORSESSION,
-    TF_PROFILETYPE_INPUTPROCESSOR,
 };
 use yivacy_ipc::tsf_ids::{
     CLSID_YIVACY_IME_U128, GUID_YIVACY_PINYIN_PROFILE_U128, LANG_CHINESE_SIMPLIFIED,
@@ -66,29 +65,6 @@ pub fn enable_current_user() -> Result<()> {
 /// Removes the registered Yivacy profile from the current user's enabled input methods.
 pub fn disable_current_user() -> Result<()> {
     with_ole(|| set_current_user_profile_enabled(false))
-}
-
-/// Activates the registered Yivacy profile for the current TSF session.
-pub fn activate_current_user() -> Result<()> {
-    with_ole(|| {
-        set_current_user_profile_enabled(true)?;
-        let profiles: ITfInputProcessorProfileMgr =
-            step("create activation ITfInputProcessorProfileMgr", unsafe {
-                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
-            })?;
-        step("activate current-user profile for session", unsafe {
-            profiles.ActivateProfile(
-                TF_PROFILETYPE_INPUTPROCESSOR,
-                LANG_CHINESE_SIMPLIFIED,
-                &CLSID_YIVACY_IME,
-                &GUID_YIVACY_PINYIN_PROFILE,
-                HKL::default(),
-                TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE
-                    | TF_IPPMF_ENABLEPROFILE
-                    | TF_IPPMF_FORSESSION,
-            )
-        })
-    })
 }
 
 struct RegistryKey(HKEY);
@@ -204,14 +180,6 @@ fn parse_reg_sz(value: &[u16]) -> Result<&[u16]> {
 /// Removes the TSF language profile, categories, and machine COM class keys.
 pub fn unregister_privileged() -> Result<()> {
     with_ole(unregister_privileged_inner)
-}
-
-/// Disables the current user's profile and removes the machine TSF and COM registration.
-pub fn unregister_current_user() -> Result<()> {
-    with_ole(|| {
-        set_current_user_profile_enabled(false)?;
-        unregister_privileged_inner()
-    })
 }
 
 fn set_current_user_profile_enabled(enabled: bool) -> Result<()> {
@@ -386,11 +354,8 @@ fn step<T>(name: &str, result: Result<T>) -> Result<T> {
     if let Err(error) = &result {
         if std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some() {
             eprintln!(
-                "{}",
-                yivacy_host::log_timestamp::timestamped(&format!(
-                    "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
-                    error.code().0 as u32
-                ))
+                "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
+                error.code().0 as u32
             );
         }
     }
@@ -447,6 +412,4 @@ fn guid_registry_text(guid: &GUID) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    crate::tests::yivacy_tests!(tsf_registration);
-}
+mod tests;

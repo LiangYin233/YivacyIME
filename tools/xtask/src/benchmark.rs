@@ -1,29 +1,28 @@
 use yivacy_dict::MemoryDictionary;
 
-/// One requested synthetic dictionary size.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct BenchmarkSize {
-    label: String,
-    count: i32,
+fn parse_sizes(input: &str) -> Result<Vec<(&str, i32)>, String> {
+    input
+        .split(',')
+        .map(|size| {
+            let count = match size {
+                "100k" | "100000" => 100_000,
+                "500k" | "500000" => 500_000,
+                "1m" | "1000000" => 1_000_000,
+                _ => {
+                    return Err(format!(
+                        "invalid benchmark size {size:?}, expected 100k, 500k or 1m"
+                    ))
+                }
+            };
+            Ok((size, count))
+        })
+        .collect()
 }
 
-pub(super) fn parse_size(input: &str) -> Result<BenchmarkSize, String> {
-    let count = match input {
-        "100k" | "100000" => 100_000,
-        "500k" | "500000" => 500_000,
-        "1m" | "1000000" => 1_000_000,
-        _ => return Err("benchmark sizes must use 100k,500k,1m aliases".to_owned()),
-    };
-    Ok(BenchmarkSize {
-        label: input.to_owned(),
-        count,
-    })
-}
-
-pub(super) fn benchmark(sizes: &[BenchmarkSize]) -> i32 {
-    for BenchmarkSize { label: size, count } in sizes {
+pub(super) fn run(sizes: &str) -> Result<i32, String> {
+    for (size, count) in parse_sizes(sizes)? {
         let build_start = std::time::Instant::now();
-        let dictionary = MemoryDictionary::new((0..*count).map(|index| {
+        let dictionary = MemoryDictionary::new((0..count).map(|index| {
             yivacy_dict::DictionaryEntry::from_syllables(
                 format!("词{index}"),
                 ["ci"],
@@ -44,7 +43,7 @@ pub(super) fn benchmark(sizes: &[BenchmarkSize]) -> i32 {
             serde_json::to_string(top_text).expect("synthetic text is JSON-safe")
         );
     }
-    0
+    Ok(0)
 }
 
 #[cfg(test)]

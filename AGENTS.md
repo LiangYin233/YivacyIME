@@ -41,8 +41,8 @@ Do not bump format, protocol, or similar artifact version numbers unless explici
 Do not flag these accepted conditions or triaged windows as missing concurrency protection unless the underlying assumptions change:
 
 - Data directories are per-user; kernel mutexes are session-scoped.
-- The CLI probes the engine pipe without coordination and fails if an engine answers; startup probe races and two concurrent installers are accepted.
-- The Inno Setup installer (`tools/packaging/yivacyime.iss`) stops the runtime and unregisters HKLM TSF in `PrepareToInstall`, relies on `CloseApplications=yes` and rename-aside (`MoveFileExW` on `yivacy_tsf.dll`), and invokes `yivacy.exe` subprocesses (`tsf register|enable|disable|unregister --machine`, `data init|clear`, `runtime stop|refresh|verify`); a keystroke during deploy before `tsf enable` is accepted.
+- Two concurrent installers are accepted.
+- The Inno Setup installer (`tools/packaging/yivacyime.iss`) stops the runtime and unregisters HKLM TSF in `PrepareToInstall`, relies on `CloseApplications=yes` and rename-aside (`MoveFileExW` on `yivacy_tsf.dll`), and uses native `regsvr32` for machine registration and per-user profile changes. The UI handles data initialization, cleanup and runtime maintenance before acquiring the singleton; a keystroke during deploy before profile activation is accepted.
 - Recycled PIDs on staging directories only delay cleanup and never remove an active stage.
 - Paused settings writes never touch `user.db`, and `settings_update` / `settings_restore_config` cannot overlap because recovery replaces the app on config load failure.
 - Engine processes load configuration once at startup and project it in memory afterwards.
@@ -61,7 +61,7 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 
 ENGINE uses an independent Cargo workspace in `engine/Cargo.toml`: its members inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Root members, `app/ui/src-tauri`, npm package/lockfile, and Tauri config track APP. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `engine/Cargo.toml`, `app/ui/src-tauri/Cargo.toml`).
 
-The Windows server belongs to APP. Build it separately from the CLI to keep the dictionary compiler out of the server.
+The Windows server belongs to APP. The UI and xtask enable the dictionary compiler. Build the server without xtask to keep YAML parsing out of the server.
 
 Use `--manifest-path engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands (target dir `engine/target/`; APP uses `target/`, UI uses `app/ui/src-tauri/target/`).
 

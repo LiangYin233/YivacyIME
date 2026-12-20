@@ -1,4 +1,3 @@
-use clap::Subcommand;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,50 +6,6 @@ use yivacy_host::{DataRoot, DataTransaction, InstalledResources};
 
 const LOCK_RETRY_ATTEMPTS: usize = 15;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
-
-/// Product data initialization and cleanup commands.
-#[derive(Subcommand)]
-pub(super) enum DataCommand {
-    /// Install bundled defaults into the data directory and build the dictionary image.
-    Init {
-        /// Program directory containing bundled `assets/` (defaults to executable directory).
-        #[arg(long)]
-        program_dir: Option<PathBuf>,
-        /// Override data directory (defaults to `YIVACY_DATA_DIR` or `%LOCALAPPDATA%\YivacyIME`).
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-        /// Clear existing data directory contents before installing defaults.
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Safely clear contents of the data directory without removing protected roots.
-    Clear {
-        /// Override data directory (defaults to `YIVACY_DATA_DIR` or `%LOCALAPPDATA%\YivacyIME`).
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-        /// Additional directories that must never lie inside the cleared data directory.
-        #[arg(long = "protect")]
-        protect: Vec<PathBuf>,
-    },
-}
-
-pub(super) fn run_data(command: DataCommand) -> i32 {
-    let result = match command {
-        DataCommand::Init {
-            program_dir,
-            data_dir,
-            clear,
-        } => init_data(program_dir.as_deref(), data_dir.as_deref(), clear),
-        DataCommand::Clear { data_dir, protect } => clear_command(data_dir.as_deref(), &protect),
-    };
-    match result {
-        Ok(()) => 0,
-        Err((code, message)) => {
-            eprintln!("{message}");
-            code
-        }
-    }
-}
 
 fn default_program_dir() -> Result<PathBuf, (i32, String)> {
     let exe = std::env::current_exe()
@@ -74,7 +29,7 @@ fn open_data_root(data_dir: Option<&Path>) -> Result<DataRoot, (i32, String)> {
     })
 }
 
-fn init_data(
+pub(super) fn init_data(
     program_dir: Option<&Path>,
     data_dir: Option<&Path>,
     clear: bool,
@@ -140,7 +95,10 @@ fn init_data(
     Ok(())
 }
 
-fn clear_command(data_dir: Option<&Path>, protect: &[PathBuf]) -> Result<(), (i32, String)> {
+pub(super) fn clear_data(
+    data_dir: Option<&Path>,
+    protect: &[PathBuf],
+) -> Result<(), (i32, String)> {
     let data = open_data_root(data_dir)?;
     let mut protected = protect.to_vec();
     if let Ok(program_dir) = default_program_dir() {
@@ -348,5 +306,5 @@ fn invalid_path(path: &Path, reason: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    crate::tests::yivacy_tests!(data);
+    crate::maintenance::tests::yivacy_tests!(data);
 }

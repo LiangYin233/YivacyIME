@@ -40,7 +40,6 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "cleardata"; Description: "清空现有用户数据并重新初始化"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\yivacy.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy-server.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy-ui.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy_tsf.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
@@ -58,17 +57,20 @@ Source: "{#SourceDir}\assets\reranker\tokenizer.json"; DestDir: "{app}\assets\re
 Source: "{#SourceDir}\assets\reranker\reranker.json"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\reranker\LICENSES"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 
+[InstallDelete]
+Type: files; Name: "{app}\yivacy.exe"
+
 [Icons]
 Name: "{autoprograms}\Yivacy IME 设置"; Filename: "{app}\yivacy-ui.exe"; Parameters: "--settings"; IconFilename: "{app}\assets\logo.ico"
 
 [Run]
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-1:(OI)(CI)(RX)"" /grant ""*S-1-15-2-2:(OI)(CI)(RX)"" /T /C /Q"; StatusMsg: "正在配置应用沙盒访问权限..."; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "tsf register ""{app}\yivacy_tsf.dll"" --dll-x86 ""{app}\yivacy_tsf_x86.dll"""; StatusMsg: "正在注册输入法组件..."; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "data init"; Tasks: not cleardata; StatusMsg: "正在初始化默认资源与词典..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "data init --clear"; Tasks: cleardata; StatusMsg: "正在清空并重建默认资源与词典..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "tsf enable"; StatusMsg: "正在为当前用户启用输入法..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "runtime refresh"; StatusMsg: "正在刷新系统输入服务..."; Flags: runasoriginaluser runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "runtime verify"; StatusMsg: "正在启动并校验输入法服务..."; Flags: runasoriginaluser runhidden
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\yivacy_tsf.dll"""; StatusMsg: "正在注册输入法组件..."; Flags: 64bit runhidden
+Filename: "{app}\yivacy-ui.exe"; Parameters: "--init-data"; Tasks: not cleardata; StatusMsg: "正在初始化默认资源与词典..."; Flags: runasoriginaluser runhidden
+Filename: "{app}\yivacy-ui.exe"; Parameters: "--init-data --clear"; Tasks: cleardata; StatusMsg: "正在清空并重建默认资源与词典..."; Flags: runasoriginaluser runhidden
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s /n /i ""{app}\yivacy_tsf.dll"""; StatusMsg: "正在为当前用户启用输入法..."; Flags: 64bit runasoriginaluser runhidden
+Filename: "{app}\yivacy-ui.exe"; Parameters: "--refresh-runtime"; StatusMsg: "正在刷新系统输入服务..."; Flags: runasoriginaluser runhidden
+Filename: "{app}\yivacy-ui.exe"; Parameters: "--verify-runtime"; StatusMsg: "正在启动并校验输入法服务..."; Flags: runasoriginaluser runhidden
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.yivacy-pending-delete"
@@ -80,21 +82,26 @@ const
 function MoveFileExW(lpExistingFileName: string; lpNewFileName: Integer; dwFlags: DWORD): BOOL;
   external 'MoveFileExW@kernel32.dll stdcall';
 
-procedure RunYivacyCommand(YivacyExe: string; Params: string);
+procedure RunMaintenance(ProgramPath, Params: string);
 var
   ResultCode: Integer;
 begin
-  Exec(YivacyExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not Exec(ProgramPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or
+     (ResultCode <> 0) then
+    Log(Format('Maintenance failed: %s %s (%d)', [ProgramPath, Params, ResultCode]));
+end;
+
+procedure UnregisterTsf(DllPath: string);
+begin
+  RunMaintenance(ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + DllPath + '"');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  YivacyExe: string;
 begin
-  ExtractTemporaryFile('yivacy.exe');
-  YivacyExe := ExpandConstant('{tmp}\yivacy.exe');
-  RunYivacyCommand(YivacyExe, 'runtime stop --root "' + ExpandConstant('{app}') + '"');
-  RunYivacyCommand(YivacyExe, 'tsf unregister --machine');
+  ExtractTemporaryFile('yivacy-ui.exe');
+  ExtractTemporaryFile('yivacy_tsf.dll');
+  RunMaintenance(ExpandConstant('{tmp}\yivacy-ui.exe'), '--stop-runtime "' + ExpandConstant('{app}') + '"');
+  UnregisterTsf(ExpandConstant('{tmp}\yivacy_tsf.dll'));
   Result := '';
 end;
 
@@ -199,7 +206,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  YivacyExe: string;
+  UiPath, DllPath: string;
   ClearUserData: Boolean;
 begin
   if CurUninstallStep <> usUninstall then
@@ -220,14 +227,12 @@ begin
       ) = IDYES;
   end;
 
-  YivacyExe := ExpandConstant('{app}\yivacy.exe');
-  if not FileExists(YivacyExe) then
-    Exit;
-
-  RunYivacyCommand(YivacyExe, 'tsf disable');
-  RunYivacyCommand(YivacyExe, 'runtime stop --root "' + ExpandConstant('{app}') + '"');
-  RunYivacyCommand(YivacyExe, 'tsf unregister --machine');
+  UiPath := ExpandConstant('{app}\yivacy-ui.exe');
+  DllPath := ExpandConstant('{app}\yivacy_tsf.dll');
+  RunMaintenance(ExpandConstant('{sys}\regsvr32.exe'), '/s /u /n /i "' + DllPath + '"');
+  RunMaintenance(UiPath, '--stop-runtime "' + ExpandConstant('{app}') + '"');
+  UnregisterTsf(DllPath);
   if ClearUserData then
-    RunYivacyCommand(YivacyExe, 'data clear');
-  RunYivacyCommand(YivacyExe, 'runtime refresh');
+    RunMaintenance(UiPath, '--clear-data');
+  RunMaintenance(UiPath, '--refresh-runtime');
 end;

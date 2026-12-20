@@ -31,6 +31,43 @@ impl Drop for TempDir {
 }
 
 macro_rules! yivacy_tests {
+    (benchmark) => {
+        use super::*;
+
+        #[test]
+        fn benchmark_parses_size_aliases_and_rejects_invalid_lists() {
+            assert_eq!(
+                parse_sizes("100k,500k,1m").unwrap(),
+                [("100k", 100_000), ("500k", 500_000), ("1m", 1_000_000)]
+            );
+            assert_eq!(
+                parse_sizes("100000,1000000").unwrap(),
+                [("100000", 100_000), ("1000000", 1_000_000)]
+            );
+            for input in ["", "50k", "100k,", "1m,bad"] {
+                assert!(parse_sizes(input).is_err());
+            }
+        }
+    };
+
+    (dictionary) => {
+        use super::*;
+        #[test]
+        fn build_fixture_as_file_or_directory() {
+            let temp = crate::tests::TempDir::new("dictionary");
+            for source in ["tests/fixtures", "tests/fixtures/dictionary.dict.yaml"] {
+                let out = temp.0.join(if source.ends_with(".yaml") {
+                    "file"
+                } else {
+                    "directory"
+                });
+                build(&crate::tests::repo_root().join(source), &out).unwrap();
+                assert!(out.join(DataRoot::DICTIONARY_CACHE).is_file());
+                assert!(out.join(DataRoot::DICTIONARY_MANIFEST).is_file());
+            }
+        }
+    };
+
     (ui_contracts) => {
         use super::*;
 
@@ -180,6 +217,17 @@ macro_rules! yivacy_tests {
             let root = crate::tests::repo_root();
             let iss = std::fs::read_to_string(root.join("tools/packaging/yivacyime.iss"))
                 .expect("tools/packaging/yivacyime.iss should exist");
+            assert!(!iss.contains(r"{#SourceDir}\yivacy.exe"));
+            assert!(!iss.contains(r#"Filename: "{app}\yivacy.exe""#));
+            for action in [
+                "--init-data",
+                "--clear-data",
+                "--stop-runtime",
+                "--refresh-runtime",
+                "--verify-runtime",
+            ] {
+                assert!(iss.contains(action), "missing maintenance action {action}");
+            }
             for required in yivacy_host::package::REQUIRED_FILES {
                 let windows_path = required.replace('/', "\\");
                 assert!(
@@ -200,7 +248,6 @@ macro_rules! yivacy_tests {
                 "packaging/yivacyime.iss must sweep is-*.tmp before installing"
             );
             for binary in [
-                "yivacy.exe",
                 "yivacy-server.exe",
                 "yivacy-ui.exe",
                 "yivacy_tsf.dll",

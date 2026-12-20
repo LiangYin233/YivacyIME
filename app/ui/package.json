@@ -1,0 +1,40 @@
+{
+  "name": "yivacy-ui",
+  "private": true,
+  "version": "0.40.11",
+  "type": "module",
+  "packageManager": "npm@12.1.0",
+  "engines": {
+    "node": "24.18.x",
+    "npm": "12.1.x"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "test": "node --experimental-strip-types --test src/candidate/layout.test.mjs src/candidate/state.test.mjs src/candidate/CandidateApp.test.mjs src/candidate/CandidateMenu.test.mjs src/settings/OverviewPage.test.mjs src/settings/AppearancePage.test.mjs src/settings/OctagramPage.test.mjs src/settings/GuidePage.test.mjs src/settings/SettingsApp.test.mjs src/settings/CandidateOverridePanel.test.mjs src/themes.test.mjs src/ipc.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --host 127.0.0.1",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.25.12",
+    "happy-dom": "21.0.4",
+    "sass": "^1.105.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@mui/icons-material": "^9.5.0",
+    "@mui/material": "^9.5.0",
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "2.7.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  }
+}

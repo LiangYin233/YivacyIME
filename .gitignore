@@ -8,7 +8,7 @@
 
 # APP 与 ENGINE workspace 的 Rust 目标目录
 /target/
-/packages/engine/target/
+/engine/target/
 
 # 本机运行产物
 *.log

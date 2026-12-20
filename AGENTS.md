@@ -33,7 +33,7 @@ Do not bump format, protocol, or similar artifact version numbers unless explici
 - **Per-process single writer**: All published-state writes go through `DataRoot::transaction`, which holds a process-local write lock; `DataRoot::stage_resource` writes only to an unreferenced staging directory beside the data root, whose dead-PID leftovers are swept on a process's first transaction. Do not add a cross-process file lock on the data root.
 - **Session singletons**: Use named kernel mutexes only—`Local\YivacyIME-EngineServer`, `Local\YivacyIME-UI`, and `Local\YivacyIME-Runtime`—and `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE` (no configurable endpoint).
 - **Crash consistency**: Rely on atomic single-document replacement and fixed write ordering: publish a resource directory before referencing it, remove the reference before deleting it (unreferenced `import-*` directories may remain if best-effort cleanup after Octagram replacement fails).
-- **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in `yivacy_dict::importer` under `packages/engine/crates/yivacy-dict/src/importer`, gated by the `compiler` feature for production builds.
+- **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in `yivacy_dict::importer` under `engine/crates/dict/src/importer`, gated by the `compiler` feature for production builds.
 - **Settings UI**: Single-instance and the sole command entry. Lifecycle actions (engine restart, dictionary removal, model removal) mark the shell `inert` until settled; recovery renders instead of the app and disables its own controls.
 
 ### Accepted assumptions & known exposure
@@ -56,12 +56,14 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 
 | Group | Scope | Canonical version | Local release tag |
 | --- | --- | --- | --- |
-| ENGINE | `packages/engine`, its child crates, and `packages/server` | `packages/engine/Cargo.toml`: `workspace.package.version` | `engine-vX.Y.Z` |
-| APP | `packages/shared`, `packages/tsf`, `tools`, and `packages/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
+| ENGINE | `engine`, including `engine/crates` and `engine/ffi` | `engine/Cargo.toml`: `workspace.package.version` | `engine-vX.Y.Z` |
+| APP | `app/shared`, `app/windows`, `tools`, and `app/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
 
-ENGINE uses an independent Cargo workspace in `packages/engine/Cargo.toml`: its members (including `packages/server`) inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Root members, `packages/ui/src-tauri`, npm package/lockfile, and Tauri config track APP. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `packages/engine/Cargo.toml`, `packages/ui/src-tauri/Cargo.toml`).
+ENGINE uses an independent Cargo workspace in `engine/Cargo.toml`: its members inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Root members, `app/ui/src-tauri`, npm package/lockfile, and Tauri config track APP. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `engine/Cargo.toml`, `app/ui/src-tauri/Cargo.toml`).
 
-Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands (target dir `packages/engine/target/`; APP uses `target/`, UI uses `packages/ui/src-tauri/target/`).
+The Windows server belongs to APP. Build it separately from the CLI to keep the dictionary compiler out of the server.
+
+Use `--manifest-path engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands (target dir `engine/target/`; APP uses `target/`, UI uses `app/ui/src-tauri/target/`).
 
 ### Version increments & releases
 

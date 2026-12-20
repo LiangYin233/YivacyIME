@@ -16,14 +16,14 @@ use std::process::{Command, ExitCode};
 /// Application workspace manifest.
 const APP_MANIFEST: &str = "Cargo.toml";
 /// Independent engine workspace manifest.
-const ENGINE_MANIFEST: &str = "packages/engine/Cargo.toml";
+const ENGINE_MANIFEST: &str = "engine/Cargo.toml";
 /// Default output directory for the independent engine workspace.
-const ENGINE_TARGET_DIR: &str = "packages/engine/target";
+const ENGINE_TARGET_DIR: &str = "engine/target";
 /// Frontend manifest checked by the dependency boundary guard.
-const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
-const FRONTEND_DIR: &str = "packages/ui";
-const FRONTEND_LOCK_MARKER: &str = "packages/ui/node_modules/.package-lock.json";
-const FRONTEND_DEPS_STAMP: &str = "packages/ui/node_modules/.yivacy-deps-stamp.sha256";
+const FRONTEND_MANIFEST: &str = "app/ui/src-tauri/Cargo.toml";
+const FRONTEND_DIR: &str = "app/ui";
+const FRONTEND_LOCK_MARKER: &str = "app/ui/node_modules/.package-lock.json";
+const FRONTEND_DEPS_STAMP: &str = "app/ui/node_modules/.yivacy-deps-stamp.sha256";
 /// 32-bit Windows target triple for the WOW64 TSF bridge DLL.
 const X86_WINDOWS_TARGET: &str = "i686-pc-windows-msvc";
 /// Workspaces driven together by `run_workspace_cargo`. The window is its own

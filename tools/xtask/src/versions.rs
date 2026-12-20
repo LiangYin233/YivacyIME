@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use toml_edit::{value, Document, Item};
 
-const ENGINE_SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
+const APP_SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 
 pub(super) struct Versions {
     pub app: Version,
@@ -231,14 +231,10 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
     let versions = read(root)?;
     let app = load_workspace(root, super::APP_MANIFEST, Owner::App)?;
     let engine = load_workspace(root, ENGINE_MANIFEST, Owner::Engine)?;
-    let server = canonicalize(&root.join(ENGINE_SERVER_MANIFEST))?;
-    if !engine
-        .members
-        .iter()
-        .any(|member| member.manifest == server)
-    {
+    let server = canonicalize(&root.join(APP_SERVER_MANIFEST))?;
+    if !app.members.iter().any(|member| member.manifest == server) {
         return Err(format!(
-            "{ENGINE_SERVER_MANIFEST} must belong to the ENGINE workspace"
+            "{APP_SERVER_MANIFEST} must belong to the APP workspace"
         ));
     }
 
@@ -265,9 +261,9 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
         FRONTEND_MANIFEST,
     )?;
     for path in [
-        "packages/ui/package.json",
-        "packages/ui/package-lock.json",
-        "packages/ui/src-tauri/tauri.conf.json",
+        "app/ui/package.json",
+        "app/ui/package-lock.json",
+        "app/ui/src-tauri/tauri.conf.json",
     ] {
         let document: serde_json::Value = serde_json::from_str(&read_text(&root.join(path))?)
             .map_err(|error| format!("could not parse {path}: {error}"))?;
@@ -291,7 +287,7 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
         check_lock(&workspace.root.join("Cargo.lock"), &expected, &required)?;
     }
     check_lock(
-        &root.join("packages/ui/src-tauri/Cargo.lock"),
+        &root.join("app/ui/src-tauri/Cargo.lock"),
         &expected,
         &["yivacy-ui"],
     )?;

@@ -1,7 +1,6 @@
 use super::{
     npm_command, parallel_jobs, run_cargo_for_manifest, run_in, run_parallel_branches,
-    APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
-    X86_WINDOWS_TARGET,
+    APP_MANIFEST, FRONTEND_DIR, FRONTEND_MANIFEST, X86_WINDOWS_TARGET,
 };
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -225,17 +224,10 @@ fn prepare_artifacts_dir(root: &Path) -> io::Result<PathBuf> {
 
 fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
     let jobs = parallel_jobs(3)?;
-    println!("building ENGINE, APP and UI in parallel ({jobs} Cargo jobs each)");
+    println!("building server, CLI/TSF and UI in parallel ({jobs} Cargo jobs each)");
+    // Build the server separately so the CLI dictionary compiler stays out of it.
     run_parallel_branches(vec![
-        Box::new(|| {
-            build_rust(
-                root,
-                ENGINE_MANIFEST,
-                debug,
-                &jobs,
-                &["-p", "yivacy-server"],
-            )
-        }),
+        Box::new(|| build_rust(root, APP_MANIFEST, debug, &jobs, &["-p", "yivacy-server"])),
         Box::new(|| {
             let code = build_rust(
                 root,
@@ -281,7 +273,7 @@ fn build_frontend(
     build_frontend_assets: bool,
 ) -> Result<i32, String> {
     if build_frontend_assets {
-        // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
+        // The window embeds `app/ui/dist`, so the page bundle has to exist first.
         let frontend = root.join(FRONTEND_DIR);
         let build_dir = root.join("target/xtask/frontend-dist");
         let build_dir_arg = build_dir.to_string_lossy();
@@ -354,7 +346,6 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> io::Result<()> {
 /// This list names the runtime files staged for the engine, TSF bridge, and UI.
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
-    let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
     let ort_dylib_source = std::env::var_os("ORT_DYLIB_PATH")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
@@ -363,7 +354,7 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
         .into_iter()
         .map(|name| {
             let (part, source) = match name {
-                "yivacy-server.exe" => ("server", engine_target.join(name)),
+                "yivacy-server.exe" => ("server", target.join(name)),
                 "yivacy_tsf.dll" => ("tsf", target.join(name)),
                 "yivacy_tsf_x86.dll" => (
                     "tsf",

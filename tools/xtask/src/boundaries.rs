@@ -4,9 +4,9 @@ use std::process::Command;
 use toml_edit::{Document, Table};
 
 /// Windows engine server manifest: engine, IPC, and shared host services.
-const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
+const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 /// Shared host service dependency surface.
-const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
+const HOST_MANIFEST: &str = "app/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &[
     "chrono",
     "garde",
@@ -24,13 +24,13 @@ const HOST_ALLOWED: &[&str] = &[
 
 /// Host component source roots whose modules stay inside their owning crates.
 const HOST_COMPONENTS: &[&str] = &[
-    "packages/server",
-    "packages/tsf",
-    "packages/ui/src-tauri",
-    "packages/shared/host",
-    "packages/shared/winres",
-    "tools/yivacy-cli",
-    "tools/yivacy-harness",
+    "app/windows/server",
+    "app/windows/tsf",
+    "app/ui/src-tauri",
+    "app/shared/host",
+    "app/windows/winres",
+    "app/windows/cli",
+    "tools/harness",
 ];
 /// Engine crates that must never enter the TSF bridge binary.
 ///
@@ -82,7 +82,7 @@ const CORE_ALLOWED: &[&str] = &[
 ];
 
 /// Extension subsystem manifest and its allowed dependencies.
-const EXTENSIONS_MANIFEST: &str = "packages/engine/crates/yivacy-extensions/Cargo.toml";
+const EXTENSIONS_MANIFEST: &str = "engine/crates/extensions/Cargo.toml";
 const EXTENSIONS_ALLOWED: &[&str] = &[
     "ferrous-opencc",
     "serde",
@@ -96,7 +96,7 @@ const EXTENSIONS_ALLOWED: &[&str] = &[
 ///
 /// `yivacy-lm` reads models that are trained outside this repository. It must
 /// stay below the decoder: no dictionary, pinyin, user or model crate.
-const LM_MANIFEST: &str = "packages/engine/crates/yivacy-lm/Cargo.toml";
+const LM_MANIFEST: &str = "engine/crates/lm/Cargo.toml";
 const LM_ALLOWED: &[&str] = &[
     "ort",
     "pinyin",
@@ -108,7 +108,7 @@ const LM_ALLOWED: &[&str] = &[
 ];
 
 /// Portable C FFI crate manifest and its allowed dependencies.
-const FFI_MANIFEST: &str = "packages/ffi/Cargo.toml";
+const FFI_MANIFEST: &str = "engine/ffi/Cargo.toml";
 const FFI_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
@@ -129,7 +129,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         "the TSF bridge must depend on yivacy-ipc".to_owned()
     })?;
 
-    let server = dependency_tree(root, ENGINE_MANIFEST, "yivacy-server")?;
+    let server = dependency_tree(root, APP_MANIFEST, "yivacy-server")?;
     require_dependency_state(&server, SERVER_FORBIDDEN, false, |forbidden| {
         format!("the engine server must not depend on {forbidden}")
     })?;
@@ -180,15 +180,14 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     )?;
     check_tree_platform_neutral(
         root,
-        &root.join("packages/engine"),
+        &root.join("engine"),
         Some(&root.join(ENGINE_TARGET_DIR)),
     )?;
 
     // The C FFI crate bridges the portable engine and must stay platform-neutral too.
     let ffi_manifest = read_manifest(root, FFI_MANIFEST)?;
     check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
-    check_tree_platform_neutral(root, &root.join("packages/ffi"), None)?;
-    check_source_module_paths(&root.join("packages/ffi"))?;
+    check_source_module_paths(&root.join("engine/ffi"))?;
 
     // The window uses the wire contract and shared host services. Dictionary
     // compilation runs in the CLI, so only test builds link the parser.

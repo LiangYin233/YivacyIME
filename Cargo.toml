@@ -1,34 +1,35 @@
 [workspace]
 resolver = "2"
 members = [
-    "packages/shared/ipc",
-    "packages/shared/host",
-    "packages/shared/winpipe",
-    "packages/shared/winres",
-    "packages/tsf",
-    "tools/yivacy-harness",
-    "tools/yivacy-cli",
+    "app/shared/ipc",
+    "app/shared/host",
+    "app/windows/winpipe",
+    "app/windows/winres",
+    "app/windows/server",
+    "app/windows/tsf",
+    "tools/harness",
+    "app/windows/cli",
     "tools/xtask",
 ]
-exclude = ["packages/engine", "packages/engine/crates/*", "packages/ffi", "packages/server"]
+exclude = ["engine"]
 
 [workspace.package]
-version = "0.40.10"
+version = "0.40.11"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
-yivacy-rules = { path = "packages/engine/crates/yivacy-rules" }
-yivacy-host = { path = "packages/shared/host" }
-yivacy-types = { path = "packages/engine/crates/yivacy-types" }
-yivacy-dict = { path = "packages/engine/crates/yivacy-dict" }
-yivacy-lm = { path = "packages/engine/crates/yivacy-lm", default-features = false }
-yivacy-user = { path = "packages/engine/crates/yivacy-user" }
-yivacy-engine = { path = "packages/engine" }
-yivacy-ipc = { path = "packages/shared/ipc" }
-yivacy-winpipe = { path = "packages/shared/winpipe" }
-yivacy-winres = { path = "packages/shared/winres" }
+yivacy-rules = { path = "engine/crates/rules" }
+yivacy-host = { path = "app/shared/host" }
+yivacy-types = { path = "engine/crates/types" }
+yivacy-dict = { path = "engine/crates/dict" }
+yivacy-lm = { path = "engine/crates/lm", default-features = false }
+yivacy-user = { path = "engine/crates/user" }
+yivacy-engine = { path = "engine" }
+yivacy-ipc = { path = "app/shared/ipc" }
+yivacy-winpipe = { path = "app/windows/winpipe" }
+yivacy-winres = { path = "app/windows/winres" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "=4.6.7", features = ["derive"] }
 serde = { version = "=1.0.228", features = ["derive"] }

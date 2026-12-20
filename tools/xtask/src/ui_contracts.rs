@@ -2,8 +2,8 @@ use std::path::Path;
 use yivacy_host::ui_contracts;
 use yivacy_ipc::engine;
 
-const RUNTIME_CONTRACTS_OUTPUT: &str = "packages/ui/src/runtimeContracts.ts";
-const CANDIDATE_STYLES_OUTPUT: &str = "packages/ui/src/styles/_candidateContracts.scss";
+const RUNTIME_CONTRACTS_OUTPUT: &str = "app/ui/src/runtimeContracts.ts";
+const CANDIDATE_STYLES_OUTPUT: &str = "app/ui/src/styles/_candidateContracts.scss";
 
 fn runtime_contracts_typescript() -> String {
     let frame_padding_x = ui_contracts::CANDIDATE_SHADOW_PADDING_X_PX * 2;

@@ -14,6 +14,16 @@ pub(super) const ROOT_NODE: u32 = u32::MAX;
 const MAX_RECOMBINED_ALTERNATIVES: usize = 16;
 const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
 const EMBEDDED_ASCII_BEAM_RESERVE: usize = 2;
+/// Fixed block size for persistent copy-on-write sharing of `PathArena` nodes.
+const NODE_BLOCK_SHIFT: usize = 8;
+const NODE_BLOCK_SIZE: usize = 1 << NODE_BLOCK_SHIFT;
+const NODE_BLOCK_MASK: usize = NODE_BLOCK_SIZE - 1;
+/// Freeze the word pool into an immutable base once it grows past this many unique words.
+const WORD_POOL_INITIAL_FREEZE: usize = 32;
+/// Re-compact the immutable base once the delta pool exceeds this many words.
+const WORD_POOL_COMPACT_THRESHOLD: usize = 256;
+/// Maximum dead word slack allowed when sharing an existing immutable base across a shorter prefix.
+const WORD_POOL_MAX_SLACK: usize = 256;
 /// Fraction of the beam protected for competing segmentation shapes.
 const SEGMENTATION_RESERVE_DIVISOR: usize = 8;
 const MIN_SEGMENTATION_RESERVE_SLOTS: usize = 2;
@@ -168,53 +178,209 @@ pub(super) struct ScoredBeamEntry<'a> {
     pub(super) scores: (i64, i64),
 }
 
+#[derive(Debug)]
+struct WordPoolBase {
+    words: Box<[Arc<str>]>,
+    ids: HashMap<Arc<str>, u32>,
+    bytes: usize,
+}
+
+impl WordPoolBase {
+    fn from_words(words: Vec<Arc<str>>) -> Self {
+        let mut ids = HashMap::with_capacity_and_hasher(words.len(), Default::default());
+        let mut str_bytes = 0usize;
+        for (index, word) in words.iter().enumerate() {
+            str_bytes += word.len() + 16;
+            if index > 0 {
+                ids.insert(Arc::clone(word), index as u32);
+            }
+        }
+        let vec_bytes = words.len() * std::mem::size_of::<Arc<str>>();
+        let map_bytes =
+            ids.capacity() * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>() + 1);
+        Self {
+            words: words.into_boxed_slice(),
+            ids,
+            bytes: str_bytes + vec_bytes + map_bytes + std::mem::size_of::<Self>(),
+        }
+    }
+
+    #[inline(always)]
+    fn estimated_bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
 #[derive(Clone, Debug)]
 struct WordPool {
-    words: Vec<Arc<str>>,
-    ids: HashMap<Arc<str>, u32>,
+    base: Option<Arc<WordPoolBase>>,
+    extra_words: Vec<Arc<str>>,
+    extra_ids: HashMap<Arc<str>, u32>,
 }
 
 impl Default for WordPool {
     fn default() -> Self {
         Self {
-            words: vec![Arc::from("")],
-            ids: HashMap::default(),
+            base: None,
+            extra_words: vec![Arc::from("")],
+            extra_ids: HashMap::default(),
         }
     }
 }
 
 impl WordPool {
-    fn len(&self) -> usize {
-        self.words.len()
+    fn base_len(&self) -> usize {
+        self.base.as_ref().map_or(0, |base| base.words.len())
     }
 
-    fn clone_prefix(&self, len: usize) -> Self {
-        let len = len.min(self.words.len()).max(1);
-        let words = self.words[..len].to_vec();
-        let mut ids = HashMap::with_capacity_and_hasher(len, Default::default());
-        for (index, word) in words.iter().enumerate().skip(1) {
-            ids.insert(Arc::clone(word), index as u32);
+    fn len(&self) -> usize {
+        self.base_len() + self.extra_words.len()
+    }
+
+    fn clone_prefix(&self, len: usize) -> (Self, usize) {
+        let len = len.min(self.len()).max(1);
+        if let Some(base) = &self.base {
+            let base_len = base.words.len();
+            if len >= base_len {
+                let extra_len = (len - base_len).min(self.extra_words.len());
+                let extra_words = self.extra_words[..extra_len].to_vec();
+                let mut extra_ids =
+                    HashMap::with_capacity_and_hasher(extra_len, Default::default());
+                for (offset, word) in extra_words.iter().enumerate() {
+                    extra_ids.insert(Arc::clone(word), (base_len + offset) as u32);
+                }
+                return (
+                    Self {
+                        base: Some(Arc::clone(base)),
+                        extra_words,
+                        extra_ids,
+                    },
+                    extra_len,
+                );
+            }
+            if base_len
+                <= len
+                    .saturating_add(WORD_POOL_MAX_SLACK)
+                    .max(len.saturating_mul(2))
+            {
+                return (
+                    Self {
+                        base: Some(Arc::clone(base)),
+                        extra_words: Vec::new(),
+                        extra_ids: HashMap::default(),
+                    },
+                    0,
+                );
+            }
+            let words = base.words[..len].to_vec();
+            let copied = words.len();
+            if len >= WORD_POOL_INITIAL_FREEZE {
+                return (
+                    Self {
+                        base: Some(Arc::new(WordPoolBase::from_words(words))),
+                        extra_words: Vec::new(),
+                        extra_ids: HashMap::default(),
+                    },
+                    copied,
+                );
+            }
+            let mut extra_ids = HashMap::with_capacity_and_hasher(len, Default::default());
+            for (index, word) in words.iter().enumerate().skip(1) {
+                extra_ids.insert(Arc::clone(word), index as u32);
+            }
+            return (
+                Self {
+                    base: None,
+                    extra_words: words,
+                    extra_ids,
+                },
+                copied,
+            );
         }
-        Self { words, ids }
+        let extra_words = self.extra_words[..len].to_vec();
+        let mut extra_ids = HashMap::with_capacity_and_hasher(len, Default::default());
+        for (index, word) in extra_words.iter().enumerate().skip(1) {
+            extra_ids.insert(Arc::clone(word), index as u32);
+        }
+        (
+            Self {
+                base: None,
+                extra_words,
+                extra_ids,
+            },
+            len,
+        )
+    }
+
+    fn freeze_if_needed(&mut self) {
+        let should_freeze = match &self.base {
+            None => self.extra_words.len() >= WORD_POOL_INITIAL_FREEZE,
+            Some(_) => self.extra_words.len() >= WORD_POOL_COMPACT_THRESHOLD,
+        };
+        if !should_freeze {
+            return;
+        }
+        let mut words = Vec::with_capacity(self.len());
+        if let Some(base) = self.base.take() {
+            words.extend(base.words.iter().cloned());
+        }
+        words.append(&mut self.extra_words);
+        self.extra_ids.clear();
+        self.base = Some(Arc::new(WordPoolBase::from_words(words)));
     }
 
     fn intern(&mut self, text: &str) -> u32 {
         if text.is_empty() {
             return 0;
         }
-        if let Some(&id) = self.ids.get(text) {
+        if let Some(&id) = self.extra_ids.get(text) {
             return id;
         }
-        let id = u32::try_from(self.words.len()).expect("beam word pool fits in u32");
+        if let Some(base) = &self.base {
+            if let Some(&id) = base.ids.get(text) {
+                return id;
+            }
+        }
+        let id = u32::try_from(self.len()).expect("beam word pool fits in u32");
         let word: Arc<str> = Arc::from(text);
-        self.words.push(Arc::clone(&word));
-        self.ids.insert(word, id);
+        self.extra_words.push(Arc::clone(&word));
+        self.extra_ids.insert(word, id);
         id
     }
 
     #[inline(always)]
     fn get(&self, id: u32) -> &str {
-        self.words.get(id as usize).map(AsRef::as_ref).unwrap_or("")
+        let idx = id as usize;
+        if let Some(base) = &self.base {
+            let base_len = base.words.len();
+            if idx < base_len {
+                return base.words[idx].as_ref();
+            }
+            return self
+                .extra_words
+                .get(idx - base_len)
+                .map(AsRef::as_ref)
+                .unwrap_or("");
+        }
+        self.extra_words.get(idx).map(AsRef::as_ref).unwrap_or("")
+    }
+
+    fn estimated_extra_bytes(&self) -> usize {
+        let str_bytes: usize = self.extra_words.iter().map(|w| w.len() + 16).sum();
+        let vec_bytes = self.extra_words.capacity() * std::mem::size_of::<Arc<str>>();
+        let map_bytes = self.extra_ids.capacity()
+            * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>() + 1);
+        str_bytes + vec_bytes + map_bytes
+    }
+
+    fn add_unique_bytes(&self, seen: &mut rustc_hash::FxHashSet<usize>, total: &mut usize) {
+        if let Some(base) = &self.base {
+            let ptr = Arc::as_ptr(base) as usize;
+            if seen.insert(ptr) {
+                *total += base.estimated_bytes();
+            }
+        }
+        *total += self.estimated_extra_bytes();
     }
 }
 
@@ -229,9 +395,34 @@ struct PathNode {
     recombined: Option<Box<Vec<RecombinedArc>>>,
 }
 
+#[derive(Clone, Debug)]
+struct PathNodeBlock {
+    nodes: Vec<PathNode>,
+    bytes: usize,
+}
+
+impl PathNodeBlock {
+    fn seal(nodes: Vec<PathNode>) -> Self {
+        let mut bytes =
+            nodes.capacity() * std::mem::size_of::<PathNode>() + std::mem::size_of::<Self>();
+        for node in &nodes {
+            if let Some(annotation) = &node.annotation {
+                bytes += annotation.len();
+            }
+            if let Some(recombined) = &node.recombined {
+                bytes += std::mem::size_of::<Vec<RecombinedArc>>()
+                    + recombined.capacity() * std::mem::size_of::<RecombinedArc>();
+            }
+        }
+        Self { nodes, bytes }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct PathArena {
-    nodes: Vec<PathNode>,
+    full_blocks: Vec<Arc<PathNodeBlock>>,
+    tail: Vec<PathNode>,
+    sealed_len: usize,
     word_pool: WordPool,
 }
 
@@ -377,12 +568,48 @@ struct PruneContext {
 }
 
 impl PathArena {
+    #[inline(always)]
     pub(super) fn len(&self) -> usize {
-        self.nodes.len()
+        (self.full_blocks.len() << NODE_BLOCK_SHIFT) + self.tail.len()
     }
 
     pub(super) fn word_pool_len(&self) -> usize {
         self.word_pool.len()
+    }
+
+    pub(super) fn freeze_for_snapshot(&mut self) {
+        self.word_pool.freeze_if_needed();
+        if self.tail.len() == NODE_BLOCK_SIZE {
+            let full = std::mem::take(&mut self.tail);
+            self.full_blocks.push(Arc::new(PathNodeBlock::seal(full)));
+        }
+        self.sealed_len = self.len();
+    }
+
+    pub(super) fn add_unique_bytes(
+        &self,
+        seen: &mut rustc_hash::FxHashSet<usize>,
+        total: &mut usize,
+    ) {
+        for block in &self.full_blocks {
+            let ptr = Arc::as_ptr(block) as usize;
+            if seen.insert(ptr) {
+                *total += block.bytes;
+            }
+        }
+        let mut tail_bytes = self.tail.capacity() * std::mem::size_of::<PathNode>();
+        for node in &self.tail {
+            if let Some(annotation) = &node.annotation {
+                tail_bytes += annotation.len();
+            }
+            if let Some(recombined) = &node.recombined {
+                tail_bytes += std::mem::size_of::<Vec<RecombinedArc>>()
+                    + recombined.capacity() * std::mem::size_of::<RecombinedArc>();
+            }
+        }
+        *total +=
+            tail_bytes + self.full_blocks.capacity() * std::mem::size_of::<Arc<PathNodeBlock>>();
+        self.word_pool.add_unique_bytes(seen, total);
     }
 
     pub(super) fn intern_word(&mut self, text: &str) -> u32 {
@@ -394,12 +621,40 @@ impl PathArena {
         self.word_pool.get(id)
     }
 
-    pub(super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {
-        let node_len = node_len.min(self.nodes.len());
-        Self {
-            nodes: self.nodes[..node_len].to_vec(),
-            word_pool: self.word_pool.clone_prefix(word_pool_len),
+    pub(super) fn clone_prefix(
+        &self,
+        node_len: usize,
+        word_pool_len: usize,
+    ) -> (Self, usize, usize) {
+        let node_len = node_len.min(self.len());
+        let full_count = node_len >> NODE_BLOCK_SHIFT;
+        let tail_len = node_len & NODE_BLOCK_MASK;
+        let mut full_blocks = Vec::with_capacity(full_count);
+        for block in &self.full_blocks[..full_count] {
+            full_blocks.push(Arc::clone(block));
         }
+        let (tail, copied_nodes) = if tail_len > 0 {
+            let mut tail = Vec::with_capacity(NODE_BLOCK_SIZE);
+            if full_count < self.full_blocks.len() {
+                tail.extend_from_slice(&self.full_blocks[full_count].nodes[..tail_len]);
+            } else {
+                tail.extend_from_slice(&self.tail[..tail_len]);
+            }
+            (tail, tail_len)
+        } else {
+            (Vec::with_capacity(NODE_BLOCK_SIZE), 0)
+        };
+        let (word_pool, copied_words) = self.word_pool.clone_prefix(word_pool_len);
+        (
+            Self {
+                full_blocks,
+                tail,
+                sealed_len: node_len,
+                word_pool,
+            },
+            copied_nodes,
+            copied_words,
+        )
     }
 
     pub(super) fn extend(
@@ -409,8 +664,12 @@ impl PathArena {
         annotation: Option<Box<str>>,
         token: EdgeTokenRef,
     ) -> u32 {
-        let id = u32::try_from(self.nodes.len()).expect("beam path node count fits in u32");
-        self.nodes.push(PathNode {
+        let id = u32::try_from(self.len()).expect("beam path node count fits in u32");
+        if self.tail.len() == NODE_BLOCK_SIZE {
+            let full = std::mem::replace(&mut self.tail, Vec::with_capacity(NODE_BLOCK_SIZE));
+            self.full_blocks.push(Arc::new(PathNodeBlock::seal(full)));
+        }
+        self.tail.push(PathNode {
             parent,
             word_id,
             annotation,
@@ -421,20 +680,49 @@ impl PathArena {
     }
 
     pub(super) fn add_recombined(&mut self, winner_node: u32, arc: RecombinedArc) {
-        if let Some(node) = (winner_node != ROOT_NODE)
-            .then(|| self.nodes.get_mut(winner_node as usize))
-            .flatten()
+        if winner_node == ROOT_NODE {
+            return;
+        }
+        let idx = winner_node as usize;
+        if idx >= self.len() {
+            return;
+        }
+        debug_assert!(
+            idx >= self.sealed_len,
+            "cannot mutate sealed prefix node {idx} < sealed_len {}",
+            self.sealed_len
+        );
+        let full_len = self.full_blocks.len() << NODE_BLOCK_SHIFT;
+        let mut added_bytes = 0usize;
+        let node = if idx >= full_len {
+            &mut self.tail[idx - full_len]
+        } else {
+            &mut Arc::make_mut(&mut self.full_blocks[idx >> NODE_BLOCK_SHIFT]).nodes
+                [idx & NODE_BLOCK_MASK]
+        };
+        let was_none = node.recombined.is_none();
+        let arcs = node
+            .recombined
+            .get_or_insert_with(|| Box::new(Vec::with_capacity(2)));
+        let old_cap = arcs.capacity();
+        if arcs.len() < MAX_RECOMBINED_ALTERNATIVES
+            && !arcs
+                .iter()
+                .any(|existing| existing.alt_node == arc.alt_node)
         {
-            let arcs = node
-                .recombined
-                .get_or_insert_with(|| Box::new(Vec::with_capacity(2)));
-            if arcs.len() < MAX_RECOMBINED_ALTERNATIVES
-                && !arcs
-                    .iter()
-                    .any(|existing| existing.alt_node == arc.alt_node)
-            {
-                arcs.push(arc);
+            arcs.push(arc);
+            if idx < full_len {
+                if was_none {
+                    added_bytes += std::mem::size_of::<Vec<RecombinedArc>>()
+                        + arcs.capacity() * std::mem::size_of::<RecombinedArc>();
+                } else if arcs.capacity() > old_cap {
+                    added_bytes +=
+                        (arcs.capacity() - old_cap) * std::mem::size_of::<RecombinedArc>();
+                }
             }
+        }
+        if added_bytes > 0 {
+            Arc::make_mut(&mut self.full_blocks[idx >> NODE_BLOCK_SHIFT]).bytes += added_bytes;
         }
     }
 
@@ -453,6 +741,16 @@ impl PathArena {
         }
         chain.reverse();
         chain
+    }
+
+    pub(super) fn chain_token_key(&self, chain: &[u32]) -> Box<[u32]> {
+        chain
+            .iter()
+            .filter_map(|&node| {
+                let item = self.get(node)?;
+                Some((u32::from(item.token.position) << 16) | u32::from(item.token.edge_index))
+            })
+            .collect()
     }
 
     pub(super) fn chain_full_text(&self, chain: &[u32]) -> String {
@@ -527,8 +825,20 @@ impl PathArena {
             .and_then(|item| item.annotation.as_deref().map(str::to_owned))
     }
 
+    #[inline(always)]
     fn get(&self, node: u32) -> Option<&PathNode> {
-        (node != ROOT_NODE).then(|| &self.nodes[node as usize])
+        if node == ROOT_NODE {
+            return None;
+        }
+        let idx = node as usize;
+        let full_len = self.full_blocks.len() << NODE_BLOCK_SHIFT;
+        if idx >= full_len {
+            self.tail.get(idx - full_len)
+        } else {
+            self.full_blocks
+                .get(idx >> NODE_BLOCK_SHIFT)
+                .and_then(|block| block.nodes.get(idx & NODE_BLOCK_MASK))
+        }
     }
 
     /// Walks all word chunks along the path from root to `node` without allocating for <= 64 nodes.
@@ -658,6 +968,45 @@ impl PathArena {
         self.with_forward_words(node, |words| {
             HistorySnapshot::from_context(user_context_word, initial_context, words.iter().copied())
         })
+    }
+
+    pub(super) fn history_snapshot_bounded(
+        &self,
+        node: u32,
+        user_context_word: Option<&str>,
+        initial_context: &[LearningToken],
+        max_window: Option<usize>,
+    ) -> HistorySnapshot {
+        let Some(limit) = max_window else {
+            return self.history_snapshot(node, user_context_word, initial_context);
+        };
+        if limit == 0 {
+            return HistorySnapshot::new(Vec::new());
+        }
+        let mut tokens = Vec::with_capacity(limit);
+        let mut current = node;
+        while tokens.len() < limit {
+            let Some(item) = self.get(current) else {
+                break;
+            };
+            tokens.push(self.word(item.word_id).to_owned());
+            current = item.parent;
+        }
+        if tokens.len() < limit {
+            for token in initial_context.iter().rev() {
+                if tokens.len() >= limit {
+                    break;
+                }
+                tokens.push(token.text.clone());
+            }
+        }
+        if tokens.len() < limit {
+            if let Some(word) = user_context_word.filter(|w| !w.is_empty()) {
+                tokens.push(word.to_owned());
+            }
+        }
+        tokens.reverse();
+        HistorySnapshot::new(tokens)
     }
 }
 

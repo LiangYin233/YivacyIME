@@ -9,7 +9,6 @@ use super::BeamLattice;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{candidate_attributes, BeamScoringContext};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::rc::Rc;
@@ -53,14 +52,17 @@ impl BeamLattice {
             let is_reservable_embedded = path.is_reservable_embedded_ascii();
             let nodes = self.arena.collect_chain(path.node);
             let branch_limit = nodes.len();
+            let text = Rc::from(self.arena.chain_full_text(&nodes));
+            let token_key = self.arena.chain_token_key(&nodes);
             let item = KBestDecodedItem {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
                 flags: path.flags,
                 nodes,
+                token_key,
                 branch_limit,
                 deviation_depth: 0,
-                text: Rc::new(OnceCell::new()),
+                text,
             };
             structural_items.push((item.clone(), path.prefix_words));
             if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
@@ -489,14 +491,17 @@ fn recombined_children<'a>(
         let mut nodes = arena.collect_chain(arc.alt_node);
         let branch_limit = nodes.len();
         nodes.extend_from_slice(&item.nodes[index + 1..]);
+        let text = Rc::from(arena.chain_full_text(&nodes));
+        let token_key = arena.chain_token_key(&nodes);
         KBestDecodedItem {
             score_q16: item.score_q16.saturating_sub(arc.score_gap),
             octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
             flags: item.flags,
             nodes,
+            token_key,
             branch_limit,
             deviation_depth: item.deviation_depth.saturating_add(1),
-            text: Rc::new(OnceCell::new()),
+            text,
         }
     })
 }
@@ -517,25 +522,21 @@ struct KBestDecodedItem {
     octagram_score_q16: i64,
     flags: PathFlags,
     nodes: Vec<u32>,
+    token_key: Box<[u32]>,
     branch_limit: usize,
     deviation_depth: u8,
-    text: Rc<OnceCell<String>>,
+    text: Rc<str>,
 }
 
 impl KBestDecodedItem {
-    fn text(&self, arena: &PathArena) -> &str {
-        self.text.get_or_init(|| arena.chain_full_text(&self.nodes))
+    fn text(&self, _arena: &PathArena) -> &str {
+        &self.text
     }
 }
 
 impl PartialEq for KBestDecodedItem {
     fn eq(&self, other: &Self) -> bool {
-        self.score_q16 == other.score_q16
-            && self.octagram_score_q16 == other.octagram_score_q16
-            && self.flags == other.flags
-            && self.nodes == other.nodes
-            && self.branch_limit == other.branch_limit
-            && self.deviation_depth == other.deviation_depth
+        self.cmp(other) == Ordering::Equal
     }
 }
 
@@ -552,7 +553,8 @@ impl Ord for KBestDecodedItem {
                     .cmp(&self.flags.correction_edits)
             })
             .then_with(|| self.nodes.len().cmp(&other.nodes.len()))
-            .then_with(|| other.nodes.cmp(&self.nodes))
+            .then_with(|| other.text.cmp(&self.text))
+            .then_with(|| other.token_key.cmp(&self.token_key))
     }
 }
 

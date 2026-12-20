@@ -390,6 +390,12 @@ pub mod cache_defaults {
     pub const MAX_BEAM_USER_SCORES: usize = 16384;
     pub const MAX_OCTAGRAM_CONTEXTS: usize = 8192;
     pub const MAX_PREPARED_BUCKETS: usize = 2048;
+    /// Maximum number of retained incremental beam prefix snapshots per session.
+    pub const MAX_PREFIX_SNAPSHOTS: usize = 16;
+    /// Soft cap on deduplicated memory retained across beam prefix snapshots.
+    pub const MAX_PREFIX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+    /// Maximum number of retained segmentation analyses for backspace reuse.
+    pub const MAX_ANALYSIS_SNAPSHOTS: usize = 16;
 }
 
 #[cfg(test)]

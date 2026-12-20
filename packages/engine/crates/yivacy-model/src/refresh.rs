@@ -24,7 +24,9 @@ use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
-use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
+use yivacy_rules::{
+    cache_defaults, decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters,
+};
 use yivacy_types::{
     is_cancelled, Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError,
 };
@@ -51,8 +53,82 @@ pub struct CandidateInput<'a> {
 
 /// Incremental analysis and decoding state from a completed refresh.
 pub struct RefreshCache {
-    pub(super) analysis: SegmentationAnalysis,
+    #[cfg(test)]
+    pub(super) analysis: Arc<SegmentationAnalysis>,
+    analysis_history: Vec<Arc<SegmentationAnalysis>>,
     beam: Option<BeamPrefixCache>,
+}
+
+impl RefreshCache {
+    fn find_exact_analysis(
+        &self,
+        dictionary: &MemoryDictionary,
+        code: &str,
+        correction_edits: u8,
+        parameters: &Arc<EngineParameters>,
+    ) -> Option<Arc<SegmentationAnalysis>> {
+        self.analysis_history
+            .iter()
+            .find(|analysis| {
+                analysis.matches_request(
+                    dictionary,
+                    code,
+                    correction_edits,
+                    parameters,
+                    decoder_defaults::MAX_SEGMENT_EDGES,
+                )
+            })
+            .cloned()
+    }
+
+    fn best_previous_analysis(
+        &self,
+        dictionary: &MemoryDictionary,
+        code: &str,
+        parameters: &Arc<EngineParameters>,
+    ) -> Option<&SegmentationAnalysis> {
+        let mut best: Option<(&SegmentationAnalysis, usize)> = None;
+        for candidate in &self.analysis_history {
+            if !candidate.compatible_with(dictionary, parameters) {
+                continue;
+            }
+            let common = candidate
+                .code()
+                .chars()
+                .zip(code.chars())
+                .take_while(|(left, right)| left == right)
+                .count();
+            if best.is_none_or(|(_, best_common)| common > best_common) {
+                best = Some((candidate.as_ref(), common));
+            }
+        }
+        best.map(|(analysis, _)| analysis)
+    }
+
+    fn next_analysis_history(
+        previous: Option<&Self>,
+        dictionary: &MemoryDictionary,
+        parameters: &Arc<EngineParameters>,
+        analysis: Arc<SegmentationAnalysis>,
+    ) -> Vec<Arc<SegmentationAnalysis>> {
+        let mut history = Vec::with_capacity(cache_defaults::MAX_ANALYSIS_SNAPSHOTS);
+        let head = Arc::clone(&analysis);
+        let new_code = head.code();
+        history.push(analysis);
+        if let Some(prev) = previous {
+            for existing in &prev.analysis_history {
+                if history.len() >= cache_defaults::MAX_ANALYSIS_SNAPSHOTS {
+                    break;
+                }
+                if !existing.compatible_with(dictionary, parameters) || existing.code() == new_code
+                {
+                    continue;
+                }
+                history.push(Arc::clone(existing));
+            }
+        }
+        history
+    }
 }
 
 /// A finished refresh.
@@ -90,14 +166,24 @@ pub fn refresh(
     };
     let mut timings = CandidateStageTimings::default();
     let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
-        SegmentationAnalysis::new_incremental(
-            dictionary,
-            code,
-            correction_edits,
-            input.previous_cache.map(|cache| &cache.analysis),
-            Arc::clone(input.parameters),
-            cancellation,
-        )
+        if let Some(exact) = input.previous_cache.and_then(|cache| {
+            cache.find_exact_analysis(dictionary, code, correction_edits, input.parameters)
+        }) {
+            Some(exact)
+        } else {
+            let previous_analysis = input
+                .previous_cache
+                .and_then(|cache| cache.best_previous_analysis(dictionary, code, input.parameters));
+            SegmentationAnalysis::new_incremental(
+                dictionary,
+                code,
+                correction_edits,
+                previous_analysis,
+                Arc::clone(input.parameters),
+                cancellation,
+            )
+            .map(Arc::new)
+        }
     }) else {
         return Ok(None);
     };
@@ -277,9 +363,17 @@ pub fn refresh(
     else {
         return Ok(None);
     };
+    let analysis_history = RefreshCache::next_analysis_history(
+        input.previous_cache,
+        dictionary,
+        input.parameters,
+        Arc::clone(&analysis),
+    );
     Ok(Some(CandidateOutput {
         cache: RefreshCache {
+            #[cfg(test)]
             analysis,
+            analysis_history,
             beam: beam_cache,
         },
         candidates,

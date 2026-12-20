@@ -3,7 +3,7 @@
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
@@ -14,6 +14,15 @@ use yivacy_rules::{
 
 use yivacy_types::{is_cancelled, SegmentKind};
 
+static NEXT_ANALYSIS_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Shared heap backing for non-dictionary (e.g. learned) edge metadata.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct OwnedEdgePayload {
+    pub(crate) code: Box<str>,
+    pub(crate) reading: Box<[String]>,
+}
+
 /// Backing representation of one segmentation edge's key/reading.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum EdgePayload {
@@ -22,10 +31,7 @@ pub(crate) enum EdgePayload {
         authoritative: bool,
         syllable_len: u8,
     },
-    Owned {
-        code: String,
-        reading: Vec<String>,
-    },
+    Owned(Arc<OwnedEdgePayload>),
 }
 
 /// One bounded edge in the input segmentation DAG.
@@ -95,14 +101,14 @@ impl SegmentEdge {
     pub(crate) fn key_id(&self) -> Option<u32> {
         match self.payload {
             EdgePayload::Dictionary { key_id, .. } => Some(key_id),
-            EdgePayload::Owned { .. } => None,
+            EdgePayload::Owned(_) => None,
         }
     }
 
     pub(crate) fn has_reading(&self) -> bool {
         match &self.payload {
             EdgePayload::Dictionary { authoritative, .. } => *authoritative,
-            EdgePayload::Owned { .. } => true,
+            EdgePayload::Owned(_) => true,
         }
     }
 
@@ -116,9 +122,7 @@ impl SegmentEdge {
                 authoritative: true,
                 ..
             } => Some(ReadingIter::Dictionary(dictionary.key_syllables(*key_id))),
-            EdgePayload::Owned {
-                reading: syllables, ..
-            } => Some(ReadingIter::Owned(syllables.iter())),
+            EdgePayload::Owned(owned) => Some(ReadingIter::Owned(owned.reading.iter())),
             _ => None,
         }
     }
@@ -130,9 +134,7 @@ impl SegmentEdge {
                 syllable_len,
                 ..
             } => Some(usize::from(*syllable_len)),
-            EdgePayload::Owned {
-                reading: syllables, ..
-            } => Some(syllables.len()),
+            EdgePayload::Owned(owned) => Some(owned.reading.len()),
             _ => None,
         }
     }
@@ -140,7 +142,7 @@ impl SegmentEdge {
     pub(crate) fn code_str<'a>(&'a self, dictionary: &'a MemoryDictionary) -> &'a str {
         match &self.payload {
             EdgePayload::Dictionary { key_id, .. } => dictionary.key_code(*key_id),
-            EdgePayload::Owned { code, .. } => code.as_str(),
+            EdgePayload::Owned(owned) => owned.code.as_ref(),
         }
     }
 
@@ -171,7 +173,7 @@ impl SegmentEdge {
 
     pub(crate) fn owned_parts(&self) -> Option<(&str, &[String])> {
         match &self.payload {
-            EdgePayload::Owned { code, reading } => Some((code.as_str(), reading)),
+            EdgePayload::Owned(owned) => Some((owned.code.as_ref(), owned.reading.as_ref())),
             EdgePayload::Dictionary { .. } => None,
         }
     }
@@ -245,7 +247,10 @@ pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
 /// all candidate paths in one refresh see the same deterministic spelling graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentationAnalysis {
+    analysis_id: u64,
     dictionary_owner_id: u64,
+    requested_correction_edits: u8,
+    max_segment_edges: usize,
     parameters: Arc<EngineParameters>,
     pub(super) edges: Vec<SegmentEdge>,
     pub(super) correction_edges: Vec<SegmentEdge>,
@@ -257,7 +262,7 @@ pub struct SegmentationAnalysis {
     pub(super) pinyin_graph: PinyinGraph,
     pub(super) correction_graph: Option<PinyinGraph>,
     pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
-    correction_match_caches: [Option<yivacy_dict::PinyinGraphMatchCache>; 2],
+    correction_match_caches: [Option<Arc<yivacy_dict::PinyinGraphMatchCache>>; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -405,9 +410,9 @@ impl SegmentationAnalysis {
                     edit_penalty_q16: correction_edit_penalty_q16,
                 },
                 cancellation,
-                correction_match_caches[cache_slot].as_ref(),
+                correction_match_caches[cache_slot].as_deref(),
             )?;
-            correction_match_caches[cache_slot] = Some(correction_match_cache);
+            correction_match_caches[cache_slot] = Some(Arc::new(correction_match_cache));
             append_cross_boundary_transposition_edges(
                 dictionary,
                 &correction_graph,
@@ -430,7 +435,10 @@ impl SegmentationAnalysis {
             });
         }
         Some(Self {
+            analysis_id: NEXT_ANALYSIS_ID.fetch_add(1, AtomicOrdering::Relaxed),
             dictionary_owner_id,
+            requested_correction_edits: max_correction_edits,
+            max_segment_edges,
             parameters,
             edges,
             correction_edges,
@@ -443,6 +451,35 @@ impl SegmentationAnalysis {
             pinyin_match_cache,
             correction_match_caches,
         })
+    }
+
+    pub(crate) fn analysis_id(&self) -> u64 {
+        self.analysis_id
+    }
+
+    pub(crate) fn matches_request(
+        &self,
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        parameters: &Arc<EngineParameters>,
+        max_segment_edges: usize,
+    ) -> bool {
+        let clamped_edits = max_correction_edits.min(PinyinParameters::CORRECTION_EDIT_LIMIT);
+        self.dictionary_owner_id == dictionary.owner_id()
+            && self.requested_correction_edits == clamped_edits
+            && self.max_segment_edges == max_segment_edges
+            && (Arc::ptr_eq(&self.parameters, parameters) || self.parameters == *parameters)
+            && self.code() == code
+    }
+
+    pub(crate) fn compatible_with(
+        &self,
+        dictionary: &MemoryDictionary,
+        parameters: &Arc<EngineParameters>,
+    ) -> bool {
+        self.dictionary_owner_id == dictionary.owner_id()
+            && (Arc::ptr_eq(&self.parameters, parameters) || self.parameters == *parameters)
     }
 
     pub(crate) fn assert_dictionary(&self, dictionary: &MemoryDictionary) {
@@ -1018,9 +1055,13 @@ fn append_cross_boundary_transposition_edges(
     edges: &mut Vec<SegmentEdge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
-    let mut best_by_key: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::default();
+    let base_len = edges.len();
+    let mut updates: Vec<(usize, SegmentEdge)> = Vec::new();
+    let mut extra: Vec<SegmentEdge> = Vec::new();
+    let mut best_by_key: HashMap<(usize, usize, &str), (usize, i32, u8)> = HashMap::default();
+    let mut new_best: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::default();
     for (index, edge) in edges.iter().enumerate() {
-        let key = (edge.start, edge.end, edge.code_str(dictionary).to_owned());
+        let key = (edge.start, edge.end, edge.code_str(dictionary));
         let score = (edge.penalty_q16, edge.correction_edits);
         best_by_key
             .entry(key)
@@ -1040,8 +1081,13 @@ fn append_cross_boundary_transposition_edges(
                 return None;
             }
             let code = format!("{first}{second}");
-            let key = (start, end, code.clone());
-            let existing = best_by_key.get(&key).copied();
+            let key_ref = (start, end, code.as_str());
+            let existing = if new_best.is_empty() {
+                None
+            } else {
+                new_best.get(&(start, end, code.clone())).copied()
+            }
+            .or_else(|| best_by_key.get(&key_ref).copied());
             if existing.is_some_and(|(_, pen, edits)| (pen, edits) <= (penalty_q16, 1)) {
                 continue;
             }
@@ -1069,17 +1115,28 @@ fn append_cross_boundary_transposition_edges(
                 penalize_embedded_ascii: false,
                 reserve_embedded_ascii: false,
             };
-            let target_idx = if let Some((idx, _, _)) = existing {
-                edges[idx] = edge;
-                idx
-            } else {
-                let idx = edges.len();
-                edges.push(edge);
-                idx
+            let target_idx = match existing {
+                Some((idx, _, _)) if idx < base_len => {
+                    updates.push((idx, edge));
+                    idx
+                }
+                Some((idx, _, _)) => {
+                    extra[idx - base_len] = edge;
+                    idx
+                }
+                None => {
+                    let idx = base_len + extra.len();
+                    extra.push(edge);
+                    idx
+                }
             };
-            best_by_key.insert(key, (target_idx, penalty_q16, 1));
+            new_best.insert((start, end, code), (target_idx, penalty_q16, 1));
         }
     }
+    for (idx, edge) in updates {
+        edges[idx] = edge;
+    }
+    edges.extend(extra);
     Some(())
 }
 

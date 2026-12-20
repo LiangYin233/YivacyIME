@@ -1909,5 +1909,259 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
+        #[test]
+        fn incremental_differential_append_backspace_midedit_fuzzy_correction_and_invalidation() {
+            let dict_a = make_dict(&[
+                ("wo", "我", 90_000, &["wo"]),
+                ("men", "们", 88_000, &["men"]),
+                ("women", "我们", 95_000, &["wo", "men"]),
+                ("jin", "今", 80_000, &["jin"]),
+                ("tian", "天", 82_000, &["tian"]),
+                ("jintian", "今天", 94_000, &["jin", "tian"]),
+                ("xia", "下", 75_000, &["xia"]),
+                ("wu", "午", 75_000, &["wu"]),
+                ("xiawu", "下午", 90_000, &["xia", "wu"]),
+                ("qu", "去", 88_000, &["qu"]),
+                ("tu", "图", 70_000, &["tu"]),
+                ("shu", "书", 72_000, &["shu"]),
+                ("guan", "馆", 72_000, &["guan"]),
+                ("tushuguan", "图书馆", 96_000, &["tu", "shu", "guan"]),
+                ("kan", "看", 84_000, &["kan"]),
+                ("kanshu", "看书", 90_000, &["kan", "shu"]),
+                ("xue", "学", 82_000, &["xue"]),
+                ("xi", "西", 80_000, &["xi"]),
+                ("xi", "习", 84_000, &["xi"]),
+                ("xuexi", "学习", 92_000, &["xue", "xi"]),
+                ("an", "安", 78_000, &["an"]),
+                ("xian", "先", 82_000, &["xian"]),
+                ("xian", "西安", 85_000, &["xi", "an"]),
+                ("fan", "方", 80_000, &["fan"]),
+                ("gan", "案", 70_000, &["gan"]),
+                ("fangan", "方案", 91_000, &["fang", "an"]),
+                ("fangan", "反感", 86_000, &["fan", "gan"]),
+                ("fang", "放", 78_000, &["fang"]),
+                ("ping", "平", 80_000, &["ping"]),
+                ("pingan", "平安", 90_000, &["ping", "an"]),
+                ("zhi", "知", 76_000, &["zhi"]),
+                ("shi", "识", 76_000, &["shi"]),
+                ("zhishi", "知识", 91_000, &["zhi", "shi"]),
+                ("zishi", "姿势", 82_000, &["zi", "shi"]),
+                ("ni", "你", 88_000, &["ni"]),
+                ("hao", "好", 88_000, &["hao"]),
+                ("nihao", "你好", 96_000, &["ni", "hao"]),
+                ("ai", "爱", 86_000, &["ai"]),
+                ("rust", "rust", 50_000, &[]),
+                ("api", "API", 48_000, &[]),
+            ]);
+            let dict_b = make_dict(&[
+                ("women", "我门", 95_000, &["wo", "men"]),
+                ("nihao", "泥嚎", 96_000, &["ni", "hao"]),
+                ("xian", "县", 85_000, &["xian"]),
+            ]);
+
+            let mut default_params = EngineParameters::default();
+            default_params.pinyin.max_correction_edits = 2;
+            let corr_params = Arc::new(default_params);
+
+            let mut fuzzy_params = EngineParameters::default();
+            fuzzy_params.pinyin.max_correction_edits = 1;
+            fuzzy_params.pinyin.fuzzy.zh_z = true;
+            fuzzy_params.pinyin.fuzzy.an_ang = true;
+            let fuzzy_params = Arc::new(fuzzy_params);
+
+            let base_params = Arc::new(EngineParameters::default());
+
+            let run_step = |dict: &MemoryDictionary,
+                            code: &str,
+                            params: &Arc<EngineParameters>,
+                            ctx: &[LearningToken],
+                            user_word: Option<&str>,
+                            sink: Option<&dyn ContextScoreSnapshot>,
+                            prev: Option<&crate::refresh::RefreshCache>| {
+                crate::refresh::refresh(
+                    dict,
+                    None,
+                    None,
+                    sink,
+                    &CandidateInput {
+                        context: ctx,
+                        user_context_word: user_word,
+                        previous_cache: prev,
+                        ..candidate_input(code, params)
+                    },
+                    None,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let assert_parity = |label: &str,
+                                 inc: &[(yivacy_types::Candidate, yivacy_types::CandidateMetadata)],
+                                 fresh: &[(yivacy_types::Candidate, yivacy_types::CandidateMetadata)]| {
+                assert_eq!(inc.len(), fresh.len(), "{label}: candidate count mismatch");
+                for (idx, ((ic, im), (fc, fm))) in inc.iter().zip(fresh.iter()).enumerate() {
+                    assert_eq!(ic, fc, "{label}: candidate[{idx}] mismatch");
+                    assert_eq!(im, fm, "{label}: metadata[{idx}] mismatch");
+                }
+                let default_inc = inc.iter().find(|(c, _)| !c.is_correction()).map(|(c, _)| (&c.text, c.consumed_code_len, c.score_q16));
+                let default_fresh = fresh.iter().find(|(c, _)| !c.is_correction()).map(|(c, _)| (&c.text, c.consumed_code_len, c.score_q16));
+                assert_eq!(default_inc, default_fresh, "{label}: default commit mismatch");
+            };
+
+            let check_sequence = |name: &str,
+                                  dict: &MemoryDictionary,
+                                  params: &Arc<EngineParameters>,
+                                  sink: Option<&dyn ContextScoreSnapshot>,
+                                  steps: &[&str]| {
+                let mut prev: Option<crate::refresh::RefreshCache> = None;
+                for (step_idx, &code) in steps.iter().enumerate() {
+                    let inc = run_step(dict, code, params, &[], None, sink, prev.as_ref());
+                    let fresh = run_step(dict, code, params, &[], None, sink, None);
+                    assert_parity(&format!("{name}[{step_idx}:{code}]"), &inc.candidates, &fresh.candidates);
+                    prev = Some(inc.cache);
+                }
+            };
+
+            // 1. Long sentence append (crossing len 10, 20, 30), continuous backspace, retype different branch.
+            let long = "womenjintianxiawuqutushuguankanshu";
+            let mut steps: Vec<String> = (1..=long.len()).map(|i| long[..i].to_owned()).collect();
+            for i in (1..long.len()).rev() {
+                steps.push(long[..i].to_owned());
+            }
+            for suffix in ["xuexi", "xuexizhishi", "xuexirust"] {
+                let base = "womenjintianxiawuqu";
+                for i in 1..=suffix.len() {
+                    steps.push(format!("{base}{}", &suffix[..i]));
+                }
+                for i in (1..suffix.len()).rev() {
+                    steps.push(format!("{base}{}", &suffix[..i]));
+                }
+            }
+            // Mid-edits (insert/delete/replace in middle).
+            steps.extend([
+                "womenjintianxiawuqutushuguankanshu".to_owned(),
+                "women'jintianxiawuqutushuguankanshu".to_owned(),
+                "womenxianxiawuqutushuguankanshu".to_owned(),
+                "womenfanganpinganxuexi".to_owned(),
+                "wmjt".to_owned(),
+                "wmxa".to_owned(),
+                "wmenjintan".to_owned(),
+                "womenrustapi".to_owned(),
+                "zishifanganxian".to_owned(),
+            ]);
+            let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+
+            for (name, params) in [
+                ("base", &base_params),
+                ("corr2", &corr_params),
+                ("fuzzy_corr1", &fuzzy_params),
+            ] {
+                check_sequence(name, &dict_a, params, None, &step_refs);
+            }
+
+            // 2. With user learning & multiple history windows.
+            for window in [Some(0), Some(1), Some(2), None] {
+                let mut ctx = TestUserContext {
+                    active: true,
+                    history_window: window,
+                    learned_words: Some(TestLearnedLayer::new(vec![
+                        LearnedWord {
+                            code: "women".into(),
+                            text: "我门".into(),
+                            reading: vec!["wo".into(), "men".into()],
+                            preference_q16: 50_000,
+                            permanent: false,
+                        },
+                        LearnedWord {
+                            code: "xian".into(),
+                            text: "西安".into(),
+                            reading: vec!["xi".into(), "an".into()],
+                            preference_q16: 40_000,
+                            permanent: true,
+                        },
+                    ])),
+                    ..Default::default()
+                };
+                ctx.bigrams.insert(("我们".into(), "今天".into()), 25_000);
+                let sink = TestSnapshot(Arc::new(ctx));
+                check_sequence(
+                    &format!("learned_w{window:?}"),
+                    &dict_a,
+                    &corr_params,
+                    Some(sink.snapshot()),
+                    &[
+                        "w",
+                        "wo",
+                        "wom",
+                        "wome",
+                        "women",
+                        "womenj",
+                        "womenji",
+                        "womenjin",
+                        "womenjintian",
+                        "womenjin",
+                        "women",
+                        "womenx",
+                        "womenxian",
+                        "womenxian",
+                        "women",
+                        "womenfangan",
+                    ],
+                );
+            }
+
+            // 3. Explicit invalidation across dictionary, config, and context changes.
+            let initial = run_step(&dict_a, "women", &base_params, &[], None, None, None);
+            let after_dict = run_step(&dict_b, "women", &base_params, &[], None, None, Some(&initial.cache));
+            let fresh_dict = run_step(&dict_b, "women", &base_params, &[], None, None, None);
+            assert_parity("dict_change", &after_dict.candidates, &fresh_dict.candidates);
+
+            let after_cfg = run_step(&dict_a, "zishi", &fuzzy_params, &[], None, None, Some(&initial.cache));
+            let fresh_cfg = run_step(&dict_a, "zishi", &fuzzy_params, &[], None, None, None);
+            assert_parity("config_change", &after_cfg.candidates, &fresh_cfg.candidates);
+
+            let ctx_tok = vec![LearningToken {
+                code: "ni".into(),
+                text: "你".into(),
+                reading: vec!["ni".into()],
+            }];
+            let after_ctx = run_step(&dict_a, "nihao", &base_params, &ctx_tok, Some("你"), None, Some(&initial.cache));
+            let fresh_ctx = run_step(&dict_a, "nihao", &base_params, &ctx_tok, Some("你"), None, None);
+            assert_parity("context_change", &after_ctx.candidates, &fresh_ctx.candidates);
+
+            // 4. Verify bounded snapshot history and exact snapshot hit on backspace.
+            #[cfg(feature = "benchmark-timings")]
+            {
+                let mut prev: Option<crate::refresh::RefreshCache> = None;
+                let long = "womenjintianxiawuqutushuguankanshu";
+                for i in 1..=long.len() {
+                    let out = run_step(&dict_a, &long[..i], &base_params, &[], None, None, prev.as_ref());
+                    assert!(
+                        out.timings.beam.snapshot_count
+                            <= yivacy_rules::cache_defaults::MAX_PREFIX_SNAPSHOTS as u64,
+                        "snapshot count exceeded cap at len {i}"
+                    );
+                    assert!(
+                        out.timings.beam.snapshot_bytes
+                            <= yivacy_rules::cache_defaults::MAX_PREFIX_SNAPSHOT_BYTES as u64
+                            || out.timings.beam.snapshot_count == 1,
+                        "snapshot bytes exceeded cap at len {i}"
+                    );
+                    prev = Some(out.cache);
+                }
+                let back = run_step(
+                    &dict_a,
+                    &long[..long.len() - 1],
+                    &base_params,
+                    &[],
+                    None,
+                    None,
+                    prev.as_ref(),
+                );
+                assert_eq!(back.timings.beam.exact_snapshot_hit, 1, "expected exact hit on backspace");
+                assert_eq!(back.timings.beam.expanded_positions, 0);
+            }
+        }
     };
 }

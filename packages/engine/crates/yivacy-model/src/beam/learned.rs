@@ -1,6 +1,6 @@
 //! User-learned word edges merged into the decoding graph.
 
-use crate::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
+use crate::analysis::{EdgePayload, OwnedEdgePayload, SegmentEdge, SegmentationAnalysis};
 use crate::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeMap;
@@ -337,10 +337,10 @@ fn emit_learned_edges<'a>(
                 let edge = SegmentEdge {
                     start: matched.start,
                     end: matched.end,
-                    payload: EdgePayload::Owned {
-                        code: learned.code.clone(),
-                        reading: reading.to_vec(),
-                    },
+                    payload: EdgePayload::Owned(Arc::new(OwnedEdgePayload {
+                        code: learned.code.as_str().into(),
+                        reading: reading.to_vec().into_boxed_slice(),
+                    })),
                     kind,
                     penalty_q16,
                     correction_edits: matched.correction_edits,

@@ -277,6 +277,7 @@ impl PinyinGraphSearchScratch {
         graph: &PinyinGraph,
         dictionary: &MemoryDictionary,
         include_abbreviations: bool,
+        min_start: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Option<()> {
         self.graph_edge_offsets.clear();
@@ -295,6 +296,9 @@ impl PinyinGraphSearchScratch {
             let (byte_offset, ch) = char_positions
                 .next()
                 .expect("input_len matches Unicode scalar count");
+            if position < min_start {
+                continue;
+            }
             let mut push_edge = |edge: &yivacy_pinyin::PinyinGraphEdge| -> Option<()> {
                 if is_cancelled(cancellation) {
                     return None;
@@ -791,7 +795,7 @@ impl MemoryDictionary {
         } else {
             common_prefix.saturating_sub(
                 (yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH
-                    + usize::from(graph.max_correction_edits() > 0))
+                    + usize::from(graph.max_correction_edits()))
                 .max(self.syllable_index.max_token_len),
             )
         };
@@ -799,8 +803,9 @@ impl MemoryDictionary {
             &GRAPH_SEARCH_SCRATCH,
             PinyinGraphSearchScratch::should_retain,
             |search_scratch| {
-                let mut cached_starts = Vec::with_capacity(graph.input_len());
-                let mut graph_edges_decoded = false;
+                let mut cached_starts: Vec<Option<CachedPinyinStartMatches>> =
+                    Vec::with_capacity(graph.input_len());
+                let mut first_rebuild: Option<usize> = None;
                 for start in 0..graph.input_len() {
                     if is_cancelled(config.cancellation) {
                         return None;
@@ -814,28 +819,41 @@ impl MemoryDictionary {
                                         && cached.max_dependency_position < reusable_position)
                             });
                     if let Some(cached) = reusable {
-                        cached_starts.push(CachedPinyinStartMatches {
+                        cached_starts.push(Some(CachedPinyinStartMatches {
                             matches: Arc::clone(&cached.matches),
                             max_dependency_position: cached.max_dependency_position,
-                        });
+                        }));
                     } else {
-                        if !graph_edges_decoded {
-                            search_scratch.decode_graph_edges(
-                                graph,
-                                self,
-                                config.mode.include_abbreviations(),
-                                config.cancellation,
-                            )?;
-                            graph_edges_decoded = true;
+                        if first_rebuild.is_none() {
+                            first_rebuild = Some(start);
                         }
-                        cached_starts.push(self.search_pinyin_graph_start(
-                            start,
-                            config,
-                            search_scratch,
-                        )?);
+                        cached_starts.push(None);
                     }
                 }
-                Some(cached_starts)
+                if let Some(min_start) = first_rebuild {
+                    search_scratch.decode_graph_edges(
+                        graph,
+                        self,
+                        config.mode.include_abbreviations(),
+                        min_start,
+                        config.cancellation,
+                    )?;
+                    for (start, slot) in cached_starts.iter_mut().enumerate().skip(min_start) {
+                        if slot.is_none() {
+                            *slot = Some(self.search_pinyin_graph_start(
+                                start,
+                                config,
+                                search_scratch,
+                            )?);
+                        }
+                    }
+                }
+                Some(
+                    cached_starts
+                        .into_iter()
+                        .map(|slot| slot.expect("every start is either reused or rebuilt"))
+                        .collect::<Vec<_>>(),
+                )
             },
         )?;
 

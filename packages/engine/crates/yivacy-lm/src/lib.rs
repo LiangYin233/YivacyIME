@@ -10,8 +10,8 @@ mod prediction;
 mod reranker;
 
 pub use octagram::{
-    encode_unicode, validate_octagram_bytes, OctagramContextCache, OctagramModel,
-    OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
+    encode_unicode, validate_octagram_bytes, CollocationUpperQ16, OctagramContextCache,
+    OctagramModel, OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
 pub use prediction::{NextPrediction, NextPredictionSources};

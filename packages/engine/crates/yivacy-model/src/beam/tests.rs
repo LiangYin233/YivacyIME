@@ -615,9 +615,11 @@ macro_rules! yivacy_tests {
             assert_eq!(hit_status.scanned_rows, 6);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "后");
 
-            // 4. Terminal edge (ends_input == true) scans all 6 rows even on unmatched context so rear triggers.
+            // 4. Terminal edge (ends_input == true) prunes dominated non-rear rows (议, 后)
+            // while still scanning 尾字 (row 5) whose suffix rear bound can beat the threshold.
             let rear_status = rank!(&miss_path_ctx, true, Some(&miss_ctx));
-            assert_eq!(rear_status.scanned_rows, 6);
+            assert_eq!(rear_status.scanned_rows, 4);
+            assert_eq!(rear_status.pruned_rows, 2);
             assert!(scratch
                 .ranked_entries()
                 .iter()
@@ -1640,6 +1642,272 @@ macro_rules! yivacy_tests {
             assert!(rear_only.static_cache_hit);
             assert_eq!(rear_only.dynamic_score_evals, 0);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
+        }
+
+        #[test]
+        fn exact_pruning_matches_full_scan_for_ties_function_words_ascii_and_extremes() {
+            // Mix: function word '的' intentionally ranked low, tied weights, ASCII entry,
+            // CJK '两' (low byte 0x24), and a rear-scored terminal word.
+            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            let de_reading: &[&str] = &["de"];
+            for i in 0..8 {
+                rows.push(("de", format!("字{i:02}"), 50_000, de_reading));
+            }
+            rows.push(("de", "ab".into(), 49_000, de_reading));
+            for i in 8..18 {
+                rows.push(("de", format!("候{i:02}"), 40_000 - i * 100, de_reading));
+            }
+            // Place '的' past max_edge_entries so naive early-stop would drop it.
+            rows.push(("de", "的".into(), 30_000, de_reading));
+            rows.push(("de", "两".into(), 29_000, de_reading));
+            rows.push(("de", "尾词".into(), 28_000, de_reading));
+            let row_refs: Vec<_> = rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+            let dict = make_dict(&row_refs);
+
+            let mut key_liang = encode_unicode("前");
+            key_liang.extend_from_slice(&encode_unicode("两"));
+            let mut key_huge = encode_unicode("巨");
+            key_huge.extend_from_slice(&encode_unicode("词"));
+            let mut rear_key = encode_unicode("尾词");
+            rear_key.push(b'$');
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[
+                (&key_liang, 260_000),
+                (&key_huge, 500_000),
+                (&rear_key, 240_000),
+            ]))
+            .unwrap();
+
+            let mut settings = BeamModelSettings::for_dictionary(
+                &dict,
+                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+            );
+            settings.max_edge_entries = 6;
+            settings.max_octagram_single_syllable_entries = 32;
+            settings.max_octagram_multi_syllable_entries = 32;
+
+            let seg_edge = SegmentEdge {
+                start: 0,
+                end: 2,
+                payload: crate::analysis::EdgePayload::Dictionary {
+                    key_id: dict.resolve_edge_key_id("de", Some(&["de".into()])).unwrap(),
+                    authoritative: true,
+                    syllable_len: 1,
+                },
+                kind: yivacy_types::SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
+                is_abbreviation: false,
+                is_fuzzy: false,
+                penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
+            };
+            let beam_edge = super::learned::BeamEdge {
+                edge: seg_edge.clone(),
+                learned_bucket: None,
+                length_changing_correction: false,
+            };
+            let mut prepared_cache = PreparedEntryCache::default();
+            let dict_bucket = prepared_cache.get_or_prepare_bucket(
+                &dict,
+                &seg_edge,
+                &settings,
+                Some(&model),
+                None,
+            );
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: dict_bucket,
+                learned_metadata: Vec::new(),
+            };
+
+            let mut arena = PathArena::default();
+            let paths = [
+                ("无匹配", 10_000i64, 1u16),
+                ("前", 10_000i64, 1u16),
+                ("前", i64::from(i32::MAX), 1u16),
+                ("前", i64::from(i32::MIN) + 500_000, 1u16),
+                ("无匹配", 0i64, 0u16),
+            ];
+            for use_gram in [false, true] {
+                let scoring = BeamScoringContext {
+                    octagram: use_gram.then_some(&model),
+                    initial_context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    user_context: None,
+                };
+                let env = BeamDecodeEnv {
+                    dictionary: &dict,
+                    settings: &settings,
+                    scoring: &scoring,
+                    cancellation: None,
+                };
+                for (last_word, score, edge_count) in paths {
+                    let mut path = test_path(&mut arena, &[last_word], "", last_word, score);
+                    path.edge_count = edge_count;
+                    let pctx = path_ctx(&arena, &path, None);
+                    let prep_ctx = scoring.prepared_octagram_context(
+                        edge_count,
+                        path.octagram_history.as_slice(),
+                        None,
+                    );
+                    for ends_input in [false, true] {
+                        let mut pruned_sc = BeamScoreCache::default();
+                        let mut pruned_rc = BeamRankCache::default();
+                        let mut pruned_scratch = RankEdgeScratch::new();
+                        let pruned_status = ranking::rank_edge_entries(
+                            &EdgeRankRequest {
+                                env,
+                                path: &pctx,
+                                edge: &beam_edge,
+                                prepared: &prepared_edge,
+                                ends_input,
+                                prepared_context: prep_ctx.as_ref(),
+                            },
+                            &mut pruned_sc,
+                            &mut pruned_rc,
+                            &mut pruned_scratch,
+                        )
+                        .unwrap();
+
+                        let mut full_sc = BeamScoreCache::default();
+                        let mut full_rc = BeamRankCache::default();
+                        let mut full_scratch = RankEdgeScratch::new();
+                        let full_status = ranking::rank_edge_entries_full_scan(
+                            &EdgeRankRequest {
+                                env,
+                                path: &pctx,
+                                edge: &beam_edge,
+                                prepared: &prepared_edge,
+                                ends_input,
+                                prepared_context: prep_ctx.as_ref(),
+                            },
+                            &mut full_sc,
+                            &mut full_rc,
+                            &mut full_scratch,
+                        )
+                        .unwrap();
+
+                        assert_eq!(full_status.pruned_rows, 0);
+                        let pruned_res: Vec<_> = pruned_scratch
+                            .ranked_entries()
+                            .iter()
+                            .map(|e| (e.entry.text(), e.entry.code(), e.scores))
+                            .collect();
+                        let full_res: Vec<_> = full_scratch
+                            .ranked_entries()
+                            .iter()
+                            .map(|e| (e.entry.text(), e.entry.code(), e.scores))
+                            .collect();
+                        assert_eq!(
+                            pruned_res, full_res,
+                            "mismatch use_gram={use_gram} last={last_word} score={score} edge_count={edge_count} ends_input={ends_input}"
+                        );
+                        assert_eq!(
+                            pruned_status.scanned_rows + pruned_status.pruned_rows,
+                            full_status.scanned_rows
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn beam_decode_pruning_matches_full_scan_on_long_ambiguous_sentence() {
+            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            let syllables: &[(&str, &str, &[&str])] = &[
+                ("wo", "我", &["wo"]),
+                ("men", "们", &["men"]),
+                ("jin", "今", &["jin"]),
+                ("tian", "天", &["tian"]),
+                ("xia", "下", &["xia"]),
+                ("wu", "午", &["wu"]),
+                ("qu", "去", &["qu"]),
+                ("tu", "图", &["tu"]),
+                ("shu", "书", &["shu"]),
+                ("guan", "馆", &["guan"]),
+                ("kan", "看", &["kan"]),
+                ("shu", "树", &["shu"]),
+            ];
+            for &(code, base, reading) in syllables {
+                for i in 0..20 {
+                    let text = if i == 0 {
+                        base.to_owned()
+                    } else {
+                        format!("{base}{i}")
+                    };
+                    rows.push((code, text, 50_000 - i * 250, reading));
+                }
+            }
+            // Add ties and multi-syllable ambiguities.
+            rows.push(("women", "我们".into(), 95_000, &["wo", "men"]));
+            rows.push(("women", "我门".into(), 95_000, &["wo", "men"]));
+            rows.push(("jintian", "今天".into(), 90_000, &["jin", "tian"]));
+            rows.push(("xiawu", "下午".into(), 88_000, &["xia", "wu"]));
+            rows.push(("tushuguan", "图书馆".into(), 98_000, &["tu", "shu", "guan"]));
+            rows.push(("kanshu", "看书".into(), 86_000, &["kan", "shu"]));
+            rows.push(("kanshu", "砍树".into(), 86_000, &["kan", "shu"]));
+            rows.push(("xian", "先".into(), 60_000, &["xian"]));
+            rows.push(("xi", "西".into(), 60_000, &["xi"]));
+            rows.push(("an", "安".into(), 60_000, &["an"]));
+            rows.push(("xian", "西安".into(), 62_000, &["xi", "an"]));
+
+            let row_refs: Vec<_> = rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+            let dict = make_dict(&row_refs);
+
+            let mut k1 = encode_unicode("我们");
+            k1.extend_from_slice(&encode_unicode("今天"));
+            let mut k2 = encode_unicode("下午");
+            k2.extend_from_slice(&encode_unicode("去"));
+            let mut k3 = encode_unicode("图书馆");
+            k3.extend_from_slice(&encode_unicode("看书"));
+            let mut r1 = encode_unicode("看书");
+            r1.push(b'$');
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[
+                (&k1, 180_000),
+                (&k2, 190_000),
+                (&k3, 210_000),
+                (&r1, 150_000),
+            ]))
+            .unwrap();
+
+            let settings = BeamModelSettings::for_dictionary(
+                &dict,
+                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+            );
+            let inputs = [
+                "womenjintianxiawuqutushuguankanshu",
+                "womenxianqutushuguankanshu",
+                "wo",
+            ];
+            for input in inputs {
+                let analysis = SegmentationAnalysis::new(&dict, input, 1);
+                let search = BeamSearchSettings::new(16, 16);
+                for octagram in [None, Some(&model)] {
+                    let pruned = beam_candidates_with_analysis(
+                        &dict, &analysis, search, &settings, octagram, &[], None, None,
+                    )
+                    .unwrap();
+                    let full = beam_candidates_full_scan(
+                        &dict, &analysis, search, &settings, octagram, &[], None, None,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        pruned,
+                        full,
+                        "beam decode mismatch on input={input} has_gram={}",
+                        octagram.is_some()
+                    );
+                }
+            }
         }
     };
 }

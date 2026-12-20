@@ -34,7 +34,12 @@ use path::{candidate_has_permanent_user_entry, PathFlags};
 use path::{
     prune_paths, BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch,
 };
-use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
+#[cfg(test)]
+use ranking::rank_edge_entries;
+use ranking::{
+    edge_can_reach_floor, rank_edge_entries_with_mode, BeamRankCache, EdgeRankRequest,
+    RankEdgeScratch,
+};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -69,6 +74,10 @@ pub struct BeamStageTimings {
     pub bucket_cache_hits: u64,
     #[cfg(feature = "benchmark-timings")]
     pub ranked_rows: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub pruned_rows: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub pruned_edges: u64,
     #[cfg(feature = "benchmark-timings")]
     pub rank_cache_hits: u64,
     #[cfg(feature = "benchmark-timings")]
@@ -405,6 +414,29 @@ impl BeamLattice {
         floor.is_none_or(|floor| score_q16 >= floor)
     }
 
+    fn edge_score_floor(
+        &self,
+        end: usize,
+        is_correction: bool,
+        path_has_embedded_ascii: bool,
+        edge_reserve_embedded_ascii: bool,
+        edge_has_ascii: bool,
+    ) -> Option<i64> {
+        if is_correction {
+            self.retained_correction_score_floors[end]
+        } else if path_has_embedded_ascii || (edge_reserve_embedded_ascii && edge_has_ascii) {
+            match (
+                self.retained_exact_score_floors[end],
+                self.retained_embedded_ascii_score_floors[end],
+            ) {
+                (Some(exact), Some(embedded)) => Some(exact.min(embedded)),
+                _ => None,
+            }
+        } else {
+            self.retained_exact_score_floors[end]
+        }
+    }
+
     fn push_and_maybe_prune(&mut self, end: usize, path: PartialPath) {
         let (beam_width, paths_per_context, reserve, recombine) = self.beam_width_and_reserve(end);
         let target = &mut self.beams[end];
@@ -511,6 +543,16 @@ impl BeamLattice {
     /// Decodes complete paths reusing session-scoped prepared buckets and
     /// optional prefix beam cache from the preceding keystroke.
     pub(super) fn decode(
+        env: BeamDecodeEnv<'_, '_, '_>,
+        analysis: &SegmentationAnalysis,
+        search: BeamSearchSettings,
+        previous_beam_cache: Option<&BeamPrefixCache>,
+        timings: &mut BeamStageTimings,
+    ) -> Option<(Vec<RankedEntry>, Option<BeamPrefixCache>)> {
+        Self::decode_with_mode::<true>(env, analysis, search, previous_beam_cache, timings)
+    }
+
+    pub(super) fn decode_with_mode<const PRUNE: bool>(
         env: BeamDecodeEnv<'_, '_, '_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
@@ -632,7 +674,7 @@ impl BeamLattice {
         lattice.prune_scratch.long_sentence_diversity =
             code_len >= decoder_defaults::LONG_SENTENCE_BEAM_MIN_CODE_LEN;
         let initial_octagram_contexts = octagram_lease.take();
-        let (expanded, octagram_contexts) = lattice.expand_positions(
+        let (expanded, octagram_contexts) = lattice.expand_positions::<PRUNE>(
             env,
             &edges_by_start,
             &can_reach_end,
@@ -719,7 +761,7 @@ impl BeamLattice {
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn expand_positions<'cache, 'user, 'data>(
+    fn expand_positions<'cache, 'user, 'data, const PRUNE: bool>(
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
         edges_by_start: &[Vec<BeamEdge<'user>>],
@@ -772,7 +814,7 @@ impl BeamLattice {
                     {
                         continue;
                     }
-                    self.expand_position_paths(
+                    self.expand_position_paths::<PRUNE>(
                         env,
                         position,
                         code_len,
@@ -803,7 +845,7 @@ impl BeamLattice {
                 if current.is_empty() || !can_reach_end[position] {
                     continue;
                 }
-                self.expand_position_paths(
+                self.expand_position_paths::<PRUNE>(
                     env,
                     position,
                     code_len,
@@ -832,7 +874,7 @@ impl BeamLattice {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn expand_position_paths<'cache, 'user, 'data>(
+    fn expand_position_paths<'cache, 'user, 'data, const PRUNE: bool>(
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
         position: usize,
@@ -922,31 +964,76 @@ impl BeamLattice {
                 {
                     continue;
                 }
+                let path_ctx = PathScoringContext {
+                    score_q16: path.score_q16,
+                    octagram_score_q16: path.octagram_score_q16,
+                    edge_count: path.edge_count,
+                    last_word: self.arena.word(path.last_word_id),
+                    history: path_history.as_ref(),
+                };
+                let ends_input = search_edge.edge.end == code_len;
+                let request = EdgeRankRequest {
+                    env,
+                    path: &path_ctx,
+                    edge: search_edge,
+                    prepared: prepared_data,
+                    ends_input,
+                    prepared_context: prepared_context.as_ref(),
+                };
                 let rank_status = {
-                    let path_ctx = PathScoringContext {
-                        score_q16: path.score_q16,
-                        octagram_score_q16: path.octagram_score_q16,
-                        edge_count: path.edge_count,
-                        last_word: self.arena.word(path.last_word_id),
-                        history: path_history.as_ref(),
-                    };
-                    let request = EdgeRankRequest {
-                        env,
-                        path: &path_ctx,
-                        edge: search_edge,
-                        prepared: prepared_data,
-                        ends_input: search_edge.edge.end == code_len,
-                        prepared_context: prepared_context.as_ref(),
-                    };
+                    if PRUNE {
+                        let is_correction = path.flags.correction_edits > 0
+                            || search_edge.edge.correction_edits > 0;
+                        let path_has_embedded =
+                            !is_correction && path.flags.has_reservable_embedded_ascii;
+                        let edge_has_ascii = prepared_data.dictionary_entries.shape_flags
+                            & crate::scoring::BUCKET_HAS_ASCII
+                            != 0;
+                        if let Some(floor) = self.edge_score_floor(
+                            search_edge.edge.end,
+                            is_correction,
+                            path_has_embedded,
+                            search_edge.edge.reserve_embedded_ascii,
+                            edge_has_ascii,
+                        ) {
+                            let prior_word_is_ascii =
+                                path.edge_count > 0 && path_ctx.last_word.is_ascii();
+                            let reachable = yivacy_rules::measure_stage!(
+                                timings,
+                                score_ns,
+                                edge_can_reach_floor(
+                                    &request,
+                                    prior_word_is_ascii,
+                                    floor,
+                                    rank_cache
+                                )
+                            );
+                            if !reachable {
+                                #[cfg(feature = "benchmark-timings")]
+                                {
+                                    timings.pruned_edges += 1;
+                                    timings.pruned_rows +=
+                                        prepared_data.row_count(search_edge) as u64;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     yivacy_rules::measure_stage!(
                         timings,
                         score_ns,
-                        rank_edge_entries(&request, score_cache, rank_cache, rank_scratch)
+                        rank_edge_entries_with_mode::<PRUNE>(
+                            &request,
+                            score_cache,
+                            rank_cache,
+                            rank_scratch
+                        )
                     )
                 }?;
                 #[cfg(feature = "benchmark-timings")]
                 {
                     timings.ranked_rows += rank_status.scanned_rows as u64;
+                    timings.pruned_rows += rank_status.pruned_rows as u64;
                     timings.rank_cache_hits += u64::from(rank_status.cache_hit);
                     timings.static_rank_cache_hits += u64::from(rank_status.static_cache_hit);
                     timings.static_rank_cache_lookups += u64::from(rank_status.static_cache_lookup);
@@ -1037,6 +1124,41 @@ pub(crate) fn beam_candidates_with_analysis(
     };
     let mut timings = BeamStageTimings::default();
     BeamLattice::decode(
+        BeamDecodeEnv {
+            dictionary,
+            settings,
+            scoring: &scoring,
+            cancellation,
+        },
+        analysis,
+        search,
+        None,
+        &mut timings,
+    )
+    .map(|(candidates, _)| candidates)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn beam_candidates_full_scan(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    search: BeamSearchSettings,
+    settings: &BeamModelSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<RankedEntry>> {
+    let scoring = BeamScoringContext {
+        octagram,
+        initial_context,
+        octagram_context: "",
+        user_context,
+        user_context_word: None,
+    };
+    let mut timings = BeamStageTimings::default();
+    BeamLattice::decode_with_mode::<false>(
         BeamDecodeEnv {
             dictionary,
             settings,

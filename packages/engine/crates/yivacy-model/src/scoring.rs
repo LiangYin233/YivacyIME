@@ -57,9 +57,17 @@ pub(super) struct PreparedBeamEntry {
     pub(super) metadata: PreparedEntryMetadata,
 }
 
+pub(super) const BUCKET_HAS_ASCII: u8 = 1 << 0;
+pub(super) const BUCKET_HAS_NON_ASCII: u8 = 1 << 1;
+pub(super) const BUCKET_HAS_SINGLE_CHAR: u8 = 1 << 2;
+pub(super) const BUCKET_HAS_MULTI_CHAR: u8 = 1 << 3;
+
 pub(super) struct PreparedBeamBucketData {
     pub(super) entries: Box<[PreparedBeamEntry]>,
     pub(super) sorted_by_static_score: bool,
+    pub(super) max_score_q16: i32,
+    pub(super) max_function_word_bonus_q16: i32,
+    pub(super) shape_flags: u8,
 }
 
 pub(super) type PreparedBeamBucket = Arc<PreparedBeamBucketData>;
@@ -255,6 +263,11 @@ pub(super) struct BeamScoringContext<'a> {
     pub(super) octagram_context: &'a str,
     pub(super) user_context: Option<&'a dyn ContextScoreSnapshot>,
     pub(super) user_context_word: Option<&'a str>,
+}
+
+pub(super) fn is_single_char(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some() && chars.next().is_none()
 }
 
 pub(super) fn function_word_bonus_q16(text: &str, code: &str, has_octagram: bool) -> i32 {
@@ -593,6 +606,9 @@ impl PreparedEntryCache {
                     Arc::new(PreparedBeamBucketData {
                         entries: Box::default(),
                         sorted_by_static_score: true,
+                        max_score_q16: i32::MIN,
+                        max_function_word_bonus_q16: 0,
+                        shape_flags: 0,
                     })
                 });
             return Arc::clone(&EMPTY);
@@ -607,6 +623,32 @@ impl PreparedEntryCache {
 
         let (entries, sorted_by_static_score) =
             prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
+        let has_octagram = octagram.is_some();
+        let mut max_score_q16 = i32::MIN;
+        let mut max_function_word_bonus_q16 = 0i32;
+        let mut shape_flags = 0u8;
+        for row in &entries {
+            let entry = dictionary.entry_view(row.key_id, row.row_id);
+            let text = entry.text();
+            max_score_q16 = max_score_q16.max(row.metadata.score_q16());
+            max_function_word_bonus_q16 = max_function_word_bonus_q16.max(function_word_bonus_q16(
+                text,
+                entry.code(),
+                has_octagram,
+            ));
+            if text.is_ascii() {
+                shape_flags |= BUCKET_HAS_ASCII;
+            } else {
+                shape_flags |= BUCKET_HAS_NON_ASCII;
+            }
+            if has_octagram {
+                if is_single_char(text) {
+                    shape_flags |= BUCKET_HAS_SINGLE_CHAR;
+                } else {
+                    shape_flags |= BUCKET_HAS_MULTI_CHAR;
+                }
+            }
+        }
         #[cfg(feature = "benchmark-timings")]
         {
             self.prepared_rows += entries.len();
@@ -614,6 +656,9 @@ impl PreparedEntryCache {
         let bucket: PreparedBeamBucket = Arc::new(PreparedBeamBucketData {
             entries: entries.into_boxed_slice(),
             sorted_by_static_score,
+            max_score_q16,
+            max_function_word_bonus_q16,
+            shape_flags,
         });
         if self.buckets.len() < cache_defaults::MAX_PREPARED_BUCKETS {
             self.buckets.insert(key, Arc::clone(&bucket));

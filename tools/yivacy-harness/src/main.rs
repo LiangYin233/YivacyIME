@@ -153,9 +153,21 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
             } else {
                 static_hits as f64 / static_lookups as f64 * 100.0
             };
+            let ranked_rows = stages.work["beam_ranked_rows"].total;
+            let pruned_rows = stages.work["beam_pruned_rows"].total;
+            let pruned_edges = stages.work["beam_pruned_edges"].total;
+            let total_rows = ranked_rows + pruned_rows;
+            let prune_rate = if total_rows == 0 {
+                0.0
+            } else {
+                pruned_rows as f64 / total_rows as f64 * 100.0
+            };
             println!(
-                "beam_work ranked_rows={} rank_hits={} static_hits={}/{} ({:.2}%) dynamic_evals={} expanded_paths={}",
-                stages.work["beam_ranked_rows"].total,
+                "beam_work ranked_rows={} pruned_rows={} ({:.2}%) pruned_edges={} rank_hits={} static_hits={}/{} ({:.2}%) dynamic_evals={} expanded_paths={}",
+                ranked_rows,
+                pruned_rows,
+                prune_rate,
+                pruned_edges,
                 stages.work["beam_rank_cache_hits"].total,
                 static_hits,
                 static_lookups,

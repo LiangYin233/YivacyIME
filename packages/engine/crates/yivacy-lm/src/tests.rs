@@ -264,6 +264,60 @@ macro_rules! yivacy_tests {
                 assert!(net_ctx <= coll_upper);
             }
         }
+
+        #[test]
+        fn collocation_upper_bounds_distinguish_weak_strong_empty_and_extreme_scales() {
+            let mut key_ab = encode_unicode("甲");
+            key_ab.extend_from_slice(&encode_unicode("乙"));
+            let mut key_rear = encode_unicode("丙");
+            key_rear.push(b'$');
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[
+                (&key_ab, 200_000),
+                (&key_rear, 250_000),
+            ]))
+            .unwrap();
+            let q16 = yivacy_rules::octagram_defaults::Q16_PER_SCORE_POINT;
+
+            // Empty / dead context has zero collocation bound.
+            let empty_ctx = model.prepare_context_history(&[]);
+            assert_eq!(
+                model.collocation_upper_bounds_q16(&empty_ctx, q16),
+                CollocationUpperQ16::default()
+            );
+
+            // Non-full 1-char live suffix ('丙甲' -> only '甲' is live) gets WEAK penalty for single-char words.
+            let partial_live = model.prepare_context_history(&['丙', '甲']);
+            let full_live = model.prepare_context_history(&['甲']);
+            let partial_bounds = model.collocation_upper_bounds_q16(&partial_live, q16);
+            let full_bounds = model.collocation_upper_bounds_q16(&full_live, q16);
+            assert_eq!(partial_bounds, partial_live.collocation_bounds_q16());
+            assert_eq!(full_bounds, full_live.collocation_bounds_q16());
+            assert!(
+                partial_bounds.single_char < full_bounds.single_char,
+                "weak 1-char penalty bound ({}) should be tighter than strong ({})",
+                partial_bounds.single_char,
+                full_bounds.single_char
+            );
+            assert_eq!(partial_bounds.multi_char, full_bounds.multi_char);
+
+            // Actual score stays <= computed bound.
+            let yi = model.prepare_word("乙");
+            let yi_raw = model.score_prepared_word_context_only(&partial_live, &yi);
+            let yi_q16 = ((yi_raw - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
+                * q16)
+                .round() as i32;
+            assert!(yi_q16 <= partial_bounds.single_char);
+
+            // Non-finite or negative scale falls back conservatively to i32::MAX.
+            assert_eq!(
+                model.collocation_upper_bounds_q16(&full_live, f64::NAN).any,
+                i32::MAX
+            );
+            assert_eq!(
+                model.collocation_upper_bounds_q16(&full_live, -1.0).any,
+                i32::MAX
+            );
+        }
     };
     (prediction) => {
         use super::*;

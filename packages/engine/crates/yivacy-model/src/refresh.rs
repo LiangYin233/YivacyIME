@@ -22,7 +22,7 @@ use crate::DictionaryReranker;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::{OctagramModel, TextScoringContext};
+use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{
@@ -40,6 +40,8 @@ pub struct CandidateInput<'a> {
     pub user_context_word: Option<&'a str>,
     /// Trailing committed text used to condition neural reranking on the left context.
     pub reranker_context: TextScoringContext<&'a str>,
+    /// Optional caller-owned cache for single-character logits, scoped to one session.
+    pub char_logits_cache: Option<&'a CharLogitsCache>,
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
@@ -138,6 +140,7 @@ pub fn refresh(
             model,
             params: input.parameters.reranker,
             context: input.reranker_context,
+            char_logits_cache: input.char_logits_cache,
         }),
         &canonical_code,
         single_final_query,

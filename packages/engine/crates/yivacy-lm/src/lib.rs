@@ -16,8 +16,8 @@ pub use octagram::{
 };
 pub use prediction::{NextPrediction, NextPredictionSources};
 pub use reranker::{
-    CharPrediction, LinearEosPolicy, NeuralReranker, RerankCandidate, TextScoringContext,
-    RERANKER_CONTEXT_CHARS, RERANKER_MAX_SEQUENCE_LENGTH,
+    CharLogitsCache, CharPrediction, LinearEosPolicy, NeuralReranker, RerankCandidate,
+    TextScoringContext, RERANKER_CONTEXT_CHARS, RERANKER_MAX_SEQUENCE_LENGTH,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

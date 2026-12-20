@@ -84,6 +84,7 @@ pub struct Session {
     last_committed_learning_word: Option<String>,
     candidate_learning: CandidateLearning,
     refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
+    char_logits_cache: Arc<yivacy_lm::CharLogitsCache>,
     candidates_current: bool,
     mode: CompositionMode,
     #[cfg(feature = "benchmark-timings")]
@@ -260,6 +261,7 @@ impl Session {
             last_committed_learning_word: None,
             candidate_learning: CandidateLearning::new(1),
             refresh_cache: None,
+            char_logits_cache: Arc::new(yivacy_lm::CharLogitsCache::new()),
             candidates_current: true,
             mode: CompositionMode::Normal,
             #[cfg(feature = "benchmark-timings")]
@@ -507,6 +509,10 @@ impl Session {
     fn clear_model_left_context(&mut self) {
         self.committed_gram_context.clear();
         self.committed_reranker_context.clear();
+        if !self.char_logits_cache.is_empty() || Arc::strong_count(&self.char_logits_cache) > 1 {
+            self.char_logits_cache.clear();
+            self.char_logits_cache = Arc::new(yivacy_lm::CharLogitsCache::new());
+        }
         if self.host_context_authoritative {
             self.refresh_cache = None;
         }
@@ -597,6 +603,7 @@ impl Session {
             },
             prior_utf16_len: selected_utf16_len(selection_history),
             refresh_cache: self.refresh_cache.clone(),
+            char_logits_cache: Arc::clone(&self.char_logits_cache),
             next_candidate_id: self.candidate_learning.next_id(),
             allow_extension: selection_history.is_empty(),
         }

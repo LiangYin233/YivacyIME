@@ -1254,6 +1254,102 @@ macro_rules! yivacy_tests {
                 assert!(host_snapshot.candidates[0].has_attribute(CandidateAttribute::Onnx));
             }
         }
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn session_char_logits_cache_is_isolated_cleared_and_matches_uncached() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("雨", ["yu"], 100_000),
+                DictionaryEntry::from_syllables("鱼", ["yu"], 90_000),
+                DictionaryEntry::from_syllables("语", ["yu"], 80_000),
+            ]);
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.context_enabled = true;
+            let engine = Engine::from_parameters(dict, parameters)
+                .unwrap()
+                .with_reranker_model(Arc::new(reranker));
+
+            let context = "这条河里有很多";
+            let mut session_a = engine.new_session();
+            let mut session_b = engine.new_session();
+            assert!(!Arc::ptr_eq(
+                &session_a.char_logits_cache,
+                &session_b.char_logits_cache
+            ));
+
+            // Session A caches logits for its Provided context; Session B stays empty.
+            session_a
+                .set_left_context(LeftContext::Provided(context))
+                .unwrap();
+            let snap_a1 = insert(&mut session_a, "yu");
+            assert_eq!(session_a.char_logits_cache.len(), 1);
+            assert!(session_b.char_logits_cache.is_empty());
+
+            let projection = |candidates: &[Candidate]| {
+                candidates
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.text.clone(),
+                            c.score_q16,
+                            c.attributes.clone(),
+                            c.source,
+                            c.consumed_code_len,
+                            c.code.clone(),
+                            c.annotation.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+            // Repeated refresh and backspace-retype preserve identical candidates and commit text.
+            let snap_a_refresh = session_a.refresh_candidates().unwrap();
+            assert_eq!(
+                projection(&snap_a_refresh.candidates),
+                projection(&snap_a1.candidates)
+            );
+            session_a.handle(Action::Backspace).unwrap();
+            let snap_a_retype = insert(&mut session_a, "u");
+            assert_eq!(
+                projection(&snap_a_retype.candidates),
+                projection(&snap_a1.candidates)
+            );
+            assert_eq!(session_a.char_logits_cache.len(), 1);
+
+            // Host context never populates the session cache and yields identical candidates.
+            session_b
+                .set_left_context(LeftContext::Host(context))
+                .unwrap();
+            let snap_host = insert(&mut session_b, "yu");
+            assert!(session_b.char_logits_cache.is_empty());
+            assert_eq!(
+                projection(&snap_a1.candidates),
+                projection(&snap_host.candidates)
+            );
+
+            let commit_a = commit(&mut session_a);
+            let commit_host = commit(&mut session_b);
+            assert_eq!(
+                commit_a.committed.as_ref().map(|c| &c.text),
+                commit_host.committed.as_ref().map(|c| &c.text)
+            );
+
+            // Context invalidation (Reset) clears and replaces the session cache.
+            let weak_before_reset = Arc::downgrade(&session_a.char_logits_cache);
+            session_a.handle(Action::Reset).unwrap();
+            assert!(weak_before_reset.upgrade().is_none());
+            assert!(session_a.char_logits_cache.is_empty());
+
+            // Session destruction releases the cache immediately.
+            session_a
+                .set_left_context(LeftContext::Provided(context))
+                .unwrap();
+            let _ = insert(&mut session_a, "yu");
+            assert_eq!(session_a.char_logits_cache.len(), 1);
+            let weak_before_drop = Arc::downgrade(&session_a.char_logits_cache);
+            drop(session_a);
+            assert!(weak_before_drop.upgrade().is_none());
+        }
         #[test]
         fn mixed_input_session_supports_case_insensitive_typing_idle_shift_passthrough_and_learning(
         ) {
@@ -2259,6 +2355,7 @@ macro_rules! yivacy_tests {
                 octagram_context: String::new(),
                 user_context_word: None,
                 reranker_context: yivacy_lm::TextScoringContext::Session(String::new()),
+                char_logits_cache: Arc::new(yivacy_lm::CharLogitsCache::new()),
                 prior_utf16_len: 0,
                 refresh_cache: None,
                 next_candidate_id: 1,

@@ -25,6 +25,7 @@ pub(crate) struct RerankerBinding<'a> {
     pub(crate) model: &'a DictionaryReranker,
     pub(crate) params: RerankerParameters,
     pub(crate) context: yivacy_lm::TextScoringContext<&'a str>,
+    pub(crate) char_logits_cache: Option<&'a yivacy_lm::CharLogitsCache>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,9 +142,17 @@ impl<'a> CandidateRanker<'a> {
                     )
                 })
                 .collect();
-            return binding
-                .model
-                .rerank_characters(context.text(), &characters, cancellation);
+            return match binding.char_logits_cache {
+                Some(cache) => binding.model.rerank_characters_with_cache(
+                    context,
+                    &characters,
+                    cache,
+                    cancellation,
+                ),
+                None => binding
+                    .model
+                    .rerank_characters(context, &characters, cancellation),
+            };
         }
         for &index in indices {
             let entry = &mut entries[index];

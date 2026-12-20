@@ -9,12 +9,21 @@ use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 
 use super::RERANKER_MAX_SEQUENCE_LENGTH;
 pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
+
+/// Default capacity for the bounded last-position logits LRU cache.
+///
+/// Each entry holds one full vocabulary row (~28.6 KiB for the bundled 7320-dim
+/// model), so four lazily allocated entries cap memory near 114 KiB while
+/// covering repeated refreshes, backspace/retype, and short context toggles.
+pub(super) const DEFAULT_LAST_LOGITS_CACHE_ENTRIES: usize = 4;
+
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
 
 static ORT_ENV: OnceLock<Result<Environment, ErrorCode>> = OnceLock::new();
 
@@ -143,11 +152,265 @@ impl LmScoreCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum ContextSource {
+    Session,
+    Host,
+}
+
+impl From<super::TextScoringContext<&str>> for ContextSource {
+    fn from(context: super::TextScoringContext<&str>) -> Self {
+        match context {
+            super::TextScoringContext::Session(_) => Self::Session,
+            super::TextScoringContext::Host(_) => Self::Host,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) struct SpecialTokens {
+    pub(super) pad_id: i64,
+    pub(super) unk_id: i64,
+    pub(super) bos_id: i64,
+    pub(super) eos_id: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) struct LastLogitsCacheKey {
+    pub(super) model_id: u64,
+    pub(super) context_source: ContextSource,
+    pub(super) special_tokens: SpecialTokens,
+    pub(super) prefix_tokens: Box<[i64]>,
+}
+
+impl LastLogitsCacheKey {
+    fn matches(
+        &self,
+        model_id: u64,
+        context_source: ContextSource,
+        special_tokens: SpecialTokens,
+        prefix_tokens: &[i64],
+    ) -> bool {
+        self.model_id == model_id
+            && self.context_source == context_source
+            && self.special_tokens == special_tokens
+            && self.prefix_tokens.as_ref() == prefix_tokens
+    }
+}
+
+struct LastLogitsEntry {
+    key: LastLogitsCacheKey,
+    logits: Vec<f32>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct LastLogitsCacheStats {
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+    pub(super) evictions: u64,
+    pub(super) bypasses: u64,
+    pub(super) entries: usize,
+}
+
+/// Bounded in-memory LRU cache for last-position raw logits vectors.
+///
+/// Entries are ordered from least-recently-used (`entries[0]`) to
+/// most-recently-used (`entries.last()`). Lookups borrow the stored slice
+/// directly without cloning the logits vector.
+pub(super) struct LastLogitsCache {
+    max_entries: usize,
+    generation: u64,
+    entries: Vec<LastLogitsEntry>,
+    #[cfg(test)]
+    stats: LastLogitsCacheStats,
+}
+
+impl Default for LastLogitsCache {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_LAST_LOGITS_CACHE_ENTRIES)
+    }
+}
+
+impl LastLogitsCache {
+    pub(super) fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            generation: 0,
+            entries: Vec::new(),
+            #[cfg(test)]
+            stats: LastLogitsCacheStats::default(),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        #[cfg(test)]
+        {
+            self.stats.entries = 0;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_bypass(&mut self) {
+        self.stats.bypasses += 1;
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> LastLogitsCacheStats {
+        LastLogitsCacheStats {
+            entries: self.entries.len(),
+            ..self.stats
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_stats(&mut self) {
+        self.stats = LastLogitsCacheStats {
+            entries: self.entries.len(),
+            ..Default::default()
+        };
+    }
+
+    #[cfg(test)]
+    pub(super) fn allocated_bytes(&self) -> usize {
+        let vec_shell = self.entries.capacity() * std::mem::size_of::<LastLogitsEntry>();
+        let payloads: usize = self
+            .entries
+            .iter()
+            .map(|entry| {
+                entry.logits.capacity() * std::mem::size_of::<f32>()
+                    + entry.key.prefix_tokens.len() * std::mem::size_of::<i64>()
+            })
+            .sum();
+        vec_shell + payloads
+    }
+
+    /// Looks up `key` parts without allocating and promotes a hit to MRU.
+    /// Returns the borrowed logits slice on hit, or `None` on miss.
+    pub(super) fn get(
+        &mut self,
+        model_id: u64,
+        context_source: ContextSource,
+        special_tokens: SpecialTokens,
+        prefix_tokens: &[i64],
+    ) -> Option<&[f32]> {
+        let pos = self.entries.iter().rposition(|entry| {
+            entry
+                .key
+                .matches(model_id, context_source, special_tokens, prefix_tokens)
+        });
+        let Some(pos) = pos else {
+            #[cfg(test)]
+            {
+                self.stats.misses += 1;
+            }
+            return None;
+        };
+        let last = self.entries.len() - 1;
+        if pos != last {
+            self.entries[pos..].rotate_left(1);
+        }
+        #[cfg(test)]
+        {
+            self.stats.hits += 1;
+        }
+        Some(
+            self.entries
+                .last()
+                .expect("matched cache entry must exist")
+                .logits
+                .as_slice(),
+        )
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        expected_generation: u64,
+        key: LastLogitsCacheKey,
+        logits: &[f32],
+    ) {
+        if expected_generation != self.generation || self.max_entries == 0 {
+            return;
+        }
+        // Drop entries produced by an earlier model instance when switching models.
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.key.model_id != key.model_id)
+        {
+            self.entries.clear();
+        }
+        if let Some(pos) = self.entries.iter().rposition(|entry| entry.key == key) {
+            let target = &mut self.entries[pos].logits;
+            copy_logits_into(target, logits);
+            let last = self.entries.len() - 1;
+            if pos != last {
+                self.entries[pos..].rotate_left(1);
+            }
+            #[cfg(test)]
+            {
+                self.stats.entries = self.entries.len();
+            }
+            return;
+        }
+        if self.entries.len() < self.max_entries {
+            self.entries.push(LastLogitsEntry {
+                key,
+                logits: logits.to_vec(),
+            });
+        } else {
+            let victim = &mut self.entries[0];
+            victim.key = key;
+            copy_logits_into(&mut victim.logits, logits);
+            if self.entries.len() > 1 {
+                self.entries.rotate_left(1);
+            }
+            #[cfg(test)]
+            {
+                self.stats.evictions += 1;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.stats.entries = self.entries.len();
+        }
+    }
+}
+
+fn copy_logits_into(dest: &mut Vec<f32>, src: &[f32]) {
+    if dest.len() == src.len() {
+        dest.copy_from_slice(src);
+    } else {
+        dest.clear();
+        dest.extend_from_slice(src);
+    }
+}
+
 pub(crate) struct OrtLmScorer {
+    model_id: u64,
     session: Mutex<Session>,
     tokenizer: BpeTokenizer,
     cache: Mutex<LmScoreCache>,
+    last_logits_cache: Mutex<LastLogitsCache>,
     active_cancellable_run: Mutex<Option<Arc<ort::session::RunOptions>>>,
+    #[cfg(test)]
+    onnx_calls: AtomicU64,
 }
 
 struct ActiveRunGuard<'a> {
@@ -189,16 +452,49 @@ impl OrtLmScorer {
 
         validate_input_shape(&session)?;
         Ok(Self {
+            model_id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
             session: Mutex::new(session),
             tokenizer,
             cache: Mutex::new(LmScoreCache::default()),
+            last_logits_cache: Mutex::new(LastLogitsCache::default()),
             active_cancellable_run: Mutex::new(None),
+            #[cfg(test)]
+            onnx_calls: AtomicU64::new(0),
         })
     }
 
     #[cfg(test)]
     pub(super) fn cache_for_test(&self) -> std::sync::MutexGuard<'_, LmScoreCache> {
         self.cache.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_logits_cache_for_test(&self) -> std::sync::MutexGuard<'_, LastLogitsCache> {
+        self.last_logits_cache.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn onnx_call_count(&self) -> u64 {
+        self.onnx_calls.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_onnx_call_count(&self) {
+        self.onnx_calls.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn model_id(&self) -> u64 {
+        self.model_id
+    }
+
+    fn special_tokens(&self) -> SpecialTokens {
+        SpecialTokens {
+            pad_id: self.tokenizer.pad_id,
+            unk_id: self.tokenizer.unk_id,
+            bos_id: self.tokenizer.bos_id,
+            eos_id: self.tokenizer.eos_id,
+        }
     }
 
     pub(super) fn terminate_cancellable_run(&self) {
@@ -218,18 +514,67 @@ impl OrtLmScorer {
             .is_some()
     }
 
+    fn with_last_position_logits<T>(
+        &self,
+        context: super::TextScoringContext<&str>,
+        cache: Option<&Mutex<LastLogitsCache>>,
+        cancellation: Option<&AtomicBool>,
+        score: impl FnOnce(&[f32]) -> Option<T>,
+    ) -> Option<T> {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let context_source = ContextSource::from(context);
+        let use_cache = context_source == ContextSource::Session;
+        let (mut prefix, prefix_len) = self.tokenizer.encode_with_context(
+            context.text(),
+            "",
+            RERANKER_MAX_SEQUENCE_LENGTH,
+        )?;
+        prefix.truncate(prefix_len);
+        let special_tokens = self.special_tokens();
+        let target_cache = cache.unwrap_or(&self.last_logits_cache);
+        let lock_cache = || {
+            target_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let captured_generation = if use_cache {
+            let mut guard = lock_cache();
+            if let Some(last_position) =
+                guard.get(self.model_id, context_source, special_tokens, &prefix)
+            {
+                return score(last_position);
+            }
+            guard.generation()
+        } else {
+            #[cfg(test)]
+            lock_cache().record_bypass();
+            0
+        };
+        let cache_key = use_cache.then(|| LastLogitsCacheKey {
+            model_id: self.model_id,
+            context_source,
+            special_tokens,
+            prefix_tokens: prefix.clone().into_boxed_slice(),
+        });
+        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
+            let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+            if let Some(key) = cache_key {
+                lock_cache().insert(captured_generation, key, last_position);
+            }
+            score(last_position)
+        })
+    }
+
     pub(super) fn score_next_characters<'a>(
         &self,
-        left_context: &str,
+        context: super::TextScoringContext<&str>,
         texts: impl Iterator<Item = &'a str>,
+        cache: Option<&Mutex<LastLogitsCache>>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<f32>> {
-        let (mut prefix, prefix_len) =
-            self.tokenizer
-                .encode_with_context(left_context, "", RERANKER_MAX_SEQUENCE_LENGTH)?;
-        prefix.truncate(prefix_len);
-        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
-            let last_position = &logits[(prefix_len - 1) * vocab_size..];
+        self.with_last_position_logits(context, cache, cancellation, |last_position| {
             // All candidates share the softmax denominator at this position.
             texts
                 .map(|text| last_position.get(self.tokenizer.token_id(text)?).copied())
@@ -237,23 +582,19 @@ impl OrtLmScorer {
         })
     }
 
-    /// Predicts the `top_k` most likely next characters after `left_context`.
+    /// Predicts the `top_k` most likely next characters after `context`.
     pub(super) fn predict_next_characters(
         &self,
-        left_context: &str,
+        context: super::TextScoringContext<&str>,
         top_k: usize,
+        cache: Option<&Mutex<LastLogitsCache>>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<CharPrediction>> {
         if top_k == 0 {
             return Some(Vec::new());
         }
-        let (mut prefix, prefix_len) =
-            self.tokenizer
-                .encode_with_context(left_context, "", RERANKER_MAX_SEQUENCE_LENGTH)?;
-        prefix.truncate(prefix_len);
         let char_ids = self.tokenizer.cjk_char_ids();
-        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
-            let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+        self.with_last_position_logits(context, cache, cancellation, |last_position| {
             Some(select_top_k(last_position, char_ids, top_k))
         })
     }
@@ -458,6 +799,8 @@ impl OrtLmScorer {
             return None;
         }
         let _active_run: Option<Arc<ort::session::RunOptions>>;
+        #[cfg(test)]
+        self.onnx_calls.fetch_add(1, Ordering::Relaxed);
         let outputs = if cancellation.is_some() {
             let run_options = Arc::new(ort::session::RunOptions::new().ok()?);
             *self

@@ -197,6 +197,7 @@ pub(crate) fn candidate_input<'a>(
         octagram_context: "",
         user_context_word: None,
         reranker_context: "".into(),
+        char_logits_cache: None,
         prior_utf16_len: 0,
         parameters,
         previous_cache: None,

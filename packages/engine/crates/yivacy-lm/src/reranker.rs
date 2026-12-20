@@ -10,12 +10,12 @@ mod tokenizer;
 #[cfg(feature = "neural-reranker")]
 use features::{build_feature_rows, LinearRerankerWeights};
 #[cfg(feature = "neural-reranker")]
-use ort_backend::{LmTextScore, OrtLmScorer};
+use ort_backend::{LastLogitsCache, LmTextScore, OrtLmScorer};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 #[cfg(feature = "neural-reranker")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[cfg(feature = "neural-reranker")]
 use tokenizer::BpeTokenizer;
 #[cfg(feature = "neural-reranker")]
@@ -142,6 +142,100 @@ pub struct CharPrediction {
 #[cfg(feature = "neural-reranker")]
 pub(super) fn is_unified_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
+}
+
+/// Thread-safe, per-session bounded cache for last-position character logits.
+///
+/// Pass one instance per input session to prevent cross-session sharing while
+/// letting repeated refreshes, backspace/retype, and next-character prediction
+/// reuse the same raw logits vector.
+#[cfg(feature = "neural-reranker")]
+#[derive(Default)]
+pub struct CharLogitsCache {
+    inner: Mutex<LastLogitsCache>,
+}
+
+/// Stub cache handle compiled when the `neural-reranker` feature is disabled.
+#[cfg(not(feature = "neural-reranker"))]
+#[derive(Default)]
+pub struct CharLogitsCache;
+
+impl fmt::Debug for CharLogitsCache {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CharLogitsCache")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "neural-reranker")]
+impl CharLogitsCache {
+    /// Creates an empty cache with the default bounded LRU capacity.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an empty cache retaining at most `max_entries` contexts.
+    #[must_use]
+    pub fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            inner: Mutex::new(LastLogitsCache::with_capacity(max_entries)),
+        }
+    }
+
+    /// Drops every cached logits entry and releases its backing buffers.
+    pub fn clear(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Number of cached contexts currently retained.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Whether no cached contexts are currently retained.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(not(feature = "neural-reranker"))]
+impl CharLogitsCache {
+    /// Creates a no-op cache handle when compiled without `neural-reranker`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Creates a no-op cache handle when compiled without `neural-reranker`.
+    #[must_use]
+    pub fn with_capacity(_max_entries: usize) -> Self {
+        Self
+    }
+
+    /// No-op when compiled without `neural-reranker`.
+    pub fn clear(&self) {}
+
+    /// Always returns `0` when compiled without `neural-reranker`.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        0
+    }
+
+    /// Always returns `true` when compiled without `neural-reranker`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(feature = "neural-reranker")]
@@ -376,10 +470,38 @@ impl NeuralReranker {
     ///
     /// Candidates must each consist of one vocabulary character. Returns `None`
     /// if inference fails or the refresh is cancelled.
-    pub fn rerank_characters(
+    pub fn rerank_characters<'a>(
         &self,
-        left_context: &str,
+        left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[(&Candidate, Option<(f64, i32)>)],
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        self.rerank_characters_impl(left_context.into(), candidates, None, cancellation)
+    }
+
+    /// Ranks single-character candidates using a caller-owned session logits cache.
+    ///
+    /// [`TextScoringContext::Host`] bypasses `cache` without reading or writing it.
+    pub fn rerank_characters_with_cache<'a>(
+        &self,
+        left_context: impl Into<TextScoringContext<&'a str>>,
+        candidates: &[(&Candidate, Option<(f64, i32)>)],
+        cache: &CharLogitsCache,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        self.rerank_characters_impl(
+            left_context.into(),
+            candidates,
+            Some(&cache.inner),
+            cancellation,
+        )
+    }
+
+    fn rerank_characters_impl(
+        &self,
+        context: TextScoringContext<&str>,
+        candidates: &[(&Candidate, Option<(f64, i32)>)],
+        cache: Option<&Mutex<LastLogitsCache>>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         let texts = candidates
@@ -388,7 +510,7 @@ impl NeuralReranker {
         let logits = self
             .inner
             .scorer
-            .score_next_characters(left_context, texts, cancellation)?;
+            .score_next_characters(context, texts, cache, cancellation)?;
         #[cfg(feature = "evaluation-diagnostics")]
         crate::diagnostics::scores("char_logit", &logits);
         let scores: Vec<f32> = candidates
@@ -416,15 +538,15 @@ impl NeuralReranker {
     /// Predicts the `top_k` most likely next characters after `left_context`.
     ///
     /// Returns `None` if inference fails or the prediction is cancelled.
-    pub fn predict_next(
+    pub fn predict_next<'a>(
         &self,
-        left_context: &str,
+        left_context: impl Into<TextScoringContext<&'a str>>,
         top_k: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<CharPrediction>> {
         self.inner
             .scorer
-            .predict_next_characters(left_context, top_k, cancellation)
+            .predict_next_characters(left_context.into(), top_k, None, cancellation)
     }
 }
 
@@ -512,10 +634,21 @@ impl NeuralReranker {
     }
 
     /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_characters(
+    pub fn rerank_characters<'a>(
         &self,
-        _left_context: &str,
+        _left_context: impl Into<TextScoringContext<&'a str>>,
         candidates: &[(&Candidate, Option<(f64, i32)>)],
+        _cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        Some((0..candidates.len()).collect())
+    }
+
+    /// Returns identity ordering when compiled without `neural-reranker`.
+    pub fn rerank_characters_with_cache<'a>(
+        &self,
+        _left_context: impl Into<TextScoringContext<&'a str>>,
+        candidates: &[(&Candidate, Option<(f64, i32)>)],
+        _cache: &CharLogitsCache,
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())
@@ -525,9 +658,9 @@ impl NeuralReranker {
     pub fn terminate_cancellable_run(&self) {}
 
     /// Returns `None` when compiled without `neural-reranker`.
-    pub fn predict_next(
+    pub fn predict_next<'a>(
         &self,
-        _left_context: &str,
+        _left_context: impl Into<TextScoringContext<&'a str>>,
         _top_k: usize,
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<CharPrediction>> {

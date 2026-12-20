@@ -768,7 +768,7 @@ macro_rules! yivacy_tests {
             let logit = reranker
                 .inner
                 .scorer
-                .score_next_characters("今天天气", std::iter::once(top_text), None)
+                .score_next_characters("今天天气".into(), std::iter::once(top_text), None, None)
                 .expect("scoring should succeed")[0];
             assert_close(logit, predictions[0].logit, 1e-5, "top logit");
 
@@ -789,7 +789,10 @@ macro_rules! yivacy_tests {
                 .chars()
                 .skip(long.chars().count() - RERANKER_CONTEXT_CHARS)
                 .collect();
-            assert_eq!(reranker.predict_next(&long, 5, None), reranker.predict_next(&tail, 5, None));
+            assert_eq!(
+                reranker.predict_next(long.as_str(), 5, None),
+                reranker.predict_next(tail.as_str(), 5, None)
+            );
         }
 
         #[test]
@@ -813,6 +816,390 @@ macro_rules! yivacy_tests {
             let mut above_order = features::stable_rank_indices(&above_scores).unwrap();
             apply_top1_hysteresis(&mut above_order, &above_scores, TOP1_HYSTERESIS_MARGIN);
             assert_eq!(above_order, vec![2, 0, 3, 1]);
+        }
+
+        #[test]
+        fn last_logits_cache_lru_key_matching_and_lifecycle() {
+            use ort_backend::{
+                ContextSource, LastLogitsCache, LastLogitsCacheKey, SpecialTokens,
+            };
+
+            let special_a = SpecialTokens {
+                pad_id: 0,
+                unk_id: 1,
+                bos_id: 2,
+                eos_id: 3,
+            };
+            let special_b = SpecialTokens {
+                eos_id: 4,
+                ..special_a
+            };
+            let key = |model_id, context_source, special_tokens, tokens: &[i64]| {
+                LastLogitsCacheKey {
+                    model_id,
+                    context_source,
+                    special_tokens,
+                    prefix_tokens: tokens.to_vec().into_boxed_slice(),
+                }
+            };
+
+            // Zero-capacity cache never retains entries.
+            let mut disabled = LastLogitsCache::with_capacity(0);
+            disabled.insert(
+                disabled.generation(),
+                key(1, ContextSource::Session, special_a, &[2, 10]),
+                &[1.0, 2.0],
+            );
+            assert!(disabled.is_empty());
+
+            // Single-entry MRU retains only the most recent context.
+            let mut mru = LastLogitsCache::with_capacity(1);
+            let g0 = mru.generation();
+            mru.insert(g0, key(1, ContextSource::Session, special_a, &[2, 10]), &[1.0, 2.0]);
+            mru.insert(g0, key(1, ContextSource::Session, special_a, &[2, 20]), &[3.0, 4.0]);
+            assert_eq!(mru.len(), 1);
+            assert_eq!(
+                mru.get(1, ContextSource::Session, special_a, &[2, 10]),
+                None
+            );
+            assert_eq!(
+                mru.get(1, ContextSource::Session, special_a, &[2, 20]),
+                Some([3.0, 4.0].as_slice())
+            );
+
+            // Key distinguishes model_id, context_source, special_tokens, and prefix_tokens.
+            assert_eq!(
+                mru.get(2, ContextSource::Session, special_a, &[2, 20]),
+                None
+            );
+            assert_eq!(
+                mru.get(1, ContextSource::Host, special_a, &[2, 20]),
+                None
+            );
+            assert_eq!(
+                mru.get(1, ContextSource::Session, special_b, &[2, 20]),
+                None
+            );
+
+            // Bounded LRU evicts only the least recently used entry.
+            let mut lru = LastLogitsCache::with_capacity(2);
+            let gl = lru.generation();
+            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 1]), &[1.0]);
+            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 2]), &[2.0]);
+            // Touch [2, 1] so [2, 2] becomes LRU.
+            assert_eq!(
+                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
+                Some([1.0].as_slice())
+            );
+            lru.insert(gl, key(1, ContextSource::Session, special_a, &[2, 3]), &[3.0]);
+            assert_eq!(lru.stats().evictions, 1);
+            assert_eq!(
+                lru.get(1, ContextSource::Session, special_a, &[2, 2]),
+                None
+            );
+            assert_eq!(
+                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
+                Some([1.0].as_slice())
+            );
+            assert_eq!(
+                lru.get(1, ContextSource::Session, special_a, &[2, 3]),
+                Some([3.0].as_slice())
+            );
+
+            // Switching model_id drops prior model entries.
+            lru.insert(gl, key(2, ContextSource::Session, special_a, &[2, 9]), &[9.0]);
+            assert_eq!(lru.len(), 1);
+            assert_eq!(
+                lru.get(1, ContextSource::Session, special_a, &[2, 1]),
+                None
+            );
+            assert_eq!(
+                lru.get(2, ContextSource::Session, special_a, &[2, 9]),
+                Some([9.0].as_slice())
+            );
+
+            // Clearing invalidates stale-generation inserts and releases allocated memory.
+            let stale_gen = lru.generation();
+            lru.clear();
+            assert!(lru.is_empty());
+            assert_eq!(lru.allocated_bytes(), 0);
+            lru.insert(
+                stale_gen,
+                key(2, ContextSource::Session, special_a, &[2, 9]),
+                &[9.0],
+            );
+            assert!(lru.is_empty());
+        }
+
+        #[test]
+        fn last_logits_cache_shares_between_rerank_and_predict_with_bitwise_parity() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let ctx = "今天天气";
+            let cands_a = ["好", "坏", "热", "冷"];
+            let cands_b = ["雨", "雪", "晴", "风", "阴"];
+
+            // Uncached baseline via Host context (must bypass cache completely).
+            scorer.reset_onnx_call_count();
+            scorer.last_logits_cache_for_test().reset_stats();
+            let baseline_preds = reranker
+                .predict_next(TextScoringContext::Host(ctx), 16, None)
+                .expect("host prediction");
+            let baseline_a = scorer
+                .score_next_characters(
+                    TextScoringContext::Host(ctx),
+                    cands_a.iter().copied(),
+                    None,
+                    None,
+                )
+                .expect("host score a");
+            let baseline_b = scorer
+                .score_next_characters(
+                    TextScoringContext::Host(ctx),
+                    cands_b.iter().copied(),
+                    None,
+                    None,
+                )
+                .expect("host score b");
+            assert_eq!(scorer.onnx_call_count(), 3);
+            assert!(scorer.last_logits_cache_for_test().is_empty());
+            assert_eq!(scorer.last_logits_cache_for_test().stats().bypasses, 3);
+
+            // Repeated refresh, predict-then-input, and different candidate sets share 1 ONNX call.
+            scorer.reset_onnx_call_count();
+            scorer.last_logits_cache_for_test().reset_stats();
+            let preds_first = reranker
+                .predict_next(ctx, 16, None)
+                .expect("cached prediction first");
+            let preds_repeat = reranker
+                .predict_next(ctx, 16, None)
+                .expect("cached prediction repeat");
+            let scores_a = scorer
+                .score_next_characters(ctx.into(), cands_a.iter().copied(), None, None)
+                .expect("cached score a");
+            let scores_b = scorer
+                .score_next_characters(ctx.into(), cands_b.iter().copied(), None, None)
+                .expect("cached score b");
+            assert_eq!(scorer.onnx_call_count(), 1, "all 4 calls must share 1 forward pass");
+            let stats = scorer.last_logits_cache_for_test().stats();
+            assert_eq!((stats.hits, stats.misses, stats.entries), (3, 1, 1));
+
+            // Bitwise equality of logits and predictions.
+            assert_eq!(preds_first.len(), baseline_preds.len());
+            for (actual, expected) in preds_first.iter().zip(&baseline_preds) {
+                assert_eq!(actual.ch, expected.ch);
+                assert_eq!(actual.logit.to_bits(), expected.logit.to_bits());
+            }
+            for (actual, expected) in preds_repeat.iter().zip(&baseline_preds) {
+                assert_eq!(actual.ch, expected.ch);
+                assert_eq!(actual.logit.to_bits(), expected.logit.to_bits());
+            }
+            for (actual, expected) in scores_a.iter().zip(&baseline_a) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+            for (actual, expected) in scores_b.iter().zip(&baseline_b) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+
+            // Different candidate order/subsets via rerank_characters match uncached bitwise.
+            let cand_structs_a: Vec<Candidate> = cands_a
+                .iter()
+                .enumerate()
+                .map(|(i, text)| make_candidate(i as u32 + 1, text, "a", -10_000, Vec::new()))
+                .collect();
+            let cand_refs_a: Vec<(&Candidate, Option<(f64, i32)>)> =
+                cand_structs_a.iter().map(|c| (c, None)).collect();
+            let order_cached = reranker
+                .rerank_characters(ctx, &cand_refs_a, None)
+                .expect("cached rerank");
+            let order_host = reranker
+                .rerank_characters(TextScoringContext::Host(ctx), &cand_refs_a, None)
+                .expect("host rerank");
+            assert_eq!(order_cached, order_host);
+            assert_eq!(scorer.onnx_call_count(), 2, "only Host call should run ONNX");
+
+            // Backspace-retype toggling between ctx and ctx2 hits the small bounded LRU.
+            let ctx2 = "小红对小明说";
+            scorer.reset_onnx_call_count();
+            let _ = reranker.predict_next(ctx2, 8, None).unwrap();
+            let _ = reranker.predict_next(ctx, 8, None).unwrap();
+            let _ = reranker.predict_next(ctx2, 8, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 1, "only ctx2 miss should run ONNX");
+
+            // Trailing 24-char truncation shares the exact encoded token sequence key.
+            let long: String = "一二三四五六七八九十".repeat(4);
+            let tail: String = long
+                .chars()
+                .skip(long.chars().count() - RERANKER_CONTEXT_CHARS)
+                .collect();
+            scorer.reset_onnx_call_count();
+            let long_preds = reranker.predict_next(long.as_str(), 8, None).unwrap();
+            let tail_preds = reranker.predict_next(tail.as_str(), 8, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 1, "identical truncated token tail must hit");
+            for (actual, expected) in long_preds.iter().zip(&tail_preds) {
+                assert_eq!(actual.ch, expected.ch);
+                assert_eq!(actual.logit.to_bits(), expected.logit.to_bits());
+            }
+
+            // Two separate CharLogitsCache handles do not share entries, and switching models clears stale entries.
+            let cache_a = CharLogitsCache::new();
+            let cache_b = CharLogitsCache::new();
+            scorer.reset_onnx_call_count();
+            let order_a = reranker
+                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_a, None)
+                .unwrap();
+            assert_eq!(scorer.onnx_call_count(), 1);
+            assert_eq!(cache_a.len(), 1);
+            assert!(cache_b.is_empty());
+            let order_b = reranker
+                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_b, None)
+                .unwrap();
+            assert_eq!(scorer.onnx_call_count(), 2, "separate session caches must not share");
+            assert_eq!(order_a, order_b);
+
+            // Second model instance gets a distinct model_id and clears prior model's entry in cache_a.
+            let reranker_v2 = open_test_reranker();
+            assert_ne!(
+                reranker.inner.scorer.model_id(),
+                reranker_v2.inner.scorer.model_id()
+            );
+            reranker_v2.inner.scorer.reset_onnx_call_count();
+            let order_v2 = reranker_v2
+                .rerank_characters_with_cache(ctx, &cand_refs_a, &cache_a, None)
+                .unwrap();
+            assert_eq!(
+                reranker_v2.inner.scorer.onnx_call_count(),
+                1,
+                "switched model must miss old model cache entry"
+            );
+            assert_eq!(cache_a.len(), 1);
+            assert_eq!(order_v2, order_a);
+        }
+
+        #[test]
+        #[ignore = "release benchmark measuring last-logits cache latency, hit rate, and memory"]
+        fn benchmark_last_logits_cache_release() {
+            use std::time::Instant;
+
+            fn percentile_us(samples: &[u128], p: f64) -> f64 {
+                let mut sorted = samples.to_vec();
+                sorted.sort_unstable();
+                let idx = ((sorted.len().saturating_sub(1)) as f64 * p).round() as usize;
+                sorted[idx] as f64 / 1000.0
+            }
+
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let cands_a: Vec<Candidate> = ["好", "坏", "热", "冷", "雨", "雪", "晴", "风"]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| make_candidate(i as u32 + 1, text, "a", -10_000, Vec::new()))
+                .collect();
+            let refs_a: Vec<(&Candidate, Option<(f64, i32)>)> =
+                cands_a.iter().map(|c| (c, None)).collect();
+            let cands_b: Vec<Candidate> = ["你", "我", "他", "她", "它", "们", "的", "了"]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| make_candidate(i as u32 + 1, text, "b", -10_000, Vec::new()))
+                .collect();
+            let refs_b: Vec<(&Candidate, Option<(f64, i32)>)> =
+                cands_b.iter().map(|c| (c, None)).collect();
+
+            // Warm up ONNX Runtime once before timing.
+            let _ = reranker.predict_next(TextScoringContext::Host("预热上下文"), 8, None);
+
+            // Realistic workload: sequence of (context, op) covering repeated refresh,
+            // backspace/retype, predict-then-input, different candidate sets, and context toggles.
+            let contexts = [
+                "今天天气真",
+                "小红对小明说",
+                "这份方案下月",
+                "今天天气真",
+                "这条河里有很多",
+            ];
+            let mut workload: Vec<(&str, u8)> = Vec::new();
+            for &ctx in &contexts {
+                workload.push((ctx, 0)); // predict_next
+                workload.push((ctx, 1)); // rerank_characters set A (after predict)
+                workload.push((ctx, 1)); // repeated refresh set A
+                workload.push((ctx, 2)); // different candidate set B
+                workload.push((ctx, 1)); // backspace & retype set A
+            }
+            // Add context-toggle sequence (A -> B -> A -> B).
+            for _ in 0..5 {
+                workload.push(("今天天气真", 1));
+                workload.push(("小红对小明说", 1));
+            }
+
+            let run_pass = |label: &str, mode: u8| {
+                let mut latencies_ns = Vec::with_capacity(workload.len());
+                scorer.reset_onnx_call_count();
+                let cache_mru = CharLogitsCache::with_capacity(1);
+                let cache_lru = CharLogitsCache::with_capacity(4);
+                let (hits, misses, alloc_bytes) = {
+                    for &(ctx, op) in &workload {
+                        let start = Instant::now();
+                        match (mode, op) {
+                            (0, 0) => {
+                                let _ = reranker.predict_next(TextScoringContext::Host(ctx), 32, None);
+                            }
+                            (0, 1) => {
+                                let _ = reranker.rerank_characters(TextScoringContext::Host(ctx), &refs_a, None);
+                            }
+                            (0, _) => {
+                                let _ = reranker.rerank_characters(TextScoringContext::Host(ctx), &refs_b, None);
+                            }
+                            (1, 0) => {
+                                let _ = scorer.predict_next_characters(ctx.into(), 32, Some(&cache_mru.inner), None);
+                            }
+                            (1, 1) => {
+                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_a, &cache_mru, None);
+                            }
+                            (1, _) => {
+                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_b, &cache_mru, None);
+                            }
+                            (_, 0) => {
+                                let _ = scorer.predict_next_characters(ctx.into(), 32, Some(&cache_lru.inner), None);
+                            }
+                            (_, 1) => {
+                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_a, &cache_lru, None);
+                            }
+                            (_, _) => {
+                                let _ = reranker.rerank_characters_with_cache(ctx, &refs_b, &cache_lru, None);
+                            }
+                        }
+                        latencies_ns.push(start.elapsed().as_nanos());
+                    }
+                    match mode {
+                        0 => (0, workload.len() as u64, 0),
+                        1 => {
+                            let guard = cache_mru.inner.lock().unwrap();
+                            (guard.stats().hits, guard.stats().misses, guard.allocated_bytes())
+                        }
+                        _ => {
+                            let guard = cache_lru.inner.lock().unwrap();
+                            (guard.stats().hits, guard.stats().misses, guard.allocated_bytes())
+                        }
+                    }
+                };
+                let onnx_calls = scorer.onnx_call_count();
+                let hit_rate = if hits + misses > 0 {
+                    hits as f64 / (hits + misses) as f64 * 100.0
+                } else {
+                    0.0
+                };
+                println!(
+                    "{label}: ops={} onnx_calls={onnx_calls} hits={hits} misses={misses} hit_rate={hit_rate:.1}% p50={:.3}us p95={:.3}us p99={:.3}us cache_bytes={alloc_bytes}",
+                    workload.len(),
+                    percentile_us(&latencies_ns, 0.50),
+                    percentile_us(&latencies_ns, 0.95),
+                    percentile_us(&latencies_ns, 0.99),
+                );
+            };
+
+            run_pass("uncached(Host)", 0);
+            run_pass("cache(cap=1)", 1);
+            run_pass("cache(cap=4)", 2);
         }
     };
     (reranker_disabled) => {

@@ -3,17 +3,8 @@ name: Release
 on:
   push:
     branches: [main]
-    paths:
-      - "app/**"
-      - "engine/**"
-      - "assets/**"
-      - "tools/packaging/**"
-      - ".cargo/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "THIRD_PARTY_LICENSES.txt"
-      - "rust-toolchain.toml"
-      - ".node-version"
+    paths-ignore:
+      - "**.md"
   workflow_dispatch:
 
 permissions:
@@ -30,11 +21,12 @@ env:
 
 jobs:
   build:
-    name: Build Windows Release
+    name: Verify & Build Windows Release
     runs-on: windows-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.scope.outputs.should_release }}
+      version: ${{ steps.scope.outputs.version }}
+      tag: ${{ steps.scope.outputs.tag }}
     defaults:
       run:
         shell: pwsh
@@ -44,31 +36,76 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Compute build version (UTC+8 date + commit)
-        id: version
+      - name: Determine release scope and build version
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          $cst = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow, "China Standard Time")
-          $dateDisplay = $cst.ToString("yyyy.MM.dd")
-          $dateSemver = "$($cst.Year).$($cst.Month).$($cst.Day)"
-          $shortSha = (git rev-parse --short=7 HEAD).Trim()
-          if (-not $shortSha) {
-            throw "Could not resolve short commit SHA"
+          $shouldRelease = $false
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $shouldRelease = $true
+          } else {
+            $zeroSha = "0000000000000000000000000000000000000000"
+            if ([string]::IsNullOrWhiteSpace($env:BEFORE_SHA) -or $env:BEFORE_SHA -eq $zeroSha) {
+              $changedFiles = git -c core.quotepath=false show --pretty="" --name-only $env:HEAD_SHA
+            } else {
+              $changedFiles = git -c core.quotepath=false diff --name-only $env:BEFORE_SHA $env:HEAD_SHA
+              if ($LASTEXITCODE -ne 0) {
+                $changedFiles = git -c core.quotepath=false show --pretty="" --name-only $env:HEAD_SHA
+              }
+            }
+            $releasePrefixes = @("app/", "engine/", "assets/", "tools/packaging/", ".cargo/")
+            $releaseExact = @("Cargo.toml", "Cargo.lock", "THIRD_PARTY_LICENSES.txt", "rust-toolchain.toml", ".node-version")
+            foreach ($file in $changedFiles) {
+              $norm = ($file -replace '\\', '/').Trim()
+              if (-not $norm) { continue }
+              if ($releaseExact -contains $norm) {
+                $shouldRelease = $true
+                break
+              }
+              foreach ($prefix in $releasePrefixes) {
+                if ($norm.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+                  $shouldRelease = $true
+                  break
+                }
+              }
+              if ($shouldRelease) { break }
+            }
           }
-          $version = "$dateDisplay-$shortSha"
-          $tag = "v$version"
-          $tauriConfig = @{ version = "$dateSemver+$shortSha" } | ConvertTo-Json -Compress
 
-          "YIVACY_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TAURI_CONFIG=$tauriConfig" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Release version: $version (tag: $tag, TAURI_CONFIG: $tauriConfig)"
+          $shouldReleaseStr = if ($shouldRelease) { "true" } else { "false" }
+          "should_release=$shouldReleaseStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Ensure Rust toolchain and x86 target
+          if ($shouldRelease) {
+            $cst = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow, "China Standard Time")
+            $dateDisplay = $cst.ToString("yyyy.MM.dd")
+            $dateSemver = "$($cst.Year).$($cst.Month).$($cst.Day)"
+            $shortSha = (git rev-parse --short=7 HEAD).Trim()
+            if (-not $shortSha) {
+              throw "Could not resolve short commit SHA"
+            }
+            $version = "$dateDisplay-$shortSha"
+            $tag = "v$version"
+            $tauriConfig = @{ version = "$dateSemver+$shortSha" } | ConvertTo-Json -Compress
+
+            "YIVACY_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "TAURI_CONFIG=$tauriConfig" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Host "Release enabled: $version (tag: $tag, TAURI_CONFIG: $tauriConfig)"
+          } else {
+            Write-Host "No shipped paths changed; running verification only and skipping release packaging."
+          }
+
+      - name: Ensure Rust toolchain
         run: |
           rustup show active-toolchain
-          rustup target add i686-pc-windows-msvc
+          if ("${{ steps.scope.outputs.should_release }}" -eq "true") {
+            rustup target add i686-pc-windows-msvc
+          }
           rustc --version
           cargo --version
 
@@ -121,7 +158,11 @@ jobs:
           }
           "ORT_DYLIB_PATH=$dllPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Verify repository
+        run: cargo xtask verify
+
       - name: Ensure Inno Setup 6.5+
+        if: steps.scope.outputs.should_release == 'true'
         run: |
           $ErrorActionPreference = "Stop"
           function Find-Iscc {
@@ -156,10 +197,8 @@ jobs:
           }
           "INNO_SETUP_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Verify repository
-        run: cargo xtask verify
-
       - name: Package runtime artifacts
+        if: steps.scope.outputs.should_release == 'true'
         run: |
           cargo xtask package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -172,9 +211,11 @@ jobs:
           }
 
       - name: Build Windows installer
+        if: steps.scope.outputs.should_release == 'true'
         run: cargo xtask installer
 
       - name: Generate SHA256SUMS.txt
+        if: steps.scope.outputs.should_release == 'true'
         run: |
           $ErrorActionPreference = "Stop"
           $installerName = "YivacyIME-Setup-$($env:YIVACY_BUILD_VERSION).exe"
@@ -187,11 +228,12 @@ jobs:
           (($lines -join "`n") + "`n") | Set-Content -Path "artifacts\SHA256SUMS.txt" -Encoding ascii -NoNewline
 
       - name: Upload Windows release assets
+        if: steps.scope.outputs.should_release == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: windows-release-assets
           path: |
-            artifacts/YivacyIME-Setup-${{ steps.version.outputs.version }}.exe
+            artifacts/YivacyIME-Setup-${{ steps.scope.outputs.version }}.exe
             artifacts/manifest.json
             artifacts/SHA256SUMS.txt
           retention-days: 7
@@ -200,6 +242,7 @@ jobs:
     name: Tag & Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [build]
+    if: needs.build.outputs.should_release == 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6

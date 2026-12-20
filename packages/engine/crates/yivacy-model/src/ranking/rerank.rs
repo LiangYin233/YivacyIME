@@ -415,8 +415,9 @@ impl<'a> CandidateRanker<'a> {
             })
             .count();
         let mut rejected = vec![None; ranked.len()];
+        let mut quota = SentenceQuota::new(0);
         loop {
-            let mut quota = SentenceQuota::new(sentence_limit.saturating_sub(reserved));
+            quota.reset(sentence_limit.saturating_sub(reserved));
             let mut kept_protected = 0;
             for (entry, rejection) in ranked.iter().zip(&mut rejected) {
                 if self.classify_candidate(entry) != CandidateRole::ComposedSentence {

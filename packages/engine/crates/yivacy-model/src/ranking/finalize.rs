@@ -12,25 +12,28 @@ use yivacy_types::{
 
 impl<'a> CandidateRanker<'a> {
     /// Filters normalized candidate keys before blocked entries can consume bucket quotas.
-    pub(super) fn retain_unblocked(
+    pub(super) fn retain_unblocked_indexed(
         &self,
-        entries: Vec<RankedEntry>,
+        entries: &mut [RankedEntry],
+        heads: &mut Vec<u32>,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<RankedEntry>> {
+    ) -> Option<()> {
         if self.scoring.user_context.is_none() {
-            return Some(entries);
+            return Some(());
         }
-        let mut retained = Vec::with_capacity(entries.len());
-        for mut entry in entries {
-            self.ensure_token_path(&mut entry, None, cancellation)?;
-            if self.is_blocked(&entry) {
+        let mut keep = Vec::with_capacity(heads.len());
+        for &head in heads.iter() {
+            let entry = &mut entries[head as usize];
+            self.ensure_token_path(entry, None, cancellation)?;
+            if self.is_blocked(entry) {
                 #[cfg(feature = "evaluation-diagnostics")]
-                super::diagnostics::drop_entry(&entry, "blocked_override");
+                super::diagnostics::drop_entry(entry, "blocked_override");
                 continue;
             }
-            retained.push(entry);
+            keep.push(head);
         }
-        Some(retained)
+        *heads = keep;
+        Some(())
     }
 
     fn is_blocked(&self, entry: &RankedEntry) -> bool {
@@ -104,6 +107,7 @@ impl<'a> CandidateRanker<'a> {
             uses_penalized_embedded_literal: false,
             has_reservable_embedded_ascii: false,
             is_prefix_completion: false,
+            preserve_lookup_code: false,
         };
         if self.is_blocked(&entry) {
             return;
@@ -124,7 +128,8 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
-        let mut remaining_lengths = FxHashMap::default();
+        let mut remaining_stack = [usize::MAX; 32];
+        let mut remaining_overflow = FxHashMap::default();
         let mut displayed = projection
             .is_some()
             .then(|| HashSet::with_capacity_and_hasher(ranked.len(), Default::default()));
@@ -148,13 +153,24 @@ impl<'a> CandidateRanker<'a> {
             let within_limit = if consumed == self.input_code_len {
                 display_utf16 <= MAX_COMMIT_UTF16
             } else {
-                let remaining = remaining_lengths.entry(consumed).or_insert_with(|| {
-                    code.chars()
-                        .skip(consumed)
-                        .map(char::len_utf16)
-                        .sum::<usize>()
-                });
-                display_utf16 + *remaining <= MAX_PREEDIT_UTF16
+                let remaining = if let Some(slot) = remaining_stack.get_mut(consumed) {
+                    if *slot == usize::MAX {
+                        *slot = code
+                            .chars()
+                            .skip(consumed)
+                            .map(char::len_utf16)
+                            .sum::<usize>();
+                    }
+                    *slot
+                } else {
+                    *remaining_overflow.entry(consumed).or_insert_with(|| {
+                        code.chars()
+                            .skip(consumed)
+                            .map(char::len_utf16)
+                            .sum::<usize>()
+                    })
+                };
+                display_utf16 + remaining <= MAX_PREEDIT_UTF16
             };
             if !within_limit
                 || displayed.as_mut().is_some_and(|seen| {
@@ -285,33 +301,49 @@ pub(super) fn resolve_display_spans(
     }
 
     let input_len = code.chars().count();
-    let mut by_text: FxHashMap<String, DisplaySpans> = FxHashMap::default();
+    let mut by_text: FxHashMap<&str, DisplaySpans> =
+        FxHashMap::with_capacity_and_hasher(candidates.len(), Default::default());
     for (candidate, _) in candidates.iter() {
         let span = candidate.consumed_code_len;
-        let spans = by_text.entry(candidate.text.clone()).or_default();
+        let spans = by_text.entry(candidate.text.as_str()).or_default();
         spans.longest = spans.longest.max(span);
         spans.shortest = Some(spans.shortest.map_or(span, |shortest| shortest.min(span)));
         spans.ordinary_complete |= usize::from(span) == input_len && !candidate.is_correction();
     }
-    candidates.retain_mut(|(candidate, _)| {
-        let spans = &by_text[&candidate.text];
-        if usize::from(candidate.consumed_code_len) == input_len {
-            return true;
+    let mut actions = Vec::with_capacity(candidates.len());
+    for (candidate, _) in candidates.iter() {
+        let consumed = usize::from(candidate.consumed_code_len);
+        if consumed == input_len {
+            actions.push(1u8);
+            continue;
         }
+        let spans = &by_text[candidate.text.as_str()];
         if spans.ordinary_complete {
+            actions.push(0u8);
+        } else if spans.shortest != Some(spans.longest) {
+            actions.push(2u8);
+        } else {
+            actions.push(1u8);
+        }
+    }
+    drop(by_text);
+    let mut actions = actions.into_iter();
+    candidates.retain_mut(|(candidate, _)| {
+        let action = actions.next().expect("one display span decision per row");
+        if action == 0 {
             return false;
         }
-        if spans.shortest != Some(spans.longest) {
-            let tail: String = code
-                .chars()
-                .skip(usize::from(candidate.consumed_code_len))
-                .collect();
+        if action == 2 {
+            let tail_start = code
+                .char_indices()
+                .nth(usize::from(candidate.consumed_code_len))
+                .map_or(code.len(), |(idx, _)| idx);
             let annotation = candidate.annotation.get_or_insert_with(String::new);
             if !annotation.is_empty() {
                 annotation.push_str(" · ");
             }
             annotation.push_str("余码 ");
-            annotation.push_str(&tail);
+            annotation.push_str(&code[tail_start..]);
         }
         true
     });

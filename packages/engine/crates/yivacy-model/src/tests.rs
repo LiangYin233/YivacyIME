@@ -710,7 +710,7 @@ macro_rules! yivacy_tests {
             has_context: bool,
             single_initial_limit: usize,
         ) -> (Vec<RankedEntry>, usize, usize) {
-            let excluded = HashSet::from_iter(["险".to_owned()]);
+            let excluded = HashSet::from_iter(["险"]);
             let run = |force_general_search| {
                 let mut scored = 0;
                 let candidates = abbreviation_candidates_inner(

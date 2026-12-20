@@ -523,6 +523,129 @@ macro_rules! yivacy_tests {
                 .collect();
             assert_eq!(kept, [("B", 5, None), ("A", 5, None), ("B", 2, Some("余码 cde")), ("B", 3, Some("余码 de")), ("C", 2, None)]);
         }
+
+        #[test]
+        fn indexed_merge_and_policy_preserve_ties_distinct_spans_stems_and_mixed_dedup() {
+            // Same text with different consumed_code_len both survive and break ties by shorter span.
+            let mut short_span = merge_candidate("同文", "ni", 500);
+            short_span.consumed_code_len = 2;
+            let mut long_span = merge_candidate("同文", "ni", 500);
+            long_span.consumed_code_len = 4;
+            let mut dup_long_gram = merge_candidate("同文", "ni", 400);
+            dup_long_gram.consumed_code_len = 4;
+            dup_long_gram.attributes = vec![CandidateAttribute::Gram];
+            let mut dup_long_ann = merge_candidate("同文", "ni", 500);
+            dup_long_ann.consumed_code_len = 4;
+            dup_long_ann.annotation = Some("注".to_owned());
+
+            let merged = merge_regular_and_corrections(
+                vec![
+                    RankedEntry::recalled(long_span, Some(1), CandidateMatchKind::FullSpelling),
+                    RankedEntry::recalled(short_span, Some(2), CandidateMatchKind::FullSpelling),
+                    RankedEntry::recalled(dup_long_gram, Some(3), CandidateMatchKind::Abbreviation),
+                    RankedEntry::recalled(dup_long_ann, Some(4), CandidateMatchKind::FullSpelling),
+                ],
+                "niha",
+                "niha",
+                0,
+                None,
+                false,
+                None,
+            );
+            assert_eq!(merged.len(), 2);
+            assert_eq!(merged[0].candidate.consumed_code_len, 2);
+            assert_eq!(merged[1].candidate.consumed_code_len, 4);
+            assert_eq!(merged[1].candidate.annotation.as_deref(), Some("注"));
+            assert!(!merged[1].candidate.has_attribute(CandidateAttribute::Gram));
+
+            // Equal-score abbreviation lookup_code is only captured when candidate.code is overwritten.
+            let mut abbr_entry = RankedEntry::recalled(
+                Candidate {
+                    id: 0,
+                    text: "你好".to_owned(),
+                    consumed_code_len: 2,
+                    code: "nihao".to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 300,
+                    attributes: vec![CandidateAttribute::Abbreviation],
+                    annotation: None,
+                },
+                Some(9),
+                CandidateMatchKind::Abbreviation,
+            );
+            abbr_entry.preserve_lookup_code = true;
+            let abbr_merged = merge_regular_and_corrections(
+                vec![abbr_entry],
+                "nh",
+                "nh",
+                0,
+                None,
+                false,
+                None,
+            );
+            assert_eq!(abbr_merged[0].candidate.code, "nh");
+            assert_eq!(abbr_merged[0].lookup_code.as_deref(), Some("nihao"));
+
+            // Long-sentence stem dedup keeps at most MAX_SENTENCES_PER_STEM and mixed dedup caps case/tail variants.
+            let dict = make_dict(&[
+                ("ni", "你", 5_000, &["ni"]),
+                ("hao", "好", 5_000, &["hao"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "nihaoapp", 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let ranker = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring,
+                None,
+                "nihaoapp",
+                false,
+            );
+            let make_sentence = |text: &str, score_q16: i32| {
+                RankedEntry::decoded(
+                    Candidate {
+                        id: 0,
+                        text: text.to_owned(),
+                        consumed_code_len: 8,
+                        code: "nihaoapp".to_owned(),
+                        source: CandidateSource::Dictionary,
+                        score_q16,
+                        attributes: Vec::new(),
+                        annotation: None,
+                    },
+                    CandidateMatchKind::FullSpelling,
+                    vec![tok("ni", "你", &["ni"]), tok("haoapp", "好", &["hao", "app"])],
+                    false,
+                    false,
+                )
+            };
+            let (retained, roles, _) = ranker.apply_bucket_quotas(
+                vec![
+                    make_sentence("你好APP", 1000),
+                    make_sentence("你好App", 999),
+                    make_sentence("你好app", 998),
+                    make_sentence("我们出发吧", 900),
+                    make_sentence("我们出发啦", 899),
+                    make_sentence("我们出发呢", 898),
+                ],
+                None,
+                false,
+            );
+            let texts: Vec<&str> = retained
+                .iter()
+                .map(|entry| entry.candidate.text.as_str())
+                .collect();
+            assert_eq!(texts, ["你好APP", "你好App", "我们出发吧", "我们出发啦"]);
+            assert!(roles.iter().all(|&role| role == CandidateRole::ComposedSentence));
+        }
     };
     (rerank) => {
         use crate::tests::tok;
@@ -634,10 +757,12 @@ macro_rules! yivacy_tests {
                 false,
             );
 
-            let (retained, _) = ranker.apply_bucket_quotas(vec![exact, composed], None, false);
+            let (retained, roles, _) =
+                ranker.apply_bucket_quotas(vec![exact, composed], None, false);
             assert!(
                 retained
                     .iter()
+                    .zip(&roles)
                     .any(|(entry, role)| entry.candidate.text == "题册"
                         && *role == CandidateRole::ComposedSentence),
                 "a sentence 97,543 Q16 below the best exact word must survive the relaxed margin"

@@ -20,7 +20,9 @@ use crate::scoring::{
     HistorySnapshot, OctagramHistory, PrefixScoreBounds,
 };
 use crate::timings::CandidateStageTimings;
+#[cfg(test)]
 use merge::merge_regular_and_corrections;
+use merge::merge_regular_and_corrections_indexed;
 use policy::{apply_incomplete_code_penalty, candidate_has_learning_preference, CandidateRole};
 use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
@@ -53,7 +55,7 @@ pub(crate) struct CandidateRanker<'a> {
     /// Committed session history every recalled candidate is scored against.
     root_history: HistorySnapshot,
     root_octagram_context: Option<PreparedOctagramContext>,
-    direct_texts: HashSet<String>,
+    direct_texts: HashSet<&'a str>,
     candidates: Vec<RankedEntry>,
     canonical_code: &'a str,
     input_code_len: usize,
@@ -122,7 +124,7 @@ impl<'a> CandidateRanker<'a> {
             || (self.scoring.has_initial_octagram_context() && self.scoring.octagram.is_some())
     }
 
-    pub(crate) fn direct_texts(&self) -> &HashSet<String> {
+    pub(crate) fn direct_texts(&self) -> &HashSet<&'a str> {
         &self.direct_texts
     }
 
@@ -138,14 +140,13 @@ impl<'a> CandidateRanker<'a> {
     pub(crate) fn set_exact_results(
         &mut self,
         mut exact_candidates: Vec<RankedEntry>,
-        direct_texts: HashSet<String>,
+        direct_texts: HashSet<&'a str>,
     ) {
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::recall("exact_candidates", &exact_candidates);
         let code = self.analysis.code();
         for entry in &mut exact_candidates {
-            entry.lookup_code =
-                (entry.candidate.code != code).then(|| entry.candidate.code.clone());
+            entry.preserve_lookup_code = entry.candidate.code != code;
         }
         self.candidates = exact_candidates;
         self.direct_texts = direct_texts;
@@ -184,8 +185,7 @@ impl<'a> CandidateRanker<'a> {
         diagnostics::recall("abbreviation_candidates", &abbreviations);
         let code = self.analysis.code();
         for entry in &mut abbreviations {
-            entry.lookup_code =
-                (entry.candidate.code != code).then(|| entry.candidate.code.clone());
+            entry.preserve_lookup_code = entry.candidate.code != code;
         }
         self.candidates.extend(abbreviations);
     }
@@ -371,7 +371,7 @@ impl<'a> CandidateRanker<'a> {
                         .max()
                 })
                 .flatten();
-            let merged = merge_regular_and_corrections(
+            let (mut merged, mut heads) = merge_regular_and_corrections_indexed(
                 all_candidates,
                 code,
                 self.canonical_code,
@@ -381,13 +381,29 @@ impl<'a> CandidateRanker<'a> {
                 Some(self.dictionary),
             );
             #[cfg(feature = "evaluation-diagnostics")]
-            diagnostics::recall("post_merge", &merged);
-            let Some(merged) = self.retain_unblocked(merged, cancellation) else {
+            {
+                let post_merge: Vec<_> = heads
+                    .iter()
+                    .map(|&idx| merged[idx as usize].clone())
+                    .collect();
+                diagnostics::recall("post_merge", &post_merge);
+            }
+            if self
+                .retain_unblocked_indexed(&mut merged, &mut heads, cancellation)
+                .is_none()
+            {
                 return Ok(None);
-            };
-            let (tagged, sentence_limit) =
-                self.apply_bucket_quotas(merged, pre_rerank_sentence_limit, defer_stem_dedup);
-            (self.arrange_candidate_sections(tagged), sentence_limit)
+            }
+            let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
+                &merged,
+                &heads,
+                pre_rerank_sentence_limit,
+                defer_stem_dedup,
+            );
+            (
+                self.arrange_candidate_sections_indexed(merged, tagged),
+                sentence_limit,
+            )
         });
         if !self.apply_rerank(
             rerank_channel,

@@ -1201,6 +1201,260 @@ macro_rules! yivacy_tests {
             run_pass("cache(cap=1)", 1);
             run_pass("cache(cap=4)", 2);
         }
+
+        #[test]
+        #[ignore = "release micro-benchmark for tokenizer encoding counts and latency"]
+        fn benchmark_tokenizer_encoding_release() {
+            use std::hint::black_box;
+            use std::time::Instant;
+
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let tok = scorer.tokenizer();
+            let long_ctx = "今天天气真的非常好我们下午打算一起去图书馆看书学习然后再去吃饭".repeat(2);
+            let long_cand = "人工智能和自然语言处理技术在中文输入法重排中的应用正在快速发展并且效果越来越好";
+            let mixed_cand = "Hello世界123!使用Rust和ONNXRuntime进行推理🚀未知𐐷测试";
+            let short_cands = [
+                "你好",
+                "今天",
+                "天气",
+                "真好",
+                "不错",
+                "谢谢",
+                "再见",
+                "晚上",
+            ];
+            let dup_cands = [
+                "今天天气",
+                "今天天气",
+                "明天天气",
+                "今天天气",
+                "明天天气",
+                "后天天气",
+                "今天天气",
+                "后天天气",
+            ];
+            let long_cands = [
+                long_cand,
+                "我们明天早上八点出发去机场记得带上身份证和登机牌不要迟到",
+                "这套系统能够在本地低延迟环境下完成候选词排序和上下文预测",
+                "请确认所有测试用例在优化前后输出的词元编号和得分完全一致",
+            ];
+            let mixed_cands = [
+                mixed_cand,
+                "GitHub Actions CI/CD 自动化测试v1.2.3!",
+                "OpenAI GPT-4 与 YivacyIME 混合输入测试@2026",
+                "特殊符号：<>[]{}()!@#$%^&*_+=-~`\\|;:'\",./?",
+            ];
+
+            let scenarios: [(&str, &str, &[&str]); 5] = [
+                ("short", "我们下午", &short_cands),
+                ("long", "这是一个用于测试长句编码性能的左侧上下文", &long_cands),
+                ("duplicate", "今天天气", &dup_cands),
+                ("truncated", long_ctx.as_str(), &short_cands),
+                ("mixed", "Testing中英文混合123!", &mixed_cands),
+            ];
+
+            let iters = 2000usize;
+            for (name, ctx, cands) in scenarios {
+                for _ in 0..50 {
+                    let out = scorer.prepare_batch(black_box(ctx), black_box(cands), true);
+                    black_box(out);
+                }
+                tok.reset_encode_counts();
+                let start = Instant::now();
+                let mut checksum = 0usize;
+                for _ in 0..iters {
+                    let batch = scorer
+                        .prepare_batch(black_box(ctx), black_box(cands), true)
+                        .unwrap();
+                    checksum += batch
+                        .rows
+                        .iter()
+                        .map(|r| r.total_len() + r.candidate_start)
+                        .sum::<usize>();
+                    black_box(batch.input_data);
+                }
+                let elapsed = start.elapsed();
+                let (ctx_enc, cand_enc) = tok.encode_counts();
+                println!(
+                    "BATCH {name}: iters={iters} ctx_enc={ctx_enc} cand_enc={cand_enc} total_enc={} avg_us={:.3} checksum={checksum}",
+                    ctx_enc + cand_enc,
+                    elapsed.as_secs_f64() * 1e6 / iters as f64,
+                );
+            }
+
+            for (name, ctx) in [
+                ("short_prefix", "今天天气"),
+                ("trunc_prefix", long_ctx.as_str()),
+                ("mixed_prefix", "Hello世界123!"),
+            ] {
+                let mut buf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
+                for _ in 0..50 {
+                    let plen = tok
+                        .encode_context_prefix_into(black_box(ctx), RERANKER_MAX_SEQUENCE_LENGTH, &mut buf)
+                        .unwrap();
+                    black_box(&buf[..plen]);
+                }
+                tok.reset_encode_counts();
+                let start = Instant::now();
+                let mut checksum = 0usize;
+                for _ in 0..iters {
+                    let plen = tok
+                        .encode_context_prefix_into(black_box(ctx), RERANKER_MAX_SEQUENCE_LENGTH, &mut buf)
+                        .unwrap();
+                    checksum += plen;
+                    black_box(&buf[..plen]);
+                }
+                let elapsed = start.elapsed();
+                let (ctx_enc, _) = tok.encode_counts();
+                println!(
+                    "PREFIX {name}: iters={iters} ctx_enc={ctx_enc} avg_us={:.3} checksum={checksum}",
+                    elapsed.as_secs_f64() * 1e6 / iters as f64,
+                );
+            }
+        }
+
+        #[test]
+        fn tokenizer_batch_and_bpe_merges_match_reference_semantics() {
+            let assets = reranker_test_assets();
+            let tok = BpeTokenizer::from_bytes(&assets.tokenizer_bytes).unwrap();
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+
+            let long_ctx = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥";
+            let cases: &[(&str, &[&str])] = &[
+                ("", &["你好", "Hello世界123!", "未知𐐷🚀", "特殊<>[]{}!@#$%^&*"]),
+                ("今天天气", &["真好", "真好", "不错", "Hello", "真好"]),
+                (long_ctx, &["看书", "学习", "a", "中英文mixed!"]),
+                ("Hello世界123!", &["\t\n ", "𐐷", "你好世界", "Hello"]),
+            ];
+
+            for &(ctx, cands) in cases {
+                // Verify prepare_batch produces exact token IDs, candidate_start, EOS, and padding.
+                for deduplicate in [false, true] {
+                    let batch = scorer
+                        .prepare_batch(ctx, cands, deduplicate)
+                        .expect("batch should encode");
+                    assert_eq!(batch.batch_size, cands.len());
+                    let expected_rows: Vec<(Vec<i64>, usize)> = cands
+                        .iter()
+                        .map(|cand| {
+                            tok.encode_with_context(ctx, cand, RERANKER_MAX_SEQUENCE_LENGTH)
+                                .expect("candidate should fit")
+                        })
+                        .collect();
+                    let expected_seq_len = expected_rows.iter().map(|(ids, _)| ids.len()).max().unwrap();
+                    assert_eq!(batch.seq_len, expected_seq_len);
+                    for (row_idx, ((expected_ids, expected_start), row)) in
+                        expected_rows.iter().zip(&batch.rows).enumerate()
+                    {
+                        let offset = row_idx * batch.seq_len;
+                        let actual_slice = &batch.input_data[offset..offset + batch.seq_len];
+                        assert_eq!(row.candidate_start, *expected_start);
+                        assert_eq!(&actual_slice[..expected_ids.len()], expected_ids.as_slice());
+                        assert!(actual_slice[expected_ids.len()..].iter().all(|&id| id == tok.pad_id));
+                    }
+                }
+
+                // Verify prefix helper matches encode_with_context(ctx, "", max_seq_len).
+                let mut prefix_buf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
+                let prefix_len = tok
+                    .encode_context_prefix_into(ctx, RERANKER_MAX_SEQUENCE_LENGTH, &mut prefix_buf)
+                    .unwrap();
+                let (expected_prefix, expected_prefix_len) = tok
+                    .encode_with_context(ctx, "", RERANKER_MAX_SEQUENCE_LENGTH)
+                    .unwrap();
+                assert_eq!(prefix_len, expected_prefix_len);
+                assert_eq!(&prefix_buf[..prefix_len], &expected_prefix[..expected_prefix_len]);
+            }
+
+            // Verify duplicate candidates encode only once in prepare_batch(deduplicate=true),
+            // and left_context encodes at most once per batch.
+            let dup_cands = ["今天天气", "今天天气", "明天天气", "今天天气", "后天天气"];
+            scorer.tokenizer().reset_encode_counts();
+            let _ = scorer.prepare_batch("我们下午", &dup_cands, true).unwrap();
+            assert_eq!(scorer.tokenizer().encode_counts(), (1, 3));
+
+            // Verify score_uncached_batch matches score_texts (with duplicates and Host context).
+            let direct = scorer
+                .score_uncached_batch(
+                    "今天天气",
+                    &dup_cands,
+                    None,
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            let via_score_texts = scorer
+                .score_texts(TextScoringContext::Host("今天天气"), &dup_cands, None)
+                .unwrap();
+            assert_eq!(direct.len(), via_score_texts.len());
+            for (a, b) in direct.iter().zip(&via_score_texts) {
+                assert_eq!(a.mean_nll.to_bits(), b.mean_nll.to_bits());
+                assert_eq!(a.sum_nll.to_bits(), b.sum_nll.to_bits());
+                assert_eq!(a.mean_nll_no_eos.to_bits(), b.mean_nll_no_eos.to_bits());
+                assert_eq!(a.sum_nll_no_eos.to_bits(), b.sum_nll_no_eos.to_bits());
+                assert_eq!(a.eos_nll.to_bits(), b.eos_nll.to_bits());
+            }
+
+            // Verify Host context does not populate shared LmScoreCache even with duplicate candidates.
+            let host_ctx = "隐私测试上下文";
+            let _ = scorer
+                .score_texts(TextScoringContext::Host(host_ctx), &dup_cands, None)
+                .unwrap();
+            for &cand in &dup_cands {
+                assert!(scorer.cache_for_test().get(host_ctx, cand).is_none());
+            }
+
+            // Verify non-empty BPE merges match exact rank-ordered merge semantics,
+            // including CJK/ASCII boundaries, overlapping triples, unknown chars, and truncation.
+            let bpe_json = serde_json::to_vec(&serde_json::json!({
+                "model": {
+                    "vocab": {
+                        "<pad>": 0,
+                        "<unk>": 1,
+                        "<s>": 2,
+                        "</s>": 3,
+                        "a": 4,
+                        "b": 5,
+                        "c": 6,
+                        "ab": 7,
+                        "abc": 8,
+                        "aa": 9,
+                        "你": 10,
+                        "好": 11,
+                        "你好": 12,
+                        "世": 13,
+                        "界": 14,
+                    },
+                    "merges": [
+                        ["a", "b"],
+                        ["ab", "c"],
+                        ["a", "a"],
+                        ["你", "好"],
+                    ],
+                },
+            }))
+            .unwrap();
+            let bpe = BpeTokenizer::from_bytes(&bpe_json).unwrap();
+            assert_eq!(bpe.encode_raw("abc"), vec![8]); // a+b -> ab, ab+c -> abc
+            assert_eq!(bpe.encode_raw("aaa"), vec![9, 4]); // left-to-right aa + a
+            assert_eq!(bpe.encode_raw("你好abc世界!"), vec![12, 8, 13, 14, 1]);
+            assert_eq!(bpe.encode_raw("a你b好"), vec![4, 10, 5, 11]); // isolated by CJK split
+            assert_eq!(bpe.token_id("ab"), Some(7));
+            assert_eq!(bpe.token_id("你"), Some(10));
+            assert_eq!(bpe.token_id("a"), Some(4));
+            assert_eq!(bpe.token_id("z"), None);
+            assert_eq!(bpe.token_id(""), None);
+            let (ids, start) = bpe.encode_with_context("你好abc", "你好", 6).unwrap();
+            assert_eq!(ids, vec![2, 12, 8, 12, 3]);
+            assert_eq!(start, 3);
+            let mut pbuf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
+            let plen = bpe.encode_context_prefix_into("你好abc", 4, &mut pbuf).unwrap();
+            assert_eq!(plen, 3);
+            assert_eq!(&pbuf[..plen], &[2, 12, 8]);
+        }
     };
     (reranker_disabled) => {
         use super::*;

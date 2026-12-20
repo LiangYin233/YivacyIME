@@ -1,6 +1,6 @@
 //! Batched ONNX Runtime TinyLM scoring backend with bounded NLL cache.
 
-use super::tokenizer::BpeTokenizer;
+use super::tokenizer::{context_layout, BpeTokenizer, ScopedTokenCache};
 use super::CharPrediction;
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
@@ -91,12 +91,18 @@ impl LmScoreCache {
         self.lru_queue.push_back((index, self.tick));
     }
 
-    pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<LmTextScore> {
-        // Insert reserves both buffers, so any longer input is necessarily a miss.
-        if left_context.len() > self.lookup.0.capacity() || text.len() > self.lookup.1.capacity() {
-            return None;
+    pub(super) fn prepare_context(&mut self, left_context: &str) -> bool {
+        if left_context.len() > self.lookup.0.capacity() {
+            return false;
         }
         left_context.clone_into(&mut self.lookup.0);
+        true
+    }
+
+    pub(super) fn get_with_prepared_context(&mut self, text: &str) -> Option<LmTextScore> {
+        if text.len() > self.lookup.1.capacity() {
+            return None;
+        }
         text.clone_into(&mut self.lookup.1);
         let index = *self.indices.get(&self.lookup)?;
         self.touch(index);
@@ -109,6 +115,15 @@ impl LmScoreCache {
             ),
         );
         Some(self.entries[index].score)
+    }
+
+    #[cfg(test)]
+    pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<LmTextScore> {
+        // Insert reserves both buffers, so any longer input is necessarily a miss.
+        if !self.prepare_context(left_context) {
+            return None;
+        }
+        self.get_with_prepared_context(text)
     }
 
     pub(super) fn insert(&mut self, key: (String, String), score: LmTextScore) -> usize {
@@ -402,6 +417,32 @@ fn copy_logits_into(dest: &mut Vec<f32>, src: &[f32]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct EncodedRow {
+    pub(super) cand_offset: usize,
+    pub(super) cand_len: usize,
+    pub(super) candidate_start: usize,
+    pub(super) has_eos: bool,
+}
+
+impl EncodedRow {
+    pub(super) fn total_len(self) -> usize {
+        self.candidate_start + self.cand_len + usize::from(self.has_eos)
+    }
+
+    pub(super) fn target_count(self) -> usize {
+        self.cand_len + usize::from(self.has_eos)
+    }
+}
+
+pub(super) struct PreparedBatch<'a> {
+    pub(super) input_data: Vec<i64>,
+    pub(super) batch_size: usize,
+    pub(super) seq_len: usize,
+    pub(super) rows: Vec<EncodedRow>,
+    pub(super) token_cache: ScopedTokenCache<'a>,
+}
+
 pub(crate) struct OrtLmScorer {
     model_id: u64,
     session: Mutex<Session>,
@@ -526,12 +567,13 @@ impl OrtLmScorer {
         }
         let context_source = ContextSource::from(context);
         let use_cache = context_source == ContextSource::Session;
-        let (mut prefix, prefix_len) = self.tokenizer.encode_with_context(
+        let mut prefix_buf = [0i64; 1 + super::RERANKER_CONTEXT_CHARS];
+        let prefix_len = self.tokenizer.encode_context_prefix_into(
             context.text(),
-            "",
             RERANKER_MAX_SEQUENCE_LENGTH,
+            &mut prefix_buf,
         )?;
-        prefix.truncate(prefix_len);
+        let prefix = &prefix_buf[..prefix_len];
         let special_tokens = self.special_tokens();
         let target_cache = cache.unwrap_or(&self.last_logits_cache);
         let lock_cache = || {
@@ -542,7 +584,7 @@ impl OrtLmScorer {
         let captured_generation = if use_cache {
             let mut guard = lock_cache();
             if let Some(last_position) =
-                guard.get(self.model_id, context_source, special_tokens, &prefix)
+                guard.get(self.model_id, context_source, special_tokens, prefix)
             {
                 return score(last_position);
             }
@@ -556,15 +598,21 @@ impl OrtLmScorer {
             model_id: self.model_id,
             context_source,
             special_tokens,
-            prefix_tokens: prefix.clone().into_boxed_slice(),
+            prefix_tokens: Box::from(prefix),
         });
-        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
-            let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
-            if let Some(key) = cache_key {
-                lock_cache().insert(captured_generation, key, last_position);
-            }
-            score(last_position)
-        })
+        self.with_logits(
+            prefix.to_vec(),
+            1,
+            prefix_len,
+            cancellation,
+            |logits, vocab_size| {
+                let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+                if let Some(key) = cache_key {
+                    lock_cache().insert(captured_generation, key, last_position);
+                }
+                score(last_position)
+            },
+        )
     }
 
     pub(super) fn score_next_characters<'a>(
@@ -576,9 +624,11 @@ impl OrtLmScorer {
     ) -> Option<Vec<f32>> {
         self.with_last_position_logits(context, cache, cancellation, |last_position| {
             // All candidates share the softmax denominator at this position.
-            texts
-                .map(|text| last_position.get(self.tokenizer.token_id(text)?).copied())
-                .collect()
+            let mut scores = Vec::with_capacity(texts.size_hint().0);
+            for text in texts {
+                scores.push(*last_position.get(self.tokenizer.token_id(text)?)?);
+            }
+            Some(scores)
         })
     }
 
@@ -624,13 +674,23 @@ impl OrtLmScorer {
 
         {
             let mut cache = use_shared_cache.then(lock_cache);
+            let context_ready = cache
+                .as_mut()
+                .is_some_and(|cache| cache.prepare_context(left_context));
             for (index, &text) in texts.iter().enumerate() {
                 if let Some(cached) = cache
                     .as_mut()
-                    .and_then(|cache| cache.get(left_context, text))
+                    .filter(|_| context_ready)
+                    .and_then(|cache| cache.get_with_prepared_context(text))
                 {
                     results[index] = cached;
                 } else {
+                    if uncached_texts.is_empty() {
+                        let remaining = texts.len() - index;
+                        uncached_indices.reserve(remaining);
+                        uncached_map.reserve(remaining);
+                        uncached_texts.reserve(remaining);
+                    }
                     let unique_idx = *uncached_map.entry(text).or_insert_with(|| {
                         let unique_id = uncached_texts.len();
                         uncached_texts.push(text);
@@ -647,7 +707,7 @@ impl OrtLmScorer {
 
         #[cfg(feature = "evaluation-diagnostics")]
         let mut details = Vec::new();
-        let computed = self.score_uncached_batch(
+        let computed = self.score_uncached_batch_unique(
             left_context,
             &uncached_texts,
             cancellation,
@@ -673,35 +733,135 @@ impl OrtLmScorer {
         Some(results)
     }
 
-    fn score_uncached_batch(
+    #[cfg(test)]
+    pub(super) fn tokenizer(&self) -> &BpeTokenizer {
+        &self.tokenizer
+    }
+
+    pub(super) fn prepare_batch<'a>(
+        &self,
+        left_context: &str,
+        texts: &[&'a str],
+        deduplicate: bool,
+    ) -> Option<PreparedBatch<'a>> {
+        let estimated_tokens: usize = texts.iter().map(|t| t.chars().count()).sum();
+        let mut token_cache = if deduplicate {
+            ScopedTokenCache::with_capacity(texts.len(), estimated_tokens)
+        } else {
+            ScopedTokenCache::with_token_capacity(estimated_tokens)
+        };
+        let mut context_buf = [0i64; super::RERANKER_CONTEXT_CHARS];
+        let context_ids = (!left_context.is_empty()).then(|| {
+            let count = self.tokenizer.encode_context_tail_into(
+                left_context,
+                super::RERANKER_CONTEXT_CHARS,
+                &mut context_buf,
+                token_cache.scratch_mut(),
+            );
+            &context_buf[..count]
+        });
+
+        let mut rows = Vec::with_capacity(texts.len());
+        let mut seq_len = 0usize;
+        for &text in texts {
+            let (cand_offset, cand_len) = if deduplicate {
+                token_cache.encode_candidate(&self.tokenizer, text)
+            } else {
+                token_cache.encode_candidate_unique(&self.tokenizer, text)
+            };
+            let (_context_len, candidate_start, has_eos) =
+                context_layout(context_ids, cand_len, RERANKER_MAX_SEQUENCE_LENGTH)?;
+            let row = EncodedRow {
+                cand_offset,
+                cand_len,
+                candidate_start,
+                has_eos,
+            };
+            seq_len = seq_len.max(row.total_len());
+            rows.push(row);
+        }
+        let batch_size = rows.len();
+        if batch_size == 0 {
+            return None;
+        }
+        let context_slice = context_ids.unwrap_or(&[]);
+        let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
+        for (row_idx, row) in rows.iter().enumerate() {
+            let offset = row_idx * seq_len;
+            let dst = &mut input_data[offset..offset + row.total_len()];
+            dst[0] = self.tokenizer.bos_id;
+            let context_len = row.candidate_start - 1;
+            dst[1..row.candidate_start]
+                .copy_from_slice(&context_slice[context_slice.len() - context_len..]);
+            let cand_end = row.candidate_start + row.cand_len;
+            dst[row.candidate_start..cand_end]
+                .copy_from_slice(token_cache.tokens(row.cand_offset, row.cand_len));
+            if row.has_eos {
+                dst[cand_end] = self.tokenizer.eos_id;
+            }
+        }
+        Some(PreparedBatch {
+            input_data,
+            batch_size,
+            seq_len,
+            rows,
+            token_cache,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn score_uncached_batch(
         &self,
         left_context: &str,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
         #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
     ) -> Option<Vec<LmTextScore>> {
+        self.score_uncached_batch_impl(
+            left_context,
+            texts,
+            true,
+            cancellation,
+            #[cfg(feature = "evaluation-diagnostics")]
+            details,
+        )
+    }
+
+    fn score_uncached_batch_unique(
+        &self,
+        left_context: &str,
+        texts: &[&str],
+        cancellation: Option<&AtomicBool>,
+        #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
+    ) -> Option<Vec<LmTextScore>> {
+        self.score_uncached_batch_impl(
+            left_context,
+            texts,
+            false,
+            cancellation,
+            #[cfg(feature = "evaluation-diagnostics")]
+            details,
+        )
+    }
+
+    fn score_uncached_batch_impl(
+        &self,
+        left_context: &str,
+        texts: &[&str],
+        deduplicate: bool,
+        cancellation: Option<&AtomicBool>,
+        #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
+    ) -> Option<Vec<LmTextScore>> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let context_ids =
-            (!left_context.is_empty()).then(|| self.tokenizer.encode_raw(left_context));
-        let encoded: Vec<(Vec<i64>, usize)> = texts
-            .iter()
-            .map(|text| {
-                self.tokenizer.encode_with_context_ids(
-                    context_ids.as_deref(),
-                    text,
-                    RERANKER_MAX_SEQUENCE_LENGTH,
-                )
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let seq_len = encoded.iter().map(|(tokens, _)| tokens.len()).max()?;
-        let batch_size = encoded.len();
-        let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
-        for (row, (tokens, _)) in encoded.iter().enumerate() {
-            let offset = row * seq_len;
-            input_data[offset..offset + tokens.len()].copy_from_slice(tokens);
-        }
+        let PreparedBatch {
+            input_data,
+            batch_size,
+            seq_len,
+            rows,
+            token_cache,
+        } = self.prepare_batch(left_context, texts, deduplicate)?;
 
         self.with_logits(
             input_data,
@@ -710,18 +870,23 @@ impl OrtLmScorer {
             cancellation,
             |logits, out_vocab| {
                 let mut scores = Vec::with_capacity(batch_size);
-                for (row, (tokens, start)) in encoded.iter().enumerate() {
+                for (row_idx, row) in rows.iter().enumerate() {
                     // The encoder includes BOS and at least one scoring target.
-                    let targets = &tokens[*start..];
-                    if targets.is_empty() {
+                    let target_count = row.target_count();
+                    if target_count == 0 {
                         return None;
                     }
-                    let first_prediction = row * seq_len + start - 1;
+                    let first_prediction = row_idx * seq_len + row.candidate_start - 1;
+                    let cand_tokens = token_cache.tokens(row.cand_offset, row.cand_len);
                     let mut sum_nll = 0.0f64;
                     let mut sum_nll_no_eos = 0.0f64;
                     let mut count_no_eos = 0usize;
                     let mut eos = None;
-                    for (offset, &target) in targets.iter().enumerate() {
+                    let targets = cand_tokens
+                        .iter()
+                        .copied()
+                        .chain(row.has_eos.then_some(self.tokenizer.eos_id));
+                    for (offset, target) in targets.enumerate() {
                         let target_id = usize::try_from(target).ok()?;
                         if target_id >= out_vocab {
                             return None;
@@ -730,7 +895,7 @@ impl OrtLmScorer {
                         let slice = &logits[row_start..row_start + out_vocab];
                         let loss = token_nll(slice, target_id)?;
                         sum_nll += loss;
-                        let is_eos = offset + 1 == targets.len() && target == self.tokenizer.eos_id;
+                        let is_eos = offset + 1 == target_count && target == self.tokenizer.eos_id;
                         if !is_eos {
                             sum_nll_no_eos += loss;
                             count_no_eos += 1;
@@ -745,10 +910,10 @@ impl OrtLmScorer {
                     #[cfg(feature = "evaluation-diagnostics")]
                     details.push(crate::diagnostics::TokenLoss::new(
                         sum_nll,
-                        targets.len(),
+                        target_count,
                         eos,
                     ));
-                    let mean_nll = sum_nll / targets.len() as f64;
+                    let mean_nll = sum_nll / target_count as f64;
                     let mean_nll = mean_nll as f32;
                     let sum_nll = sum_nll as f32;
                     let mean_nll_no_eos = if count_no_eos > 0 {

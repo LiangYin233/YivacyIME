@@ -5,6 +5,7 @@ mod licenses;
 mod package;
 mod release;
 mod ui_contracts;
+mod version_plan;
 mod versions;
 
 #[cfg(test)]

@@ -117,6 +117,170 @@ macro_rules! yivacy_tests {
         }
     };
 
+    (version_plan) => {
+        use super::*;
+
+        fn commit(hash: &str, subject: &str, body: &str, files: &[&str]) -> RawCommit {
+            RawCommit {
+                short_hash: hash.to_owned(),
+                subject: subject.to_owned(),
+                body: body.to_owned(),
+                files: files.iter().map(|file| (*file).to_owned()).collect(),
+            }
+        }
+
+        #[test]
+        fn classifies_paths_and_parses_conventional_commits_and_git_log() {
+            assert_eq!(classify_path("engine/src/lib.rs"), PathGroup::Engine);
+            assert_eq!(classify_path("app/ui/src/main.tsx"), PathGroup::App);
+            assert_eq!(classify_path("tools/packaging/yivacyime.iss"), PathGroup::App);
+            assert_eq!(classify_path("assets/logo.ico"), PathGroup::App);
+            assert_eq!(classify_path("Cargo.lock"), PathGroup::SharedLock);
+            assert_eq!(classify_path("THIRD_PARTY_LICENSES.txt"), PathGroup::SharedLock);
+            assert_eq!(classify_path("tools/xtask/src/versions.rs"), PathGroup::Ignored);
+            assert_eq!(classify_path(".github/workflows/ci.yml"), PathGroup::Ignored);
+            assert_eq!(classify_path("AGENTS.md"), PathGroup::Ignored);
+
+            let raw_log = "\x1eabc1234\x1ffix(engine): tighten beam pruning\x1fLine 1\nBREAKING CHANGE: drop legacy field\x1f\nengine/crates/model/src/beam.rs\nCargo.lock\n\x1edef5678\x1fchore(release): app 0.40.15\x1f\x1f\nCargo.toml\n";
+            let parsed_log = parse_git_log(raw_log);
+            assert_eq!(parsed_log.len(), 2);
+            assert_eq!(parsed_log[0].short_hash, "abc1234");
+            assert_eq!(
+                parsed_log[0].files,
+                vec!["engine/crates/model/src/beam.rs", "Cargo.lock"]
+            );
+
+            let entry = parse_commit(&parsed_log[0]).expect("conventional commit must parse");
+            assert!(entry.breaking);
+            assert!(entry.touches_engine);
+            assert!(!entry.touches_app, "Cargo.lock alongside engine/ must not trigger direct APP bump");
+            assert_eq!(entry.kind.bump_level(entry.breaking, 0), Some(BumpLevel::Minor));
+            assert_eq!(entry.kind.bump_level(entry.breaking, 1), Some(BumpLevel::Major));
+            assert!(
+                parse_commit(&parsed_log[1]).is_none(),
+                "chore(release) commits must be skipped"
+            );
+        }
+
+        #[test]
+        fn plans_auto_app_bump_app_only_noop_overrides_and_release_mode() {
+            let current = Versions {
+                app: Version::new(0, 40, 14),
+                engine: Version::new(0, 44, 28),
+            };
+            let tagged = || TagBaseline {
+                app_tagged: true,
+                engine_tagged: true,
+                latest_app_tag: "app-v0.40.14".to_owned(),
+                latest_engine_tag: "engine-v0.44.28".to_owned(),
+            };
+
+            // Engine feature + shared Cargo.lock bumps ENGINE minor and auto-bumps APP patch.
+            let engine_feat = vec![commit(
+                "1111111",
+                "feat(engine): add context caching",
+                "",
+                &["engine/src/session.rs", "Cargo.lock", "THIRD_PARTY_LICENSES.txt"],
+            )];
+            let plan = plan_release(
+                &current,
+                tagged(),
+                &engine_feat,
+                &engine_feat,
+                &PlanOverrides::default(),
+            )
+            .expect("engine feature plan should succeed");
+            assert_eq!(plan.mode, PlanMode::PreparePr);
+            assert_eq!(plan.next_engine, Version::new(0, 45, 0));
+            assert_eq!(plan.next_app, Version::new(0, 40, 15));
+            assert!(plan.app_auto_bumped_by_engine);
+            assert_eq!(plan.pr_title, "chore(release): app 0.40.15, engine 0.45.0");
+            assert!(plan.changelog.contains("联动引擎版本更新"));
+
+            // Standalone Cargo.lock fix bumps APP patch without touching ENGINE.
+            let dep_fix = vec![commit("2222222", "fix(deps): refresh lockfile", "", &["Cargo.lock"])];
+            let app_plan = plan_release(
+                &current,
+                tagged(),
+                &dep_fix,
+                &dep_fix,
+                &PlanOverrides::default(),
+            )
+            .expect("app-only plan should succeed");
+            assert_eq!(app_plan.mode, PlanMode::PreparePr);
+            assert_eq!(app_plan.next_app, Version::new(0, 40, 15));
+            assert_eq!(app_plan.next_engine, Version::new(0, 44, 28));
+            assert!(!app_plan.app_auto_bumped_by_engine);
+            assert_eq!(app_plan.pr_title, "chore(release): app 0.40.15");
+
+            // Docs, tests, and xtask changes alone do not trigger a release PR.
+            let ignored = vec![
+                commit("3333333", "docs: update guide", "", &["AGENTS.md"]),
+                commit("4444444", "feat(xtask): add planner", "", &["tools/xtask/src/main.rs"]),
+                commit("5555555", "test(engine): add case", "", &["engine/src/tests.rs"]),
+            ];
+            let noop = plan_release(
+                &current,
+                tagged(),
+                &ignored,
+                &ignored,
+                &PlanOverrides::default(),
+            )
+            .expect("noop plan should succeed");
+            assert_eq!(noop.mode, PlanMode::Noop);
+
+            // Explicit major override works and rejects non-increasing versions.
+            let major = plan_release(
+                &current,
+                tagged(),
+                &[],
+                &[],
+                &PlanOverrides {
+                    app: Some(Version::new(1, 0, 0)),
+                    engine: None,
+                },
+            )
+            .expect("major override should succeed");
+            assert_eq!(major.mode, PlanMode::PreparePr);
+            assert_eq!(major.next_app, Version::new(1, 0, 0));
+            assert_eq!(major.app_bump, Some(BumpLevel::Major));
+            assert!(plan_release(
+                &current,
+                tagged(),
+                &[],
+                &[],
+                &PlanOverrides {
+                    app: Some(Version::new(0, 40, 14)),
+                    engine: None,
+                },
+            )
+            .is_err());
+
+            // Untagged HEAD enters release mode with missing tags and release notes.
+            let release_current = Versions {
+                app: Version::new(0, 40, 15),
+                engine: Version::new(0, 45, 0),
+            };
+            let release_plan = plan_release(
+                &release_current,
+                TagBaseline {
+                    app_tagged: false,
+                    engine_tagged: false,
+                    latest_app_tag: "app-v0.40.14".to_owned(),
+                    latest_engine_tag: "engine-v0.44.28".to_owned(),
+                },
+                &engine_feat,
+                &engine_feat,
+                &PlanOverrides::default(),
+            )
+            .expect("release mode plan should succeed");
+            assert_eq!(release_plan.mode, PlanMode::Release);
+            assert_eq!(release_plan.missing_tags, vec!["engine-v0.45.0", "app-v0.40.15"]);
+            assert_eq!(release_plan.release_title, "Yivacy IME v0.40.15");
+            assert!(release_plan.changelog.contains("add context caching"));
+        }
+    };
+
     (boundaries) => {
         use super::*;
         use crate::tests::TempDir;

@@ -104,13 +104,14 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {
         [] => read(root)?,
         [command] if command == "show" => read(root)?,
         [command] if command == "check" => check(root)?,
+        [command, rest @ ..] if command == "plan" => return super::version_plan::run(root, rest),
         [command, group, version] if command == "set" => {
             set(root, Owner::parse(group)?, version)?
         }
         [group, increment] => bump(root, Group::parse(group)?, increment)?,
         _ => {
             return Err(
-                "usage: cargo xtask version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>]"
+                "usage: cargo xtask version [show|check|plan [--json] [--app <x.x.x>] [--engine <x.x.x>]|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>]"
                     .to_owned(),
             )
         }
@@ -128,7 +129,7 @@ pub(super) fn read(root: &Path) -> Result<Versions, String> {
     })
 }
 
-fn parse_version(input: Option<&str>, label: &str) -> Result<Version, String> {
+pub(super) fn parse_version(input: Option<&str>, label: &str) -> Result<Version, String> {
     let input = input.ok_or_else(|| format!("{label} needs an explicit x.x.x version"))?;
     let version =
         Version::parse(input).map_err(|error| format!("invalid {label} version: {error}"))?;

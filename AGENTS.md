@@ -67,11 +67,16 @@ Use `--manifest-path engine/Cargo.toml --workspace` for ENGINE-wide Cargo comman
 
 ### Version increments & releases
 
-For implementation tasks, autonomously bump the affected group once after the implementation settles (`patch` for fixes and internal refactors, `minor` for backward-compatible features; never `Major` without explicit user confirmation). Honor user-specified versions, and keep current versions on doc-only, test-only, or commit-only tasks unless asked.
+GitHub CI (`.github/workflows/release.yml`) owns semantic version increments and releases. Do not bump `ENGINE` or `APP` versions locally on regular implementation, fix, or refactor tasks unless the user explicitly asks to set or bump a version locally.
 
-Use `cargo xtask version show|check`, `cargo xtask version <engine|app|both> <patch|minor|major>`, or `cargo xtask version set <engine|app> <x.x.x>` instead of editing versions by hand. Keep semantic versions separate from Git provenance (`EngineStatus.engine_version` tracks `yivacy-engine`, `engine_commit` tracks Git metadata, and `artifacts/manifest.json` records both).
+On pushes to `main`, CI runs `cargo xtask version plan --json` against the latest `engine-v*` and `app-v*` tags:
+- Conventional commit types (`feat` -> `minor`; `fix`, `perf`, `refactor`, `revert` -> `patch`; `0.x` breaking changes stay `minor` and never jump to `1.0.0` automatically) and changed paths (`engine/**` -> `ENGINE`; `app/**`, `assets/**`, `tools/packaging/**`, root build manifests -> `APP`) determine the next version.
+- Whenever `ENGINE` increments and `APP` has no direct increment, `APP` automatically increments by `patch` so each engine update ships a new Windows installer.
+- CI synchronizes all manifests and lockfiles via `cargo xtask version set` and opens or updates a Release PR on branch `release/next`. Merging that Release PR triggers Windows verification, packaging, installer build, annotated `engine-v*` / `app-v*` tags, and GitHub Release publication.
 
-To release, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree, unused target tags, and Inno Setup 6 `ISCC.exe`; validates, packages, builds the installer, and creates local annotated tags).
+Use `cargo xtask version show|check|plan`, `cargo xtask version <engine|app|both> <patch|minor|major>`, or `cargo xtask version set <engine|app> <x.x.x>` instead of editing versions by hand. Keep semantic versions separate from Git provenance (`EngineStatus.engine_version` tracks `yivacy-engine`, `engine_commit` tracks Git metadata, and `artifacts/manifest.json` records both).
+
+For manual local releases, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree, unused target tags, and Inno Setup 6 `ISCC.exe`).
 
 ## Validation and packaging
 
@@ -93,6 +98,6 @@ The staged runtime lives in `artifacts/` (never claim a build is complete from `
 
 Follow the repository format `<type>(<scope>): <subject>` (omit `(<scope>)` for repo-wide changes; join multiple scopes with commas, e.g., `fix(tsf,winpipe,installer): ...`):
 
-- **Types**: `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`.
+- **Types**: `feat`, `fix`, `refactor`, `perf`, `revert`, `docs`, `test`, `chore`.
 - **Subject**: Concise English imperative mood, lowercase, no trailing period.
-- **Version suffix**: Append `(app X.Y.Z)` and/or `(engine X.Y.Z)` at the end of the subject when that commit updates APP or ENGINE semantic versions.
+- **Release automation**: GitHub CI derives `ENGINE` and `APP` version bumps and release notes from Conventional Commits (`feat` -> `minor`; `fix`/`perf`/`refactor`/`revert` -> `patch`; `docs`/`test`/`chore` do not bump). Do not append manual `(app X.Y.Z)` or `(engine X.Y.Z)` suffixes on regular commits; reserve `chore(release): ...` for Release PR commits.

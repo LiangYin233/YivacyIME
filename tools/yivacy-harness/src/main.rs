@@ -146,6 +146,23 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                 stages.beam["expand_prune"].p95_ms,
                 stages.beam["cleanup"].p95_ms,
             );
+            let static_hits = stages.work["beam_static_rank_cache_hits"].total;
+            let static_lookups = stages.work["beam_static_rank_cache_lookups"].total;
+            let static_hit_rate = if static_lookups == 0 {
+                0.0
+            } else {
+                static_hits as f64 / static_lookups as f64 * 100.0
+            };
+            println!(
+                "beam_work ranked_rows={} rank_hits={} static_hits={}/{} ({:.2}%) dynamic_evals={} expanded_paths={}",
+                stages.work["beam_ranked_rows"].total,
+                stages.work["beam_rank_cache_hits"].total,
+                static_hits,
+                static_lookups,
+                static_hit_rate,
+                stages.work["beam_dynamic_score_evals"].total,
+                stages.work["beam_expanded_paths"].total,
+            );
         }
     } else {
         println!("{json}");

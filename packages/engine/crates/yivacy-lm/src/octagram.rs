@@ -191,6 +191,10 @@ impl PreparedOctagramContext {
         self.scoring_key
     }
 
+    pub fn has_live_context(&self) -> bool {
+        self.live_count > 0
+    }
+
     pub fn constant_score(&self, is_rear: bool) -> Option<f64> {
         if !is_rear && self.live_count == 0 {
             Some(octagram_defaults::NON_COLLOCATION_PENALTY)
@@ -356,12 +360,35 @@ impl OctagramModel {
         }
     }
 
+    /// Upper bound in Q16 for live collocation matches only (excluding static `$` rear scores).
+    pub fn max_context_collocation_score_q16(
+        &self,
+        context: &PreparedOctagramContext,
+        q16_per_score_point: f64,
+    ) -> i32 {
+        if context.live_count == 0 {
+            return 0;
+        }
+        let max_stored = f64::from(self.max_leaf_value()) / STORED_VALUE_SCALE;
+        let max_penalty =
+            octagram_defaults::COLLOCATION_PENALTY.max(octagram_defaults::WEAK_COLLOCATION_PENALTY);
+        let raw_upper = (max_stored + max_penalty).max(octagram_defaults::NON_COLLOCATION_PENALTY);
+        let net_upper = raw_upper - octagram_defaults::NON_COLLOCATION_PENALTY;
+        let scaled = (net_upper * q16_per_score_point).ceil();
+        if scaled.is_nan() {
+            0
+        } else {
+            scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        }
+    }
+
     /// Prepares Octagram context from the trailing Unicode scalars of a beam path.
     pub fn prepare_context_history(&self, history: &[char]) -> PreparedOctagramContext {
         self.prepare_context_suffix(CompactUnicodeKey::from_history(history))
     }
 
     fn prepare_context_suffix(&self, context_suffix: CompactUnicodeKey) -> PreparedOctagramContext {
+        let array = self.array_bytes();
         let context_query = context_suffix.encode();
         let context_query_bytes = context_query.as_slice();
         let context_length = context_suffix.len();
@@ -376,7 +403,7 @@ impl OctagramModel {
             .enumerate()
         {
             if let Some(query_node) =
-                self.query_node_after_prefix(&context_query_bytes[context_start..])
+                query_node_after_prefix(array, &context_query_bytes[context_start..])
             {
                 first_live.get_or_insert(start_index);
                 live_suffixes[live_count] = LiveContextSuffix {
@@ -415,120 +442,161 @@ impl OctagramModel {
         }
     }
 
+    /// Evaluates the context-independent `$` rear score for a prepared word.
+    pub fn rear_score_raw(&self, word: &PreparedOctagramWord) -> Option<f64> {
+        if !word.prefix_covers_word {
+            return None;
+        }
+        let rear_value = *word
+            .rear_value
+            .get_or_init(|| rear_value_in(self.array_bytes(), word.encoded_prefix.as_slice()));
+        rear_value.map(|value| value as f64 / STORED_VALUE_SCALE + octagram_defaults::REAR_PENALTY)
+    }
+
+    /// Evaluates only the history-dependent collocation score against `context`.
+    pub fn score_prepared_word_context_only(
+        &self,
+        context: &PreparedOctagramContext,
+        word: &PreparedOctagramWord,
+    ) -> f64 {
+        score_prepared_word_context_in(self.array_bytes(), context, word)
+    }
+
+    /// Returns the raw Darts array slice for batch scoring without repeated vtable dispatch.
+    pub fn raw_array_view(&self) -> &[u8] {
+        self.array_bytes()
+    }
+
+    /// Evaluates only the history-dependent collocation score using a pre-fetched array slice.
+    #[inline]
+    pub fn score_prepared_word_context_in(
+        array: &[u8],
+        context: &PreparedOctagramContext,
+        word: &PreparedOctagramWord,
+    ) -> f64 {
+        score_prepared_word_context_in(array, context, word)
+    }
+
     pub fn score_prepared_word(
         &self,
         context: &PreparedOctagramContext,
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        let word_query = word.encoded_prefix.as_slice();
-        let mut result = octagram_defaults::NON_COLLOCATION_PENALTY;
-        for suffix in &context.live_suffixes[..usize::from(context.live_count)] {
-            self.for_each_common_prefix_search_from_node(
-                suffix.query_node,
-                word_query,
-                DARTS_MAX_RESULTS,
-                |value, matched_bytes| {
-                    let Some(matched_length) = word.encoded_prefix.unicode_length_at(matched_bytes)
-                    else {
-                        return;
-                    };
-                    let matches_whole_word = matched_bytes == word_query.len();
-                    if matched_length == 1
-                        && !matches_whole_word
-                        && usize::from(suffix.suffix_length) >= 2
-                    {
-                        return;
-                    }
-                    let matches_whole_query = suffix.is_full_context && matches_whole_word;
-                    let penalty = if usize::from(suffix.suffix_length)
-                        .saturating_add(matched_length)
-                        >= octagram_defaults::COLLOCATION_MIN_LENGTH
-                        || matches_whole_query
-                    {
-                        octagram_defaults::COLLOCATION_PENALTY
-                    } else {
-                        octagram_defaults::WEAK_COLLOCATION_PENALTY
-                    };
-                    result = result.max(value as f64 / STORED_VALUE_SCALE + penalty);
-                },
-            );
-        }
-
-        if is_rear && word.prefix_covers_word {
-            let rear_value = *word.rear_value.get_or_init(|| self.rear_value(word_query));
-            if let Some(value) = rear_value {
-                result =
-                    result.max(value as f64 / STORED_VALUE_SCALE + octagram_defaults::REAR_PENALTY);
+        let mut result = score_prepared_word_context_in(self.array_bytes(), context, word);
+        if is_rear {
+            if let Some(rear_score) = self.rear_score_raw(word) {
+                result = result.max(rear_score);
             }
         }
         result
     }
+}
 
-    fn rear_value(&self, word_query: &[u8]) -> Option<u32> {
-        let node = self.query_node_after_prefix(word_query)?;
-        let mut rear_value = None;
-        self.for_each_common_prefix_search_from_node(node, b"$", 1, |value, _| {
-            rear_value = Some(value);
-        });
-        rear_value
+#[inline]
+fn score_prepared_word_context_in(
+    array: &[u8],
+    context: &PreparedOctagramContext,
+    word: &PreparedOctagramWord,
+) -> f64 {
+    let word_query = word.encoded_prefix.as_slice();
+    let mut result = octagram_defaults::NON_COLLOCATION_PENALTY;
+    for suffix in &context.live_suffixes[..usize::from(context.live_count)] {
+        for_each_common_prefix_search_from_node(
+            array,
+            suffix.query_node,
+            word_query,
+            DARTS_MAX_RESULTS,
+            |value, matched_bytes| {
+                let Some(matched_length) = word.encoded_prefix.unicode_length_at(matched_bytes)
+                else {
+                    return;
+                };
+                let matches_whole_word = matched_bytes == word_query.len();
+                if matched_length == 1
+                    && !matches_whole_word
+                    && usize::from(suffix.suffix_length) >= 2
+                {
+                    return;
+                }
+                let matches_whole_query = suffix.is_full_context && matches_whole_word;
+                let penalty = if usize::from(suffix.suffix_length).saturating_add(matched_length)
+                    >= octagram_defaults::COLLOCATION_MIN_LENGTH
+                    || matches_whole_query
+                {
+                    octagram_defaults::COLLOCATION_PENALTY
+                } else {
+                    octagram_defaults::WEAK_COLLOCATION_PENALTY
+                };
+                result = result.max(value as f64 / STORED_VALUE_SCALE + penalty);
+            },
+        );
     }
+    result
+}
 
-    #[inline(always)]
-    fn unit(&self, index: u32) -> Option<u32> {
-        let byte_offset = (index as usize) * DARTS_UNIT_SIZE;
-        let bytes = self
-            .array_bytes()
-            .get(byte_offset..byte_offset + DARTS_UNIT_SIZE)?;
-        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
+fn rear_value_in(array: &[u8], word_query: &[u8]) -> Option<u32> {
+    let node = query_node_after_prefix(array, word_query)?;
+    let mut rear_value = None;
+    for_each_common_prefix_search_from_node(array, node, b"$", 1, |value, _| {
+        rear_value = Some(value);
+    });
+    rear_value
+}
 
-    fn for_each_common_prefix_search_from_node(
-        &self,
-        mut node: u32,
-        query: &[u8],
-        max_results: usize,
-        mut visit: impl FnMut(u32, usize),
-    ) {
-        let mut result_count = 0;
-        for (index, &byte) in query.iter().enumerate() {
-            let target = node ^ u32::from(byte);
-            let Some(unit) = self.unit(target) else {
-                return;
-            };
-            if darts_label(unit) != u32::from(byte) {
-                return;
-            }
-            node = target ^ darts_offset(unit);
-            if darts_has_leaf(unit) {
-                if let Some(leaf) = self.unit(node) {
-                    if result_count < max_results {
-                        visit(darts_value(leaf), index + 1);
-                        result_count += 1;
-                        if result_count == max_results {
-                            return;
-                        }
+#[inline(always)]
+fn unit_in(array: &[u8], index: u32) -> Option<u32> {
+    let byte_offset = (index as usize) * DARTS_UNIT_SIZE;
+    let bytes = array.get(byte_offset..byte_offset + DARTS_UNIT_SIZE)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+#[inline]
+fn for_each_common_prefix_search_from_node(
+    array: &[u8],
+    mut node: u32,
+    query: &[u8],
+    max_results: usize,
+    mut visit: impl FnMut(u32, usize),
+) {
+    let mut result_count = 0;
+    for (index, &byte) in query.iter().enumerate() {
+        let target = node ^ u32::from(byte);
+        let Some(unit) = unit_in(array, target) else {
+            return;
+        };
+        if darts_label(unit) != u32::from(byte) {
+            return;
+        }
+        node = target ^ darts_offset(unit);
+        if darts_has_leaf(unit) {
+            if let Some(leaf) = unit_in(array, node) {
+                if result_count < max_results {
+                    visit(darts_value(leaf), index + 1);
+                    result_count += 1;
+                    if result_count == max_results {
+                        return;
                     }
                 }
             }
         }
     }
+}
 
-    fn query_node_after_prefix(&self, prefix: &[u8]) -> Option<u32> {
-        let mut node = 0u32;
-        for &byte in prefix {
-            let unit = self.unit(node)?;
-            let next = node ^ darts_offset(unit) ^ u32::from(byte);
-            let next_unit = self.unit(next)?;
-            if darts_label(next_unit) != u32::from(byte) {
-                return None;
-            }
-            node = next;
+fn query_node_after_prefix(array: &[u8], prefix: &[u8]) -> Option<u32> {
+    let mut node = 0u32;
+    for &byte in prefix {
+        let unit = unit_in(array, node)?;
+        let next = node ^ darts_offset(unit) ^ u32::from(byte);
+        let next_unit = unit_in(array, next)?;
+        if darts_label(next_unit) != u32::from(byte) {
+            return None;
         }
-
-        let unit = self.unit(node)?;
-        Some(node ^ darts_offset(unit))
+        node = next;
     }
+
+    let unit = unit_in(array, node)?;
+    Some(node ^ darts_offset(unit))
 }
 
 /// Validates an Octagram grammar byte buffer without retaining it.

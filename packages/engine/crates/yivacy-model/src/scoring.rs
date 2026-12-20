@@ -410,6 +410,10 @@ impl PreparedEntryMetadata {
         self.score_q16
     }
 
+    pub(super) fn octagram_word(&self) -> Option<&PreparedOctagramWord> {
+        self.octagram_word.as_ref()
+    }
+
     fn user_score_q16(
         &self,
         model: &dyn ContextScoreSnapshot,
@@ -747,6 +751,7 @@ impl BeamModelSettings {
     }
 }
 
+#[cfg(test)]
 pub(super) struct ExtensionScoreInput<'a, 'data> {
     pub(super) entry: BeamEntry<'data>,
     pub(super) ends_input: bool,
@@ -811,6 +816,7 @@ impl<'model> BeamScoringContext<'model> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn extension_score_parts_q16<'data>(
         &self,
         path: &PathScoringContext<'_>,

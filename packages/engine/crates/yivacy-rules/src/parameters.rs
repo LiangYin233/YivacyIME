@@ -385,6 +385,7 @@ pub mod learning_defaults {
 /// Internal per-refresh decoder cache limits.
 pub mod cache_defaults {
     pub const MAX_BEAM_RANKS: usize = 1024;
+    pub const MAX_STATIC_BEAM_RANKS: usize = 2048;
     pub const MAX_USER_BUCKET_ROWS: usize = 65536;
     pub const MAX_BEAM_USER_SCORES: usize = 16384;
     pub const MAX_OCTAGRAM_CONTEXTS: usize = 8192;

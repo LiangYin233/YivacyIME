@@ -224,7 +224,7 @@ const STAGE_COUNT: usize = 12;
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_COUNT: usize = 7;
 #[cfg(feature = "benchmark-timings")]
-const WORK_COUNT: usize = 8;
+const WORK_COUNT: usize = 11;
 
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_NAMES: [&str; BEAM_STAGE_COUNT] = [
@@ -246,6 +246,9 @@ const WORK_NAMES: [&str; WORK_COUNT] = [
     "beam_bucket_cache_hits",
     "beam_ranked_rows",
     "beam_rank_cache_hits",
+    "beam_static_rank_cache_hits",
+    "beam_static_rank_cache_lookups",
+    "beam_dynamic_score_evals",
     "beam_expanded_paths",
 ];
 
@@ -305,6 +308,9 @@ impl StageTimingSamples {
             timings.beam.bucket_cache_hits,
             timings.beam.ranked_rows,
             timings.beam.rank_cache_hits,
+            timings.beam.static_rank_cache_hits,
+            timings.beam.static_rank_cache_lookups,
+            timings.beam.dynamic_score_evals,
             timings.beam.expanded_paths,
         ];
         for (count, value) in self.work.iter_mut().zip(work_values) {

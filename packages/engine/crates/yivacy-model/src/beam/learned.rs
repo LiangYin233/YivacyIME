@@ -93,6 +93,14 @@ impl PreparedBeamEdgeData {
                     .map(|(&word, metadata)| (BeamEntry::Learned(word), metadata.as_ref())),
             )
     }
+
+    pub(super) fn prepared_metadata(&self) -> impl Iterator<Item = &PreparedEntryMetadata> {
+        self.dictionary_entries
+            .entries
+            .iter()
+            .map(|row| &row.metadata)
+            .chain(self.learned_metadata.iter().map(Arc::as_ref))
+    }
 }
 
 type MatchedLearnedWord<'a> = (

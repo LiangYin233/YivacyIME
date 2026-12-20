@@ -72,6 +72,12 @@ pub struct BeamStageTimings {
     #[cfg(feature = "benchmark-timings")]
     pub rank_cache_hits: u64,
     #[cfg(feature = "benchmark-timings")]
+    pub static_rank_cache_hits: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub static_rank_cache_lookups: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub dynamic_score_evals: u64,
+    #[cfg(feature = "benchmark-timings")]
     pub expanded_paths: u64,
 }
 
@@ -942,6 +948,9 @@ impl BeamLattice {
                 {
                     timings.ranked_rows += rank_status.scanned_rows as u64;
                     timings.rank_cache_hits += u64::from(rank_status.cache_hit);
+                    timings.static_rank_cache_hits += u64::from(rank_status.static_cache_hit);
+                    timings.static_rank_cache_lookups += u64::from(rank_status.static_cache_lookup);
+                    timings.dynamic_score_evals += rank_status.dynamic_score_evals as u64;
                 }
                 #[cfg(not(feature = "benchmark-timings"))]
                 let _ = rank_status;

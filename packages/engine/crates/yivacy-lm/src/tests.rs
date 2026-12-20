@@ -225,6 +225,44 @@ macro_rules! yivacy_tests {
                     .abs()
                     < 1e-9
             );
+
+            // Context-only + rear split matches score_prepared_word and collocation upper bound holds.
+            let mut rear_key = encode_unicode("宵夜");
+            rear_key.push(b'$');
+            let mut weak_rear_key = encode_unicode("弱尾");
+            weak_rear_key.push(b'$');
+            let split_model = OctagramModel::from_bytes(build_gram_bytes(&[
+                (&key_one_ctx_word, 136_740),
+                (&rear_key, 200_000),
+                (&weak_rear_key, 10_000),
+            ]))
+            .unwrap();
+            let split_ctx = split_model.prepare_context_history(&['吃']);
+            let empty_ctx = split_model.prepare_context_history(&[]);
+            assert!(!empty_ctx.has_live_context());
+            assert!(split_ctx.has_live_context());
+            assert_eq!(split_model.max_context_collocation_score_q16(&empty_ctx, 2_560.0), 0);
+            let coll_upper = split_model.max_context_collocation_score_q16(&split_ctx, 2_560.0);
+            let xiaoye_word = split_model.prepare_word("宵夜");
+            let weak_rear_word = split_model.prepare_word("弱尾");
+            for (ctx, word) in [
+                (&split_ctx, &xiaoye_word),
+                (&split_ctx, &weak_rear_word),
+                (&empty_ctx, &xiaoye_word),
+                (&empty_ctx, &weak_rear_word),
+            ] {
+                let ctx_only = split_model.score_prepared_word_context_only(ctx, word);
+                let combined = match split_model.rear_score_raw(word) {
+                    Some(rear) => ctx_only.max(rear),
+                    None => ctx_only,
+                };
+                assert_eq!(combined, split_model.score_prepared_word(ctx, word, true));
+                assert_eq!(ctx_only, split_model.score_prepared_word(ctx, word, false));
+                let net_ctx = ((ctx_only - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
+                    * 2_560.0)
+                    .round() as i32;
+                assert!(net_ctx <= coll_upper);
+            }
         }
     };
     (prediction) => {

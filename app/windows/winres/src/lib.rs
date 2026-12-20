@@ -40,6 +40,7 @@ pub struct PackageMetadata<'a> {
 /// Generates and links a Windows PE version resource for the current Cargo package.
 pub fn embed_version_resource(metadata: &PackageMetadata<'_>) {
     println!("cargo:rerun-if-env-changed=RC");
+    println!("cargo:rerun-if-env-changed=YIVACY_BUILD_VERSION");
     if let Ok(target) = env::var("TARGET") {
         println!("cargo:rerun-if-env-changed=RC_{target}");
         println!("cargo:rerun-if-env-changed=RC_{}", target.replace('-', "_"));
@@ -53,12 +54,38 @@ pub fn embed_version_resource(metadata: &PackageMetadata<'_>) {
     let rc_path = out_dir.join("yivacy-version.rc");
     let res_path = out_dir.join("yivacy-version.res");
 
-    let version = env::var("CARGO_PKG_VERSION").expect("Cargo sets CARGO_PKG_VERSION");
-    let rc_source = render_rc_script(metadata, &version, cargo_version_parts());
+    let build_version = env::var("YIVACY_BUILD_VERSION")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let version = build_version
+        .clone()
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").expect("Cargo sets CARGO_PKG_VERSION"));
+    let parts = build_version
+        .as_deref()
+        .and_then(parse_version_parts)
+        .unwrap_or_else(cargo_version_parts);
+    let rc_source = render_rc_script(metadata, &version, parts);
     fs::write(&rc_path, rc_source).expect("write generated Windows resource script");
 
     compile_resource(&rc_path, &res_path);
     emit_link_directive(metadata.target, &res_path);
+}
+
+fn parse_version_parts(version: &str) -> Option<(u16, u16, u16, u16)> {
+    let core = version.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    let build = match parts.next() {
+        Some(value) => value.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, build))
 }
 
 fn cargo_version_parts() -> (u16, u16, u16, u16) {

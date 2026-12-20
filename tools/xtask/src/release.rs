@@ -1,6 +1,6 @@
-use super::versions::{self, Group};
+use super::versions;
 use super::{
-    check_rust_workspace, ensure_frontend_dependencies, git, npm_command, package, parallel_jobs,
+    check_rust_workspace, ensure_frontend_dependencies, npm_command, package, parallel_jobs,
     preflight_checks, run_cargo, run_cargo_for_manifest, run_in, run_parallel_branches,
     APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
@@ -113,41 +113,21 @@ fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
     Ok(0)
 }
 
-pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
+pub(super) fn release(root: &Path) -> Result<i32, String> {
     super::ensure_windows("release packaging")?;
-    let (tags, versions) = release_tags(root, group)?;
+    let version = versions::effective_version(&preflight_checks(root)?);
     let code = verify_checked(root)?;
     if code != 0 {
         return Ok(code);
     }
-    let code = package::package_with_versions(root, false, &versions, false)?;
+    let code = package::package_with_version(root, false, &version, false)?;
     if code != 0 {
         return Ok(code);
     }
-    let code = package::build_installer(root, &versions)?;
+    let code = package::build_installer(root, &version)?;
     if code != 0 {
         return Ok(code);
     }
-    for tag in &tags {
-        git(root, &["tag", "-a", tag, "-m", &format!("Release {tag}")])?;
-        println!("created local tag {tag}");
-    }
-    println!("release staged in artifacts/; ENGINE and APP versions are recorded in manifest.json");
+    println!("release {version} staged in artifacts/");
     Ok(0)
-}
-
-fn release_tags(root: &Path, group: Group) -> Result<(Vec<String>, versions::Versions), String> {
-    let versions = preflight_checks(root)?;
-    if !git(root, &["status", "--porcelain"])?.is_empty() {
-        return Err("commit the release changes before running `cargo xtask release`".to_owned());
-    }
-    let tags = group.tags(&versions);
-    for tag in &tags {
-        if !git(root, &["tag", "--list", tag])?.is_empty() {
-            return Err(format!(
-                "tag {tag} already exists; bump that version before releasing"
-            ));
-        }
-    }
-    Ok((tags, versions))
 }

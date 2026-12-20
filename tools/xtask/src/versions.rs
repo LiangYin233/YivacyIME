@@ -6,91 +6,12 @@ use std::process::Command;
 use toml_edit::{value, Document, Item};
 
 const APP_SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
-
-pub(super) struct Versions {
-    pub app: Version,
-    pub engine: Version,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Group {
-    Engine,
-    App,
-    Both,
-}
-
-impl Group {
-    pub fn parse(input: &str) -> Result<Self, String> {
-        match input {
-            "engine" => Ok(Self::Engine),
-            "app" => Ok(Self::App),
-            "both" => Ok(Self::Both),
-            _ => Err("version group must be engine, app, or both".to_owned()),
-        }
-    }
-
-    fn engine(self) -> bool {
-        matches!(self, Self::Engine | Self::Both)
-    }
-
-    fn app(self) -> bool {
-        matches!(self, Self::App | Self::Both)
-    }
-
-    pub fn tags(self, versions: &Versions) -> Vec<String> {
-        let mut tags = Vec::new();
-        if self.engine() {
-            tags.push(format!("engine-v{}", versions.engine));
-        }
-        if self.app() {
-            tags.push(format!("app-v{}", versions.app));
-        }
-        tags
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Owner {
-    App,
-    Engine,
-}
-
-impl Owner {
-    fn parse(input: &str) -> Result<Self, String> {
-        match input {
-            "engine" => Ok(Self::Engine),
-            "app" => Ok(Self::App),
-            _ => Err("set requires one version group: engine or app".to_owned()),
-        }
-    }
-
-    fn group(self) -> Group {
-        match self {
-            Self::App => Group::App,
-            Self::Engine => Group::Engine,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::App => "APP",
-            Self::Engine => "ENGINE",
-        }
-    }
-
-    fn version(self, versions: &Versions) -> &Version {
-        match self {
-            Self::App => &versions.app,
-            Self::Engine => &versions.engine,
-        }
-    }
-}
+const BUILD_VERSION_ENV: &str = "YIVACY_BUILD_VERSION";
 
 struct Workspace {
     root: PathBuf,
     manifest: PathBuf,
     document: Document,
-    owner: Owner,
     members: Vec<Member>,
 }
 
@@ -100,36 +21,42 @@ struct Member {
 }
 
 pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {
-    let versions = match args {
+    let version = match args {
         [] => read(root)?,
         [command] if command == "show" => read(root)?,
         [command] if command == "check" => check(root)?,
-        [command, rest @ ..] if command == "plan" => return super::version_plan::run(root, rest),
-        [command, group, version] if command == "set" => {
-            set(root, Owner::parse(group)?, version)?
-        }
-        [group, increment] => bump(root, Group::parse(group)?, increment)?,
-        _ => {
-            return Err(
-                "usage: cargo xtask version [show|check|plan [--json] [--app <x.x.x>] [--engine <x.x.x>]|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>]"
-                    .to_owned(),
-            )
-        }
+        [command, target] if command == "set" => set(root, target)?,
+        _ => return Err("usage: cargo xtask version [show|check|set <x.x.x>]".to_owned()),
     };
-    println!("ENGINE {}\nAPP {}", versions.engine, versions.app);
+    println!("VERSION {}", effective_version(&version));
     Ok(0)
 }
 
-pub(super) fn read(root: &Path) -> Result<Versions, String> {
-    let app = read_toml(&root.join(super::APP_MANIFEST))?;
-    let engine = read_toml(&root.join(ENGINE_MANIFEST))?;
-    Ok(Versions {
-        app: parse_version(app["workspace"]["package"]["version"].as_str(), "APP")?,
-        engine: parse_version(engine["workspace"]["package"]["version"].as_str(), "ENGINE")?,
-    })
+/// Returns the build-time version override (`YIVACY_BUILD_VERSION`) when set,
+/// otherwise the unified workspace semantic version.
+pub(super) fn effective_version(package_version: &Version) -> String {
+    std::env::var(BUILD_VERSION_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| package_version.to_string())
 }
 
-pub(super) fn parse_version(input: Option<&str>, label: &str) -> Result<Version, String> {
+pub(super) fn read(root: &Path) -> Result<Version, String> {
+    let app = read_toml(&root.join(super::APP_MANIFEST))?;
+    let engine = read_toml(&root.join(ENGINE_MANIFEST))?;
+    let app_version = parse_version(app["workspace"]["package"]["version"].as_str(), "APP")?;
+    let engine_version =
+        parse_version(engine["workspace"]["package"]["version"].as_str(), "ENGINE")?;
+    if app_version != engine_version {
+        return Err(format!(
+            "ENGINE ({engine_version}) and APP ({app_version}) must share one unified version"
+        ));
+    }
+    Ok(app_version)
+}
+
+fn parse_version(input: Option<&str>, label: &str) -> Result<Version, String> {
     let input = input.ok_or_else(|| format!("{label} needs an explicit x.x.x version"))?;
     let version =
         Version::parse(input).map_err(|error| format!("invalid {label} version: {error}"))?;
@@ -139,7 +66,11 @@ pub(super) fn parse_version(input: Option<&str>, label: &str) -> Result<Version,
     Ok(version)
 }
 
-fn load_workspace(root: &Path, relative_manifest: &str, owner: Owner) -> Result<Workspace, String> {
+fn load_workspace(
+    root: &Path,
+    relative_manifest: &str,
+    label: &'static str,
+) -> Result<Workspace, String> {
     let manifest = canonicalize(&root.join(relative_manifest))?;
     let workspace_root = manifest
         .parent()
@@ -166,7 +97,7 @@ fn load_workspace(root: &Path, relative_manifest: &str, owner: Owner) -> Result<
     for path in paths {
         let member_manifest = canonicalize(&path)?;
         let member = read_toml(&member_manifest)?;
-        validate_member_owner(&member_manifest, &member, &workspace_root, owner)?;
+        validate_member_owner(&member_manifest, &member, &workspace_root, label)?;
         let name = member["package"]["name"]
             .as_str()
             .ok_or_else(|| format!("package name missing in {}", member_manifest.display()))?
@@ -177,8 +108,7 @@ fn load_workspace(root: &Path, relative_manifest: &str, owner: Owner) -> Result<
             != Some(true)
         {
             return Err(format!(
-                "{name} must inherit {} via version.workspace = true",
-                owner.label()
+                "{name} must inherit {label} via version.workspace = true"
             ));
         }
         members.push(Member {
@@ -190,7 +120,6 @@ fn load_workspace(root: &Path, relative_manifest: &str, owner: Owner) -> Result<
         root: workspace_root,
         manifest,
         document,
-        owner,
         members,
     })
 }
@@ -199,7 +128,7 @@ fn validate_member_owner(
     manifest: &Path,
     document: &Document,
     workspace_root: &Path,
-    owner: Owner,
+    label: &str,
 ) -> Result<(), String> {
     let package_dir = manifest
         .parent()
@@ -211,27 +140,25 @@ fn validate_member_owner(
         let declared_root = canonicalize(&package_dir.join(declared))?;
         if declared_root != workspace_root {
             return Err(format!(
-                "{} belongs to {}, but {} points to {}",
+                "{} belongs to {label}, but {} points to {}",
                 document["package"]["name"].as_str().unwrap_or("package"),
-                owner.label(),
                 manifest.display(),
                 declared_root.display()
             ));
         }
     } else if !package_dir.starts_with(workspace_root) {
         return Err(format!(
-            "{} is outside the {} workspace and must declare package.workspace",
-            manifest.display(),
-            owner.label()
+            "{} is outside the {label} workspace and must declare package.workspace",
+            manifest.display()
         ));
     }
     Ok(())
 }
 
-pub(super) fn check(root: &Path) -> Result<Versions, String> {
-    let versions = read(root)?;
-    let app = load_workspace(root, super::APP_MANIFEST, Owner::App)?;
-    let engine = load_workspace(root, ENGINE_MANIFEST, Owner::Engine)?;
+pub(super) fn check(root: &Path) -> Result<Version, String> {
+    let version = read(root)?;
+    let app = load_workspace(root, super::APP_MANIFEST, "APP")?;
+    let engine = load_workspace(root, ENGINE_MANIFEST, "ENGINE")?;
     let server = canonicalize(&root.join(APP_SERVER_MANIFEST))?;
     if !app.members.iter().any(|member| member.manifest == server) {
         return Err(format!(
@@ -239,6 +166,7 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
         ));
     }
 
+    let version_str = version.to_string();
     let mut expected = BTreeMap::new();
     let local_member_dirs = [&app, &engine]
         .into_iter()
@@ -246,19 +174,17 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
         .map(|member| member.manifest.parent().unwrap())
         .collect::<BTreeSet<_>>();
     for workspace in [&app, &engine] {
-        let expected_version = workspace.owner.version(&versions).to_string();
         for member in &workspace.members {
-            expected.insert(member.name.clone(), expected_version.clone());
+            expected.insert(member.name.clone(), version_str.clone());
         }
     }
     check_workspace_dependencies(&app, &local_member_dirs)?;
     check_workspace_dependencies(&engine, &local_member_dirs)?;
 
     let ui = read_toml(&root.join(FRONTEND_MANIFEST))?;
-    let app_version = versions.app.to_string();
     expect_version(
         ui["package"]["version"].as_str(),
-        &app_version,
+        &version_str,
         FRONTEND_MANIFEST,
     )?;
     for path in [
@@ -268,16 +194,16 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
     ] {
         let document: serde_json::Value = serde_json::from_str(&read_text(&root.join(path))?)
             .map_err(|error| format!("could not parse {path}: {error}"))?;
-        expect_version(document["version"].as_str(), &app_version, path)?;
+        expect_version(document["version"].as_str(), &version_str, path)?;
         if path.ends_with("package-lock.json") {
             expect_version(
                 document["packages"][""]["version"].as_str(),
-                &app_version,
+                &version_str,
                 "npm root package",
             )?;
         }
     }
-    expected.insert("yivacy-ui".to_owned(), app_version);
+    expected.insert("yivacy-ui".to_owned(), version_str);
 
     for workspace in [&app, &engine] {
         let required = workspace
@@ -292,7 +218,7 @@ pub(super) fn check(root: &Path) -> Result<Versions, String> {
         &expected,
         &["yivacy-ui"],
     )?;
-    Ok(versions)
+    Ok(version)
 }
 
 fn check_workspace_dependencies(
@@ -369,69 +295,31 @@ fn expect_version(actual: Option<&str>, expected: &str, label: &str) -> Result<(
     }
 }
 
-fn increment(version: &Version, increment: &str) -> Result<Version, String> {
-    match increment {
-        "patch" => Ok(Version::new(
-            version.major,
-            version.minor,
-            version.patch + 1,
-        )),
-        "minor" => Ok(Version::new(version.major, version.minor + 1, 0)),
-        "major" => Ok(Version::new(version.major + 1, 0, 0)),
-        _ => Err("version increment must be patch, minor, or major".to_owned()),
-    }
-}
+fn set(root: &Path, target: &str) -> Result<Version, String> {
+    let version = parse_version(Some(target), "VERSION")?;
+    let version_str = version.to_string();
 
-fn bump(root: &Path, group: Group, level: &str) -> Result<Versions, String> {
-    let mut versions = check(root)?;
-    if group.engine() {
-        versions.engine = increment(&versions.engine, level)?;
-    }
-    if group.app() {
-        versions.app = increment(&versions.app, level)?;
+    for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST] {
+        let path = root.join(manifest);
+        let mut document = read_toml(&path)?;
+        document["workspace"]["package"]["version"] = value(version_str.as_str());
+        write_toml(&path, &document)?;
     }
 
-    synchronize(root, group, versions)
-}
+    let ui_manifest_path = root.join(FRONTEND_MANIFEST);
+    let mut ui = read_toml(&ui_manifest_path)?;
+    ui["package"]["version"] = value(version_str.as_str());
+    write_toml(&ui_manifest_path, &ui)?;
 
-fn set(root: &Path, owner: Owner, target: &str) -> Result<Versions, String> {
-    let mut versions = check(root)?;
-    match owner {
-        Owner::Engine => versions.engine = parse_version(Some(target), "ENGINE")?,
-        Owner::App => versions.app = parse_version(Some(target), "APP")?,
-    }
-    synchronize(root, owner.group(), versions)
-}
-
-fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions, String> {
-    let app_manifest_path = root.join(super::APP_MANIFEST);
-    let engine_manifest_path = root.join(ENGINE_MANIFEST);
-
-    if group.app() {
-        let mut document = read_toml(&app_manifest_path)?;
-        document["workspace"]["package"]["version"] = value(versions.app.to_string());
-        write_toml(&app_manifest_path, &document)?;
-
-        let path = root.join(FRONTEND_MANIFEST);
-        let mut ui = read_toml(&path)?;
-        ui["package"]["version"] = value(versions.app.to_string());
-        write_toml(&path, &ui)?;
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/versions-ui.mjs");
-        let status = Command::new("node")
-            .arg(script)
-            .arg(root)
-            .arg(versions.app.to_string())
-            .status()
-            .map_err(|error| format!("could not start node: {error}"))?;
-        if !status.success() {
-            return Err("could not synchronize UI versions".to_owned());
-        }
-    }
-
-    if group.engine() {
-        let mut document = read_toml(&engine_manifest_path)?;
-        document["workspace"]["package"]["version"] = value(versions.engine.to_string());
-        write_toml(&engine_manifest_path, &document)?;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/versions-ui.mjs");
+    let status = Command::new("node")
+        .arg(script)
+        .arg(root)
+        .arg(&version_str)
+        .status()
+        .map_err(|error| format!("could not start node: {error}"))?;
+    if !status.success() {
+        return Err("could not synchronize UI versions".to_owned());
     }
 
     for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_MANIFEST] {

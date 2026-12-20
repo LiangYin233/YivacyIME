@@ -5,7 +5,6 @@ mod licenses;
 mod package;
 mod release;
 mod ui_contracts;
-mod version_plan;
 mod versions;
 
 #[cfg(test)]
@@ -70,19 +69,19 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command] if command == "installer" => package::installer(&root),
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
-        [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
+        [command] if command == "release" => release::release(&root),
         [] => Err("expected task: check, verify, licenses, key-codes, test-core --golden, build-dictionary, benchmark --sizes, version, package, installer, release".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
 
 /// Validates version ownership, key code constants, and crate boundaries before building.
-fn preflight_checks(root: &Path) -> Result<versions::Versions, String> {
-    let versions = versions::check(root)?;
+fn preflight_checks(root: &Path) -> Result<semver::Version, String> {
+    let version = versions::check(root)?;
     ui_contracts::run(root, true)?;
     licenses::run(root, true)?;
     check_boundaries_inner(root)?;
-    Ok(versions)
+    Ok(version)
 }
 
 fn npm_command() -> &'static str {

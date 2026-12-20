@@ -21,6 +21,11 @@ macro_rules! yivacy_tests {
             assert!(script.contains(r#"VALUE "OriginalFilename", "yivacy_tsf.dll""#));
             assert!(script.contains(r#"VALUE "FileVersion", "0.25.3""#));
 
+            assert_eq!(parse_version_parts("2026.12.21-1961987"), Some((2026, 12, 21, 0)));
+            assert_eq!(parse_version_parts("2026.01.05+abc1234"), Some((2026, 1, 5, 0)));
+            assert_eq!(parse_version_parts("1.2.3.4"), Some((1, 2, 3, 4)));
+            assert_eq!(parse_version_parts("dev-abc1234"), None);
+
             assert_eq!(parse_sdk_version("10.0.26100.0"), Some((10, 0, 26100, 0)));
             assert_eq!(parse_sdk_version("x64"), None);
             assert!(parse_sdk_version("10.0.26100.0") > parse_sdk_version("10.0.22621.0"));

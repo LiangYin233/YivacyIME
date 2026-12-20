@@ -14,7 +14,7 @@ members = [
 exclude = ["engine"]
 
 [workspace.package]
-version = "0.40.14"
+version = "0.0.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"

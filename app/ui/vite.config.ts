@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { env } from "node:process";
 import { join, resolve } from "node:path";
 
-const appVersion = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version as string;
+const packageVersion = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version as string;
+const appVersion = env.YIVACY_BUILD_VERSION?.trim() || packageVersion;
 
 function previewDataDirectory() {
   if (env.YIVACY_DATA_DIR !== undefined) return resolve(env.YIVACY_DATA_DIR);

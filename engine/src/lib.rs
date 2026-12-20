@@ -5,8 +5,11 @@
 //! buffers, key routing, candidate decoding, and extension composition. Data
 //! storage, protocol handling, and process lifecycle belong to the host.
 
-/// Semantic version of the engine release group.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Unified release version of Yivacy IME (overridden at build time via `YIVACY_BUILD_VERSION`).
+pub const VERSION: &str = match option_env!("YIVACY_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};

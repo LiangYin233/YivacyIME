@@ -20,14 +20,11 @@ struct Artifact {
 }
 
 pub(super) fn installer(root: &Path) -> Result<i32, String> {
-    let versions = super::versions::check(root)?;
-    build_installer(root, &versions)
+    let version = super::versions::effective_version(&super::versions::check(root)?);
+    build_installer(root, &version)
 }
 
-pub(super) fn build_installer(
-    root: &Path,
-    versions: &super::versions::Versions,
-) -> Result<i32, String> {
+pub(super) fn build_installer(root: &Path, version: &str) -> Result<i32, String> {
     super::ensure_windows("installer build")?;
     let artifacts_dir = root.join(ARTIFACTS_DIR);
     let manifest_path = artifacts_dir.join(MANIFEST_FILE);
@@ -42,7 +39,7 @@ pub(super) fn build_installer(
         return Err(format!("installer script is missing: {}", script.display()));
     }
     let iscc = find_inno_setup_compiler()?;
-    let version_define = format!("/DAppVersion={}", versions.app);
+    let version_define = format!("/DAppVersion={version}");
     let source_define = format!("/DSourceDir={}", artifacts_dir.display());
     let output_define = format!("/DOutputDir={}", artifacts_dir.display());
     let script_arg = script.to_string_lossy().into_owned();
@@ -54,8 +51,8 @@ pub(super) fn build_installer(
     let code = status.code().unwrap_or(1);
     if code == 0 {
         println!(
-            "built installer {}/YivacyIME-Setup-{}.exe",
-            ARTIFACTS_DIR, versions.app
+            "built installer {}/YivacyIME-Setup-{version}.exe",
+            ARTIFACTS_DIR
         );
     }
     Ok(code)
@@ -100,16 +97,16 @@ fn find_inno_setup_compiler() -> Result<PathBuf, String> {
 }
 
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
-    let versions = super::versions::check(root)?;
+    let version = super::versions::effective_version(&super::versions::check(root)?);
     super::ui_contracts::run(root, true)?;
     super::licenses::run(root, false)?;
-    package_with_versions(root, debug, &versions, true)
+    package_with_version(root, debug, &version, true)
 }
 
-pub(super) fn package_with_versions(
+pub(super) fn package_with_version(
     root: &Path,
     debug: bool,
-    versions: &super::versions::Versions,
+    version: &str,
     build_frontend_assets: bool,
 ) -> Result<i32, String> {
     if !cfg!(windows) {
@@ -171,7 +168,7 @@ pub(super) fn package_with_versions(
     let built_utc = utc_timestamp(built_ms);
 
     let manifest = manifest_value(
-        versions,
+        version,
         profile,
         built_ms,
         &built_utc,
@@ -378,7 +375,7 @@ struct ArtifactEntry {
 }
 
 fn manifest_value(
-    versions: &super::versions::Versions,
+    version: &str,
     profile: &str,
     built_ms: u64,
     built_utc: &str,
@@ -388,8 +385,7 @@ fn manifest_value(
 ) -> serde_json::Value {
     serde_json::json!({
         "product": PRODUCT_NAME,
-        "app_version": versions.app.to_string(),
-        "engine_version": versions.engine.to_string(),
+        "version": version,
         "profile": profile,
         "built_ms": built_ms,
         "built_utc": built_utc,

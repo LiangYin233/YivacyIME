@@ -2,7 +2,6 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import DeleteSweepOutlinedIcon from "@mui/icons-material/DeleteSweepOutlined";
 import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
-import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import WifiOffOutlinedIcon from "@mui/icons-material/WifiOffOutlined";
@@ -66,9 +65,8 @@ export function SystemPage() {
           <span className="panel-meta">{engineStatus === undefined ? "检查中" : engineStatus ? "引擎运行中" : "引擎未连接"}</span>
         </div>
         <div className="status-grid">
-          <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
+          <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>版本</span><strong>{engineStatus?.engine_version || __APP_VERSION__}</strong></div></div>
           <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
-          <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
         </div>
       </section>
       <section className="panel privacy-panel" aria-labelledby="privacy-heading">

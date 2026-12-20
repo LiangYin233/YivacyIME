@@ -52,31 +52,24 @@ Do not flag these accepted conditions or triaged windows as missing concurrency 
 
 ### Workspaces and version ownership
 
-ENGINE and APP use independent `x.x.x` semantic versions:
+ENGINE (`engine`, including `engine/crates` and `engine/ffi`) and APP (`app/shared`, `app/windows`, `tools`, and `app/ui`) share a single unified version across all manifests and lockfiles:
 
-| Group | Scope | Canonical version | Local release tag |
-| --- | --- | --- | --- |
-| ENGINE | `engine`, including `engine/crates` and `engine/ffi` | `engine/Cargo.toml`: `workspace.package.version` | `engine-vX.Y.Z` |
-| APP | `app/shared`, `app/windows`, `tools`, and `app/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
-
-ENGINE uses an independent Cargo workspace in `engine/Cargo.toml`: its members inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Root members, `app/ui/src-tauri`, npm package/lockfile, and Tauri config track APP. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `engine/Cargo.toml`, `app/ui/src-tauri/Cargo.toml`).
+- Source manifests (`Cargo.toml`, `engine/Cargo.toml`, `app/ui/src-tauri/Cargo.toml`, `app/ui/package.json`, `app/ui/package-lock.json`, `app/ui/src-tauri/tauri.conf.json`) stay pinned at `0.0.0` in Git.
+- ENGINE uses an independent Cargo workspace in `engine/Cargo.toml`: its members inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `engine/Cargo.toml`, `app/ui/src-tauri/Cargo.toml`).
 
 The Windows server belongs to APP. The UI and xtask enable the dictionary compiler. Build the server without xtask to keep YAML parsing out of the server.
 
 Use `--manifest-path engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands (target dir `engine/target/`; APP uses `target/`, UI uses `app/ui/src-tauri/target/`).
 
-### Version increments & releases
+### Releases and build versions
 
-GitHub CI (`.github/workflows/release.yml`) owns semantic version increments and releases. Do not bump `ENGINE` or `APP` versions locally on regular implementation, fix, or refactor tasks unless the user explicitly asks to set or bump a version locally.
+GitHub CI (`.github/workflows/release.yml`) owns release versioning and publication without writing version bumps back to Git. Do not bump manifest versions locally.
 
-On pushes to `main`, CI runs `cargo xtask version plan --json` against the latest `engine-v*` and `app-v*` tags:
-- Conventional commit types (`feat` -> `minor`; `fix`, `perf`, `refactor`, `revert` -> `patch`; `0.x` breaking changes stay `minor` and never jump to `1.0.0` automatically) and changed paths (`engine/**` -> `ENGINE`; `app/**`, `assets/**`, `tools/packaging/**`, root build manifests -> `APP`) determine the next version.
-- Whenever `ENGINE` increments and `APP` has no direct increment, `APP` automatically increments by `patch` so each engine update ships a new Windows installer.
-- CI synchronizes all manifests and lockfiles via `cargo xtask version set` and opens or updates a Release PR on branch `release/next`. Merging that Release PR triggers Windows verification, packaging, installer build, annotated `engine-v*` / `app-v*` tags, and GitHub Release publication.
+On pushes to `main` touching shipped paths (`app/**`, `engine/**`, `assets/**`, `tools/packaging/**`, `.cargo/**`, root build manifests) or manual `workflow_dispatch`:
+- CI computes a unified UTC+8 date + 7-character commit version `YYYY.MM.DD-<sha>` and injects it at build time via `YIVACY_BUILD_VERSION` (and `TAURI_CONFIG` for `yivacy-ui.exe` PE metadata) without modifying tracked files.
+- CI runs `cargo xtask verify`, `cargo xtask package`, and `cargo xtask installer`, then pushes annotated tag `vYYYY.MM.DD-<sha>` and publishes a GitHub Release with `YivacyIME-Setup-YYYY.MM.DD-<sha>.exe`, `manifest.json`, and `SHA256SUMS.txt`.
 
-Use `cargo xtask version show|check|plan`, `cargo xtask version <engine|app|both> <patch|minor|major>`, or `cargo xtask version set <engine|app> <x.x.x>` instead of editing versions by hand. Keep semantic versions separate from Git provenance (`EngineStatus.engine_version` tracks `yivacy-engine`, `engine_commit` tracks Git metadata, and `artifacts/manifest.json` records both).
-
-For manual local releases, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree, unused target tags, and Inno Setup 6 `ISCC.exe`).
+Use `cargo xtask version show|check|set <x.x.x>` if manifests ever need resynchronization. For local release builds with a custom label, set `YIVACY_BUILD_VERSION` and run `cargo xtask release` (requires Inno Setup 6 `ISCC.exe`).
 
 ## Validation and packaging
 
@@ -99,5 +92,4 @@ The staged runtime lives in `artifacts/` (never claim a build is complete from `
 Follow the repository format `<type>(<scope>): <subject>` (omit `(<scope>)` for repo-wide changes; join multiple scopes with commas, e.g., `fix(tsf,winpipe,installer): ...`):
 
 - **Types**: `feat`, `fix`, `refactor`, `perf`, `revert`, `docs`, `test`, `chore`.
-- **Subject**: Concise English imperative mood, lowercase, no trailing period.
-- **Release automation**: GitHub CI derives `ENGINE` and `APP` version bumps and release notes from Conventional Commits (`feat` -> `minor`; `fix`/`perf`/`refactor`/`revert` -> `patch`; `docs`/`test`/`chore` do not bump). Do not append manual `(app X.Y.Z)` or `(engine X.Y.Z)` suffixes on regular commits; reserve `chore(release): ...` for Release PR commits.
+- **Subject**: Concise English imperative mood, lowercase, no trailing period. Do not append manual version suffixes.

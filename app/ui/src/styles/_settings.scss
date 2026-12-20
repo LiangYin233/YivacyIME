@@ -125,7 +125,7 @@
 }
 .metric-muted { margin-left: auto; color: tokens.$text-accent; font-size: tokens.$text-xs; }
 .status-panel { padding-bottom: 18px; }
-.status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
 .status-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 11px; border: 1px solid #e7f0ea; border-radius: 9px; background: #f7fbf8; }
 .status-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 27px; border-radius: tokens.$control-radius; font-size: 14px; }
 .status-icon.blue { color: #3f7a80; background: #e4f4f2; }

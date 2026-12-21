@@ -1,11 +1,11 @@
 //! Mapped dictionary access, entry views, and lookup iterators.
 
-use crate::image::{partition_point, section, table, ImageLayout, TrieNodeView, EMPTY_ID};
-use crate::prefix_index::PrefixIndexNode;
 use crate::DictionaryEntry;
+use crate::image::{EMPTY_ID, ImageLayout, TrieNodeView, partition_point, section, table};
+use crate::prefix_index::PrefixIndexNode;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_types::{SharedResourceBytes, YivacyError};
 
 static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);

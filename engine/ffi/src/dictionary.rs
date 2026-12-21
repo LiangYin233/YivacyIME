@@ -2,7 +2,7 @@ use crate::ffi_guard;
 #[cfg(feature = "dict-compiler")]
 use crate::required_utf8_str;
 #[cfg(feature = "dict-compiler")]
-use std::ffi::{c_char, CString};
+use std::ffi::{CString, c_char};
 use std::sync::Arc;
 use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError};
 
@@ -60,7 +60,7 @@ impl AsRef<[u8]> for BorrowedImageBytes {
 ///
 /// `image_bytes` must point to at least `image_len` readable, immutable bytes
 /// for the duration of the call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_dictionary_validate(
     image_bytes: *const u8,
     image_len: usize,
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn yivacy_dictionary_validate(
 /// be non-null and writable. Release any non-null result via
 /// [`yivacy_dict_compile_result_destroy`].
 #[cfg(feature = "dict-compiler")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     sources: *const YivacyDictSourceSlice,
     source_count: usize,
@@ -96,8 +96,8 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     out_result: *mut *mut YivacyDictCompileResult,
 ) -> u32 {
     use yivacy_dict::importer::{
-        build_sources_to_bytes, BuildManifest, BuildOptions, DiagnosticSeverity,
-        DictionarySourceInput, ImportDiagnostic,
+        BuildManifest, BuildOptions, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic,
+        build_sources_to_bytes,
     };
 
     #[derive(serde::Serialize)]

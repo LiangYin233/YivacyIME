@@ -192,7 +192,10 @@ macro_rules! yivacy_tests {
 
             #[derive(Serialize)]
             #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-            #[allow(clippy::enum_variant_names)]
+            #[expect(
+                clippy::enum_variant_names,
+                reason = "legacy wire-format fixture mirrors historical enum names"
+            )]
             enum LegacyResponse {
                 UserDictionaryPage(LegacyPage<UserDictionaryRow>),
                 CandidateOverridePage(LegacyPage<CandidateOverrideRow>),

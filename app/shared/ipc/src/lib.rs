@@ -11,9 +11,9 @@ pub mod engine;
 pub mod tsf_ids;
 
 pub use candidate::{
-    CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
-    CandidateTag, CandidateViewport, HostCandidateBatch, HostCandidateItem, ScreenRect, UiPush,
-    CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES,
+    CANDIDATES_PER_TRANSFER_PAGE, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
+    CandidateStateUpdate, CandidateTag, CandidateViewport, HostCandidateBatch, HostCandidateItem,
+    MAX_CANDIDATES, ScreenRect, UiPush,
 };
 
 /// Length prefix byte width shared across all local pipe frames.

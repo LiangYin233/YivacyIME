@@ -1,16 +1,16 @@
 //! Bounded pinyin syllable graph construction and reading matching.
 
 use crate::correction::visit_syllable_variants;
-use crate::rules::{default_spelling_rules, SpellingRules};
+use crate::rules::{SpellingRules, default_spelling_rules};
 use crate::trie::ReadingTrie;
 use crate::{
-    intern_syllable, MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, PINYIN_STRICT_PREFIXES,
-    PINYIN_SYLLABLES,
+    MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, PINYIN_STRICT_PREFIXES, PINYIN_SYLLABLES,
+    intern_syllable,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
-use yivacy_rules::{ranking_defaults, PinyinParameters};
+use yivacy_rules::{PinyinParameters, ranking_defaults};
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +38,10 @@ pub struct PinyinGraphEdge {
 }
 
 impl PinyinGraphEdge {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal graph edge constructor mirrors edge fields directly"
+    )]
     fn new(
         start: usize,
         end: usize,
@@ -152,13 +155,13 @@ impl PinyinGraph {
         let mut rebuilt_edges: Vec<Vec<PinyinGraphEdge>> =
             Vec::with_capacity(chars.len().saturating_sub(reusable_starts));
         for start in 0..chars.len() {
-            if start < reusable_starts {
-                if let Some(old) = previous {
-                    edges_by_start.push(Arc::clone(&old.edges_by_start[start]));
-                    abbreviation_edges_by_start
-                        .push(Arc::clone(&old.abbreviation_edges_by_start[start]));
-                    continue;
-                }
+            if start < reusable_starts
+                && let Some(old) = previous
+            {
+                edges_by_start.push(Arc::clone(&old.edges_by_start[start]));
+                abbreviation_edges_by_start
+                    .push(Arc::clone(&old.abbreviation_edges_by_start[start]));
+                continue;
             }
             let (edges, abbreviation_edges) = if valid_correction_setting {
                 build_graph_edges_for_start(&chars, start, max_correction_edits, &rules)
@@ -358,13 +361,13 @@ impl PinyinGraph {
                 }
                 visited += 1;
 
-                if edits >= min_edits {
-                    if let Some(group_index) = trie.group_index(trie_node) {
-                        scratch.record_best(
-                            (group_index, start, position, false),
-                            (penalty, edits, corrected_syllables, used_abbreviation),
-                        );
-                    }
+                if edits >= min_edits
+                    && let Some(group_index) = trie.group_index(trie_node)
+                {
+                    scratch.record_best(
+                        (group_index, start, position, false),
+                        (penalty, edits, corrected_syllables, used_abbreviation),
+                    );
                 }
 
                 for edge in self.matching_edges_from(position) {
@@ -376,18 +379,18 @@ impl PinyinGraph {
                         corrected_syllables.saturating_add(edge.correction_syllables);
                     let next_penalty = penalty.saturating_add(edge.match_penalty);
                     let Some(syllable) = edge.syllable else {
-                        if next_edits >= min_edits {
-                            if let Some(group_index) = trie.group_index(trie_node) {
-                                scratch.record_best(
-                                    (group_index, start, edge.end, false),
-                                    (
-                                        next_penalty,
-                                        next_edits,
-                                        next_corrected_syllables,
-                                        used_abbreviation,
-                                    ),
-                                );
-                            }
+                        if next_edits >= min_edits
+                            && let Some(group_index) = trie.group_index(trie_node)
+                        {
+                            scratch.record_best(
+                                (group_index, start, edge.end, false),
+                                (
+                                    next_penalty,
+                                    next_edits,
+                                    next_corrected_syllables,
+                                    used_abbreviation,
+                                ),
+                            );
                         }
                         scratch.schedule(
                             &mut scheduled,
@@ -405,18 +408,19 @@ impl PinyinGraph {
                         continue;
                     };
                     if edge.is_partial {
-                        if edge.end == self.input_len && next_edits >= min_edits {
-                            if let Some(group_index) = trie.group_index(child_node) {
-                                scratch.record_best(
-                                    (group_index, start, edge.end, true),
-                                    (
-                                        next_penalty,
-                                        next_edits,
-                                        next_corrected_syllables,
-                                        used_abbreviation,
-                                    ),
-                                );
-                            }
+                        if edge.end == self.input_len
+                            && next_edits >= min_edits
+                            && let Some(group_index) = trie.group_index(child_node)
+                        {
+                            scratch.record_best(
+                                (group_index, start, edge.end, true),
+                                (
+                                    next_penalty,
+                                    next_edits,
+                                    next_corrected_syllables,
+                                    used_abbreviation,
+                                ),
+                            );
                         }
                         continue;
                     }
@@ -447,27 +451,28 @@ impl PinyinGraph {
                             );
                         }
                         LiteralTokenMatch::TerminalPartial { end, omitted } => {
-                            if end == self.input_len && edits >= min_edits {
-                                if let Some(group_index) = trie.group_index(*child_node) {
-                                    let partial_penalty = penalty.saturating_add(
-                                        (omitted as i32)
-                                            .saturating_mul(
-                                                ranking_defaults::SPELLING_OMISSION_PENALTY_Q16,
-                                            )
-                                            .saturating_add(
-                                                ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
-                                            ),
-                                    );
-                                    scratch.record_best(
-                                        (group_index, start, end, true),
-                                        (
-                                            partial_penalty,
-                                            edits,
-                                            corrected_syllables,
-                                            used_abbreviation,
+                            if end == self.input_len
+                                && edits >= min_edits
+                                && let Some(group_index) = trie.group_index(*child_node)
+                            {
+                                let partial_penalty = penalty.saturating_add(
+                                    (omitted as i32)
+                                        .saturating_mul(
+                                            ranking_defaults::SPELLING_OMISSION_PENALTY_Q16,
+                                        )
+                                        .saturating_add(
+                                            ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
                                         ),
-                                    );
-                                }
+                                );
+                                scratch.record_best(
+                                    (group_index, start, end, true),
+                                    (
+                                        partial_penalty,
+                                        edits,
+                                        corrected_syllables,
+                                        used_abbreviation,
+                                    ),
+                                );
                             }
                         }
                     }
@@ -604,40 +609,41 @@ fn build_graph_edges_for_start(
                 }
             }
 
-            if correction_edits == 0 {
-                if let Some(targets) = rules.abbreviations.get(canonical) {
-                    for &target in targets {
-                        abbreviation_edges.push(PinyinGraphEdge::new(
-                            start,
-                            end,
-                            Some(target),
-                            correction_edits,
-                            ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
-                            false,
-                            false,
-                            true,
-                        ));
-                    }
+            if correction_edits == 0
+                && let Some(targets) = rules.abbreviations.get(canonical)
+            {
+                for &target in targets {
+                    abbreviation_edges.push(PinyinGraphEdge::new(
+                        start,
+                        end,
+                        Some(target),
+                        correction_edits,
+                        ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
+                        false,
+                        false,
+                        true,
+                    ));
                 }
             }
 
-            if end == chars.len() && (correction_edits == 0 || canonical.len() >= 2) {
-                if let Some(targets) = PINYIN_STRICT_PREFIXES.get(canonical) {
-                    for &target in targets {
-                        edges.push(PinyinGraphEdge::new(
-                            start,
-                            end,
-                            Some(target),
-                            correction_edits,
-                            (target.len().saturating_sub(canonical.len()) as i32)
-                                .saturating_mul(ranking_defaults::SPELLING_OMISSION_PENALTY_Q16)
-                                .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16)
-                                .saturating_add(match_penalty),
-                            true,
-                            false,
-                            false,
-                        ));
-                    }
+            if end == chars.len()
+                && (correction_edits == 0 || canonical.len() >= 2)
+                && let Some(targets) = PINYIN_STRICT_PREFIXES.get(canonical)
+            {
+                for &target in targets {
+                    edges.push(PinyinGraphEdge::new(
+                        start,
+                        end,
+                        Some(target),
+                        correction_edits,
+                        (target.len().saturating_sub(canonical.len()) as i32)
+                            .saturating_mul(ranking_defaults::SPELLING_OMISSION_PENALTY_Q16)
+                            .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16)
+                            .saturating_add(match_penalty),
+                        true,
+                        false,
+                        false,
+                    ));
                 }
             }
         };
@@ -846,7 +852,10 @@ impl TrieSearchScratch {
             .or_insert(value);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal graph scheduler keeps mutable cursor state flat"
+    )]
     fn schedule(
         &mut self,
         scheduled: &mut usize,

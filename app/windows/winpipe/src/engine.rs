@@ -1,13 +1,13 @@
 //! Engine greetings and request exchanges over the shared framed transport.
 
-use crate::{read_frame_timeout_into, write_preframed_timeout, PipeError, PipeStream};
+use crate::{PipeError, PipeStream, read_frame_timeout_into, write_preframed_timeout};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
-use yivacy_ipc::engine::{
-    decode_engine_response_frame, encode_framed_engine_request_into, ClientRole, EngineHello,
-    EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
-};
 use yivacy_ipc::ProtocolErrorCode;
+use yivacy_ipc::engine::{
+    ClientRole, ENGINE_PIPE_NAME, EngineHello, EngineRequest, EngineResponse,
+    decode_engine_response_frame, encode_framed_engine_request_into,
+};
 
 const SINGLE_REQUEST_ID: u64 = 1;
 

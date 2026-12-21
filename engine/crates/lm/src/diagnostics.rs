@@ -4,7 +4,7 @@
 //! before `Action::Commit` can trigger a follow-up refresh.
 
 use serde_json::Map;
-pub use serde_json::{json, Value};
+pub use serde_json::{Value, json};
 use std::cell::RefCell;
 use yivacy_types::Candidate;
 
@@ -110,22 +110,24 @@ pub(crate) fn linear_features(
 ) {
     update(|trace| {
         trace["linear_eos_policy"] = eos_policy.into();
-        trace["linear"] = json!(texts
-            .iter()
-            .zip(features)
-            .zip(scores)
-            .zip(lm_scores)
-            .map(|(((text, row), score), lm)| json!({
-                "text": text,
-                "features": row.as_ref(),
-                "score": score,
-                "lm_mean": lm.0,
-                "lm_sum": lm.1,
-                "lm_mean_no_eos": lm.2,
-                "lm_sum_no_eos": lm.3,
-                "eos_nll": lm.4,
-            }))
-            .collect::<Vec<_>>());
+        trace["linear"] = json!(
+            texts
+                .iter()
+                .zip(features)
+                .zip(scores)
+                .zip(lm_scores)
+                .map(|(((text, row), score), lm)| json!({
+                    "text": text,
+                    "features": row.as_ref(),
+                    "score": score,
+                    "lm_mean": lm.0,
+                    "lm_sum": lm.1,
+                    "lm_mean_no_eos": lm.2,
+                    "lm_sum_no_eos": lm.3,
+                    "eos_nll": lm.4,
+                }))
+                .collect::<Vec<_>>()
+        );
     });
 }
 
@@ -158,11 +160,13 @@ pub fn candidate_row(candidate: &Candidate) -> Value {
 /// Detaches the active trace and joins final candidate ranks, structural fields, and LM scores.
 pub fn snapshot(candidates: &[Candidate]) -> Option<Value> {
     let mut trace = CURRENT.take()?;
-    trace["top5_texts"] = json!(candidates
-        .iter()
-        .take(5)
-        .map(|c| &c.text)
-        .collect::<Vec<_>>());
+    trace["top5_texts"] = json!(
+        candidates
+            .iter()
+            .take(5)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
     let mut rows_val = trace["candidates"].take();
     let rows = rows_val.as_array_mut()?;
     for (i, candidate) in candidates.iter().enumerate() {

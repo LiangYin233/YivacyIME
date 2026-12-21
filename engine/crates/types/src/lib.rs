@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 /// Returns whether a cooperative cancellation token has been signaled.
 #[inline]
@@ -585,10 +585,10 @@ pub fn lookup_candidate_override(
 ) -> Option<(String, CandidateOverride)> {
     let mut reading = [0; MAX_ENTRY_CODE_BYTES];
     let canonical = override_reading(token_path, &mut reading);
-    if let Some(code) = canonical {
-        if let Some(entry) = snapshot.candidate_override(code, canonical_text) {
-            return Some((code.to_owned(), entry));
-        }
+    if let Some(code) = canonical
+        && let Some(entry) = snapshot.candidate_override(code, canonical_text)
+    {
+        return Some((code.to_owned(), entry));
     }
     if !valid_entry_code(raw_code) {
         return None;
@@ -705,9 +705,9 @@ pub struct KeyRoutingDecision {
 }
 
 pub use yivacy_rules::{
-    key_codes, CandidateNav, CandidateOverride, CandidateOverrideKind, InputMode,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyRoutingContext, KeyStroke,
+    CandidateNav, CandidateOverride, CandidateOverrideKind, InputMode, KeyCandidateViewport,
+    KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger,
+    KeyModifiers, KeyOutput, KeyPattern, KeyRoutingContext, KeyStroke, key_codes,
 };
 
 #[cfg(test)]

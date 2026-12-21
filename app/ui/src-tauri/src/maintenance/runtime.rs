@@ -4,20 +4,20 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE,
+    GetCurrentProcessId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
-use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
-use yivacy_winpipe::{engine as engine_transport, process_image_path, PipeStream};
+use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::core::PCWSTR;
+use yivacy_ipc::engine::{ENGINE_PIPE_NAME, EngineRequest, EngineResponse};
+use yivacy_winpipe::{PipeStream, engine as engine_transport, process_image_path};
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -49,20 +49,20 @@ struct ProcessEntry {
 
 pub(super) fn stop(extra_roots: &[PathBuf]) -> io::Result<()> {
     let mut raw_roots = extra_roots.to_vec();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            raw_roots.push(parent.to_path_buf());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        raw_roots.push(parent.to_path_buf());
     }
-    if let Ok(Some(dll)) = yivacy_registration::registered_dll() {
-        if let Some(parent) = dll.parent() {
-            raw_roots.push(parent.to_path_buf());
-        }
+    if let Ok(Some(dll)) = yivacy_registration::registered_dll()
+        && let Some(parent) = dll.parent()
+    {
+        raw_roots.push(parent.to_path_buf());
     }
-    if let Ok(Some(dll)) = yivacy_registration::registered_dll_x86() {
-        if let Some(parent) = dll.parent() {
-            raw_roots.push(parent.to_path_buf());
-        }
+    if let Ok(Some(dll)) = yivacy_registration::registered_dll_x86()
+        && let Some(parent) = dll.parent()
+    {
+        raw_roots.push(parent.to_path_buf());
     }
     let roots = canonical_roots(&raw_roots)?;
     if roots.is_empty() {
@@ -345,12 +345,11 @@ fn matching_processes(
             && pid != std::process::id()
             && allowed(Path::new(&name))
             && process_session_id(pid).ok() == Some(current_session)
+            && let Some(process) = open_process_for_runtime(pid)
+            && allowed(&process.image)
+            && matches(&process.image)
         {
-            if let Some(process) = open_process_for_runtime(pid) {
-                if allowed(&process.image) && matches(&process.image) {
-                    processes.push(process);
-                }
-            }
+            processes.push(process);
         }
         next = unsafe { Process32NextW(raw_handle(&snapshot), &mut entry) };
     }

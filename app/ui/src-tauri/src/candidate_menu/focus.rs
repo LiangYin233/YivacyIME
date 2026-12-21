@@ -5,8 +5,8 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, ShowWindow,
-    SW_SHOWNOACTIVATE,
+    GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNOACTIVATE, SetForegroundWindow,
+    ShowWindow,
 };
 
 /// Last foreground window owned by another process, recorded while the user types.

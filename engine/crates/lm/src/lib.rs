@@ -10,14 +10,14 @@ mod prediction;
 mod reranker;
 
 pub use octagram::{
-    encode_unicode, validate_octagram_bytes, CollocationUpperQ16, OctagramContextCache,
-    OctagramModel, OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
-    OCTAGRAM_CONTEXT_CHARS,
+    CollocationUpperQ16, OCTAGRAM_CONTEXT_CHARS, OctagramContextCache, OctagramModel,
+    OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord, encode_unicode,
+    validate_octagram_bytes,
 };
 pub use prediction::{NextPrediction, NextPredictionSources};
 pub use reranker::{
-    with_cancellation_token, CharLogitsCache, CharPrediction, LinearEosPolicy, NeuralReranker,
-    RerankCandidate, TextScoringContext, RERANKER_CONTEXT_CHARS, RERANKER_MAX_SEQUENCE_LENGTH,
+    CharLogitsCache, CharPrediction, LinearEosPolicy, NeuralReranker, RERANKER_CONTEXT_CHARS,
+    RERANKER_MAX_SEQUENCE_LENGTH, RerankCandidate, TextScoringContext, with_cancellation_token,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

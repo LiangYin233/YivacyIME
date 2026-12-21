@@ -5,28 +5,29 @@ use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use windows::core::{s, w, Error, Result, BOOL, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
-    FreeLibrary, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, E_FAIL, E_INVALIDARG, E_POINTER,
+    E_FAIL, E_INVALIDARG, E_POINTER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FreeLibrary,
 };
 use windows::Win32::Storage::FileSystem::DELETE;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY,
-    HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_32KEY,
-    KEY_WOW64_64KEY, KEY_WRITE, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_SZ,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_32KEY,
+    KEY_WOW64_64KEY, KEY_WRITE, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteTreeW,
+    RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
-    ITfInputProcessorProfileMgr, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-    GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_CATEGORY_OF_TIP,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, ITfCategoryMgr,
+    ITfInputProcessorProfileMgr,
 };
+use windows::core::{BOOL, Error, GUID, HRESULT, PCWSTR, Result, s, w};
 use yivacy_ipc::tsf_ids::{
     CLSID_YIVACY_IME_U128, GUID_YIVACY_PINYIN_PROFILE_U128, LANG_CHINESE_SIMPLIFIED,
 };
@@ -351,13 +352,13 @@ fn set_registry_string(root: HKEY, subkey: &str, value_name: &str, value: &str) 
 }
 
 fn step<T>(name: &str, result: Result<T>) -> Result<T> {
-    if let Err(error) = &result {
-        if std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some() {
-            eprintln!(
-                "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
-                error.code().0 as u32
-            );
-        }
+    if let Err(error) = &result
+        && std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some()
+    {
+        eprintln!(
+            "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
+            error.code().0 as u32
+        );
     }
     result.map_err(|error| Error::new(error.code(), format!("{name} failed: {}", error.message())))
 }

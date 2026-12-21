@@ -6,7 +6,7 @@
 use super::{append_attribute, code_len_without_separators};
 #[cfg(test)]
 use crate::entry::CandidateMatchKind;
-use crate::entry::{candidate_order, RankedEntry};
+use crate::entry::{RankedEntry, candidate_order};
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
 use std::cmp::Ordering;

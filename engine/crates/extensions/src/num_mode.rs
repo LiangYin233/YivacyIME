@@ -437,13 +437,14 @@ fn parse_number_candidates(tokens: &[Token], cancelled: Option<&AtomicBool>) -> 
     let exprs = parse_positional_integer(tokens, true);
     push_prefixed_candidates(&mut out, &exprs, "", "大写");
 
-    if out.is_empty() && !is_cancelled(cancelled) {
-        if let Some(serial) = parse_serial_digits(tokens) {
-            out.push(ModeCandidate {
-                text: serial,
-                annotation: Some("逐位".to_owned()),
-            });
-        }
+    if out.is_empty()
+        && !is_cancelled(cancelled)
+        && let Some(serial) = parse_serial_digits(tokens)
+    {
+        out.push(ModeCandidate {
+            text: serial,
+            annotation: Some("逐位".to_owned()),
+        });
     }
     out
 }
@@ -466,10 +467,9 @@ fn parse_decimal_candidates(int_tokens: &[Token], frac_tokens: &[Token]) -> Vec<
         [.., Token::Wan] if frac_tokens.len() >= 2 => Some((1, "万")),
         [.., Token::Yi] if frac_tokens.len() >= 2 => Some((1, "亿")),
         _ => None,
-    } {
-        if let Some(digits) = parse_serial_digits(&frac_tokens[..frac_tokens.len() - unit_len]) {
-            frac_texts.push(format!("{digits}{unit_label}"));
-        }
+    } && let Some(digits) = parse_serial_digits(&frac_tokens[..frac_tokens.len() - unit_len])
+    {
+        frac_texts.push(format!("{digits}{unit_label}"));
     }
 
     let mut out = Vec::new();
@@ -774,17 +774,18 @@ fn append_level_combinations(
         return;
     }
 
-    if allow_colloquial_tail && low_tokens.len() == 1 {
-        if let Some(digit) = single_nonzero_digit(low_tokens[0]) {
-            push_joined(
-                out,
-                &format!(
-                    "{}{}",
-                    UPPER_DIGITS[usize::from(digit)],
-                    level.colloquial_unit()
-                ),
-            );
-        }
+    if allow_colloquial_tail
+        && low_tokens.len() == 1
+        && let Some(digit) = single_nonzero_digit(low_tokens[0])
+    {
+        push_joined(
+            out,
+            &format!(
+                "{}{}",
+                UPPER_DIGITS[usize::from(digit)],
+                level.colloquial_unit()
+            ),
+        );
     }
 
     for low in level.parse_low(low_tokens, allow_colloquial_tail) {

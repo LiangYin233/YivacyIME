@@ -34,11 +34,11 @@ impl TapMappingGesture {
             }
             return;
         }
-        if !stroke.repeat {
-            if let Some(mapping_index) = mapping_index {
-                self.tap_candidate = Some((identity, mapping_index));
-                self.chorded = other_keys_down;
-            }
+        if !stroke.repeat
+            && let Some(mapping_index) = mapping_index
+        {
+            self.tap_candidate = Some((identity, mapping_index));
+            self.chorded = other_keys_down;
         }
     }
 

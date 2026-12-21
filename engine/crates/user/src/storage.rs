@@ -1,14 +1,14 @@
 //! SQLite schema, dictionary management, and learning persistence.
 
 use super::data::{
-    valid_entry, UserContextBigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
-    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+    UserContextBigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow, valid_entry,
 };
 use super::overlay::{
     ContextMutation, EventMutation, LayerEntry, PhraseMutation, PhraseOperation, UserOverlay,
 };
-use super::policy::{is_mature_permanent, Counters, StoreLimits};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use super::policy::{Counters, StoreLimits, is_mature_permanent};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{

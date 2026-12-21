@@ -92,7 +92,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 ///
 /// COM callers must pass valid pointers to a class id, interface id, and
 /// writable output slot for the duration of this call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllGetClassObject(
     class_id: *const GUID,
     interface_id: *const GUID,
@@ -116,7 +116,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 }
 
 /// Standard COM unloadability probe.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut workers = BACKGROUND_WORKERS

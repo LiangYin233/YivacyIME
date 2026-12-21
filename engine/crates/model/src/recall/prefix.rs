@@ -1,5 +1,5 @@
 use super::selection::RecallSelection;
-use super::{empty_candidate, fill_candidate, RecallOptions};
+use super::{RecallOptions, empty_candidate, fill_candidate};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::PrefixScoreBounds;
 use crate::unigram::DictionaryWeightScale;
@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
 use yivacy_rules::{decoder_defaults, ranking_defaults};
-use yivacy_types::{is_cancelled, single_candidate_char, Candidate};
+use yivacy_types::{Candidate, is_cancelled, single_candidate_char};
 
 struct PrefixBaseScore {
     weight_scale: DictionaryWeightScale,

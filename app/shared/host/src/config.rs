@@ -1,8 +1,8 @@
 //! Persisted engine configuration and its defaults.
 
 use crate::key_mappings::{
-    default_paging_shortcuts, default_toggle_input_shortcuts, has_unique_items, PagingShortcut,
-    ToggleShortcutKey,
+    PagingShortcut, ToggleShortcutKey, default_paging_shortcuts, default_toggle_input_shortcuts,
+    has_unique_items,
 };
 use garde::Validate;
 use serde::{Deserialize, Serialize};

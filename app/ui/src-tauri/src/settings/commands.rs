@@ -1,8 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    exchange, exchange_ack, optional_engine_result, query_engine_status, DEFAULT_EXCHANGE_TIMEOUT,
-    USER_DATA_IMPORT_TIMEOUT,
+    DEFAULT_EXCHANGE_TIMEOUT, USER_DATA_IMPORT_TIMEOUT, exchange, exchange_ack,
+    optional_engine_result, query_engine_status,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -285,9 +285,9 @@ impl GuideExternalLink {
 
 #[cfg(windows)]
 fn open_external_url(url: &str) -> Result<(), UiError> {
-    use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
 
     let operation: Vec<u16> = "open\0".encode_utf16().collect();
     let target: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();

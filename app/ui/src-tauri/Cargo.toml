@@ -3,7 +3,7 @@ name = "yivacy-ui"
 version = "0.0.0"
 description = "Tauri candidate window for Yivacy IME"
 authors = ["Yivacy IME"]
-edition = "2021"
+edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 

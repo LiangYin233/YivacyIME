@@ -3,16 +3,16 @@
 use super::data::valid_entry;
 use super::learned_index::LearnedWordIndex;
 use super::policy::{
-    context_score_q16_from_counts, is_admissible_event, is_mature_permanent, preference_q16,
-    Counters, EventPlan, StoreLimits,
+    Counters, EventPlan, StoreLimits, context_score_q16_from_counts, is_admissible_event,
+    is_mature_permanent, preference_q16,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use yivacy_rules::{learning_defaults, CandidateOverride};
+use yivacy_rules::{CandidateOverride, learning_defaults};
 use yivacy_types::{
-    authoritative_reading, learning_phrase_code, CandidateSource, ContextScoreSnapshot,
-    LearnedWord, LearnedWordLayer, LearningEvent, PhraseLearningMode,
+    CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
+    PhraseLearningMode, authoritative_reading, learning_phrase_code,
 };
 
 static NEXT_USER_OVERLAY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
@@ -302,17 +302,17 @@ impl UserOverlay {
         for (code, text) in
             Self::coldest(candidates, self.limits.eviction_count(self.frequency_count))
         {
-            if let Some(entries) = self.phrases.get_mut(&code) {
-                if let Some(state) = entries.get_mut(&text) {
-                    state.frequency = None;
-                    if state.permanent.is_none() {
-                        entries.remove(&text);
-                    }
-                    if entries.is_empty() {
-                        self.phrases.remove(&code);
-                    }
-                    mutations.push(PhraseMutation::DeleteFrequency(code, text));
+            if let Some(entries) = self.phrases.get_mut(&code)
+                && let Some(state) = entries.get_mut(&text)
+            {
+                state.frequency = None;
+                if state.permanent.is_none() {
+                    entries.remove(&text);
                 }
+                if entries.is_empty() {
+                    self.phrases.remove(&code);
+                }
+                mutations.push(PhraseMutation::DeleteFrequency(code, text));
             }
         }
         self.rebuild_phrase_indexes();
@@ -356,23 +356,23 @@ impl UserOverlay {
             .collect();
         let victims = Self::coldest(candidates, evict_count);
         for (prev, next) in victims {
-            if let Some(out) = self.outgoing.get_mut(&prev) {
-                if out.transitions.remove(&next).is_some() {
-                    self.bigram_count -= 1;
-                    if out.transitions.is_empty() {
-                        self.outgoing.remove(&prev);
-                    } else {
-                        out.count = out
-                            .transitions
-                            .values()
-                            .map(|c| c.effective_frequency.max(0.0))
-                            .sum();
-                    }
-                    contexts.push(ContextMutation::DeleteBigram {
-                        previous_word: prev,
-                        next_word: next,
-                    });
+            if let Some(out) = self.outgoing.get_mut(&prev)
+                && out.transitions.remove(&next).is_some()
+            {
+                self.bigram_count -= 1;
+                if out.transitions.is_empty() {
+                    self.outgoing.remove(&prev);
+                } else {
+                    out.count = out
+                        .transitions
+                        .values()
+                        .map(|c| c.effective_frequency.max(0.0))
+                        .sum();
                 }
+                contexts.push(ContextMutation::DeleteBigram {
+                    previous_word: prev,
+                    next_word: next,
+                });
             }
         }
     }
@@ -686,22 +686,22 @@ impl ContextScoreSnapshot for UserOverlay {
         weight_percent: u8,
     ) -> Option<i32> {
         let mut context_upper = 0;
-        if let Some(previous) = history.last().filter(|word| !word.is_empty()) {
-            if let Some(outgoing) = self.outgoing.get(previous) {
-                let vocabulary = self.word_unigrams.len().max(1) as f64;
-                // A unigram without an observed transition can only reduce the
-                // score relative to a word missing from both maps.
-                context_upper = context_score_q16_from_counts(
-                    0.0,
-                    outgoing.count,
-                    0.0,
-                    vocabulary,
-                    self.total_unigrams,
-                )
-                .max(0);
-                for next in outgoing.transitions.keys() {
-                    context_upper = context_upper.max(self.score_q16(previous, next));
-                }
+        if let Some(previous) = history.last().filter(|word| !word.is_empty())
+            && let Some(outgoing) = self.outgoing.get(previous)
+        {
+            let vocabulary = self.word_unigrams.len().max(1) as f64;
+            // A unigram without an observed transition can only reduce the
+            // score relative to a word missing from both maps.
+            context_upper = context_score_q16_from_counts(
+                0.0,
+                outgoing.count,
+                0.0,
+                vocabulary,
+                self.total_unigrams,
+            )
+            .max(0);
+            for next in outgoing.transitions.keys() {
+                context_upper = context_upper.max(self.score_q16(previous, next));
             }
         }
         let phrase_upper = self

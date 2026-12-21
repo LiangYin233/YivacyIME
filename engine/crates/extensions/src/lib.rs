@@ -6,15 +6,15 @@ mod opencc;
 mod presentation;
 mod time_mode;
 
-pub use mode::{ExtensionModeKind, ExtensionTrigger, EXTENSION_ENTRY};
+pub use mode::{EXTENSION_ENTRY, ExtensionModeKind, ExtensionTrigger};
 use presentation::{PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 pub use time_mode::LocalDateTime;
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateSource, ErrorCode, YivacyError, MAX_COMMIT_UTF16,
+    Candidate, CandidateSource, ErrorCode, MAX_COMMIT_UTF16, YivacyError, is_cancelled,
 };
 
 pub(crate) fn consumed_code_len(code: &str) -> Result<u16, YivacyError> {

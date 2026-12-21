@@ -15,7 +15,7 @@ pub(crate) use compile::compile_image;
 pub use compile::{DictionaryBuilder, DictionaryInsertOutcome};
 
 use crate::prefix_index::{
-    PrefixIndexSummary, PrefixNodeRecord, PREFIX_BLOCK_ROWS, PREFIX_NODE_SIZE,
+    PREFIX_BLOCK_ROWS, PREFIX_NODE_SIZE, PrefixIndexSummary, PrefixNodeRecord,
 };
 use std::ops::Range;
 use yivacy_types::{ErrorCode, YivacyError};
@@ -72,7 +72,7 @@ pub(crate) struct Table {
 
 /// The six offset tables of an image.
 pub(crate) mod table {
-    use super::{section, Table};
+    use super::{Table, section};
 
     pub const KEY_ROWS: Table = Table {
         offsets: section::KEY_ROW_OFFSETS,
@@ -420,10 +420,10 @@ impl ImageLayout {
             if current < previous || current > limit {
                 return Err(corrupt());
             }
-            if let Some(pool) = pool_text {
-                if !pool.is_char_boundary(current) {
-                    return Err(corrupt());
-                }
+            if let Some(pool) = pool_text
+                && !pool.is_char_boundary(current)
+            {
+                return Err(corrupt());
             }
             previous = current;
         }
@@ -493,10 +493,10 @@ impl ImageLayout {
                 }
                 weights.add(weight);
                 expected_uniform &= yivacy_types::text_unit_len(text) == first_len;
-                if let Some(prev) = prev_row {
-                    if row_order(prev, (weight, text.as_bytes())) != std::cmp::Ordering::Less {
-                        return Err(corrupt());
-                    }
+                if let Some(prev) = prev_row
+                    && row_order(prev, (weight, text.as_bytes())) != std::cmp::Ordering::Less
+                {
+                    return Err(corrupt());
                 }
                 prev_row = Some((weight, text.as_bytes()));
             }

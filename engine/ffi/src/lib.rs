@@ -9,46 +9,47 @@ mod snapshot;
 pub use dictionary::yivacy_dictionary_validate;
 #[cfg(feature = "dict-compiler")]
 pub use dictionary::{
+    YivacyDictCompileResult, YivacyDictCompileView, YivacyDictSourceSlice,
     yivacy_dict_compile_result_destroy, yivacy_dict_compile_result_view,
-    yivacy_dictionary_compile_sources, YivacyDictCompileResult, YivacyDictCompileView,
-    YivacyDictSourceSlice,
+    yivacy_dictionary_compile_sources,
 };
 pub use engine::{
-    yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
+    YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView, YivacyBytesView, YivacyClockFn,
+    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore,
+    YivacyLocalDateTime, yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
     yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
     yivacy_learning_store_clear, yivacy_learning_store_clear_all_overrides,
     yivacy_learning_store_clear_override, yivacy_learning_store_delete_entry,
     yivacy_learning_store_destroy, yivacy_learning_store_export_json, yivacy_learning_store_flush,
     yivacy_learning_store_list_entries, yivacy_learning_store_list_overrides,
     yivacy_learning_store_merge_json, yivacy_learning_store_open,
-    yivacy_learning_store_set_override, YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView,
-    YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
-    YivacyLearningStore, YivacyLocalDateTime,
+    yivacy_learning_store_set_override,
 };
 pub use prediction::{
-    yivacy_engine_predict_next, yivacy_prediction_destroy, yivacy_prediction_view,
-    YivacyPrediction, YivacyPredictionListView, YivacyPredictionView,
+    YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_engine_predict_next,
+    yivacy_prediction_destroy, yivacy_prediction_view,
 };
 pub use session::{
-    yivacy_candidate_action_result_destroy, yivacy_candidate_action_result_view,
-    yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
-    yivacy_session_apply_query, yivacy_session_cancel, yivacy_session_cancel_query,
-    yivacy_session_candidate_action, yivacy_session_candidate_adjust_count, yivacy_session_commit,
-    yivacy_session_commit_candidate, yivacy_session_commit_text, yivacy_session_destroy,
-    yivacy_session_edit_backspace, yivacy_session_edit_char, yivacy_session_edit_delete,
-    yivacy_session_edit_insert_text, yivacy_session_edit_move_cursor, yivacy_session_new,
-    yivacy_session_prepare_query, yivacy_session_refresh_candidates, yivacy_session_reset,
+    YivacyCandidateActionResult, YivacyCandidateActionView, YivacyCandidateQuery,
+    YivacyCandidateQueryResult, YivacySession, yivacy_candidate_action_result_destroy,
+    yivacy_candidate_action_result_view, yivacy_query_destroy, yivacy_query_result_destroy,
+    yivacy_query_run, yivacy_session_apply_query, yivacy_session_cancel,
+    yivacy_session_cancel_query, yivacy_session_candidate_action,
+    yivacy_session_candidate_adjust_count, yivacy_session_commit, yivacy_session_commit_candidate,
+    yivacy_session_commit_text, yivacy_session_destroy, yivacy_session_edit_backspace,
+    yivacy_session_edit_char, yivacy_session_edit_delete, yivacy_session_edit_insert_text,
+    yivacy_session_edit_move_cursor, yivacy_session_new, yivacy_session_prepare_query,
+    yivacy_session_refresh_candidates, yivacy_session_reset,
     yivacy_session_select_candidate_deferred, yivacy_session_set_left_context,
-    yivacy_session_snapshot, YivacyCandidateActionResult, YivacyCandidateActionView,
-    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession,
+    yivacy_session_snapshot,
 };
 pub use snapshot::{
-    yivacy_snapshot_destroy, yivacy_snapshot_view, YivacyCandidateView, YivacyCommitView,
-    YivacySnapshot, YivacySnapshotView,
+    YivacyCandidateView, YivacyCommitView, YivacySnapshot, YivacySnapshotView,
+    yivacy_snapshot_destroy, yivacy_snapshot_view,
 };
 
-use std::ffi::{c_char, CStr};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::{CStr, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use yivacy_engine::{ErrorCode, YivacyError};
 
@@ -116,7 +117,7 @@ const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {
 };
 
 /// Returns a static NUL-terminated UTF-8 string with the linked engine version.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn yivacy_ffi_engine_version() -> *const c_char {
     ENGINE_VERSION_BYTES.as_ptr().cast()
 }
@@ -154,7 +155,7 @@ pub(crate) unsafe fn write_boxed_out<T>(
 macro_rules! ffi_view {
     ($(#[$meta:meta])* $name:ident($handle:ty) -> $view:ty) => {
         $(#[$meta])*
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(handle: *const $handle) -> *const $view {
             if handle.is_null() {
                 return std::ptr::null();
@@ -168,7 +169,7 @@ macro_rules! ffi_view {
 macro_rules! ffi_destroy {
     ($(#[$meta:meta])* $name:ident($handle:ty)) => {
         $(#[$meta])*
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(handle: *mut $handle) {
             // SAFETY: Caller passes null or a unique heap handle created via `Box::into_raw`.
             unsafe {

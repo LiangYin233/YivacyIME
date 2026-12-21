@@ -4,7 +4,7 @@ use crate::error::UiError;
 use crate::settings::abbreviations::{self, AbbreviationPreset};
 use crate::settings::dictionaries::discover_dictionaries;
 use crate::settings::octagram::discover_octagram_model;
-use crate::settings::{dictionaries, octagram, SettingsChange, SettingsState};
+use crate::settings::{SettingsChange, SettingsState, dictionaries, octagram};
 use crate::ui_preferences::{
     self, CandidateLayout, CandidateTagConfig, CandidateUiConfig, UiPreferences,
 };

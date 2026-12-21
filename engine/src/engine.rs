@@ -9,7 +9,7 @@ use yivacy_extensions::ExtensionResources;
 pub use yivacy_lm::NextPrediction;
 use yivacy_lm::{NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
-pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
+pub use yivacy_rules::{EngineParameters, ExtensionConfig, default_engine_parameters};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
 /// Resource stage at which [`Engine::open`] failed.

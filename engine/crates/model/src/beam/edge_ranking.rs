@@ -1,13 +1,13 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
+use super::BeamDecodeEnv;
 use super::learned::{BeamEdge, PreparedBeamEdgeData};
 use super::path::ScoredBeamEntry;
-use super::BeamDecodeEnv;
 use crate::scoring::{
-    entry_shape_flags, function_word_bonus_q16, octagram_miss_boundary_penalty_q16,
-    octagram_net_score_q16, raw_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache,
-    BeamScoringContext, HistoryRankKey, PathScoringContext, PreparedBeamBucket, BUCKET_HAS_ASCII,
-    BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
+    BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
+    BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext, HistoryRankKey,
+    PathScoringContext, PreparedBeamBucket, entry_shape_flags, function_word_bonus_q16,
+    octagram_miss_boundary_penalty_q16, octagram_net_score_q16, raw_boundary_penalty_q16,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
@@ -694,7 +694,6 @@ fn insert_top_sorted<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn score_edge_entries<'data, 'dictionary, 'user, const PRUNE: bool>(
     request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     static_bucket: &mut StaticRankBucket<'data>,
@@ -717,10 +716,10 @@ where
         )
     });
     let use_rear = octagram_model.is_some() && request.ends_input;
-    if let Some(model) = octagram_model {
-        if use_rear {
-            static_bucket.ensure_rear_scores(model, request.prepared);
-        }
+    if let Some(model) = octagram_model
+        && use_rear
+    {
+        static_bucket.ensure_rear_scores(model, request.prepared);
     }
     let has_live_context = octagram_model.is_some()
         && request
@@ -972,19 +971,19 @@ where
         cache_eligible: key.is_some(),
         ..BucketRankStatus::default()
     };
-    if let Some(key) = key.as_ref() {
-        if let Some(&(start, len)) = rank_cache.buckets.get(key) {
-            status.cache_hit = true;
-            let start = start as usize;
-            let cached = &rank_cache.bucket_arena[start..start + len as usize];
-            extend_ranked_entries_from_cache(
-                cached,
-                request.path,
-                request.edge,
-                &mut scratch.ranked_entries,
-            );
-            return Some(status);
-        }
+    if let Some(key) = key.as_ref()
+        && let Some(&(start, len)) = rank_cache.buckets.get(key)
+    {
+        status.cache_hit = true;
+        let start = start as usize;
+        let cached = &rank_cache.bucket_arena[start..start + len as usize];
+        extend_ranked_entries_from_cache(
+            cached,
+            request.path,
+            request.edge,
+            &mut scratch.ranked_entries,
+        );
+        return Some(status);
     }
     let user_bucket_scores = rank_cache.user_bucket_scores(
         request.env,
@@ -1058,16 +1057,15 @@ where
         );
         &scratch.relative_entries
     };
-    if let Some(key) = key {
-        if rank_cache.buckets.len() < cache_defaults::MAX_BEAM_RANKS {
-            if let (Ok(start), Ok(len)) = (
-                u32::try_from(rank_cache.bucket_arena.len()),
-                u32::try_from(selected.len()),
-            ) {
-                rank_cache.bucket_arena.extend_from_slice(selected);
-                rank_cache.buckets.insert(key, (start, len));
-            }
-        }
+    if let Some(key) = key
+        && rank_cache.buckets.len() < cache_defaults::MAX_BEAM_RANKS
+        && let (Ok(start), Ok(len)) = (
+            u32::try_from(rank_cache.bucket_arena.len()),
+            u32::try_from(selected.len()),
+        )
+    {
+        rank_cache.bucket_arena.extend_from_slice(selected);
+        rank_cache.buckets.insert(key, (start, len));
     }
     let edge_penalty = i64::from(request.edge.edge.penalty_q16);
     scratch

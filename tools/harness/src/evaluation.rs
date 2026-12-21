@@ -14,7 +14,7 @@ use yivacy_engine::{
     LeftContext, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
     SnapshotStatus,
 };
-use yivacy_host::files::{mmap_file, RerankerFilePaths};
+use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_user::UserOverlay;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

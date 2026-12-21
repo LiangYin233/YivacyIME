@@ -16,5 +16,5 @@ pub(crate) mod tests;
 
 pub use beam::BeamStageTimings;
 pub use ranking::DictionaryReranker;
-pub use refresh::{refresh, CandidateInput, CandidateOutput, RefreshCache};
+pub use refresh::{CandidateInput, CandidateOutput, RefreshCache, refresh};
 pub use timings::CandidateStageTimings;

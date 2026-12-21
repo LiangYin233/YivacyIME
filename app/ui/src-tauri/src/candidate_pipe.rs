@@ -1,19 +1,19 @@
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 #[cfg(windows)]
 use std::time::Duration;
 
+use yivacy_ipc::engine::{CandidateAction, CandidateActionRequest, EngineRequest};
 #[cfg(windows)]
 use yivacy_ipc::engine::{
-    decode_engine_response_frame, encode_framed_engine_request_into, ClientRole, EngineResponse,
-    ENGINE_PIPE_NAME,
+    ClientRole, ENGINE_PIPE_NAME, EngineResponse, decode_engine_response_frame,
+    encode_framed_engine_request_into,
 };
-use yivacy_ipc::engine::{CandidateAction, CandidateActionRequest, EngineRequest};
 use yivacy_ipc::{
     CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, UiPush,
 };
 #[cfg(windows)]
 use yivacy_winpipe::{
-    engine::handshake_with_role, read_frame_after_idle_into, write_preframed_timeout, PipeStream,
+    PipeStream, engine::handshake_with_role, read_frame_after_idle_into, write_preframed_timeout,
 };
 
 #[cfg(windows)]
@@ -301,49 +301,51 @@ pub fn start_client(
     let callback = Arc::new(callback);
     thread::Builder::new()
         .name("yivacy-ui-pipe".to_owned())
-        .spawn(move || loop {
-            let Ok(mut stream) = PipeStream::connect(ENGINE_PIPE_NAME, CONNECT_TIMEOUT) else {
-                thread::sleep(RECONNECT_RETRY);
-                continue;
-            };
-            if handshake_with_role(
-                &mut stream,
-                ClientRole::Ui,
-                std::time::Instant::now() + HANDSHAKE_TIMEOUT,
-            )
-            .is_err()
-            {
-                thread::sleep(RECONNECT_RETRY);
-                continue;
-            }
-
-            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(OUTBOUND_QUEUE);
-            let mut writer_stream = stream.clone();
-            let writer_handle = thread::Builder::new()
-                .name("yivacy-ui-pipe-writer".to_owned())
-                .spawn(move || {
-                    while let Ok(frame) = rx.recv() {
-                        if write_preframed_timeout(&mut writer_stream, &frame, WRITE_TIMEOUT)
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-
-            let sender = UiSender::pipe(tx);
-            callback(CandidatePipeEvent::Connected(sender.clone()));
-
-            let mut stop_process = false;
-            let mut frame = Vec::new();
-            while let Ok(true) =
-                read_frame_after_idle_into(&mut stream, READ_FRAME_TIMEOUT, &mut frame)
-            {
-                let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
-                    break;
+        .spawn(move || {
+            loop {
+                let Ok(mut stream) = PipeStream::connect(ENGINE_PIPE_NAME, CONNECT_TIMEOUT) else {
+                    thread::sleep(RECONNECT_RETRY);
+                    continue;
                 };
-                if request_id == 0 {
-                    if let EngineResponse::UiPush(push) = response {
+                if handshake_with_role(
+                    &mut stream,
+                    ClientRole::Ui,
+                    std::time::Instant::now() + HANDSHAKE_TIMEOUT,
+                )
+                .is_err()
+                {
+                    thread::sleep(RECONNECT_RETRY);
+                    continue;
+                }
+
+                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(OUTBOUND_QUEUE);
+                let mut writer_stream = stream.clone();
+                let writer_handle = thread::Builder::new()
+                    .name("yivacy-ui-pipe-writer".to_owned())
+                    .spawn(move || {
+                        while let Ok(frame) = rx.recv() {
+                            if write_preframed_timeout(&mut writer_stream, &frame, WRITE_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+
+                let sender = UiSender::pipe(tx);
+                callback(CandidatePipeEvent::Connected(sender.clone()));
+
+                let mut stop_process = false;
+                let mut frame = Vec::new();
+                while let Ok(true) =
+                    read_frame_after_idle_into(&mut stream, READ_FRAME_TIMEOUT, &mut frame)
+                {
+                    let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
+                        break;
+                    };
+                    if request_id == 0
+                        && let EngineResponse::UiPush(push) = response
+                    {
                         let is_shutdown = matches!(push, UiPush::Shutdown);
                         callback(CandidatePipeEvent::Push(push));
                         if is_shutdown {
@@ -352,18 +354,18 @@ pub fn start_client(
                         }
                     }
                 }
-            }
 
-            sender.close();
-            drop(stream);
-            if let Ok(handle) = writer_handle {
-                let _ = handle.join();
+                sender.close();
+                drop(stream);
+                if let Ok(handle) = writer_handle {
+                    let _ = handle.join();
+                }
+                callback(CandidatePipeEvent::Disconnected);
+                if stop_process {
+                    break;
+                }
+                thread::sleep(RECONNECT_RETRY);
             }
-            callback(CandidatePipeEvent::Disconnected);
-            if stop_process {
-                break;
-            }
-            thread::sleep(RECONNECT_RETRY);
         })
 }
 

@@ -1,7 +1,7 @@
 //! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
-use crate::{ffi_guard, optional_utf8_str, YivacyEngine};
-use std::ffi::{c_char, CString};
+use crate::{YivacyEngine, ffi_guard, optional_utf8_str};
+use std::ffi::{CString, c_char};
 use std::ptr::null;
 use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
 
@@ -74,7 +74,7 @@ impl YivacyPrediction {
 /// `engine` must be null or a valid pointer returned by [`yivacy_engine_open`],
 /// `left_context` must be null or a valid NUL-terminated UTF-8 string, and
 /// `out_prediction` must be writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_predict_next(
     engine: *const YivacyEngine,
     left_context: *const c_char,

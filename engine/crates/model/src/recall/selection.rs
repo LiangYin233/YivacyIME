@@ -1,5 +1,5 @@
 use super::empty_candidate;
-use crate::entry::{candidate_order, CandidateMatchKind, RankedEntry};
+use crate::entry::{CandidateMatchKind, RankedEntry, candidate_order};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;

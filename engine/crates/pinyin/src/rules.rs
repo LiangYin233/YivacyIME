@@ -1,12 +1,12 @@
 //! Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 
 use crate::correction::build_one_edit_table;
-use crate::{is_erased_spelling, PINYIN_RULES};
+use crate::{PINYIN_RULES, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use yivacy_rules::{
-    fuzzy_syllable_equivalents, ranking_defaults, AbbreviationConfig, EngineParameters,
-    FuzzyPinyinConfig,
+    AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, fuzzy_syllable_equivalents,
+    ranking_defaults,
 };
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.

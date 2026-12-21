@@ -1,12 +1,12 @@
+use super::CandidateRanker;
 use super::policy::CandidateRole;
 use super::rerank::{RerankChannel, RerankScoring, RerankerBinding};
-use super::CandidateRanker;
 use crate::analysis::SegmentationAnalysis;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::diagnostics::{candidate_row, json, update, Value};
+use yivacy_lm::diagnostics::{Value, candidate_row, json, update};
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
@@ -311,10 +311,10 @@ impl CandidateRanker<'_> {
         for entry in ranked.iter().take(5) {
             self.record_structure(entry);
         }
-        if let Some(index) = expected_index {
-            if index >= 5 {
-                self.record_structure(&ranked[index]);
-            }
+        if let Some(index) = expected_index
+            && index >= 5
+        {
+            self.record_structure(&ranked[index]);
         }
     }
 

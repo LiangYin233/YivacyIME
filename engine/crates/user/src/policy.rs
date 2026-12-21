@@ -2,7 +2,7 @@
 
 use super::data::valid_entry;
 use yivacy_rules::learning_defaults;
-use yivacy_types::{is_valid_entry_text, LearningEvent, LearningToken, PhraseLearningMode};
+use yivacy_types::{LearningEvent, LearningToken, PhraseLearningMode, is_valid_entry_text};
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
 #[derive(Clone, Copy, Debug, PartialEq)]

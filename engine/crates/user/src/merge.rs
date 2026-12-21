@@ -4,10 +4,10 @@ use super::data::{UserContextBigram, UserDataEntry, UserDataExport, UserDictiona
 use super::overlay::UserOverlay;
 use super::policy::{Counters, StoreLimits};
 use super::storage::{
-    commit_with_overlay, decode_reading, encode_reading, map_io, source_value,
-    UPSERT_CONTEXT_BIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
+    UPSERT_CONTEXT_BIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL, commit_with_overlay, decode_reading,
+    encode_reading, map_io, source_value,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use yivacy_rules::{MergeCounts, UserDataMergeReport};
 use yivacy_types::YivacyError;
 

@@ -244,10 +244,8 @@ pub(crate) fn hide(app: &AppHandle) {
     let was_open = window
         .as_ref()
         .is_some_and(|w| w.is_visible().unwrap_or(false));
-    if was_open {
-        if let Some(window) = window {
-            let _ = window.hide();
-        }
+    if was_open && let Some(window) = window {
+        let _ = window.hide();
     }
     #[cfg(windows)]
     outside_click::unwatch();

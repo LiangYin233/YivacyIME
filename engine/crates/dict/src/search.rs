@@ -5,8 +5,8 @@ use rustc_hash::FxHashMap as FastHashMap;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::ranking_defaults;
 use yivacy_types::{is_cancelled, retain_top_sorted};
@@ -409,7 +409,10 @@ impl Ord for RankedMatchHead<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal graph match helper keeps hot-path parameters unboxed"
+)]
 fn retain_graph_match(
     matches: &mut GraphMatchMap,
     end: usize,
@@ -582,23 +585,23 @@ impl MemoryDictionary {
                         syllable_offset += 1;
                     }
                     if syllable_offset == bytes.len() {
-                        if entry.omitted_letters > 0 {
-                            if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                                use std::collections::hash_map::Entry;
-                                match matches.entry(key_id) {
-                                    Entry::Occupied(mut occupied) => {
-                                        let best = occupied.get_mut();
-                                        *best = (*best)
-                                            .min((entry.match_penalty, entry.omitted_letters));
-                                    }
-                                    Entry::Vacant(vacant) => {
-                                        vacant.insert((entry.match_penalty, entry.omitted_letters));
-                                        if limit < usize::MAX {
-                                            top_weights
-                                                .push(Reverse(self.key_max_weight(key_id as u32)));
-                                            if top_weights.len() > limit {
-                                                top_weights.pop();
-                                            }
+                        if entry.omitted_letters > 0
+                            && let Some(key_id) = self.trie_terminal(entry.cursor)
+                        {
+                            use std::collections::hash_map::Entry;
+                            match matches.entry(key_id) {
+                                Entry::Occupied(mut occupied) => {
+                                    let best = occupied.get_mut();
+                                    *best =
+                                        (*best).min((entry.match_penalty, entry.omitted_letters));
+                                }
+                                Entry::Vacant(vacant) => {
+                                    vacant.insert((entry.match_penalty, entry.omitted_letters));
+                                    if limit < usize::MAX {
+                                        top_weights
+                                            .push(Reverse(self.key_max_weight(key_id as u32)));
+                                        if top_weights.len() > limit {
+                                            top_weights.pop();
                                         }
                                     }
                                 }
@@ -948,20 +951,20 @@ impl MemoryDictionary {
             visited += 1;
             max_dependency_position = max_dependency_position.max(entry.position);
 
-            if config.mode.accepts_edits(entry.edits) {
-                if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                    retain_graph_match(
-                        &mut scratch.matches,
-                        entry.position,
-                        key_id,
-                        false,
-                        entry.penalty,
-                        entry.edits,
-                        entry.corrected_syllables,
-                        entry.is_abbreviation,
-                        entry.is_fuzzy,
-                    );
-                }
+            if config.mode.accepts_edits(entry.edits)
+                && let Some(key_id) = self.trie_terminal(entry.cursor)
+            {
+                retain_graph_match(
+                    &mut scratch.matches,
+                    entry.position,
+                    key_id,
+                    false,
+                    entry.penalty,
+                    entry.edits,
+                    entry.corrected_syllables,
+                    entry.is_abbreviation,
+                    entry.is_fuzzy,
+                );
             }
             self.expand_pinyin_graph_node(entry, config, scratch)?;
         }
@@ -1027,20 +1030,20 @@ impl MemoryDictionary {
             let next_is_fuzzy = entry.is_fuzzy || edge.is_fuzzy;
             let next_cursor = match edge.syllable {
                 None => {
-                    if config.mode.accepts_edits(next_edits) {
-                        if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                            retain_graph_match(
-                                &mut scratch.matches,
-                                edge.end,
-                                key_id,
-                                false,
-                                next_penalty,
-                                next_edits,
-                                next_corrected_syllables,
-                                next_is_abbr,
-                                next_is_fuzzy,
-                            );
-                        }
+                    if config.mode.accepts_edits(next_edits)
+                        && let Some(key_id) = self.trie_terminal(entry.cursor)
+                    {
+                        retain_graph_match(
+                            &mut scratch.matches,
+                            edge.end,
+                            key_id,
+                            false,
+                            next_penalty,
+                            next_edits,
+                            next_corrected_syllables,
+                            next_is_abbr,
+                            next_is_fuzzy,
+                        );
                     }
                     scratch.schedule(
                         (edge.end, entry.cursor, next_corrected_syllables),
@@ -1059,20 +1062,20 @@ impl MemoryDictionary {
             };
 
             if edge.is_partial {
-                if config.mode.accepts_edits(next_edits) {
-                    if let Some(key_id) = self.trie_terminal(next_cursor) {
-                        retain_graph_match(
-                            &mut scratch.matches,
-                            edge.end,
-                            key_id,
-                            true,
-                            next_penalty,
-                            next_edits,
-                            next_corrected_syllables,
-                            next_is_abbr,
-                            next_is_fuzzy,
-                        );
-                    }
+                if config.mode.accepts_edits(next_edits)
+                    && let Some(key_id) = self.trie_terminal(next_cursor)
+                {
+                    retain_graph_match(
+                        &mut scratch.matches,
+                        edge.end,
+                        key_id,
+                        true,
+                        next_penalty,
+                        next_edits,
+                        next_corrected_syllables,
+                        next_is_abbr,
+                        next_is_fuzzy,
+                    );
                 }
                 continue;
             }

@@ -12,15 +12,15 @@ use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 use input::InputBuffer;
 use key_routing::KeyRouteState;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_extensions::{ExtensionModeKind, ExtensionTrigger, TeardownPolicy};
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, KeyMapping as ConfigKeyMapping,
-    LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
-    MAX_PREEDIT_UTF16,
+    LearningSelectionSignal, LearningToken, MAX_PREEDIT_UTF16, Snapshot, SnapshotStatus,
+    YivacyError,
 };
 
 /// Explicit composition mode owned by [`Session`].
@@ -132,10 +132,10 @@ pub(super) enum CommittedContext {
 
 /// Keeps at most `max_chars` trailing characters in `text`.
 fn truncate_trailing_chars(text: &mut String, max_chars: usize) {
-    if let Some((start_byte, _)) = text.char_indices().rev().nth(max_chars - 1) {
-        if start_byte > 0 {
-            text.drain(..start_byte);
-        }
+    if let Some((start_byte, _)) = text.char_indices().rev().nth(max_chars - 1)
+        && start_byte > 0
+    {
+        text.drain(..start_byte);
     }
 }
 
@@ -803,13 +803,13 @@ impl Session {
         let code = input.as_string();
         let next_mode =
             self.resolve_next_mode(&code, &raw_input, cursor_only, effective_history_len);
-        if let Some(boundary) = next_mode.boundary() {
-            if input.cursor() < boundary {
-                // Mid-buffer edits can complete a mode prefix ahead of the caret.
-                input.apply(&Action::MoveCursor {
-                    delta: (boundary - input.cursor()) as i32,
-                })?;
-            }
+        if let Some(boundary) = next_mode.boundary()
+            && input.cursor() < boundary
+        {
+            // Mid-buffer edits can complete a mode prefix ahead of the caret.
+            input.apply(&Action::MoveCursor {
+                delta: (boundary - input.cursor()) as i32,
+            })?;
         }
         let extension_boundary_crossed = was_mode.is_extension() != next_mode.is_extension();
         let clear_refresh_cache = extension_boundary_crossed

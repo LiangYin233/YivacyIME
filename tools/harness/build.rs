@@ -45,10 +45,9 @@ fn main() {
         if let Some(path) = git(
             &root,
             &["rev-parse", "--path-format=absolute", "--git-path", name],
-        ) {
-            if Path::new(path.trim()).exists() {
-                println!("cargo:rerun-if-changed={}", path.trim());
-            }
+        ) && Path::new(path.trim()).exists()
+        {
+            println!("cargo:rerun-if-changed={}", path.trim());
         }
     }
     if let Some(head) = git(&root, &["rev-parse", "--verify", "HEAD"]) {

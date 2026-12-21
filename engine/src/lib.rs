@@ -13,7 +13,7 @@ pub const VERSION: &str = match option_env!("YIVACY_BUILD_VERSION") {
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
-pub use yivacy_lm::{validate_octagram_bytes, NeuralReranker, OctagramModel};
+pub use yivacy_lm::{NeuralReranker, OctagramModel, validate_octagram_bytes};
 
 mod candidates;
 mod engine;
@@ -21,9 +21,9 @@ mod session;
 
 pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{
-    default_engine_parameters, CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions,
-    EngineOpenStage, EngineParameters, ExtensionConfig, NeuralRerankerInputs, NextPrediction,
-    SharedResourceBytes,
+    CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
+    EngineParameters, ExtensionConfig, NeuralRerankerInputs, NextPrediction, SharedResourceBytes,
+    default_engine_parameters,
 };
 pub use session::{EditResult, LeftContext, Session};
 pub use yivacy_types::{

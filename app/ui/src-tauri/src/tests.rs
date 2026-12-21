@@ -499,7 +499,7 @@ macro_rules! yivacy_tests {
             use std::time::Duration;
             use windows::Win32::Foundation::HWND;
             use windows::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, IsWindow, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+                DispatchMessageW, IsWindow, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
             };
             const PEER: &str = "YIVACY_TEST_MESSAGE_CLASS";
             if let Ok(class_name) = std::env::var(PEER) {

@@ -136,8 +136,11 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
             println!(
                 "postprocess_p95_ms decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} rerank={:.3} cleanup={:.3} snapshot={:.3}",
                 stages.decoded_merge.p95_ms,
-                stages.learning_paths.p95_ms, stages.final_merge.p95_ms,
-                stages.rerank.p95_ms, stages.cleanup.p95_ms, stages.snapshot.p95_ms,
+                stages.learning_paths.p95_ms,
+                stages.final_merge.p95_ms,
+                stages.rerank.p95_ms,
+                stages.cleanup.p95_ms,
+                stages.snapshot.p95_ms,
             );
             println!(
                 "beam_p95_ms prepare={:.3} score={:.3} expand_prune={:.3} cleanup={:.3}",
@@ -184,10 +187,10 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
 
 fn resolve_ort_dylib(reranker_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
     let mut dirs_after_env = vec![reranker_dir.to_path_buf()];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs_after_env.push(dir.to_path_buf());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs_after_env.push(dir.to_path_buf());
     }
     dirs_after_env.push(PathBuf::from("build/onnxruntime"));
     let refs: Vec<&Path> = dirs_after_env.iter().map(PathBuf::as_path).collect();

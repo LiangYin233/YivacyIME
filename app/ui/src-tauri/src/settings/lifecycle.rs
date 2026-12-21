@@ -1,7 +1,7 @@
 //! Engine process startup, restart, and pause.
 
 use crate::engine_client::{
-    exchange, is_engine_offline, query_engine_status, SHUTDOWN_EXCHANGE_TIMEOUT,
+    SHUTDOWN_EXCHANGE_TIMEOUT, exchange, is_engine_offline, query_engine_status,
 };
 use crate::error::UiError;
 use crate::settings::octagram::validate_octagram_file;
@@ -91,10 +91,10 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
                 exit.code().unwrap_or_default()
             )));
         }
-        if yivacy_winpipe::ProcessMutex::exists(yivacy_winpipe::ENGINE_SERVER_MUTEX_NAME) {
-            if let Ok(status) = query_engine_status() {
-                return Ok(status);
-            }
+        if yivacy_winpipe::ProcessMutex::exists(yivacy_winpipe::ENGINE_SERVER_MUTEX_NAME)
+            && let Ok(status) = query_engine_status()
+        {
+            return Ok(status);
         }
         if Instant::now() >= deadline {
             return Err(UiError::new("engine_start_timeout"));

@@ -3,7 +3,7 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use toml_edit::{value, Document, Item};
+use toml_edit::{Document, Item, value};
 
 const APP_SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 const BUILD_VERSION_ENV: &str = "YIVACY_BUILD_VERSION";

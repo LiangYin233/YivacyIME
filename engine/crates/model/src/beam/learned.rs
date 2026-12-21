@@ -4,12 +4,12 @@ use crate::analysis::{EdgePayload, OwnedEdgePayload, SegmentEdge, SegmentationAn
 use crate::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{PinyinGraph, PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
 use yivacy_rules::decoder_defaults;
-use yivacy_types::{is_cancelled, ContextScoreSnapshot, LearnedWord, SegmentKind};
+use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
 
 /// True for an exact single-syllable edge without correction edits.
 fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
@@ -70,7 +70,7 @@ impl PreparedBeamEdgeData {
         beam_edge: &'edge BeamEdge<'user>,
         dictionary: &'dictionary MemoryDictionary,
     ) -> impl Iterator<Item = (BeamEntry<'data>, &'edge PreparedEntryMetadata)>
-           + use<'edge, 'dictionary, 'user, 'data>
+    + use<'edge, 'dictionary, 'user, 'data>
     where
         'dictionary: 'data,
         'user: 'data,

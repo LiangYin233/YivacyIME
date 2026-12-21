@@ -10,13 +10,13 @@ use super::storage::{
     upsert_override,
 };
 use super::writer::{
-    enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
+    WriterMessage, WriterSync, enqueue_learning_event, replace_published, writer_loop,
 };
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
 use yivacy_rules::{CandidateOverride, CandidateOverridePage, UserDictionarySort};

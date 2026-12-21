@@ -1,6 +1,6 @@
 //! Bundled defaults and dictionary build manifests shared across host tools and UI.
 
-use crate::{files, package, DataTransaction};
+use crate::{DataTransaction, files, package};
 use std::io;
 use std::path::Path;
 

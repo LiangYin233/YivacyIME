@@ -1,7 +1,7 @@
 //! Physical-key normalization and engine key decisions.
 
 use super::composition::EndSessionDisposition;
-use super::{tsf_debug, tsf_error, SharedState};
+use super::{SharedState, tsf_debug, tsf_error};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState;
@@ -20,7 +20,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_RSHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RWIN;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::TextServices::ITfContext;
-use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::KeyDecisionResponse;
@@ -31,6 +30,7 @@ use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
 use yivacy_ipc::engine::KeyRoutingContext;
 use yivacy_ipc::engine::KeyStroke;
+use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 
 macro_rules! check_virtual_keys {
     ($($name:ident = $value:expr;)*) => {
@@ -271,10 +271,10 @@ impl SharedState {
         if decision.guide_triggered {
             self.needs_dictionary_guide.set(false);
         }
-        if let Some(edit) = decision.edit {
-            if !self.apply_edit(key, edit, false) {
-                return false;
-            }
+        if let Some(edit) = decision.edit
+            && !self.apply_edit(key, edit, false)
+        {
+            return false;
         }
         match decision.effect {
             Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {

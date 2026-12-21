@@ -8,8 +8,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 use yivacy_winpipe::{
-    engine as engine_transport, ProcessMutex, ENGINE_SERVER_MUTEX_NAME,
-    RUNTIME_SUPERVISOR_MUTEX_NAME,
+    ENGINE_SERVER_MUTEX_NAME, ProcessMutex, RUNTIME_SUPERVISOR_MUTEX_NAME,
+    engine as engine_transport,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -33,10 +33,10 @@ impl RuntimeLaunchGate {
         if self.in_flight {
             return false;
         }
-        if let (Some(cooldown), Some(last_attempt)) = (cooldown, self.last_attempt) {
-            if now.saturating_duration_since(last_attempt) < cooldown {
-                return false;
-            }
+        if let (Some(cooldown), Some(last_attempt)) = (cooldown, self.last_attempt)
+            && now.saturating_duration_since(last_attempt) < cooldown
+        {
+            return false;
         }
         self.in_flight = true;
         self.last_attempt = Some(now);
@@ -99,7 +99,7 @@ pub(super) fn schedule_runtime_start_on_demand() {
 }
 
 pub(super) fn allow_foreground_window() {
-    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
     // SAFETY: `ASFW_ANY` is a documented sentinel allowing the UI/server process to take focus.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
@@ -145,12 +145,12 @@ pub(super) fn request_settings_window() {
 
 pub(super) fn current_module_path() -> Option<&'static Path> {
     use std::os::windows::ffi::OsStringExt;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows::Win32::System::LibraryLoader::{
-        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
+    use windows::core::PCWSTR;
 
     MODULE_PATH
         .get_or_init(|| {

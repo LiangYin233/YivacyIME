@@ -6,14 +6,14 @@
 
 use crate::wide;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, RegisterClassW, GWLP_USERDATA,
-    HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, HWND_MESSAGE, PostMessageW,
+    RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
 };
+use windows::core::PCWSTR;
 
 #[cfg(target_pointer_width = "64")]
 unsafe fn get_user_data_ptr(window: HWND) -> isize {

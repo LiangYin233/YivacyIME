@@ -6,9 +6,9 @@
 //! connection. `request_id >= 1` carries request/response pairs; `request_id == 0`
 //! carries fire-and-forget async notifications and server pushes.
 
-use crate::candidate::{CandidateViewport, HostCandidateBatch, ScreenRect, UiPush};
 #[cfg(test)]
 use crate::ProtocolErrorCode;
+use crate::candidate::{CandidateViewport, HostCandidateBatch, ScreenRect, UiPush};
 use serde::{Deserialize, Serialize};
 
 pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
@@ -34,12 +34,12 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    key_codes, with_virtual_keys, CandidateAction, CandidateOverrideKind, CandidateOverrideRow,
-    ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase,
-    KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, MergeCounts,
-    TeardownPolicy, UserContextBigramRow, UserDataMergeReport, UserDictionaryClearScope,
-    UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
+    CandidateAction, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig, InputMode,
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping,
+    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume, KeyPreflightRule,
+    KeyRoutingContext, KeyStroke, MergeCounts, TeardownPolicy, UserContextBigramRow,
+    UserDataMergeReport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow,
+    UserDictionarySort, key_codes, with_virtual_keys,
 };
 
 fn is_zero_u32(value: &u32) -> bool {

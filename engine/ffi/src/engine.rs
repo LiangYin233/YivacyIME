@@ -1,27 +1,27 @@
 //! Engine opening, extension resource construction, and user learning store FFI.
 
-use crate::{
-    ffi_guard, optional_path, optional_utf8_str, required_utf8_str, YIVACY_OPENCC_S2HK,
-    YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW, YIVACY_OPENCC_S2TWP, YIVACY_OPENCC_UNCHANGED,
-    YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE, YIVACY_OPEN_STAGE_OCTAGRAM,
-    YIVACY_OPEN_STAGE_PARAMETERS, YIVACY_OPEN_STAGE_RERANKER,
-};
 #[cfg(feature = "user-learning")]
 use crate::{
     YIVACY_CANDIDATE_OVERRIDE_BLOCKED, YIVACY_CANDIDATE_OVERRIDE_PINNED, YIVACY_USER_CLEAR_ALL,
     YIVACY_USER_CLEAR_CONTEXT_BIGRAM, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT,
     YIVACY_USER_SORT_ALPHABETICAL, YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
 };
+use crate::{
+    YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE, YIVACY_OPEN_STAGE_OCTAGRAM,
+    YIVACY_OPEN_STAGE_PARAMETERS, YIVACY_OPEN_STAGE_RERANKER, YIVACY_OPENCC_S2HK,
+    YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW, YIVACY_OPENCC_S2TWP, YIVACY_OPENCC_UNCHANGED, ffi_guard,
+    optional_path, optional_utf8_str, required_utf8_str,
+};
 use std::ffi::{c_char, c_void};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 use std::sync::Arc;
 #[cfg(feature = "user-learning")]
 use yivacy_engine::LearningSink;
 use yivacy_engine::{
-    default_engine_parameters, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
-    EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources, LocalDateTime,
-    NeuralRerankerInputs, OpenCcProfile, SharedResourceBytes, YivacyError,
+    Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage, EngineParameters, ErrorCode,
+    ExtensionConfig, ExtensionResources, LocalDateTime, NeuralRerankerInputs, OpenCcProfile,
+    SharedResourceBytes, YivacyError, default_engine_parameters,
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{
@@ -184,7 +184,7 @@ const _: () = assert!(std::mem::size_of::<YivacyEngineOpenOptions>() <= u32::MAX
 /// # Safety
 ///
 /// `out_options` must be null or a valid, writable pointer to [`YivacyEngineOpenOptions`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_open_options_init(
     out_options: *mut YivacyEngineOpenOptions,
 ) {
@@ -232,7 +232,7 @@ fn parse_clear_scope(scope: u32) -> Result<UserDictionaryClearScope, YivacyError
 ///
 /// `db_path` must point to a valid NUL-terminated UTF-8 path string, and
 /// `out_store` must be a valid, writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_open(
     db_path: *const c_char,
     out_store: *mut *mut YivacyLearningStore,
@@ -264,7 +264,7 @@ pub unsafe extern "C" fn yivacy_learning_store_open(
 /// # Safety
 ///
 /// `store` must be a valid pointer obtained from [`yivacy_learning_store_open`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_flush(store: *const YivacyLearningStore) -> u32 {
     ffi_guard(|| {
         // SAFETY: The caller supplies a valid store or null.
@@ -298,7 +298,7 @@ pub struct YivacyBuffer {
 /// # Safety
 ///
 /// `store` must be a valid store handle, and `out_buffer` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_export_json(
     store: *const YivacyLearningStore,
     out_buffer: *mut *mut YivacyBuffer,
@@ -339,7 +339,7 @@ crate::ffi_destroy!(
 /// # Safety
 ///
 /// `store` must be valid, and `bytes` must point to `len` readable bytes (or be ignored if `len == 0`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_merge_json(
     store: *const YivacyLearningStore,
     bytes: *const u8,
@@ -461,7 +461,7 @@ fn parse_user_sort(sort: u32) -> Result<UserDictionarySort, YivacyError> {
 ///
 /// `store` must be valid, `search` must be null or a NUL-terminated UTF-8
 /// string, and `out_json` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_list_entries(
     store: *const YivacyLearningStore,
     layer: u32,
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
 ///
 /// `store` must be valid, `code` and `text` must be valid NUL-terminated UTF-8
 /// strings, and `out_deleted_rows` must be null or a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
     store: *const YivacyLearningStore,
     code: *const c_char,
@@ -550,7 +550,7 @@ fn parse_override_kind(kind: u32) -> Result<CandidateOverrideKind, YivacyError> 
 ///
 /// `store` must be valid, and `code` and `text` must be valid NUL-terminated
 /// UTF-8 strings.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_set_override(
     store: *const YivacyLearningStore,
     code: *const c_char,
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn yivacy_learning_store_set_override(
 ///
 /// `store` must be valid, and `code` and `text` must be valid NUL-terminated
 /// UTF-8 strings.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_clear_override(
     store: *const YivacyLearningStore,
     code: *const c_char,
@@ -613,7 +613,7 @@ pub unsafe extern "C" fn yivacy_learning_store_clear_override(
 /// # Safety
 ///
 /// `store` must be a valid handle obtained from [`yivacy_learning_store_open`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_clear_all_overrides(
     store: *const YivacyLearningStore,
 ) -> u32 {
@@ -635,7 +635,7 @@ pub unsafe extern "C" fn yivacy_learning_store_clear_all_overrides(
 /// # Safety
 ///
 /// `store` must be valid, and `out_json` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_list_overrides(
     store: *const YivacyLearningStore,
     offset: u64,
@@ -663,7 +663,7 @@ pub unsafe extern "C" fn yivacy_learning_store_list_overrides(
 /// # Safety
 ///
 /// `store` must be a valid handle obtained from [`yivacy_learning_store_open`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_clear(
     store: *const YivacyLearningStore,
     scope: u32,
@@ -928,7 +928,7 @@ unsafe fn parse_open_options(
 /// `options` must point to a valid [`YivacyEngineOpenOptions`] initialized with
 /// `struct_size == sizeof(YivacyEngineOpenOptions)`, `out_engine` must be writable,
 /// and `out_stage` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_open(
     options: *const YivacyEngineOpenOptions,
     out_engine: *mut *mut YivacyEngine,
@@ -966,7 +966,7 @@ pub unsafe extern "C" fn yivacy_engine_open(
 /// # Safety
 ///
 /// `engine` must be null or a valid pointer returned by [`yivacy_engine_open`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_dictionary_size(engine: *const YivacyEngine) -> usize {
     if engine.is_null() {
         return 0;

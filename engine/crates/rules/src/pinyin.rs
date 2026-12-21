@@ -83,10 +83,10 @@ pub fn fuzzy_syllable_equivalents(syllable: &str, fuzzy: FuzzyPinyinConfig) -> V
     let swapped_initial = swap_fuzzy_initial(syllable, fuzzy);
     let mut targets = Vec::new();
     let mut push_if_valid = |candidate: &str| {
-        if candidate != syllable {
-            if let Some(canonical) = intern_canonical_syllable(candidate) {
-                targets.push(canonical);
-            }
+        if candidate != syllable
+            && let Some(canonical) = intern_canonical_syllable(candidate)
+        {
+            targets.push(canonical);
         }
     };
     for variant in std::iter::once(syllable).chain(swapped_initial.as_deref()) {

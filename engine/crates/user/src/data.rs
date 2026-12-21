@@ -8,7 +8,7 @@ pub use yivacy_rules::{
     UserDictionaryRow, UserDictionarySort,
 };
 use yivacy_types::{
-    is_valid_entry_text, valid_entry_code, valid_reading, CandidateSource, ErrorCode, YivacyError,
+    CandidateSource, ErrorCode, YivacyError, is_valid_entry_text, valid_entry_code, valid_reading,
 };
 
 /// An explicit user-data export. Export is opt-in and may contain

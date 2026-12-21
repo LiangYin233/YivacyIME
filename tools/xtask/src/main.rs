@@ -85,11 +85,7 @@ fn preflight_checks(root: &Path) -> Result<semver::Version, String> {
 }
 
 fn npm_command() -> &'static str {
-    if cfg!(windows) {
-        "npm.cmd"
-    } else {
-        "npm"
-    }
+    if cfg!(windows) { "npm.cmd" } else { "npm" }
 }
 
 fn parallel_jobs(branch_count: usize) -> Result<String, String> {
@@ -206,14 +202,13 @@ fn read_normalized_json(path: &Path, strip_root_package_version: bool) -> Result
         .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
     if let Some(object) = document.as_object_mut() {
         object.remove("version");
-        if strip_root_package_version {
-            if let Some(root_package) = object
+        if strip_root_package_version
+            && let Some(root_package) = object
                 .get_mut("packages")
                 .and_then(|packages| packages.get_mut(""))
                 .and_then(serde_json::Value::as_object_mut)
-            {
-                root_package.remove("version");
-            }
+        {
+            root_package.remove("version");
         }
     }
     serde_json::to_vec(&document)

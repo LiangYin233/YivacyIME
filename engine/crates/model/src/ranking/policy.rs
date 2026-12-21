@@ -4,8 +4,8 @@
 //! it never scores or reranks candidates. [`CandidateRole`] is the single
 //! classification used by the quota, layout, and post-rerank trim stages.
 
-use super::merge::gather_entries;
 use super::CandidateRanker;
+use super::merge::gather_entries;
 use crate::entry::RankedEntry;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
@@ -235,11 +235,7 @@ impl<'a> CandidateRanker<'a> {
                         entry.token_path_opt(),
                         self.scoring.user_context,
                     );
-                if learned {
-                    2
-                } else {
-                    3
-                }
+                if learned { 2 } else { 3 }
             }
             CandidateRole::Correction => {
                 if self.analysis.weak_full_spelling

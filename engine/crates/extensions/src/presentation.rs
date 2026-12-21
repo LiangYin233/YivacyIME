@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use yivacy_pinyin::flatten_code;
 use yivacy_types::{
-    is_cancelled, is_valid_entry_text, Candidate, ErrorCode, YivacyError, MAX_COMMIT_UTF16,
+    Candidate, ErrorCode, MAX_COMMIT_UTF16, YivacyError, is_cancelled, is_valid_entry_text,
 };
 
 const BUILTIN_EMOJI_JSON: &str = include_str!("../../../../assets/extensions/emoji.json");

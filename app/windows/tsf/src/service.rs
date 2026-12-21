@@ -16,27 +16,27 @@ use com_server::spawn_background_task;
 pub(crate) use com_server::track_background_worker;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use context::ContextDisabledWatch;
-use key_preflight::{classify_preflight, KeyPreflightAction};
+use key_preflight::{KeyPreflightAction, classify_preflight};
 use key_routing::{is_modifier_key, key_identity, normalize_key, own_modifier_mask};
 use runtime::request_settings_window;
 
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
-use language_bar::{compartment_value, LanguageBarItem, LanguageBarRegistration, LanguageBarState};
+use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState, compartment_value};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_NOINTERFACE, E_POINTER,
     RECT, S_FALSE, S_OK,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::UI::TextServices::{
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr,
     ITfCompartmentMgr, ITfComposition, ITfContext, ITfContextComposition, ITfContextView,
     ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider,
@@ -45,16 +45,17 @@ use windows::Win32::UI::TextServices::{
     ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
     ITfRange, ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor_Impl,
     ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl,
-    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TfLayoutCode,
-    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END,
     TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DEFAULT_SELECTION,
     TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
-    TF_IAS_QUERYONLY, TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC,
+    TF_IAS_QUERYONLY, TF_LC_DESTROY, TF_LS_SOLID, TF_S_ASYNC, TF_SELECTION, TF_SELECTIONSTYLE,
+    TfLayoutCode,
 };
+use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknownImpl, Interface, Ref, implement};
+use yivacy_ipc::ScreenRect;
 use yivacy_ipc::engine::KeyIdentity;
 use yivacy_ipc::engine::KeyPreflightRule;
 use yivacy_ipc::engine::TextEdit;
-use yivacy_ipc::ScreenRect;
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(yivacy_ipc::tsf_ids::CLSID_YIVACY_IME_U128);
@@ -420,10 +421,10 @@ impl SharedState {
 
     fn remove_language_bar(&self) {
         let registration = self.language_bar.borrow_mut().take();
-        if let Some(registration) = registration {
-            if let Err(error) = unsafe { registration.manager.RemoveItem(&registration.item) } {
-                tsf_error("language bar RemoveItem", &error);
-            }
+        if let Some(registration) = registration
+            && let Err(error) = unsafe { registration.manager.RemoveItem(&registration.item) }
+        {
+            tsf_error("language bar RemoveItem", &error);
         }
         self.mode.clear();
     }
@@ -431,7 +432,7 @@ impl SharedState {
 
 /// Called by the native regsvr32 process, outside the text service lifecycle.
 #[cfg(target_pointer_width = "64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllRegisterServer() -> windows::core::HRESULT {
     let Some(dll) = runtime::current_module_path() else {
         return windows::Win32::Foundation::E_FAIL;
@@ -440,14 +441,14 @@ pub extern "system" fn DllRegisterServer() -> windows::core::HRESULT {
 }
 
 #[cfg(target_pointer_width = "64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllUnregisterServer() -> windows::core::HRESULT {
     yivacy_registration::unregister_privileged().into()
 }
 
 /// regsvr32 /n /i changes only the calling user's enabled profile.
 #[cfg(target_pointer_width = "64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllInstall(
     install: windows::core::BOOL,
     _: windows::core::PCWSTR,

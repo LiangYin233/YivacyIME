@@ -1,7 +1,7 @@
 use super::{
-    authoritative_reading, is_single_candidate_char, learning_phrase_code, text_unit_len,
-    valid_entry_code, valid_reading, Action, Candidate, CandidateAttribute, CandidateSource,
-    ErrorCode, KeyModifiers, KeyStroke, LearningToken,
+    Action, Candidate, CandidateAttribute, CandidateSource, ErrorCode, KeyModifiers, KeyStroke,
+    LearningToken, authoritative_reading, is_single_candidate_char, learning_phrase_code,
+    text_unit_len, valid_entry_code, valid_reading,
 };
 
 #[test]
@@ -61,10 +61,12 @@ fn wire_types_round_trip_and_classify_host_shortcuts() {
 
 #[test]
 fn text_metrics_and_learning_keys_match_contract() {
-    assert!(yivacy_rules::PINYIN_RULES
-        .syllables
-        .windows(2)
-        .all(|pair| pair[0] < pair[1]));
+    assert!(
+        yivacy_rules::PINYIN_RULES
+            .syllables
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
 
     assert!(is_single_candidate_char("你") && is_single_candidate_char("😀"));
     assert!(

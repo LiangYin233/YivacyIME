@@ -1,8 +1,8 @@
 //! Prepared dictionary buckets and per-query score caches for beam decoding.
 
 use super::{
-    entry_shape_flags, function_word_bonus_q16, weighted_user_score_q16, BeamModelSettings,
-    HistoryRankKey, HistorySnapshot,
+    BeamModelSettings, HistoryRankKey, HistorySnapshot, entry_shape_flags, function_word_bonus_q16,
+    weighted_user_score_q16,
 };
 use crate::analysis::SegmentEdge;
 use rustc_hash::FxHashMap as HashMap;

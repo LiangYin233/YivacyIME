@@ -1,6 +1,6 @@
 //! Offline candidate text projection using Ferrous OpenCC's built-in profiles.
 
-use ferrous_opencc::{config::BuiltinConfig, OpenCC};
+use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use std::sync::LazyLock;
 use yivacy_rules::OpenCcProfile;
 

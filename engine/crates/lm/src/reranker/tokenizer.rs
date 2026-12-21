@@ -385,11 +385,11 @@ impl BpeTokenizer {
                     else {
                         continue;
                     };
-                    if let Some(&(rank, merged_id)) = self.merges.get(&(left_id, right_id)) {
-                        if rank < best_rank {
-                            best_rank = rank;
-                            best_pair = Some((left_id, right_id, merged_id));
-                        }
+                    if let Some(&(rank, merged_id)) = self.merges.get(&(left_id, right_id))
+                        && rank < best_rank
+                    {
+                        best_rank = rank;
+                        best_pair = Some((left_id, right_id, merged_id));
                     }
                 }
                 let Some((best_left, best_right, best_merged)) = best_pair else {

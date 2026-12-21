@@ -11,9 +11,9 @@ mod output;
 mod path;
 
 use crate::analysis::{
-    can_reach_end, edge_order, is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge,
-    lookup_edge_entries, pure_pinyin_full_spelling_ends, reachable_from_start, SegmentEdge,
-    SegmentationAnalysis,
+    SegmentEdge, SegmentationAnalysis, can_reach_end, edge_order, is_exact_fuzzy_edge,
+    is_zero_penalty_full_spelling_edge, lookup_edge_entries, pure_pinyin_full_spelling_ends,
+    reachable_from_start,
 };
 use crate::entry::RankedEntry;
 use crate::scoring::{
@@ -24,17 +24,17 @@ use crate::unigram::DictionaryWeightScale;
 pub use cache::BeamPrefixCache;
 use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket, SnapshotReuseQuery};
 use edge_ranking::{
-    edge_can_reach_floor, rank_edge_entries_with_mode, BeamRankCache, EdgeRankRequest,
-    RankEdgeScratch,
+    BeamRankCache, EdgeRankRequest, RankEdgeScratch, edge_can_reach_floor,
+    rank_edge_entries_with_mode,
 };
 use learned::{
-    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, PreparedBeamEdgeData,
+    BeamEdge, PreparedBeamEdgeData, add_learned_edges, suppress_redundant_beam_abbreviations,
+};
+use path::{
+    BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch, prune_paths,
 };
 #[cfg(test)]
-use path::{candidate_has_permanent_user_entry, PathFlags};
-use path::{
-    prune_paths, BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch,
-};
+use path::{PathFlags, candidate_has_permanent_user_entry};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -42,9 +42,9 @@ use std::sync::{Arc, Mutex};
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{OctagramContextCache, OctagramModel};
 use yivacy_rules::decoder_defaults;
-use yivacy_types::{is_cancelled, LearnedWord};
 #[cfg(test)]
 use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearningToken};
+use yivacy_types::{LearnedWord, is_cancelled};
 
 /// Nested decode costs and work counts, populated with `benchmark-timings`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -280,10 +280,10 @@ impl<T> Drop for CacheLease<T> {
         if !self.taken {
             return;
         }
-        if let (Some(shared), Some(value)) = (self.shared.take(), self.value.take()) {
-            if let Ok(mut guard) = shared.try_lock() {
-                *guard = value;
-            }
+        if let (Some(shared), Some(value)) = (self.shared.take(), self.value.take())
+            && let Ok(mut guard) = shared.try_lock()
+        {
+            *guard = value;
         }
     }
 }
@@ -314,7 +314,10 @@ pub(crate) struct BeamLattice {
 }
 
 impl BeamLattice {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal beam lattice constructor takes pre-sliced decode inputs"
+    )]
     fn new(
         code_len: usize,
         search: BeamSearchSettings,
@@ -559,24 +562,23 @@ impl BeamLattice {
             .scoring
             .user_context
             .is_none_or(|model| model.max_context_history_window().is_some_and(|w| w <= 1));
-        if PRUNE {
-            if let Some(prev_cache) = previous_beam_cache {
-                if let Some(exact) = prev_cache.find_exact_hit(env_key, analysis, search) {
-                    let candidates = exact.decoded_candidates.to_vec();
-                    let cache = BeamPrefixCache::with_promoted(prev_cache, exact);
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        timings.exact_snapshot_hit = 1;
-                        timings.reused_positions = code_len as u64;
-                        timings.expanded_positions = 0;
-                        timings.snapshot_count = cache.snapshot_count() as u64;
-                        timings.snapshot_bytes = cache.snapshot_bytes() as u64;
-                        timings.arena_nodes = exact.arena.len() as u64;
-                        timings.word_pool_len = exact.arena.word_pool_len() as u64;
-                    }
-                    return Some((candidates, Some(cache)));
-                }
+        if PRUNE
+            && let Some(prev_cache) = previous_beam_cache
+            && let Some(exact) = prev_cache.find_exact_hit(env_key, analysis, search)
+        {
+            let candidates = exact.decoded_candidates.to_vec();
+            let cache = BeamPrefixCache::with_promoted(prev_cache, exact);
+            #[cfg(feature = "benchmark-timings")]
+            {
+                timings.exact_snapshot_hit = 1;
+                timings.reused_positions = code_len as u64;
+                timings.expanded_positions = 0;
+                timings.snapshot_count = cache.snapshot_count() as u64;
+                timings.snapshot_bytes = cache.snapshot_bytes() as u64;
+                timings.arena_nodes = exact.arena.len() as u64;
+                timings.word_pool_len = exact.arena.word_pool_len() as u64;
             }
+            return Some((candidates, Some(cache)));
         }
         let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
@@ -780,7 +782,14 @@ impl BeamLattice {
         Some((candidates, Some(cache)))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot-path beam expansion avoids allocating a parameter bundle"
+    )]
+    #[expect(
+        clippy::type_complexity,
+        reason = "return tuple carries transient expansion buffers without newtype overhead"
+    )]
     fn expand_positions<'cache, 'user, 'data, const PRUNE: bool>(
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
@@ -889,7 +898,10 @@ impl BeamLattice {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot-path position expansion passes mutable scratch slices directly"
+    )]
     fn expand_position_paths<'cache, 'user, 'data, const PRUNE: bool>(
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
@@ -1122,7 +1134,10 @@ impl BeamLattice {
 
 /// Decodes complete paths from one refresh analysis.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors internal beam decode parameters"
+)]
 pub(crate) fn beam_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
@@ -1157,7 +1172,10 @@ pub(crate) fn beam_candidates_with_analysis(
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors internal beam decode parameters"
+)]
 pub(crate) fn beam_candidates_full_scan(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,

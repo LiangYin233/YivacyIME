@@ -5,20 +5,20 @@
 //! diagnostics; any error diagnostic invalidates the whole build.
 
 use super::source::{
-    BuildManifest, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic, SourceFile,
-    DICTIONARY_SOURCE_SUFFIX,
+    BuildManifest, DICTIONARY_SOURCE_SUFFIX, DiagnosticSeverity, DictionarySourceInput,
+    ImportDiagnostic, SourceFile,
 };
 use crate::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
-use ferrous_opencc::{config::BuiltinConfig, OpenCC};
+use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use yivacy_pinyin::{
-    canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
-    normalize_code_char, MAX_CODE_LENGTH,
+    MAX_CODE_LENGTH, canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling,
+    is_pinyin_syllable, normalize_code_char,
 };
-use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError, is_valid_entry_text};
 
 const MAX_AUTO_PINYIN_VARIANTS: usize = 8;
 

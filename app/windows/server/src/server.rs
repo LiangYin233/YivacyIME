@@ -12,17 +12,17 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
-use yivacy_ipc::engine::{
-    decode_engine_request_frame, encode_framed_engine_response_into, encode_ui_push_frames_into,
-    error_code, ClientRole, EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
-};
 use yivacy_ipc::ProtocolErrorCode;
+use yivacy_ipc::engine::{
+    ClientRole, ENGINE_PIPE_NAME, EngineRequest, EngineResponse, decode_engine_request_frame,
+    encode_framed_engine_response_into, encode_ui_push_frames_into, error_code,
+};
 use yivacy_winpipe::iocp::{
     PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
 };
 #[cfg(not(test))]
 use yivacy_winpipe::process_image_path;
-use yivacy_winpipe::{is_process_app_container, PipeError};
+use yivacy_winpipe::{PipeError, is_process_app_container};
 
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
@@ -144,43 +144,45 @@ impl QueryWorker {
         let worker_ref = Arc::clone(&worker);
         thread::Builder::new()
             .name("yivacy-engine-query".into())
-            .spawn(move || loop {
-                let work = {
-                    let mut state = worker_ref.state.lock().expect("query worker lock poisoned");
-                    loop {
-                        if let Some(work) = state.pending.take() {
-                            break work;
+            .spawn(move || {
+                loop {
+                    let work = {
+                        let mut state =
+                            worker_ref.state.lock().expect("query worker lock poisoned");
+                        loop {
+                            if let Some(work) = state.pending.take() {
+                                break work;
+                            }
+                            if state.shutdown {
+                                return;
+                            }
+                            state = worker_ref
+                                .notify
+                                .wait(state)
+                                .expect("query worker lock poisoned");
                         }
-                        if state.shutdown {
-                            return;
-                        }
-                        state = worker_ref
-                            .notify
-                            .wait(state)
-                            .expect("query worker lock poisoned");
-                    }
-                };
-                let (owner, query_id) = (work.owner, work.query_id);
-                let result = if work.query.is_cancelled() {
-                    Ok(None)
-                } else {
-                    work.query.run()
-                };
-                let delivered = {
-                    let mut state = worker_ref.state.lock().expect("query worker lock poisoned");
-                    if state.latest == Some((owner, query_id)) {
-                        state.completed = Some(QueryComplete {
-                            owner,
-                            query_id,
-                            result,
-                        });
-                        true
+                    };
+                    let (owner, query_id) = (work.owner, work.query_id);
+                    let result = if work.query.is_cancelled() {
+                        Ok(None)
                     } else {
-                        false
-                    }
-                };
-                if delivered {
-                    if let Some(waker) = worker_ref.waker.get() {
+                        work.query.run()
+                    };
+                    let delivered = {
+                        let mut state =
+                            worker_ref.state.lock().expect("query worker lock poisoned");
+                        if state.latest == Some((owner, query_id)) {
+                            state.completed = Some(QueryComplete {
+                                owner,
+                                query_id,
+                                result,
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if delivered && let Some(waker) = worker_ref.waker.get() {
                         waker.wake();
                     }
                 }
@@ -232,10 +234,9 @@ impl QueryWorker {
             .pending
             .as_ref()
             .is_some_and(|work| work.owner == owner)
+            && let Some(pending) = state.pending.take()
         {
-            if let Some(pending) = state.pending.take() {
-                cancel(pending);
-            }
+            cancel(pending);
         }
     }
 
@@ -433,17 +434,17 @@ impl ServerCore {
         }
         if let Some(work) = step.work {
             let (owner, query_id) = (work.owner, work.query_id);
-            if !self.query_worker.submit(work) {
-                if let Some(host) = self.host.as_mut() {
-                    let recovery = host.finish_query(
-                        owner,
-                        query_id,
-                        Err(yivacy_engine::YivacyError::new(
-                            yivacy_engine::ErrorCode::Internal,
-                        )),
-                    );
-                    self.dispatch_step(recovery, control);
-                }
+            if !self.query_worker.submit(work)
+                && let Some(host) = self.host.as_mut()
+            {
+                let recovery = host.finish_query(
+                    owner,
+                    query_id,
+                    Err(yivacy_engine::YivacyError::new(
+                        yivacy_engine::ErrorCode::Internal,
+                    )),
+                );
+                self.dispatch_step(recovery, control);
             }
         }
     }

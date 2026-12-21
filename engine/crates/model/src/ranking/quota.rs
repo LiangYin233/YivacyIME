@@ -1,7 +1,7 @@
 //! Bucket quotas, sentence deduplication, shape reservation, and post-rerank trimming.
 
-use super::policy::{is_full_ascii_sentence, CandidateRole};
 use super::CandidateRanker;
+use super::policy::{CandidateRole, is_full_ascii_sentence};
 use crate::entry::RankedEntry;
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
@@ -601,12 +601,12 @@ impl<'a> CandidateRanker<'a> {
                     *rejection = result.err();
                 }
             }
-            if let Some(pos) = shape_tracker.take_deferred() {
-                if kept_ordinary < ordinary_limit {
-                    rejected[pos] = quota
-                        .accept(&ranked[pos].candidate.text, false, false, false)
-                        .err();
-                }
+            if let Some(pos) = shape_tracker.take_deferred()
+                && kept_ordinary < ordinary_limit
+            {
+                rejected[pos] = quota
+                    .accept(&ranked[pos].candidate.text, false, false, false)
+                    .err();
             }
             if kept_protected == reserved {
                 break;

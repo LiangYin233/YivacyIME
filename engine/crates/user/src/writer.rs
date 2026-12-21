@@ -2,7 +2,7 @@
 
 use super::learning_store::QueueCounters;
 use super::overlay::{EventMutation, PublishedIndex, UserOverlay};
-use super::policy::{is_admissible_event, StoreLimits};
+use super::policy::{StoreLimits, is_admissible_event};
 use super::storage::{load_overlay, open_connection, write_mutations};
 use rusqlite::Connection;
 use std::collections::VecDeque;

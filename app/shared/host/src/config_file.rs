@@ -1,8 +1,8 @@
 //! Validated JSON configuration documents in the product data directory.
 
-use crate::{files::write_atomic, DataError};
+use crate::{DataError, files::write_atomic};
 use garde::Validate;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::fmt;
 use std::path::{Path, PathBuf};
 

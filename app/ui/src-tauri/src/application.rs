@@ -15,7 +15,7 @@ pub(crate) fn configure_settings_backdrop(window: &WebviewWindow) {
 
 #[cfg(windows)]
 pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 
     let hwnd = match window.hwnd() {
         Ok(hwnd) => hwnd,
@@ -121,8 +121,8 @@ pub(crate) fn notify_settings_visibility(window: &WebviewWindow) {
 fn bring_window_to_foreground(window: &WebviewWindow) {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, SetForegroundWindow,
-        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
     };
 
     let Ok(hwnd) = window.hwnd() else {
@@ -147,19 +147,19 @@ fn bring_window_to_foreground(window: &WebviewWindow) {
 
 #[cfg(windows)]
 mod wakeup {
-    use super::{show_settings_target, ui_debug, SettingsWakeTarget};
+    use super::{SettingsWakeTarget, show_settings_target, ui_debug};
     use std::time::{Duration, Instant};
     use tauri::AppHandle;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
-        GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW, RegisterClassW,
-        SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-        WM_CLOSE, WM_NCDESTROY, WNDCLASSW,
+        GWLP_USERDATA, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
+        RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
+        WM_NCDESTROY, WNDCLASSW,
     };
+    use windows::core::PCWSTR;
 
     const CLASS_NAME: &str = "YivacyUiWakeV1";
     const WM_UI_SIGNAL: u32 = WM_APP + 1;
@@ -365,18 +365,18 @@ mod wakeup {
     }
 
     pub(super) fn reload() {
-        if let Some((hwnd, _)) = find(CANDIDATE_CLASS) {
-            if !post(hwnd, RELOAD) {
-                ui_debug("candidate preferences notification failed");
-            }
+        if let Some((hwnd, _)) = find(CANDIDATE_CLASS)
+            && !post(hwnd, RELOAD)
+        {
+            ui_debug("candidate preferences notification failed");
         }
     }
 
     pub(crate) fn stop_settings(pid: u32) {
-        if let Some((hwnd, owner)) = find(CLASS_NAME) {
-            if owner == pid {
-                post(hwnd, STOP);
-            }
+        if let Some((hwnd, owner)) = find(CLASS_NAME)
+            && owner == pid
+        {
+            post(hwnd, STOP);
         }
     }
 
@@ -407,7 +407,7 @@ mod wakeup {
 }
 
 #[cfg(windows)]
-pub(crate) use wakeup::{stop_settings, MessageWindow};
+pub(crate) use wakeup::{MessageWindow, stop_settings};
 
 #[cfg(not(windows))]
 pub(crate) struct MessageWindow;

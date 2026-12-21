@@ -470,9 +470,11 @@ macro_rules! yivacy_tests {
             assert!(found.iter().any(|issue| {
                 matches!(issue.file, ConfigFile::Ui) && issue.location.starts_with("行 ")
             }));
-            assert!(found
-                .iter()
-                .any(|issue| matches!(issue.file, ConfigFile::Engine)));
+            assert!(
+                found
+                    .iter()
+                    .any(|issue| matches!(issue.file, ConfigFile::Engine))
+            );
             // Restoring backs up the corrupt file and republishes defaults.
             let ui_restored = restore(&store, ConfigFile::Ui).unwrap();
             assert!(std::path::Path::new(ui_restored.as_ref().unwrap()).is_file());

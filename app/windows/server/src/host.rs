@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
@@ -12,12 +12,12 @@ use yivacy_engine::{
     KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs, Session, Snapshot,
     YivacyError,
 };
-use yivacy_host::files::{mmap_file, RerankerFilePaths};
+use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
-    KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule, KeyRouteRequest, TextEdit,
-    UserDictionaryDeleteRequest, MAX_HOST_LEFT_CONTEXT_UTF16,
+    ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
+    KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule, KeyRouteRequest,
+    MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDictionaryDeleteRequest, error_code,
 };
 use yivacy_ipc::{
     CandidateItem, CandidateStateUpdate, CandidateViewport, HostCandidateBatch, ProtocolErrorCode,
@@ -272,17 +272,16 @@ impl ActiveSession {
             .delivered_ui
             .take()
             .is_some_and(|delivered| delivered.visible)
+            && let Some(ui) = ui_connection
         {
-            if let Some(ui) = ui_connection {
-                pushes.push(HostPush::Ui {
-                    connection: ui,
-                    push: UiPush::State(CandidateStateUpdate {
-                        visible: false,
-                        selectable: false,
-                        anchor,
-                    }),
-                });
-            }
+            pushes.push(HostPush::Ui {
+                connection: ui,
+                push: UiPush::State(CandidateStateUpdate {
+                    visible: false,
+                    selectable: false,
+                    anchor,
+                }),
+            });
         }
     }
 
@@ -680,13 +679,11 @@ impl EngineHost {
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
                 step.shutdown = true;
-                if include_ui {
-                    if let Some(ui) = self.ui_connection {
-                        step.pushes.push(HostPush::Ui {
-                            connection: ui,
-                            push: UiPush::Shutdown,
-                        });
-                    }
+                if include_ui && let Some(ui) = self.ui_connection {
+                    step.pushes.push(HostPush::Ui {
+                        connection: ui,
+                        push: UiPush::Shutdown,
+                    });
                 }
                 step
             }
@@ -797,14 +794,14 @@ impl EngineHost {
             session_count: self.session_count(),
             ui_pid: self.ui_pid(),
         };
-        if self.learning_enabled {
-            if let Some(learning) = &self.learning {
-                status.learning_available = learning.is_available();
-                let stats = learning.stats();
-                status.learning_accepted = stats.accepted;
-                status.learning_persisted = stats.persisted;
-                status.learning_pending = stats.pending;
-            }
+        if self.learning_enabled
+            && let Some(learning) = &self.learning
+        {
+            status.learning_available = learning.is_available();
+            let stats = learning.stats();
+            status.learning_accepted = stats.accepted;
+            status.learning_persisted = stats.persisted;
+            status.learning_pending = stats.pending;
         }
         status
     }
@@ -854,11 +851,11 @@ impl EngineHost {
             }),
         );
         if role == ClientRole::Ui {
-            if let Some(old_ui) = self.ui_connection.replace(connection) {
-                if old_ui != connection {
-                    self.clients.remove(&old_ui);
-                    step.close_connections.push(old_ui);
-                }
+            if let Some(old_ui) = self.ui_connection.replace(connection)
+                && old_ui != connection
+            {
+                self.clients.remove(&old_ui);
+                step.close_connections.push(old_ui);
             }
             if let Some(active) = self.session.as_mut() {
                 active.delivered_ui = None;
@@ -928,10 +925,8 @@ impl EngineHost {
 
     fn reconcile_after_snapshot(&mut self, composition_ended: bool, step: &mut HostStep) {
         self.reconcile_active_session(step);
-        if composition_ended {
-            if let Some(active) = self.session.as_mut() {
-                active.presentation = None;
-            }
+        if composition_ended && let Some(active) = self.session.as_mut() {
+            active.presentation = None;
         }
     }
 
@@ -984,10 +979,8 @@ impl EngineHost {
             );
         };
         let was_queued = !active.deferred_keys.is_empty();
-        if was_queued {
-            if let DeferredRequest::Key { route, .. } = &mut request {
-                route.left_context = None;
-            }
+        if was_queued && let DeferredRequest::Key { route, .. } = &mut request {
+            route.left_context = None;
         }
         active.deferred_keys.push_back(request);
         if was_queued {
@@ -1135,18 +1128,16 @@ impl EngineHost {
         }
 
         let mut response = key_decision_response(&active.session, &mut decision);
-        if custom_ui {
-            if let Some(KeyEffect::Navigate { nav }) = response.effect {
-                response.effect = None;
-                if let (Some(ui), Some(intent)) = (
-                    self.ui_connection,
-                    active.projection.project_navigation(nav),
-                ) {
-                    step.pushes.push(HostPush::Ui {
-                        connection: ui,
-                        push: UiPush::Intent(intent),
-                    });
-                }
+        if custom_ui && let Some(KeyEffect::Navigate { nav }) = response.effect {
+            response.effect = None;
+            if let (Some(ui), Some(intent)) = (
+                self.ui_connection,
+                active.projection.project_navigation(nav),
+            ) {
+                step.pushes.push(HostPush::Ui {
+                    connection: ui,
+                    push: UiPush::Intent(intent),
+                });
             }
         }
         step.push_reply(
@@ -1281,10 +1272,11 @@ impl EngineHost {
         if self.ui_connection != Some(connection) {
             return step;
         }
-        if let Some(active) = self.session.as_mut() {
-            if active.custom_ui() && active.projection.visible {
-                let _ = active.projection.accept_viewport(viewport);
-            }
+        if let Some(active) = self.session.as_mut()
+            && active.custom_ui()
+            && active.projection.visible
+        {
+            let _ = active.projection.accept_viewport(viewport);
         }
         step
     }
@@ -1413,6 +1405,6 @@ fn open_learning(root: &DataRoot) -> Option<Arc<LearningStore>> {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
+    include!("host/tests.rs");
     yivacy_tests!(host);
 }

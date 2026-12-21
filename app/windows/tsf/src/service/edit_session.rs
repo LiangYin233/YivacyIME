@@ -1,9 +1,9 @@
 use super::*;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Variant::{VariantClear, VT_UNKNOWN};
+use windows::Win32::System::Variant::{VT_UNKNOWN, VariantClear};
 use windows::Win32::UI::TextServices::{
-    ITfInputScope, ITfThreadMgrEx, InputScope, GUID_PROP_INPUTSCOPE, IS_CHINESE_FULLWIDTH,
-    IS_CHINESE_HALFWIDTH, IS_TEXT, TF_ES_SYNC, TF_TMF_SECUREMODE, TS_SD_LOADING, TS_SD_READONLY,
+    GUID_PROP_INPUTSCOPE, IS_CHINESE_FULLWIDTH, IS_CHINESE_HALFWIDTH, IS_TEXT, ITfInputScope,
+    ITfThreadMgrEx, InputScope, TF_ES_SYNC, TF_TMF_SECUREMODE, TS_SD_LOADING, TS_SD_READONLY,
     TS_SS_DISJOINTSEL, TS_SS_NOHIDDENTEXT, TS_SS_REGIONS, TS_SS_TRANSITORY,
 };
 use yivacy_ipc::engine::MAX_HOST_LEFT_CONTEXT_UTF16;
@@ -206,15 +206,13 @@ impl ITfTextEditSink_Impl for TextLayoutSink_Impl {
                     .unwrap_or(0);
                 start_cmp < 0 || end_cmp > 0
             };
-            if outside {
-                if let Some(state) = self.state.upgrade() {
-                    state.end_session(
-                        Some(self.context_key),
-                        super::composition::EndSessionDisposition::TeardownCached,
-                        false,
-                        "selection_left_composition",
-                    );
-                }
+            if outside && let Some(state) = self.state.upgrade() {
+                state.end_session(
+                    Some(self.context_key),
+                    super::composition::EndSessionDisposition::TeardownCached,
+                    false,
+                    "selection_left_composition",
+                );
             }
             Ok(())
         })
@@ -459,10 +457,8 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
             } else {
                 false
             };
-            if is_current {
-                if let Some(state) = self.state.upgrade() {
-                    state.on_composition_terminated(self.context_key);
-                }
+            if is_current && let Some(state) = self.state.upgrade() {
+                state.on_composition_terminated(self.context_key);
             }
             Ok(())
         })
@@ -570,19 +566,17 @@ pub(super) fn request_update(request: EditRequest) -> windows::core::Result<Upda
                 Ok(())
             };
             if !sync_in_flight.get() {
-                if !is_teardown {
-                    if let Some(shared) = state.upgrade().filter(|_| run_edit) {
-                        // Completion may tear this composition down reentrantly.
-                        let anchor = composition.borrow().anchor;
-                        shared.complete_async_edit(
-                            context_key,
-                            composition,
-                            composition_generation,
-                            edit,
-                            anchor,
-                            result.is_ok(),
-                        );
-                    }
+                if !is_teardown && let Some(shared) = state.upgrade().filter(|_| run_edit) {
+                    // Completion may tear this composition down reentrantly.
+                    let anchor = composition.borrow().anchor;
+                    shared.complete_async_edit(
+                        context_key,
+                        composition,
+                        composition_generation,
+                        edit,
+                        anchor,
+                        result.is_ok(),
+                    );
                 }
                 if let Err(error) = &result {
                     tsf_error("asynchronous edit session", error);

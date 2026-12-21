@@ -231,17 +231,17 @@ mod pipe_security {
     use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
-    use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         SDDL_REVISION_1,
     };
     use windows::Win32::Security::{
-        GetTokenInformation, TokenLogonSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-        TOKEN_GROUPS, TOKEN_QUERY,
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY,
+        TokenLogonSid,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{PCWSTR, PWSTR};
 
     pub struct PipeSecurity {
         descriptor: PSECURITY_DESCRIPTOR,
@@ -372,7 +372,7 @@ mod pipe_security {
 #[cfg(windows)]
 pub(crate) mod windows_pipe {
     use super::pipe_security::PipeSecurity;
-    use super::{own, pipe_io_error, read_frame_with, win32_code, PipeError};
+    use super::{PipeError, own, pipe_io_error, read_frame_with, win32_code};
     use std::borrow::Cow;
     use std::ffi::OsStr;
     use std::io;
@@ -381,22 +381,22 @@ pub(crate) mod windows_pipe {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
         ERROR_IO_PENDING, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
-        FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE,
+        OPEN_EXISTING, ReadFile, WriteFile,
     };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     #[cfg(test)]
     use windows::Win32::System::Pipes::PeekNamedPipe;
     use windows::Win32::System::Pipes::WaitNamedPipeW;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcessId, ResetEvent, WaitForSingleObject, INFINITE,
+        CreateEventW, GetCurrentProcessId, INFINITE, ResetEvent, WaitForSingleObject,
     };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::core::PCWSTR;
 
     const READ_BUFFER_BYTES: usize = 8 * 1024;
     const DIRECT_READ_THRESHOLD: usize = 4 * 1024;
@@ -522,10 +522,10 @@ pub(crate) mod windows_pipe {
     }
 
     fn take_thread_event_handle() -> io::Result<OwnedHandle> {
-        if let Some(event) = THREAD_IO_EVENT.with(|slot| slot.borrow_mut().take()) {
-            if unsafe { ResetEvent(raw_handle(&event)) }.is_ok() {
-                return Ok(event);
-            }
+        if let Some(event) = THREAD_IO_EVENT.with(|slot| slot.borrow_mut().take())
+            && unsafe { ResetEvent(raw_handle(&event)) }.is_ok()
+        {
+            return Ok(event);
         }
         event_handle()
     }
@@ -937,7 +937,7 @@ pub(crate) mod windows_pipe {
     }
 
     fn token_is_app_container(process: HANDLE) -> io::Result<bool> {
-        use windows::Win32::Security::{GetTokenInformation, TokenIsAppContainer, TOKEN_QUERY};
+        use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenIsAppContainer};
         use windows::Win32::System::Threading::OpenProcessToken;
         let mut token = HANDLE::default();
         unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(crate::os_error)?;
@@ -960,11 +960,11 @@ pub(crate) mod windows_pipe {
     /// Returns the full image path for `pid`.
     pub fn process_image_path(pid: u32) -> io::Result<std::path::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
-        use windows::core::PWSTR;
         use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         };
+        use windows::core::PWSTR;
 
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             .map_err(crate::os_error)?;
@@ -1027,13 +1027,13 @@ pub(crate) mod windows_pipe {
 
 #[cfg(windows)]
 mod process_mutex {
-    use super::{os_error, own, windows_pipe::wide, PipeError};
+    use super::{PipeError, os_error, own, windows_pipe::wide};
     use std::os::windows::io::OwnedHandle;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::{
         CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
     };
+    use windows::core::PCWSTR;
 
     /// Marks a session-scoped singleton by the presence of a named kernel mutex.
     /// Holding the handle keeps the object alive; nothing waits on or owns it.
@@ -1094,7 +1094,7 @@ impl ProcessMutex {
 
 #[cfg(windows)]
 pub use windows_pipe::{
-    is_current_process_app_container, is_process_app_container, process_image_path, PipeStream,
+    PipeStream, is_current_process_app_container, is_process_app_container, process_image_path,
 };
 
 #[cfg(not(windows))]

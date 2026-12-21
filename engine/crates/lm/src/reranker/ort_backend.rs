@@ -1,10 +1,10 @@
 //! Batched ONNX Runtime TinyLM scoring backend with bounded NLL cache.
 
-use super::tokenizer::{context_layout, BpeTokenizer, ScopedTokenCache};
 use super::CharPrediction;
+use super::tokenizer::{BpeTokenizer, ScopedTokenCache, context_layout};
 use ort::environment::Environment;
-use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use std::collections::{HashMap as StdHashMap, VecDeque};
@@ -12,7 +12,7 @@ use std::hash::BuildHasher;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError, is_cancelled};
 
 use super::RERANKER_MAX_SEQUENCE_LENGTH;
 pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
@@ -662,16 +662,15 @@ impl OrtLmScorer {
             .cancellable_run
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = state.active.as_mut() {
-            if active
+        if let Some(active) = state.active.as_mut()
+            && active
                 .token
                 .as_ref()
                 .is_some_and(|act| Arc::ptr_eq(target, act))
-                && !active.terminated
-            {
-                active.terminated = true;
-                let _ = active.run_options.terminate();
-            }
+            && !active.terminated
+        {
+            active.terminated = true;
+            let _ = active.run_options.terminate();
         }
     }
 

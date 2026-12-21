@@ -11,7 +11,7 @@ fn parse_sizes(input: &str) -> Result<Vec<(&str, i32)>, String> {
                 _ => {
                     return Err(format!(
                         "invalid benchmark size {size:?}, expected 100k, 500k or 1m"
-                    ))
+                    ));
                 }
             };
             Ok((size, count))

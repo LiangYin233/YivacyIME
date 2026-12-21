@@ -2,7 +2,7 @@
 
 use yivacy_pinyin::SyllableTrie;
 use yivacy_types::{
-    is_valid_entry_text, LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie,
+    LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie, is_valid_entry_text,
 };
 
 /// Learned phrases with a known reading, grouped and indexed in a syllable trie

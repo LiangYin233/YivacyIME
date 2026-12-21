@@ -1,13 +1,13 @@
 //! Terminal beam paths: K-best alternatives, output quotas, and candidate emission.
 
+use super::BeamLattice;
 use super::learned::BeamEdge;
 use super::path::{
-    candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, BeamPathReserve, PathArena,
-    PathFlags,
+    BeamPathReserve, PathArena, PathFlags, candidate_has_permanent_user_entry,
+    embedded_ascii_reserve_slots,
 };
-use super::BeamLattice;
 use crate::entry::{CandidateMatchKind, RankedEntry};
-use crate::scoring::{candidate_attributes, BeamScoringContext};
+use crate::scoring::{BeamScoringContext, candidate_attributes};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder_defaults;
-use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource};
+use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, is_cancelled};
 
 impl BeamLattice {
     /// Turns the paths that reached the end of the input into candidates.
@@ -148,7 +148,10 @@ impl BeamLattice {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal k-best fork emitter passes borrowed decode state directly"
+)]
 fn emit_fork_alternatives(
     arena: &PathArena,
     best: &KBestDecodedItem,
@@ -274,7 +277,10 @@ fn emit_structural_diversity(
 /// Fills shallow slots from single-deviation paths, lets multi-point paths
 /// compete once the shallow quota is reached, then flushes deferred variants
 /// and reserved embedded ASCII candidates.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal k-best emitter passes borrowed decode state directly"
+)]
 fn emit_k_best_paths(
     arena: &PathArena,
     heap: &mut BinaryHeap<KBestDecodedItem>,

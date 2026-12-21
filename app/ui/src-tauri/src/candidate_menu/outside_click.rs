@@ -3,8 +3,8 @@ use std::time::Duration;
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetWindowRect, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-    MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_CLOSE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
+    CallNextHookEx, GetWindowRect, HHOOK, MSLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_MOUSE_LL, WM_CLOSE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
     WM_RBUTTONDOWN, WM_XBUTTONDOWN,
 };
 

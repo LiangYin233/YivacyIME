@@ -2,20 +2,20 @@
 
 use super::input::InputBuffer;
 use super::{
-    collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
-    ClearPublish, CommittedContext, CompositionMode, PartialSelection, Session,
+    CandidateRefresh, ClearPublish, CommittedContext, CompositionMode, PartialSelection, Session,
+    collect_selected_code, collect_selected_text, selected_utf16_len,
 };
 use crate::candidates::{
-    default_commit_candidate, first_selectable_candidate, take_candidate_id, CandidateLearning,
+    CandidateLearning, default_commit_candidate, first_selectable_candidate, take_candidate_id,
 };
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
 use yivacy_types::{
-    candidate_override_code, lookup_candidate_override, Action, Candidate, CandidateAction,
-    CandidateActionOutcome, CandidateAttribute, CandidateSource, CommitResult, ErrorCode,
-    LearningEvent, LearningSelectionSignal, LearningToken, PhraseLearningMode, Snapshot,
-    SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
+    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningSelectionSignal,
+    LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, PhraseLearningMode, Snapshot,
+    SnapshotStatus, YivacyError, candidate_override_code, lookup_candidate_override,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -301,7 +301,10 @@ impl Session {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper builds a learning event from commit state fields"
+    )]
     fn build_learning_event(
         &self,
         input: &InputBuffer,

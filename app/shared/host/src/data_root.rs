@@ -1,6 +1,6 @@
 //! Product data layout and host-selected data directory.
 
-use crate::{config_file, ConfigError, DataError, RuntimeConfig};
+use crate::{ConfigError, DataError, RuntimeConfig, config_file};
 use std::{
     io,
     path::{Component, Path, PathBuf},

@@ -9,7 +9,7 @@ use crate::{
     YIVACY_SNAPSHOT_STATUS_IDLE, YIVACY_TEARDOWN_CANCEL_COMPOSITION,
     YIVACY_TEARDOWN_COMMIT_PREEDIT,
 };
-use std::ffi::{c_char, CString};
+use std::ffi::{CString, c_char};
 use std::ptr::null;
 use yivacy_engine::{
     CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus, TeardownPolicy,

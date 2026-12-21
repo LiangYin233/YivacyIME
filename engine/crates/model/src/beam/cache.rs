@@ -7,7 +7,7 @@
 
 use super::learned::BeamEdge;
 use super::path::{BeamPathReserve, PartialPath, PathArena};
-use super::{beam_path_reserve, BeamDecodeEnv, BeamSearchSettings, StartDiversification};
+use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification, beam_path_reserve};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::entry::RankedEntry;
 use crate::scoring::{BeamModelSettings, PreparedEntryCache};

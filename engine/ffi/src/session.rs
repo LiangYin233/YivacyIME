@@ -1,15 +1,15 @@
 //! Thread-pinned session editing, selection, and cancellable candidate queries.
 
 use crate::engine::YivacyEngine;
-use crate::snapshot::{to_cstring_lossy, YivacySnapshot};
+use crate::snapshot::{YivacySnapshot, to_cstring_lossy};
 use crate::{
-    ffi_guard, required_utf8_str, YIVACY_CANDIDATE_ACTION_BLOCK,
-    YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, YIVACY_CANDIDATE_ACTION_PIN,
+    YIVACY_CANDIDATE_ACTION_BLOCK, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
+    YIVACY_CANDIDATE_ACTION_PIN, ffi_guard, required_utf8_str,
 };
-use std::ffi::{c_char, CString};
+use std::ffi::{CString, c_char};
 use std::ptr::null_mut;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use yivacy_engine::{
     Action, CandidateAction, CandidateActionOutcome, CandidateQuery, CandidateQueryResult,
     ErrorCode, KeyStroke, LeftContext, Session, Snapshot, YivacyError,
@@ -173,7 +173,7 @@ unsafe fn run_session_op(
 ///
 /// `engine` must be a valid pointer from [`crate::yivacy_engine_open`], and
 /// `out_session` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_new(
     engine: *const YivacyEngine,
     out_session: *mut *mut YivacySession,
@@ -210,7 +210,7 @@ crate::ffi_destroy!(
 ///
 /// `session` must be a valid handle pinned to the current thread, and
 /// `utf8_text` must be a valid NUL-terminated UTF-8 string.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_set_left_context(
     session: *mut YivacySession,
     utf8_text: *const c_char,
@@ -232,7 +232,7 @@ pub unsafe extern "C" fn yivacy_session_set_left_context(
 /// # Safety
 ///
 /// `session` must be valid, and `out_snapshot` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_snapshot(
     session: *const YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -260,7 +260,7 @@ pub unsafe extern "C" fn yivacy_session_snapshot(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_edit_char(
     session: *mut YivacySession,
     unicode_scalar: u32,
@@ -283,7 +283,7 @@ pub unsafe extern "C" fn yivacy_session_edit_char(
 ///
 /// `session` must be valid on its creator thread; `utf8_text` must be NUL-terminated UTF-8;
 /// `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_edit_insert_text(
     session: *mut YivacySession,
     utf8_text: *const c_char,
@@ -305,7 +305,7 @@ pub unsafe extern "C" fn yivacy_session_edit_insert_text(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_edit_backspace(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -319,7 +319,7 @@ pub unsafe extern "C" fn yivacy_session_edit_backspace(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_edit_delete(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -333,7 +333,7 @@ pub unsafe extern "C" fn yivacy_session_edit_delete(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_edit_move_cursor(
     session: *mut YivacySession,
     delta: i32,
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn yivacy_session_edit_move_cursor(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_cancel(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -377,7 +377,7 @@ unsafe fn clear_composition(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_reset(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -391,7 +391,7 @@ pub unsafe extern "C" fn yivacy_session_reset(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_refresh_candidates(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn yivacy_session_refresh_candidates(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_commit(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
@@ -428,7 +428,7 @@ pub unsafe extern "C" fn yivacy_session_commit(
 ///
 /// `session` must be valid on its creator thread; `utf8_text` must be NUL-terminated UTF-8;
 /// `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_commit_text(
     session: *mut YivacySession,
     utf8_text: *const c_char,
@@ -449,7 +449,7 @@ pub unsafe extern "C" fn yivacy_session_commit_text(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_commit_candidate(
     session: *mut YivacySession,
     candidate_id: u32,
@@ -468,7 +468,7 @@ pub unsafe extern "C" fn yivacy_session_commit_candidate(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_snapshot` must be null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_select_candidate_deferred(
     session: *mut YivacySession,
     candidate_id: u32,
@@ -489,7 +489,7 @@ pub unsafe extern "C" fn yivacy_session_select_candidate_deferred(
 /// # Safety
 ///
 /// `session` must be valid on its creator thread; `out_query` must be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_prepare_query(
     session: *mut YivacySession,
     out_query: *mut *mut YivacyCandidateQuery,
@@ -515,7 +515,7 @@ pub unsafe extern "C" fn yivacy_session_prepare_query(
 /// # Safety
 ///
 /// `session` must be null or a valid pointer returned by [`yivacy_session_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_cancel_query(session: *mut YivacySession) -> u32 {
     ffi_guard(|| {
         if session.is_null() {
@@ -534,7 +534,7 @@ pub unsafe extern "C" fn yivacy_session_cancel_query(session: *mut YivacySession
 ///
 /// `query` is always consumed (freed) by this call unless null. `out_result` must
 /// be a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_query_run(
     query: *mut YivacyCandidateQuery,
     out_result: *mut *mut YivacyCandidateQueryResult,
@@ -586,7 +586,7 @@ crate::ffi_destroy!(
 /// `result` is always consumed (freed) by this call unless null. `session` must
 /// be valid on its creator thread; `out_applied` and `out_snapshot` must be null
 /// or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_apply_query(
     session: *mut YivacySession,
     result: *mut YivacyCandidateQueryResult,
@@ -648,7 +648,7 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
 ///
 /// `session` must be valid on its creator thread, and `out_result` must be null
 /// or a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_candidate_action(
     session: *mut YivacySession,
     candidate_id: u32,
@@ -709,7 +709,7 @@ unsafe fn run_candidate_action(
 ///
 /// `session` must be valid on its creator thread, and `out_result` must be
 /// null or a valid writable pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_candidate_adjust_count(
     session: *mut YivacySession,
     candidate_id: u32,

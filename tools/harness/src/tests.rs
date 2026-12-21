@@ -138,9 +138,11 @@ macro_rules! yivacy_tests {
 
             let regression_targets: std::collections::BTreeSet<_> =
                 regression.iter().map(|case| &case.expected).collect();
-            assert!(calibration
-                .iter()
-                .all(|case| !regression_targets.contains(&case.expected)));
+            assert!(
+                calibration
+                    .iter()
+                    .all(|case| !regression_targets.contains(&case.expected))
+            );
         }
 
         #[test]

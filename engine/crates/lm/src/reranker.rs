@@ -8,7 +8,7 @@ mod ort_backend;
 mod tokenizer;
 
 #[cfg(feature = "neural-reranker")]
-use features::{build_feature_rows, LinearRerankerWeights};
+use features::{LinearRerankerWeights, build_feature_rows};
 #[cfg(feature = "neural-reranker")]
 use ort_backend::{LastLogitsCache, LmTextScore, OrtLmScorer};
 use std::fmt;
@@ -18,9 +18,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "neural-reranker")]
 use tokenizer::BpeTokenizer;
+use yivacy_rules::FuzzyPinyinConfig;
 #[cfg(feature = "neural-reranker")]
 use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
-use yivacy_rules::FuzzyPinyinConfig;
 #[cfg(not(feature = "neural-reranker"))]
 use yivacy_types::ErrorCode;
 use yivacy_types::{Candidate, YivacyError};
@@ -91,14 +91,15 @@ fn restore_original_top1(order: &mut [usize]) {
 
 #[cfg(feature = "neural-reranker")]
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
-    if let Some(&winner) = order.first() {
-        if winner != 0 && (scores[winner] - scores[0]) < margin {
-            #[cfg(feature = "evaluation-diagnostics")]
-            crate::diagnostics::update(|trace| {
-                trace["hysteresis_kept_original_top1"] = (trace["batch"][0] == 1).into()
-            });
-            restore_original_top1(order);
-        }
+    if let Some(&winner) = order.first()
+        && winner != 0
+        && (scores[winner] - scores[0]) < margin
+    {
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::update(|trace| {
+            trace["hysteresis_kept_original_top1"] = (trace["batch"][0] == 1).into()
+        });
+        restore_original_top1(order);
     }
 }
 

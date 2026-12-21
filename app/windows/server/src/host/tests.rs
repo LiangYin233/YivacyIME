@@ -1121,7 +1121,7 @@ macro_rules! yivacy_tests {
             let cancel_step = host.handle_request(9, 1, pid(), EngineRequest::Cancel);
             assert!(matches!(
                 cancel_step.replies.as_slice(),
-                [(_, EngineResponse::Update(ref edit))] if edit.end_composition
+                [(_, EngineResponse::Update(edit))] if edit.end_composition
             ));
             let _ = host.handle(1, presentation(10, 20, true));
             for (req_id, ch) in [(10, 'h'), (11, 'a'), (12, 'o')] {

@@ -6,18 +6,18 @@
 
 use super::super::notify::ThreadWaker;
 use super::candidate_navigation::HostCandidateList;
-use super::{guard_com, tsf_error, ObjectLifetime};
+use super::{ObjectLifetime, guard_com, tsf_error};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use windows::core::{implement, Interface, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
-    ITfCandidateListUIElementBehavior, ITfCandidateListUIElementBehavior_Impl,
-    ITfCandidateListUIElement_Impl, ITfDocumentMgr, ITfThreadMgr, ITfUIElementMgr,
-    ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
+    ITfCandidateListUIElement_Impl, ITfCandidateListUIElementBehavior,
+    ITfCandidateListUIElementBehavior_Impl, ITfDocumentMgr, ITfThreadMgr, ITfUIElement_Impl,
+    ITfUIElementMgr, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
     TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
+use windows::core::{BSTR, GUID, Interface, implement};
 use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{CandidateNav, HostCandidateBatch};
 
@@ -179,8 +179,8 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
             }
             // SAFETY: `indexes` is non-null and `count > 0` was checked above.
             let pages = unsafe { std::slice::from_raw_parts(indexes, count as usize) };
-            let result = owner.host.borrow_mut().set_pages(pages);
-            result
+
+            owner.host.borrow_mut().set_pages(pages)
         })
     }
 
@@ -201,8 +201,8 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateElement_Impl {
             if owner.host.borrow().selection() == Some(index as usize) {
                 return Ok(());
             }
-            let result = owner.host.borrow_mut().select(index as usize);
-            result
+
+            owner.host.borrow_mut().select(index as usize)
         })
     }
 
@@ -277,10 +277,10 @@ impl CandidatePresenter {
     }
 
     pub(super) fn ensure_negotiated(&self) {
-        if self.registration.borrow().is_none() {
-            if let Some(manager) = self.ui_element_mgr.borrow().clone() {
-                self.begin_ui(manager);
-            }
+        if self.registration.borrow().is_none()
+            && let Some(manager) = self.ui_element_mgr.borrow().clone()
+        {
+            self.begin_ui(manager);
         }
     }
 

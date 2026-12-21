@@ -202,7 +202,7 @@ fn publish(
 
 /// Compile the private snapshot and publish the image before its manifest.
 pub(super) fn run_builder(source: &Path, out: &Path) -> Result<(), UiError> {
-    use yivacy_host::files::{build_dictionary_directory, write_atomic, DictionaryBuildError};
+    use yivacy_host::files::{DictionaryBuildError, build_dictionary_directory, write_atomic};
     let report = build_dictionary_directory(source).map_err(|error| match error {
         DictionaryBuildError::Read(_) => UiError::new("dictionary_build_failed"),
         DictionaryBuildError::Build(_) => UiError::new("invalid_dictionary_source"),

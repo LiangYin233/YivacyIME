@@ -11,14 +11,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use yivacy_ipc::engine::{
-    decode_engine_response_frame, encode_framed_engine_request_into, error_code, ClientRole,
-    EngineRequest, EngineResponse, KeyPreflightRule, TextEdit, ENGINE_PIPE_NAME,
-};
 use yivacy_ipc::HostCandidateBatch;
+use yivacy_ipc::engine::{
+    ClientRole, ENGINE_PIPE_NAME, EngineRequest, EngineResponse, KeyPreflightRule, TextEdit,
+    decode_engine_response_frame, encode_framed_engine_request_into, error_code,
+};
 use yivacy_winpipe::{
-    engine as engine_transport, read_frame_after_idle_into, write_preframed_timeout, PipeError,
-    PipeStream,
+    PipeError, PipeStream, engine as engine_transport, read_frame_after_idle_into,
+    write_preframed_timeout,
 };
 
 use crate::debug;
@@ -268,7 +268,7 @@ impl EngineClient {
         let request_id = request_id.max(FIRST_SYNC_REQUEST_ID);
         self.shared.sync_waiter.arm(request_id);
         let generation = match write_frame(&self.shared, request_id, request) {
-            Ok(gen) => gen,
+            Ok(generation) => generation,
             Err(error) => {
                 self.shared.sync_waiter.abort_all();
                 return Err(error);

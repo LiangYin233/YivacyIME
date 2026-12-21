@@ -8,10 +8,10 @@ mod trie;
 use pinyin::ToPinyinMulti;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
-use yivacy_rules::{PinyinParameters, PINYIN_RULES};
+use yivacy_rules::{PINYIN_RULES, PinyinParameters};
 
 pub use graph::{PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratch};
-pub use rules::{default_spelling_rules, SpellingRules};
+pub use rules::{SpellingRules, default_spelling_rules};
 pub use trie::{ReadingTrie, SyllableTrie};
 
 /// Maximum number of letters in one built-in pinyin syllable.
@@ -184,14 +184,13 @@ pub fn flatten_code(code: &str) -> String {
 pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
     let char_count = text.chars().count();
     let paths = split_pinyin_paths(code);
-    if char_count > 1 {
-        if let Some(path) = paths
+    if char_count > 1
+        && let Some(path) = paths
             .iter()
             .find(|path| path.len() == char_count && matches_char_readings(text, path))
             .or_else(|| paths.iter().find(|path| path.len() == char_count))
-        {
-            return Some(path.clone());
-        }
+    {
+        return Some(path.clone());
     }
     paths.into_iter().next()
 }

@@ -1,11 +1,11 @@
 use super::{
-    npm_command, parallel_jobs, run_cargo_for_manifest, run_in, run_parallel_branches,
-    APP_MANIFEST, FRONTEND_DIR, FRONTEND_MANIFEST, X86_WINDOWS_TARGET,
+    APP_MANIFEST, FRONTEND_DIR, FRONTEND_MANIFEST, X86_WINDOWS_TARGET, npm_command, parallel_jobs,
+    run_cargo_for_manifest, run_in, run_parallel_branches,
 };
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 use yivacy_host::package::{
-    PackageFile, MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME, REQUIRED_FILES,
+    MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME, PackageFile, REQUIRED_FILES,
 };
 
 /// Folder that holds the built product. It is also the single runtime location:
@@ -85,10 +85,9 @@ fn find_inno_setup_compiler() -> Result<PathBuf, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
+        && (status.success() || status.code().is_some())
     {
-        if status.success() || status.code().is_some() {
-            return Ok(PathBuf::from("ISCC.exe"));
-        }
+        return Ok(PathBuf::from("ISCC.exe"));
     }
     Err(
         "Inno Setup 6.5+ compiler (ISCC.exe) not found; install with `winget install --id JRSoftware.InnoSetup --scope user` or set INNO_SETUP_ISCC"

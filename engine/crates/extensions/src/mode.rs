@@ -1,6 +1,6 @@
 //! Built-in extension selectors and menu options.
 
-use crate::{num_mode, time_mode, LocalDateTime};
+use crate::{LocalDateTime, num_mode, time_mode};
 use std::sync::atomic::AtomicBool;
 use yivacy_types::{ErrorCode, YivacyError};
 

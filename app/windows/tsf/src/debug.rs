@@ -10,8 +10,8 @@
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const STATE_UNINITIALIZED: u8 = 0;
 const STATE_DISABLED: u8 = 1;

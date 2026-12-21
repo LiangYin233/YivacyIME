@@ -5,14 +5,14 @@
 //! learns about [`RankedEntry`]. Post-rerank trimming lives in `quota`.
 
 use super::policy::CandidateRole;
-use super::quota::{token_shape_key, ShortSentenceShapeReserve};
-use super::{append_attribute, CandidateRanker, RERANK_PROTECTED_TOP_RANKS};
+use super::quota::{ShortSentenceShapeReserve, token_shape_key};
+use super::{CandidateRanker, RERANK_PROTECTED_TOP_RANKS, append_attribute};
+use crate::DictionaryReranker;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
-use crate::DictionaryReranker;
 use std::sync::atomic::AtomicBool;
-use yivacy_lm::{LinearEosPolicy, RerankCandidate, RERANKER_MAX_SEQUENCE_LENGTH};
-use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
+use yivacy_lm::{LinearEosPolicy, RERANKER_MAX_SEQUENCE_LENGTH, RerankCandidate};
+use yivacy_rules::{RerankerParameters, decoder_defaults, ranking_defaults};
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
@@ -52,11 +52,12 @@ fn variant_slots(
     is_correction: impl Fn(&usize) -> bool,
 ) -> Vec<usize> {
     let mut selected: Vec<_> = eligible.by_ref().take(limit).collect();
-    if selected.len() >= 2 && !selected.iter().any(&is_correction) {
-        if let Some(index) = eligible.find(is_correction) {
-            selected.pop();
-            selected.push(index);
-        }
+    if selected.len() >= 2
+        && !selected.iter().any(&is_correction)
+        && let Some(index) = eligible.find(is_correction)
+    {
+        selected.pop();
+        selected.push(index);
     }
     selected
 }
@@ -316,10 +317,9 @@ impl<'a> CandidateRanker<'a> {
         }
         if indices.len() < limit
             && composed_sentences < decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES
+            && let Some(index) = shape_tracker.take_deferred()
         {
-            if let Some(index) = shape_tracker.take_deferred() {
-                indices.push(index);
-            }
+            indices.push(index);
         }
         (indices.len() >= 2).then_some((indices, scoring))
     }
@@ -402,10 +402,11 @@ impl<'a> CandidateRanker<'a> {
         } else {
             eligible.take(limit).collect()
         };
-        if selected.len() < limit && composed_sentences < max_composed_sentences {
-            if let Some(index) = shape_tracker.take_deferred() {
-                selected.push(index);
-            }
+        if selected.len() < limit
+            && composed_sentences < max_composed_sentences
+            && let Some(index) = shape_tracker.take_deferred()
+        {
+            selected.push(index);
         }
         let &[first, second, ..] = selected.as_slice() else {
             return None;

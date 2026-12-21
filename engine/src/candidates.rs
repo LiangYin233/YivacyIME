@@ -4,13 +4,13 @@
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use yivacy_extensions::ExtensionTrigger;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode,
-    LearningSelectionSignal, LearningToken, YivacyError,
+    Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode,
+    LearningSelectionSignal, LearningToken, YivacyError, is_cancelled,
 };
 
 pub(super) struct CandidateInput {
@@ -386,15 +386,15 @@ impl Engine {
             }));
         }
         let lookup_code = input.code.to_ascii_lowercase();
-        if input.allow_extension {
-            if let Some(trigger) = self.resolve_extension(&lookup_code) {
-                return self.extension_computation(
-                    &trigger,
-                    &lookup_code,
-                    input.next_candidate_id,
-                    cancellation,
-                );
-            }
+        if input.allow_extension
+            && let Some(trigger) = self.resolve_extension(&lookup_code)
+        {
+            return self.extension_computation(
+                &trigger,
+                &lookup_code,
+                input.next_candidate_id,
+                cancellation,
+            );
         }
         let convert = |text: &str| {
             self.extension_resources

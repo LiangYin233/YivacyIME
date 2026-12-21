@@ -2,16 +2,16 @@
 
 use super::composition::EndSessionDisposition;
 use super::edit_session;
-use super::language_bar::{compartment_value, CompartmentWatch};
-use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
+use super::language_bar::{CompartmentWatch, compartment_value};
+use super::{CompositionSlot, ContextState, SharedState, tsf_debug, tsf_error};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use windows::core::{Interface, GUID};
 use windows::Win32::UI::TextServices::{
-    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
-    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, ITfCompartmentMgr,
+    ITfContext, ITfDocumentMgr,
 };
+use windows::core::{GUID, Interface};
 use yivacy_ipc::engine::{EngineRequest, EngineResponse, InputMode};
 
 pub(super) struct ContextDisabledWatch {

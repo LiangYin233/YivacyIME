@@ -21,12 +21,12 @@ pub use char_readings::DictionaryReranker;
 use crate::analysis::SegmentationAnalysis;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{
-    apply_incomplete_code_penalty, prefix_score_q16, score_dictionary_text_with_context,
     BeamModelSettings, BeamScoringContext, HistorySnapshot, OctagramHistory, PrefixScoreBounds,
+    apply_incomplete_code_penalty, prefix_score_q16, score_dictionary_text_with_context,
 };
 use crate::timings::CandidateStageTimings;
 use merge::merge_regular_and_corrections_indexed;
-use policy::{candidate_has_learning_preference, CandidateRole};
+use policy::{CandidateRole, candidate_has_learning_preference};
 use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
 use rustc_hash::FxHashSet as HashSet;
@@ -35,7 +35,7 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource,
+    Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, is_cancelled,
 };
 
 /// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
@@ -158,10 +158,10 @@ impl<'a> CandidateRanker<'a> {
     ) {
         yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
             for mut entry in decoded_sentences {
-                if !entry.candidate.is_correction() {
-                    if let [token] = entry.token_path.as_slice() {
-                        entry.candidate.code = token.code.clone();
-                    }
+                if !entry.candidate.is_correction()
+                    && let [token] = entry.token_path.as_slice()
+                {
+                    entry.candidate.code = token.code.clone();
                 }
                 entry.is_prefix_completion = !entry.candidate.is_correction()
                     && entry.match_kind == CandidateMatchKind::PrefixCompletion

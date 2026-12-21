@@ -7,7 +7,7 @@ pub(crate) fn apply_popup_geometry(
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
 ) -> Result<(), UiError> {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
     let hwnd = window
         .hwnd()

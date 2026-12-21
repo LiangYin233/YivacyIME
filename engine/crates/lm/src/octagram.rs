@@ -489,10 +489,8 @@ impl OctagramModel {
         is_rear: bool,
     ) -> f64 {
         let mut result = score_prepared_word_context_in(self.array_bytes(), context, word);
-        if is_rear {
-            if let Some(rear_score) = self.rear_score_raw(word) {
-                result = result.max(rear_score);
-            }
+        if is_rear && let Some(rear_score) = self.rear_score_raw(word) {
+            result = result.max(rear_score);
         }
         result
     }
@@ -585,15 +583,14 @@ fn for_each_common_prefix_search_from_node(
             return;
         }
         node = target ^ darts_offset(unit);
-        if darts_has_leaf(unit) {
-            if let Some(leaf) = unit_in(array, node) {
-                if result_count < max_results {
-                    visit(darts_value(leaf), index + 1);
-                    result_count += 1;
-                    if result_count == max_results {
-                        return;
-                    }
-                }
+        if darts_has_leaf(unit)
+            && let Some(leaf) = unit_in(array, node)
+            && result_count < max_results
+        {
+            visit(darts_value(leaf), index + 1);
+            result_count += 1;
+            if result_count == max_results {
+                return;
             }
         }
     }

@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
-use yivacy_dict::importer::{dictionary_source_parts, DictionarySourceInput};
+use yivacy_dict::importer::{DictionarySourceInput, dictionary_source_parts};
 
 pub use crate::package::{RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE};
 

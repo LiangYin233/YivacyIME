@@ -2,7 +2,7 @@
 
 use super::learned::BeamEdge;
 use crate::analysis::SegmentEdge;
-use crate::scoring::{resolve_initial_octagram_words, BeamEntry, HistorySnapshot, OctagramHistory};
+use crate::scoring::{BeamEntry, HistorySnapshot, OctagramHistory, resolve_initial_octagram_words};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -321,10 +321,10 @@ impl WordPool {
         if let Some(&id) = self.extra_ids.get(text) {
             return id;
         }
-        if let Some(base) = &self.base {
-            if let Some(&id) = base.ids.get(text) {
-                return id;
-            }
+        if let Some(base) = &self.base
+            && let Some(&id) = base.ids.get(text)
+        {
+            return id;
         }
         let id = u32::try_from(self.len()).expect("beam word pool fits in u32");
         let word: Arc<str> = Arc::from(text);
@@ -376,7 +376,10 @@ struct PathNode {
     annotation: Option<Box<str>>,
     token: EdgeTokenRef,
     // Out-of-line so the common zero-recombination PathNode shrinks by two words.
-    #[allow(clippy::box_collection)]
+    #[expect(
+        clippy::box_collection,
+        reason = "out-of-line Vec shrinks common zero-recombination PathNode by two words"
+    )]
     recombined: Option<Box<Vec<RecombinedArc>>>,
 }
 
@@ -983,10 +986,10 @@ impl PathArena {
                 tokens.push(token.text.clone());
             }
         }
-        if tokens.len() < limit {
-            if let Some(word) = user_context_word.filter(|w| !w.is_empty()) {
-                tokens.push(word.to_owned());
-            }
+        if tokens.len() < limit
+            && let Some(word) = user_context_word.filter(|w| !w.is_empty())
+        {
+            tokens.push(word.to_owned());
         }
         tokens.reverse();
         HistorySnapshot::new(tokens)

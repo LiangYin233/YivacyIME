@@ -2,8 +2,8 @@
 
 use crate::application::launch_settings;
 use crate::candidate_geometry::{
-    apply_candidate_window_geometry, candidate_display, candidate_physical_size,
-    candidate_window_limits_for_display, CandidateWindowLimits,
+    CandidateWindowLimits, apply_candidate_window_geometry, candidate_display,
+    candidate_physical_size, candidate_window_limits_for_display,
 };
 use crate::candidate_pipe;
 #[cfg(windows)]
@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use yivacy_ipc::engine::CandidateAction;
 #[cfg(windows)]
 use yivacy_ipc::UiPush;
+use yivacy_ipc::engine::CandidateAction;
 use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect};
 
 #[derive(Clone, Default)]
@@ -378,10 +378,10 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         .lock()
                         .ok()
                         .and_then(|routing| routing.route_intent(intent));
-                    if let Some(intent) = intent {
-                        if let Ok(window) = candidate_window(&target) {
-                            let _ = window.emit("candidate-intent", intent);
-                        }
+                    if let Some(intent) = intent
+                        && let Ok(window) = candidate_window(&target)
+                    {
+                        let _ = window.emit("candidate-intent", intent);
                     }
                 }
                 UiPush::OpenSettings => launch_settings("--settings"),
@@ -452,12 +452,12 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
             if current.visibility_generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            if let Ok(window) = candidate_window(&main_app) {
-                if let Err(error) = set_candidate_window_visible(&window, false) {
-                    ui_debug(&format!(
-                        "candidate window hide failed after fade-out: {error}"
-                    ));
-                }
+            if let Ok(window) = candidate_window(&main_app)
+                && let Err(error) = set_candidate_window_visible(&window, false)
+            {
+                ui_debug(&format!(
+                    "candidate window hide failed after fade-out: {error}"
+                ));
             }
         });
     });
@@ -477,8 +477,8 @@ fn emit_candidate_hide_current(app: &AppHandle, state: &CandidateState) {
 pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
     crate::candidate_menu::hide(app);
     let generation = arm_hide_fallback(app, state);
-    if let Ok(window) = candidate_window(app) {
-        if let Err(error) = window.emit(
+    if let Ok(window) = candidate_window(app)
+        && let Err(error) = window.emit(
             "candidate-state",
             CandidateStateEvent {
                 state: CandidateStateUpdate {
@@ -490,9 +490,9 @@ pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, nativ
                 limits: None,
                 hide_generation: Some(generation),
             },
-        ) {
-            ui_debug(&format!("candidate hide state event failed: {error}"));
-        }
+        )
+    {
+        ui_debug(&format!("candidate hide state event failed: {error}"));
     }
 }
 

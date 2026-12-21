@@ -21,7 +21,7 @@ mod imp {
         create_server_pipe, is_product_pipe, pipe_security_for_name, session_scoped_name,
         wait_milliseconds,
     };
-    use crate::{frame_length_from_header, own, pipe_io_error, win32_code, FRAME_HEADER_BYTES};
+    use crate::{FRAME_HEADER_BYTES, frame_length_from_header, own, pipe_io_error, win32_code};
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::sync::{Arc, Mutex};
@@ -31,11 +31,11 @@ mod imp {
         INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-    use windows::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
     use windows::Win32::System::IO::{
-        CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
-        OVERLAPPED,
+        CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+        PostQueuedCompletionStatus,
     };
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
 
     const ACCEPT_KEY: usize = 0;
     const WAKE_KEY: usize = usize::MAX;
@@ -323,13 +323,13 @@ mod imp {
 
             while !core.should_exit() {
                 core.process_timeouts(handler);
-                if !core.stopping && core.pending_accept.is_none() {
-                    if let Some(retry_at) = core.accept_retry_at {
-                        if Instant::now() >= retry_at {
-                            core.accept_retry_at = None;
-                            core.ensure_accepting(handler);
-                        }
-                    }
+                if !core.stopping
+                    && core.pending_accept.is_none()
+                    && let Some(retry_at) = core.accept_retry_at
+                    && Instant::now() >= retry_at
+                {
+                    core.accept_retry_at = None;
+                    core.ensure_accepting(handler);
                 }
                 if core.should_exit() {
                     break;

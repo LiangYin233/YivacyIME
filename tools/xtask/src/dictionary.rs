@@ -1,8 +1,8 @@
 use std::path::Path;
 use yivacy_dict::importer::build_source;
 use yivacy_host::{
-    files::{build_dictionary_directory, write_atomic, DictionaryBuildError},
     DataRoot,
+    files::{DictionaryBuildError, build_dictionary_directory, write_atomic},
 };
 
 pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {

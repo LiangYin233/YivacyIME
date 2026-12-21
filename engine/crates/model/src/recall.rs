@@ -4,9 +4,9 @@ mod prefix;
 mod selection;
 
 pub(crate) use prefix::prefix_candidates;
-use selection::{recall_order, RecallSelection};
+use selection::{RecallSelection, recall_order};
 
-use crate::analysis::{lookup_edge_entries, SegmentationAnalysis};
+use crate::analysis::{SegmentationAnalysis, lookup_edge_entries};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -16,8 +16,8 @@ use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::SpellingRules;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{
-    is_cancelled, single_candidate_char, Candidate, CandidateAttribute, CandidateSource,
-    SegmentKind,
+    Candidate, CandidateAttribute, CandidateSource, SegmentKind, is_cancelled,
+    single_candidate_char,
 };
 
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative

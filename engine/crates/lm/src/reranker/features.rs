@@ -2,11 +2,11 @@
 
 use pinyin::{ToPinyin, ToPinyinMulti};
 use serde::Deserialize;
-use yivacy_rules::{fuzzy_syllable_equivalents, FuzzyPinyinConfig};
+use yivacy_rules::{FuzzyPinyinConfig, fuzzy_syllable_equivalents};
 use yivacy_types::{CandidateAttribute, ErrorCode, YivacyError};
 
-use super::ort_backend::LmTextScore;
 use super::LinearEosPolicy;
+use super::ort_backend::LmTextScore;
 
 pub(crate) const FEATURE_COUNT: usize = 27;
 
@@ -178,10 +178,10 @@ fn char_pinyin_options(ch: char) -> Vec<String> {
             push_plain_reading(&mut options, py.plain());
         }
     }
-    if options.is_empty() {
-        if let Some(py) = ch.to_pinyin() {
-            push_plain_reading(&mut options, py.plain());
-        }
+    if options.is_empty()
+        && let Some(py) = ch.to_pinyin()
+    {
+        push_plain_reading(&mut options, py.plain());
     }
     options
 }
@@ -287,27 +287,27 @@ fn align_syllables(
         steps.push(step_back);
     }
 
-    if steps.len() == options_per_char.len() {
-        if let Some((best_full, _)) = curr[code.len()] {
-            let mut chosen = Vec::with_capacity(options_per_char.len());
-            let mut pos = code.len();
-            for (i, step_back) in steps.iter().enumerate().rev() {
-                let (prev_pos, opt_idx, fuzzy_variant) =
-                    step_back[pos].expect("reachable position has a predecessor");
-                let syllable = match fuzzy_variant {
-                    Some(variant) => variant.to_owned(),
-                    None => options_per_char[i][opt_idx].clone(),
-                };
-                chosen.push(syllable);
-                pos = prev_pos;
-            }
-            chosen.reverse();
-            return (
-                chosen,
-                1.0,
-                best_full as f64 / options_per_char.len() as f64,
-            );
+    if steps.len() == options_per_char.len()
+        && let Some((best_full, _)) = curr[code.len()]
+    {
+        let mut chosen = Vec::with_capacity(options_per_char.len());
+        let mut pos = code.len();
+        for (i, step_back) in steps.iter().enumerate().rev() {
+            let (prev_pos, opt_idx, fuzzy_variant) =
+                step_back[pos].expect("reachable position has a predecessor");
+            let syllable = match fuzzy_variant {
+                Some(variant) => variant.to_owned(),
+                None => options_per_char[i][opt_idx].clone(),
+            };
+            chosen.push(syllable);
+            pos = prev_pos;
         }
+        chosen.reverse();
+        return (
+            chosen,
+            1.0,
+            best_full as f64 / options_per_char.len() as f64,
+        );
     }
 
     let default_syllables = options_per_char

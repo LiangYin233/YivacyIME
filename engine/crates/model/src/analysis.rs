@@ -7,19 +7,19 @@ pub(crate) use edges::edge_order;
 #[cfg(test)]
 use edges::prune_mixed_segment_edges;
 use edges::{
-    append_cross_boundary_transposition_edges, compare_edge_readings, pinyin_code_edges_with_graph,
-    segment_edges_inner_with_graph, PinyinGraphEdgeMode,
+    PinyinGraphEdgeMode, append_cross_boundary_transposition_edges, compare_edge_readings,
+    pinyin_code_edges_with_graph, segment_edges_inner_with_graph,
 };
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
-use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
+use yivacy_pinyin::{PinyinGraph, SpellingRules, default_spelling_rules};
 use yivacy_rules::{
-    decoder_defaults, default_engine_parameters, ranking_defaults, EngineParameters,
-    PinyinParameters,
+    EngineParameters, PinyinParameters, decoder_defaults, default_engine_parameters,
+    ranking_defaults,
 };
-use yivacy_types::{is_cancelled, SegmentKind};
+use yivacy_types::{SegmentKind, is_cancelled};
 
 static NEXT_ANALYSIS_ID: AtomicU64 = AtomicU64::new(1);
 

@@ -4,7 +4,7 @@ use super::BeamScoreCache;
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
-use yivacy_lm::{OctagramModel, PreparedOctagramContext, OCTAGRAM_CONTEXT_CHARS};
+use yivacy_lm::{OCTAGRAM_CONTEXT_CHARS, OctagramModel, PreparedOctagramContext};
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 #[derive(Debug)]

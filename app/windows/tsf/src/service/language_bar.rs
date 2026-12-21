@@ -1,25 +1,24 @@
 use super::{
-    guard_com, request_settings_window, tsf_debug, variant_i4, ObjectLifetime, SharedState,
-    CLSID_YIVACY_IME,
+    CLSID_YIVACY_IME, ObjectLifetime, SharedState, guard_com, request_settings_window, tsf_debug,
+    variant_i4,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
 use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::TextServices::{
-    ITfCompartment, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfLangBarItem,
-    ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr, ITfLangBarItemSink,
-    ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    GUID_LBI_INPUTMODE, TF_CONVERSIONMODE_NATIVE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
-    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STYLE_BTN_BUTTON,
-    TF_LBI_STYLE_SHOWNINTRAY,
+    GUID_LBI_INPUTMODE, ITfCompartment, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl,
+    ITfLangBarItem, ITfLangBarItem_Impl, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
+    ITfLangBarItemMgr, ITfLangBarItemSink, ITfMenu, ITfSource, ITfSource_Impl,
+    TF_CONVERSIONMODE_NATIVE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON,
+    TF_LBI_STATUS, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyIcon, CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, LR_DEFAULTCOLOR,
     SM_CXSMICON,
 };
+use windows::core::{BSTR, GUID, IUnknown, Interface, Ref, implement};
 use yivacy_ipc::engine::InputMode;
 
 const ICON_ZH_BYTES: &[u8] = include_bytes!("../../../../../assets/yivacy-zh.ico");
@@ -259,10 +258,10 @@ impl LanguageBarState {
                 return;
             };
             mode_state.on_compartment_changed(guid);
-            if let Some(shared) = shared_state.upgrade() {
-                if !shared.busy.get() {
-                    shared.reconcile_input_mode();
-                }
+            if let Some(shared) = shared_state.upgrade()
+                && !shared.busy.get()
+            {
+                shared.reconcile_input_mode();
             }
         });
         *self.watch.borrow_mut() = watch;
@@ -310,10 +309,10 @@ impl LanguageBarState {
 
     fn notify_item_updated(&self) {
         let sink = self.sink.borrow().clone();
-        if let Some(sink) = sink {
-            if let Err(error) = unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON) } {
-                tsf_debug!("language bar mode update failed: {error}");
-            }
+        if let Some(sink) = sink
+            && let Err(error) = unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON) }
+        {
+            tsf_debug!("language bar mode update failed: {error}");
         }
     }
 
@@ -489,10 +488,10 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
         guard_com("LanguageBarItem::OnClick", || {
             if click.0 == TF_LBI_CLK_RIGHT.0 {
                 request_settings_window();
-            } else if click.0 == TF_LBI_CLK_LEFT.0 {
-                if let Err(error) = self.state.toggle() {
-                    tsf_debug!("language bar mode toggle failed: {error}");
-                }
+            } else if click.0 == TF_LBI_CLK_LEFT.0
+                && let Err(error) = self.state.toggle()
+            {
+                tsf_debug!("language bar mode toggle failed: {error}");
             }
             Ok(())
         })

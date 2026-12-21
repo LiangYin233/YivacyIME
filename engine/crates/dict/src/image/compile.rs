@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::prefix_index::{
-    build_prefix_branches, PrefixIndexSummary, PrefixNodeRecord, PREFIX_BLOCK_ROWS,
-    PREFIX_NODE_SIZE,
+    PREFIX_BLOCK_ROWS, PREFIX_NODE_SIZE, PrefixIndexSummary, PrefixNodeRecord,
+    build_prefix_branches,
 };
 use crate::{DictionaryEntry, MemoryDictionary};
 use std::collections::btree_map::Entry;
@@ -67,12 +67,11 @@ impl DictionaryBuilder {
         } else {
             entry.annotation
         };
-        if normalize {
-            if let Some(annotation) = &annotation {
-                if !yivacy_types::is_valid_entry_text(annotation) {
-                    return Err(YivacyError::new(ErrorCode::Parse));
-                }
-            }
+        if normalize
+            && let Some(annotation) = &annotation
+            && !yivacy_types::is_valid_entry_text(annotation)
+        {
+            return Err(YivacyError::new(ErrorCode::Parse));
         }
         entry.weight = entry.weight.max(0);
         if !entry.syllables.is_empty() {

@@ -1,7 +1,7 @@
 use super::{
-    can_reach_end, has_zero_penalty_full_spelling_path, is_exact_fuzzy_edge,
-    is_zero_penalty_full_spelling_edge, lookup_edge_entries, pure_pinyin_full_spelling_ends,
-    reachable_from_start, EdgePayload, SegmentEdge,
+    EdgePayload, SegmentEdge, can_reach_end, has_zero_penalty_full_spelling_path,
+    is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge, lookup_edge_entries,
+    pure_pinyin_full_spelling_ends, reachable_from_start,
 };
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
-use yivacy_types::{is_cancelled, SegmentKind};
+use yivacy_types::{SegmentKind, is_cancelled};
 
 #[derive(Clone, Copy)]
 pub(super) enum PinyinGraphEdgeMode {

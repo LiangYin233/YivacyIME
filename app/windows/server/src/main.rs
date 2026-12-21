@@ -26,7 +26,7 @@ use std::sync::Arc;
 #[cfg(windows)]
 use yivacy_host::DataRoot;
 #[cfg(windows)]
-use yivacy_winpipe::{ProcessMutex, ENGINE_SERVER_MUTEX_NAME, UI_MUTEX_NAME};
+use yivacy_winpipe::{ENGINE_SERVER_MUTEX_NAME, ProcessMutex, UI_MUTEX_NAME};
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;

@@ -20,8 +20,8 @@ use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };
 use crate::candidate_window::{
-    set_candidate_snapshot_inner, set_candidate_window_visible, start_candidate_client,
-    CandidateState,
+    CandidateState, set_candidate_snapshot_inner, set_candidate_window_visible,
+    start_candidate_client,
 };
 use crate::diagnostics::ui_debug;
 use crate::settings::{PendingSettingsSection, SettingsStateStore};

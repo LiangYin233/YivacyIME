@@ -6,12 +6,12 @@ mod history;
 #[cfg(test)]
 pub(crate) use cache::PreparedBeamEntry;
 pub(crate) use cache::{
-    BeamEntry, BeamScoreCache, PreparedBeamBucket, PreparedEntryCache, PreparedEntryMetadata,
     BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
+    BeamEntry, BeamScoreCache, PreparedBeamBucket, PreparedEntryCache, PreparedEntryMetadata,
 };
 pub(crate) use history::{
-    resolve_initial_octagram_words, BeamScoringContext, HistoryRankKey, HistorySnapshot,
-    OctagramHistory, PathScoringContext,
+    BeamScoringContext, HistoryRankKey, HistorySnapshot, OctagramHistory, PathScoringContext,
+    resolve_initial_octagram_words,
 };
 
 use crate::unigram::DictionaryWeightScale;

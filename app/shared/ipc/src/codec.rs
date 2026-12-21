@@ -5,11 +5,11 @@
 //! Structs travel as maps keyed by field name so `skip_serializing_if` and
 //! adjacently tagged enums round-trip; envelopes are `(request_id, body)`.
 
-use crate::candidate::{CandidateItem, UiPush, CANDIDATES_PER_TRANSFER_PAGE};
+use crate::candidate::{CANDIDATES_PER_TRANSFER_PAGE, CandidateItem, UiPush};
 use crate::engine::{EngineRequest, EngineResponse};
-use crate::{ProtocolErrorCode, FRAME_HEADER_BYTES, MAX_REQUEST_BYTES};
-use serde::de::DeserializeOwned;
+use crate::{FRAME_HEADER_BYTES, MAX_REQUEST_BYTES, ProtocolErrorCode};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::io::Cursor;
 
 fn encode_framed_into(

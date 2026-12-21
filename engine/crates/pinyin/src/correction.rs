@@ -1,7 +1,7 @@
 //! Single-edit and bounded multi-edit pinyin spelling correction generation.
 
 use crate::rules::SpellingRules;
-use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
+use crate::{PINYIN_RULES, PINYIN_SYLLABLES, intern_syllable, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 16_384;
@@ -174,10 +174,10 @@ fn add_doubled_letter_variants(table: &mut OneEditTable, syllable: &str, bytes: 
         }
         let mut candidate = bytes.to_vec();
         candidate.insert(pos, byte);
-        if candidate.len() >= 3 {
-            if let Ok(typed) = String::from_utf8(candidate) {
-                insert_one_edit_variant(table, typed, syllable, 0);
-            }
+        if candidate.len() >= 3
+            && let Ok(typed) = String::from_utf8(candidate)
+        {
+            insert_one_edit_variant(table, typed, syllable, 0);
         }
     }
 }
@@ -201,15 +201,15 @@ fn add_extra_neighbor_variants(table: &mut OneEditTable, syllable: &str, bytes: 
         for &key in extra_keys.iter().take(extra_count) {
             let mut candidate = bytes.to_vec();
             candidate.insert(pos, key);
-            if let Ok(typed) = String::from_utf8(candidate) {
-                if !PINYIN_SYLLABLES.contains(typed.as_str()) {
-                    insert_one_edit_variant(
-                        table,
-                        typed,
-                        syllable,
-                        LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
-                    );
-                }
+            if let Ok(typed) = String::from_utf8(candidate)
+                && !PINYIN_SYLLABLES.contains(typed.as_str())
+            {
+                insert_one_edit_variant(
+                    table,
+                    typed,
+                    syllable,
+                    LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
+                );
             }
         }
     }
@@ -228,17 +228,16 @@ fn add_omission_variants(
     for pos in 0..positions {
         let mut candidate = bytes.to_vec();
         candidate.remove(pos);
-        if let Ok(typed) = String::from_utf8(candidate) {
-            if (bytes.len() == 2 && matches!(typed.as_str(), "a" | "i" | "o" | "e" | "u"))
-                || (bytes.len() > 2 && !abbreviations.contains_key(typed.as_str()))
-            {
-                insert_one_edit_variant(
-                    table,
-                    typed,
-                    syllable,
-                    LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
-                );
-            }
+        if let Ok(typed) = String::from_utf8(candidate)
+            && ((bytes.len() == 2 && matches!(typed.as_str(), "a" | "i" | "o" | "e" | "u"))
+                || (bytes.len() > 2 && !abbreviations.contains_key(typed.as_str())))
+        {
+            insert_one_edit_variant(
+                table,
+                typed,
+                syllable,
+                LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
+            );
         }
     }
 }
@@ -276,11 +275,11 @@ pub(crate) fn visit_syllable_variants(
 ) {
     if max_edits <= 1 {
         visit(typed, 0, 0);
-        if max_edits == 1 {
-            if let Some(targets) = rules.one_edit_variants.get(typed) {
-                for &(target, penalty) in targets {
-                    visit(target, 1, penalty);
-                }
+        if max_edits == 1
+            && let Some(targets) = rules.one_edit_variants.get(typed)
+        {
+            for &(target, penalty) in targets {
+                visit(target, 1, penalty);
             }
         }
         return;
@@ -413,14 +412,13 @@ fn qwerty_neighbors(byte: u8) -> ([(u8, i32); 6], usize) {
         let mut neighbors = [(0u8, 0i32); 6];
         let mut count = 0usize;
         let mut push = |key: Option<u8>, penalty: i32| {
-            if let Some(key) = key {
-                if !neighbors[..count]
+            if let Some(key) = key
+                && !neighbors[..count]
                     .iter()
                     .any(|&(existing, _)| existing == key)
-                {
-                    neighbors[count] = (key, penalty);
-                    count += 1;
-                }
+            {
+                neighbors[count] = (key, penalty);
+                count += 1;
             }
         };
         push(col.checked_sub(1).map(|idx| row_bytes[idx]), 0);

@@ -3,12 +3,12 @@
 use super::super::engine_client::{EngineClientError, TsfPush};
 use super::candidate_presenter::LocalCandidateAction;
 use super::edit_session;
-use super::{tsf_debug, tsf_error, SharedState, TextEdit};
+use super::{SharedState, TextEdit, tsf_debug, tsf_error};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
-use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 use yivacy_ipc::ScreenRect;
+use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 
 pub(super) enum EndSessionDisposition {
     None,
@@ -103,10 +103,8 @@ impl SharedState {
 
         composition.borrow_mut().anchor = RECT::default();
 
-        if attached {
-            if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.send_notification(&EngineRequest::Detach);
-            }
+        if attached && let Some(client) = self.engine.borrow().as_ref() {
+            let _ = client.send_notification(&EngineRequest::Detach);
         }
 
         let kind = if matches!(disposition, EndSessionDisposition::CancelComposition) {
@@ -326,11 +324,9 @@ impl SharedState {
                 true
             }
         };
-        if changed {
-            if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client
-                    .send_notification(&EngineRequest::UpdatePresentation { anchor, custom_ui });
-            }
+        if changed && let Some(client) = self.engine.borrow().as_ref() {
+            let _ =
+                client.send_notification(&EngineRequest::UpdatePresentation { anchor, custom_ui });
         }
     }
 

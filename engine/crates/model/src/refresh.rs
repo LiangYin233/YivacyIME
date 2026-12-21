@@ -7,30 +7,30 @@
 //! Per-stage timings are reported alongside the batch when the
 //! `benchmark-timings` feature is enabled.
 
+use crate::DictionaryReranker;
 use crate::analysis::SegmentationAnalysis;
 use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
+use crate::ranking::CandidateRanker;
 #[cfg(feature = "evaluation-diagnostics")]
 use crate::ranking::diagnostics;
-use crate::ranking::CandidateRanker;
 use crate::recall::{
-    abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
-    prefix_unit_candidates_with_ranking, RecallOptions,
+    RecallOptions, abbreviation_candidates, exact_candidates_and_texts_with_analysis,
+    prefix_candidates, prefix_unit_candidates_with_ranking,
 };
 use crate::scoring::{BeamModelSettings, BeamScoringContext};
 use crate::timings::CandidateStageTimings;
-use crate::DictionaryReranker;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{
-    cache_defaults, decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters,
+    EngineParameters, PinyinParameters, cache_defaults, decoder_defaults, ranking_defaults,
 };
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError,
+    Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError, is_cancelled,
 };
 
 /// Everything one refresh needs from its caller.

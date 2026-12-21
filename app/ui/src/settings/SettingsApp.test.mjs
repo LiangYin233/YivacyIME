@@ -581,3 +581,50 @@ test("UserPage merges imported data, clears each dataset, and recovers from offl
     assert.equal(find("#user-export").disabled, false);
   });
 });
+
+test("closing waits for a second save still queued behind the first", async () => {
+  const React = await import("react");
+  const saves = [];
+  const dom = installUiDom({ invokeHandler(cmd) {
+    if (cmd === "settings_get_state") return createSampleSettings();
+    if (cmd === "settings_update") {
+      const save = Promise.withResolvers();
+      saves.push(save);
+      return save.promise;
+    }
+  } });
+  let mounted;
+  try {
+    const {
+      store: { SettingsProvider, useSettings },
+      ipc: { finishSettingsRequests },
+    } = await loadUiModules({ store: "src/settings/store.tsx", ipc: "src/ipc.ts" });
+    let update;
+    function Probe() {
+      update = useSettings().update;
+      return null;
+    }
+    mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(Probe)));
+    const first = update({ type: "reranker", enabled: false });
+    const second = update({ type: "reranker", enabled: true });
+    await flushUi(1);
+    assert.equal(saves.length, 1);
+    let closed = false;
+    const closing = finishSettingsRequests().then(() => { closed = true; });
+    await act(async () => {
+      saves[0].resolve({ reranker_enabled: false });
+      await first;
+    });
+    assert.equal(saves.length, 2);
+    assert.equal(closed, false);
+    await act(async () => {
+      saves[1].resolve({ reranker_enabled: true });
+      await second;
+    });
+    await closing;
+    assert.equal(closed, true);
+  } finally {
+    await mounted?.unmount();
+    await dom.cleanup();
+  }
+});

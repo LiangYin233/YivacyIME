@@ -95,7 +95,7 @@ fn main() {
     } else {
         None
     };
-    let Some(_single_instance) = acquire_single_instance() else {
+    let Some(_single_instance) = acquire_single_instance(open_target.is_some()) else {
         if let Some(target) = open_target {
             let woken = application::notify_running_instance_open(target);
             ui_debug(&format!(
@@ -107,130 +107,142 @@ fn main() {
         return;
     };
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(CandidateState::default())
-        .manage(SettingsStateStore::default())
-        .manage(PendingSettingsSection::default())
-        .invoke_handler(tauri::generate_handler![
-            candidate_window::get_candidate_snapshot,
-            candidate_window::candidate_content_size,
-            candidate_window::candidate_timing_enabled,
-            candidate_window::candidate_timing_mark,
-            candidate_window::candidate_select,
-            candidate_window::candidate_viewport,
-            candidate_window::candidate_action,
-            candidate_menu::candidate_menu_open,
-            candidate_menu::candidate_menu_ready,
-            candidate_menu::candidate_menu_size,
-            settings::commands::settings_get_state,
-            settings::commands::settings_get_recovery_state,
-            settings::commands::settings_restore_config,
-            settings::commands::settings_open_data_directory,
-            settings::commands::settings_open_guide_link,
-            settings::commands::settings_take_pending_section,
-            settings::commands::settings_window_visible,
-            settings::commands::settings_get_engine_status,
-            settings::commands::settings_restart_engine,
-            settings::commands::settings_update,
-            candidate_window::candidate_finish_exit,
-            settings::commands::candidate_get_ui_config,
-            settings::commands::candidate_get_tags,
-            settings::commands::settings_get_user_dictionary_page,
-            settings::commands::settings_delete_user_entry,
-            settings::commands::settings_clear_user_dictionary,
-            settings::commands::settings_get_candidate_override_page,
-            settings::commands::settings_clear_candidate_override,
-            settings::commands::settings_clear_all_candidate_overrides,
-            settings::commands::settings_export_user_data,
-            settings::commands::settings_import_user_data,
-            settings::commands::settings_get_user_context_bigram_page,
-            settings::commands::settings_delete_user_context_bigram,
-        ])
-        .setup(move |app| {
-            let state = app.state::<CandidateState>().inner().clone();
-            if let Some(window) = app.get_webview_window("candidate") {
-                #[cfg(windows)]
-                disable_candidate_dwm_transitions(&window);
-
-                window.set_focusable(preview_mode)?;
-                window.set_decorations(false)?;
-                window.set_always_on_top(true)?;
-                let candidate_app = app.handle().clone();
-                let candidate_state = state.clone();
-                let candidate_win = window.clone();
-                window.on_window_event(move |event| {
-                    if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
-                        let limits = candidate_window::current_display_limits(
-                            &candidate_win,
-                            &candidate_state,
-                        );
-                        let _ = candidate_win.emit("candidate-display-changed", limits);
-                    }
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        ui_debug("candidate window hidden reason=close_requested");
-                        if let Some(revision) = candidate_state
-                            .routing
-                            .lock()
-                            .ok()
-                            .and_then(|mut routing| routing.hide_active_snapshot())
-                        {
-                            candidate_window::emit_candidate_hide(
-                                &candidate_app,
-                                &candidate_state,
-                                revision,
-                            );
-                        }
-                    }
-                });
-            }
-            if let Some(window) = app.get_webview_window("settings") {
+    let mut context = tauri::generate_context!();
+    context
+        .config_mut()
+        .app
+        .windows
+        .retain(|window| owns_window(open_target.is_some(), &window.label));
+    let builder = tauri::Builder::default().manage(SettingsStateStore::default());
+    let builder = if let Some(target) = open_target {
+        builder
+            .plugin(tauri_plugin_dialog::init())
+            .manage(PendingSettingsSection::default())
+            .invoke_handler(tauri::generate_handler![
+                settings::commands::settings_get_state,
+                settings::commands::settings_get_recovery_state,
+                settings::commands::settings_restore_config,
+                settings::commands::settings_open_data_directory,
+                settings::commands::settings_open_guide_link,
+                settings::commands::settings_take_pending_section,
+                settings::commands::settings_window_visible,
+                settings::commands::settings_get_engine_status,
+                settings::commands::settings_restart_engine,
+                settings::commands::settings_update,
+                settings::commands::settings_get_user_dictionary_page,
+                settings::commands::settings_delete_user_entry,
+                settings::commands::settings_clear_user_dictionary,
+                settings::commands::settings_get_candidate_override_page,
+                settings::commands::settings_clear_candidate_override,
+                settings::commands::settings_clear_all_candidate_overrides,
+                settings::commands::settings_export_user_data,
+                settings::commands::settings_import_user_data,
+                settings::commands::settings_get_user_context_bigram_page,
+                settings::commands::settings_delete_user_context_bigram,
+            ])
+            .setup(move |app| {
+                let window = app.get_webview_window("settings").expect("settings window");
                 #[cfg(windows)]
                 configure_settings_backdrop(&window);
-
                 let settings_window = window.clone();
                 window.on_window_event(move |event| {
-                    match event {
-                        WindowEvent::CloseRequested { api, .. } => {
-                            api.prevent_close();
-                            let _ = settings_window.hide();
-                        }
-                        WindowEvent::Resized(_) => {}
-                        _ => return,
-                    }
-                    application::notify_settings_visibility(&settings_window);
-                });
-            }
-            if let Some(window) = app.get_webview_window("candidate-menu") {
-                window.set_focusable(false)?;
-                window.set_always_on_top(true)?;
-                let menu_app = app.handle().clone();
-                window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        candidate_menu::hide(&menu_app);
+                    if matches!(event, WindowEvent::Resized(_)) {
+                        application::notify_settings_visibility(&settings_window);
                     }
                 });
-            }
-            if let Some(wakeup) = application::install_settings_wakeup(app.handle().clone()) {
+                let wakeup = application::install_settings_wakeup(app.handle().clone())
+                    .ok_or("failed to create settings message window")?;
                 app.manage(wakeup);
-            }
-            if let Some(target) = open_target {
-                if let Err(error) = application::show_settings_target(app.handle(), target) {
-                    ui_debug(&format!("initial settings show failed {}", error.code));
+                application::show_settings_target(app.handle(), target).map_err(|e| e.code)?;
+                Ok(())
+            })
+    } else {
+        builder
+            .manage(CandidateState::default())
+            .invoke_handler(tauri::generate_handler![
+                candidate_window::get_candidate_snapshot,
+                candidate_window::candidate_content_size,
+                candidate_window::candidate_timing_enabled,
+                candidate_window::candidate_timing_mark,
+                candidate_window::candidate_select,
+                candidate_window::candidate_viewport,
+                candidate_window::candidate_action,
+                candidate_menu::candidate_menu_open,
+                candidate_menu::candidate_menu_ready,
+                candidate_menu::candidate_menu_size,
+                candidate_window::candidate_finish_exit,
+                settings::commands::candidate_get_ui_config,
+                settings::commands::candidate_get_tags,
+            ])
+            .setup(move |app| {
+                #[cfg(windows)]
+                application::install_candidate_wakeup(app.handle())?;
+                let state = app.state::<CandidateState>().inner().clone();
+                if let Some(window) = app.get_webview_window("candidate") {
+                    #[cfg(windows)]
+                    disable_candidate_dwm_transitions(&window);
+
+                    window.set_focusable(preview_mode)?;
+                    window.set_decorations(false)?;
+                    window.set_always_on_top(true)?;
+                    let candidate_app = app.handle().clone();
+                    let candidate_state = state.clone();
+                    let candidate_win = window.clone();
+                    window.on_window_event(move |event| {
+                        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+                            let limits = candidate_window::current_display_limits(
+                                &candidate_win,
+                                &candidate_state,
+                            );
+                            let _ = candidate_win.emit("candidate-display-changed", limits);
+                        }
+                        if let WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            ui_debug("candidate window hidden reason=close_requested");
+                            if let Some(revision) = candidate_state
+                                .routing
+                                .lock()
+                                .ok()
+                                .and_then(|mut routing| routing.hide_active_snapshot())
+                            {
+                                candidate_window::emit_candidate_hide(
+                                    &candidate_app,
+                                    &candidate_state,
+                                    revision,
+                                );
+                            }
+                        }
+                    });
                 }
-            }
-            if preview_mode {
-                spawn_preview(app.handle().clone(), state.clone());
-            } else if let Some(window) = app.get_webview_window("candidate") {
-                set_candidate_window_visible(&window, false)?;
-            }
-            if !preview_mode {
-                start_candidate_client(app.handle().clone(), state);
-            }
-            Ok(())
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running Yivacy candidate UI");
+                if let Some(window) = app.get_webview_window("candidate-menu") {
+                    window.set_focusable(false)?;
+                    window.set_always_on_top(true)?;
+                    let menu_app = app.handle().clone();
+                    window.on_window_event(move |event| {
+                        if let WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            candidate_menu::hide(&menu_app);
+                        }
+                    });
+                }
+                if preview_mode {
+                    spawn_preview(app.handle().clone(), state.clone());
+                } else if let Some(window) = app.get_webview_window("candidate") {
+                    set_candidate_window_visible(&window, false)?;
+                }
+                if !preview_mode {
+                    start_candidate_client(app.handle().clone(), state);
+                }
+                Ok(())
+            })
+    };
+    builder.run(context).expect("error while running Yivacy UI");
+}
+
+fn owns_window(settings: bool, label: &str) -> bool {
+    if settings {
+        label == "settings"
+    } else {
+        matches!(label, "candidate" | "candidate-menu")
+    }
 }

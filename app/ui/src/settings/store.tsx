@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasTauri, invokeSettings, subscribeEvent } from "../ipc";
+import { hasTauri, invokeSettings, subscribeEvent, trackSettingsRequest } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
 import type { CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
@@ -70,7 +70,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const enqueueSettings = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
-    const result = settingsQueue.current.then(operation);
+    // Closing must include work that has not reached its first IPC call yet.
+    const result = trackSettingsRequest(settingsQueue.current.then(operation));
     settingsQueue.current = result.then(() => undefined, () => undefined);
     return result;
   }, []);

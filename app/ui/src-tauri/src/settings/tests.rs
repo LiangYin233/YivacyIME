@@ -321,6 +321,36 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
+        fn candidate_store_reloads_published_changes_from_an_independent_writer() {
+            let dir = crate::settings::tests::TempDir::new("candidate-reload");
+            let root = DataRoot::from_path(dir.0.join("data")).unwrap();
+            let writer = SettingsStateStore::for_root(root.clone());
+            let reader = SettingsStateStore::for_root(root);
+            let initial = reader.ui_preferences();
+            let mut ui = writer.candidate_ui();
+            ui.candidates_per_page = if ui.candidates_per_page == 5 { 6 } else { 5 };
+            writer
+                .apply(SettingsChange::CandidateUi {
+                    config: Box::new(ui.clone()),
+                })
+                .unwrap();
+            let mut tags = writer.candidate_tags();
+            tags.user = !tags.user;
+            writer
+                .apply(SettingsChange::CandidateTags {
+                    candidate_tags: tags,
+                })
+                .unwrap();
+            assert_eq!(reader.ui_preferences(), initial);
+            let (old, new) = reader.reload_ui_preferences().unwrap();
+            assert_eq!(old, initial);
+            assert_eq!(new, writer.ui_preferences());
+            assert_eq!(reader.candidate_ui(), ui);
+            assert_eq!(reader.candidate_tags(), tags);
+            assert!(reader.reload_ui_preferences().is_none());
+        }
+
+        #[test]
         fn store_persists_typed_updates_and_validates_before_writing() {
             let dir = crate::settings::tests::TempDir::new("store");
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();

@@ -138,6 +138,16 @@ impl SettingsStateStore {
         read(&preferences)
     }
 
+    pub(crate) fn reload_ui_preferences(&self) -> Option<(UiPreferences, UiPreferences)> {
+        let next = ui_preferences::load(self.root());
+        let previous = self.ui_preferences();
+        if next == previous {
+            return None;
+        }
+        self.publish_ui_preferences(next.clone());
+        Some((previous, next))
+    }
+
     pub(crate) fn publish_ui_preferences(&self, preferences: UiPreferences) {
         *self
             .ui_preferences

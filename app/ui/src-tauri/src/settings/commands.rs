@@ -10,7 +10,7 @@ use crate::settings::{PendingSettingsSection, SettingsChange, SettingsState, Set
 use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig, UiPreferences};
 use serde::Deserialize;
 use std::process::Command;
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 use yivacy_ipc::engine::{
     CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
     UserContextBigramPageResponse, UserDataMergeReport, UserDictionaryClearScope,
@@ -52,7 +52,6 @@ pub(crate) struct RestoreResult {
 
 #[tauri::command]
 pub(crate) async fn settings_restore_config(
-    app: AppHandle,
     settings: State<'_, SettingsStateStore>,
     file: super::recovery::ConfigFile,
 ) -> Result<RestoreResult, UiError> {
@@ -61,10 +60,7 @@ pub(crate) async fn settings_restore_config(
         restore_config_with_actions(
             &settings,
             file,
-            |ui_preferences| {
-                let _ = app.emit("candidate-ui-changed", &ui_preferences.candidate_ui);
-                let _ = app.emit("candidate-tags-changed", &ui_preferences.candidate_tags);
-            },
+            |_| crate::application::notify_preferences_changed(),
             || restart_engine().is_ok(),
         )
     })
@@ -152,28 +148,18 @@ pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>,
 
 #[tauri::command]
 pub(crate) async fn settings_update(
-    app: AppHandle,
     settings: State<'_, SettingsStateStore>,
     change: SettingsChange,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
     super::run_blocking("settings_update_task_failed", move || {
-        let appearance_changed = matches!(change, SettingsChange::CandidateUi { .. });
-        let tags_changed = matches!(change, SettingsChange::CandidateTags { .. });
+        let preferences_changed = matches!(
+            change,
+            SettingsChange::CandidateUi { .. } | SettingsChange::CandidateTags { .. }
+        );
         let next = settings.apply(change)?;
-        if appearance_changed {
-            if let Err(error) = app.emit("candidate-ui-changed", &next.candidate_ui) {
-                crate::diagnostics::ui_debug(&format!(
-                    "candidate UI preferences saved; event failed: {error}"
-                ));
-            }
-        }
-        if tags_changed {
-            if let Err(error) = app.emit("candidate-tags-changed", &next.candidate_tags) {
-                crate::diagnostics::ui_debug(&format!(
-                    "candidate tag preferences saved; event failed: {error}"
-                ));
-            }
+        if preferences_changed {
+            crate::application::notify_preferences_changed();
         }
         Ok(next)
     })

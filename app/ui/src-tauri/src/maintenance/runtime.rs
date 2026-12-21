@@ -71,6 +71,11 @@ pub(super) fn stop(extra_roots: &[PathBuf]) -> io::Result<()> {
 
     let processes = runtime_processes(&roots)?;
     if !processes.is_empty() {
+        for process in &processes {
+            if file_name_eq(&process.image, UI_EXE) {
+                crate::application::stop_settings(process.pid);
+            }
+        }
         request_engine_shutdown(&roots);
     }
 

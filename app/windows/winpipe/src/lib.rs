@@ -18,6 +18,8 @@ pub const ENGINE_SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer";
 /// The window holds it for its lifetime and the bridge probes it to tell
 /// whether that process is already running.
 pub const UI_MUTEX_NAME: &str = "Local\\YivacyIME-UI";
+/// Session-scoped mutex for the on-demand settings process.
+pub const SETTINGS_MUTEX_NAME: &str = "Local\\YivacyIME-Settings";
 /// Session-scoped mutex for the TSF runtime supervisor.
 pub const RUNTIME_SUPERVISOR_MUTEX_NAME: &str = "Local\\YivacyIME-Runtime";
 

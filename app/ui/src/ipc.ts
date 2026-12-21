@@ -79,6 +79,21 @@ function formatInvokeError(error: unknown): string {
   return String(error);
 }
 
+const pendingSettings = new Set<Promise<unknown>>();
+
+export async function trackSettingsRequest<T>(request: Promise<T>): Promise<T> {
+  pendingSettings.add(request);
+  try {
+    return await request;
+  } finally {
+    pendingSettings.delete(request);
+  }
+}
+
+export async function finishSettingsRequests() {
+  await Promise.allSettled(pendingSettings);
+}
+
 export async function invokeSettings<K extends SettingsCommand>(
   command: K,
   args: NoInfer<CommandArgs<K>>,
@@ -90,7 +105,7 @@ export async function invokeSettings<K extends SettingsCommand>(
     return invokePreviewSettings(command, args);
   }
   try {
-    return await invoke<CommandResult<K>>(command, args);
+    return await trackSettingsRequest(invoke<CommandResult<K>>(command, args));
   } catch (error) {
     const committed = error && typeof error === "object" && "code" in error
       && typeof error.code === "string" && error.code.startsWith("dictionary_removed_");

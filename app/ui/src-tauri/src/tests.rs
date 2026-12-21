@@ -479,6 +479,17 @@ macro_rules! yivacy_tests {
     };
 
     (application) => {
+        #[test]
+        fn each_configured_window_belongs_to_one_process() {
+            let config: serde_json::Value =
+                serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+            for window in config["app"]["windows"].as_array().unwrap() {
+                let label = window["label"].as_str().unwrap();
+                assert_eq!(crate::owns_window(true, label), label == "settings");
+                assert_eq!(crate::owns_window(false, label), label != "settings");
+            }
+        }
+
         #[cfg(windows)]
         #[test]
         fn settings_wakeup_receives_posted_message_and_drops_cleanly() {
@@ -490,24 +501,42 @@ macro_rules! yivacy_tests {
             use windows::Win32::UI::WindowsAndMessaging::{
                 DispatchMessageW, IsWindow, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
             };
+            const PEER: &str = "YIVACY_TEST_MESSAGE_CLASS";
+            if let Ok(class_name) = std::env::var(PEER) {
+                let (hwnd, owner) = wakeup::find(&class_name).unwrap();
+                assert_ne!(owner, std::process::id());
+                assert!(wakeup::notify_window(
+                    &class_name,
+                    SettingsWakeTarget::Settings,
+                    Duration::from_millis(200)
+                ));
+                assert!(wakeup::notify_window(
+                    &class_name,
+                    SettingsWakeTarget::Guide,
+                    Duration::from_millis(200)
+                ));
+                assert!(wakeup::post(hwnd, wakeup::RELOAD));
+                assert!(wakeup::post(hwnd, wakeup::STOP));
+                return;
+            }
             let class_name = format!("YivacyUiWakeTest{}", std::process::id());
             let received = Rc::new(RefCell::new(Vec::new()));
             let received_clone = Rc::clone(&received);
-            let wakeup = wakeup::SettingsWakeup::create_with_class(&class_name, move |target| {
+            let wakeup = wakeup::MessageWindow::create_with_class(&class_name, move |target| {
                 received_clone.borrow_mut().push(target);
             })
             .expect("test wakeup window should be created");
             let hwnd = HWND(wakeup.hwnd_raw() as *mut std::ffi::c_void);
-            assert!(wakeup::notify_window(
-                &class_name,
-                SettingsWakeTarget::Settings,
-                Duration::from_millis(200)
-            ));
-            assert!(wakeup::notify_window(
-                &class_name,
-                SettingsWakeTarget::Guide,
-                Duration::from_millis(200)
-            ));
+            // Use a separate process so only the named message window connects the two sides.
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "application::tests::settings_wakeup_receives_posted_message_and_drops_cleanly",
+                ])
+                .env(PEER, &class_name)
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
             let pump = || unsafe {
                 // SAFETY: pumps messages queued for this thread's test wakeup window.
                 let mut msg = MSG::default();
@@ -517,7 +546,12 @@ macro_rules! yivacy_tests {
                 }
             };
             pump();
-            let expected = [SettingsWakeTarget::Settings, SettingsWakeTarget::Guide];
+            let expected = [
+                wakeup::Signal::Open(SettingsWakeTarget::Settings),
+                wakeup::Signal::Open(SettingsWakeTarget::Guide),
+                wakeup::Signal::Reload,
+                wakeup::Signal::Stop,
+            ];
             assert_eq!(received.borrow().as_slice(), expected.as_slice());
             drop(wakeup);
             // Draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop` destroys the window.

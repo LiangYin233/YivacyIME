@@ -60,3 +60,30 @@ test("subscribeEvent disposes late registrations, gates delivery, and reports se
     await dom.cleanup();
   }
 });
+
+test("closing settings waits for outstanding requests including failures", async () => {
+  let complete;
+  let fail;
+  const dom = installUiDom({
+    invokeHandler: (cmd) => new Promise((resolve, reject) => {
+      if (cmd === "settings_update") complete = resolve;
+      else fail = reject;
+    }),
+  });
+  try {
+    const { finishSettingsRequests, invokeSettings } = await loadUiModule("src/ipc.ts");
+    const save = invokeSettings("settings_update", {});
+    const restart = invokeSettings("settings_restart_engine", undefined);
+    let closed = false;
+    const close = finishSettingsRequests().then(() => { closed = true; });
+    fail(new Error("offline"));
+    await restart;
+    await flushUi(1);
+    assert.equal(closed, false);
+    complete({});
+    await Promise.all([save, close]);
+    assert.equal(closed, true);
+  } finally {
+    await dom.cleanup();
+  }
+});

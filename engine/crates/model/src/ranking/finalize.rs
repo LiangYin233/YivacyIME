@@ -2,7 +2,7 @@
 
 use super::{CandidateRanker, CandidateRole};
 use crate::entry::{CandidateMatchKind, RankedEntry};
-use rustc_hash::{FxHashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use yivacy_rules::{ranking_defaults, CandidateOverrideKind};
 use yivacy_types::{
@@ -136,9 +136,6 @@ impl<'a> CandidateRanker<'a> {
                 .map(char::len_utf16)
                 .sum::<usize>()
         };
-        let mut displayed = projection
-            .is_some()
-            .then(|| HashSet::with_capacity_and_hasher(ranked.len(), Default::default()));
         for mut entry in ranked {
             if is_cancelled(cancellation) {
                 return None;
@@ -171,14 +168,7 @@ impl<'a> CandidateRanker<'a> {
                 };
                 display_utf16 + remaining <= MAX_PREEDIT_UTF16
             };
-            if !within_limit
-                || displayed.as_mut().is_some_and(|seen| {
-                    !seen.insert((
-                        entry.candidate.consumed_code_len,
-                        entry.candidate.text.clone(),
-                    ))
-                })
-            {
+            if !within_limit {
                 continue;
             }
             #[cfg(feature = "evaluation-diagnostics")]
@@ -193,7 +183,13 @@ impl<'a> CandidateRanker<'a> {
                 },
             ));
         }
-        resolve_display_spans(&mut final_candidates, code);
+        // Projection and composed prefixes can introduce new collisions after quotas.
+        let mut keep = display_span_winners(
+            final_candidates.iter().map(|(candidate, _)| candidate),
+            self.analysis,
+            self.dictionary,
+        );
+        final_candidates.retain(|_| keep.next().expect("one decision per candidate"));
         Some(final_candidates)
     }
 
@@ -291,71 +287,74 @@ fn align_composed_prefix_code(
     u16::try_from(char_end).ok()
 }
 
-/// Drop a shorter row only when the same text can consume the whole input
-/// without correction. Distinct partial endings remain selectable.
-pub(super) fn resolve_display_spans(
-    candidates: &mut Vec<(Candidate, CandidateMetadata)>,
-    code: &str,
-) {
-    #[derive(Default)]
-    struct DisplaySpans {
-        longest: u16,
-        shortest: Option<u16>,
-        ordinary_complete: bool,
-    }
-
-    let input_len = code.chars().count();
-    let mut by_text: FxHashMap<&str, DisplaySpans> =
-        FxHashMap::with_capacity_and_hasher(candidates.len(), Default::default());
-    for (candidate, _) in candidates.iter() {
-        let span = candidate.consumed_code_len;
-        let spans = by_text.entry(candidate.text.as_str()).or_default();
-        spans.longest = spans.longest.max(span);
-        spans.shortest = Some(spans.shortest.map_or(span, |shortest| shortest.min(span)));
-        spans.ordinary_complete |= usize::from(span) == input_len && !candidate.is_correction();
-    }
-    #[derive(Clone, Copy)]
-    enum SpanAction {
-        Drop,
-        Keep,
-        Annotate,
-    }
-
-    let actions: Vec<SpanAction> = candidates
-        .iter()
-        .map(|(candidate, _)| {
-            if usize::from(candidate.consumed_code_len) == input_len {
-                return SpanAction::Keep;
-            }
-            let spans = &by_text[candidate.text.as_str()];
-            if spans.ordinary_complete {
-                SpanAction::Drop
-            } else if spans.shortest != Some(spans.longest) {
-                SpanAction::Annotate
-            } else {
-                SpanAction::Keep
-            }
-        })
-        .collect();
-    drop(by_text);
-    let mut actions = actions.into_iter();
-    candidates.retain_mut(|(candidate, _)| {
-        match actions.next().expect("one display span decision per row") {
-            SpanAction::Drop => false,
-            SpanAction::Keep => true,
-            SpanAction::Annotate => {
-                let tail_start = code
-                    .char_indices()
-                    .nth(usize::from(candidate.consumed_code_len))
-                    .map_or(code.len(), |(idx, _)| idx);
-                let annotation = candidate.annotation.get_or_insert_with(String::new);
-                if !annotation.is_empty() {
-                    annotation.push_str(" · ");
-                }
-                annotation.push_str("余码 ");
-                annotation.push_str(&code[tail_start..]);
-                true
-            }
+/// Prefer an intact dictionary word over splitting its remaining syllables
+/// across several entries, e.g. huodong over o + dong in wshuodong.
+fn suffix_word_counts(
+    analysis: &super::SegmentationAnalysis,
+    dictionary: &super::MemoryDictionary,
+) -> Vec<usize> {
+    let len = analysis.pinyin_graph.input_len();
+    let ends = crate::analysis::pure_pinyin_full_spelling_ends(dictionary, len, &analysis.edges);
+    let mut counts = vec![usize::MAX; len + 1];
+    counts[len] = 0;
+    for start in (0..len).rev() {
+        for &end in &ends[start] {
+            counts[start] = counts[start].min(counts[end].saturating_add(1));
         }
-    });
+    }
+    counts
+}
+
+/// Choose one selection per text without changing the order of surviving rows.
+pub(super) fn display_span_winners<'a>(
+    candidates: impl ExactSizeIterator<Item = &'a Candidate>,
+    analysis: &super::SegmentationAnalysis,
+    dictionary: &super::MemoryDictionary,
+) -> std::vec::IntoIter<bool> {
+    let len = analysis.pinyin_graph.input_len();
+    let mut suffixes = None;
+    let mut partial_priority = |candidate: &Candidate| {
+        let span = usize::from(candidate.consumed_code_len);
+        let words = suffixes.get_or_insert_with(|| suffix_word_counts(analysis, dictionary))[span];
+        (std::cmp::Reverse(words), candidate.score_q16, span)
+    };
+    // Pick the split independently so a valid tail cannot unconditionally
+    // displace a higher-scoring correction of the whole input (nihaoo).
+    #[derive(Default)]
+    struct Choices<'a> {
+        full: Option<(usize, &'a Candidate)>,
+        partial: Option<(usize, &'a Candidate)>,
+    }
+    let mut keep = vec![false; candidates.len()];
+    let mut winners: FxHashMap<&str, Choices<'_>> =
+        FxHashMap::with_capacity_and_hasher(candidates.len(), Default::default());
+    for (index, candidate) in candidates.enumerate() {
+        let choices = winners.entry(&candidate.text).or_default();
+        if usize::from(candidate.consumed_code_len) == len {
+            if choices
+                .full
+                .is_none_or(|(_, old)| old.is_correction() && !candidate.is_correction())
+            {
+                choices.full = Some((index, candidate));
+            }
+        } else if choices.partial.is_none_or(|(_, old)| {
+            candidate.consumed_code_len != old.consumed_code_len
+                && partial_priority(candidate) > partial_priority(old)
+        }) {
+            choices.partial = Some((index, candidate));
+        }
+    }
+    for choices in winners.into_values() {
+        let index = match (choices.full, choices.partial) {
+            (Some((_, full)), Some((i, partial)))
+                if full.is_correction() && partial.score_q16 > full.score_q16 =>
+            {
+                i
+            }
+            (Some((i, _)), _) | (None, Some((i, _))) => i,
+            (None, None) => unreachable!("each text has a candidate"),
+        };
+        keep[index] = true;
+    }
+    keep.into_iter()
 }

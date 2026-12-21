@@ -486,6 +486,8 @@ macro_rules! yivacy_tests {
                 ("banbenhao", "版本号", 10_000, &["ban", "ben", "hao"] as &[&str]),
                 ("wushu", "无数", 10_000, &["wu", "shu"]),
                 ("huodong", "活动", 10_000, &["huo", "dong"]),
+                ("o", "哦", 500, &["o"]),
+                ("dong", "东", 500, &["dong"]),
                 ("shuo", "说", 5_000, &["shuo"]),
                 ("wo", "我", 5_000, &["wo"]),
             ]);
@@ -495,39 +497,35 @@ macro_rules! yivacy_tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(spans("bbhao", "版本号"), [5]);
-            assert!(spans("wshuodong", "无数").contains(&2));
-            assert!(spans("ws'huodong", "无数").contains(&3));
+            assert_eq!(spans("wshuodong", "无数"), [2]);
+            assert_eq!(spans("ws'huodong", "无数"), [3]);
 
-            use super::finalize::resolve_display_spans;
-            use yivacy_types::CandidateMetadata;
-
-            let entry = |text: &str, span, correction| {
-                (
-                    Candidate {
-                        consumed_code_len: span,
-                        attributes: if correction { vec![CandidateAttribute::Correction] } else { Vec::new() },
-                        ..merge_candidate(text, "abcde", 0)
-                    },
-                    CandidateMetadata {
-                        canonical_text: text.to_owned(),
-                        token_path: Vec::new(),
-                    },
-                )
+            use super::finalize::display_span_winners;
+            let analysis = SegmentationAnalysis::new(&dict, "wshuodong", 0);
+            let mut short = merge_candidate("无数", "wushu", 100);
+            short.consumed_code_len = 2;
+            let mut long = merge_candidate("无数", "wushu", 200);
+            long.consumed_code_len = 4;
+            let mut full = merge_candidate("无数", "wushu", 0);
+            full.consumed_code_len = 9;
+            let winners = |rows: &[Candidate]| {
+                display_span_winners(rows.iter(), &analysis, &dict).collect::<Vec<_>>()
             };
-            let mut candidates = vec![
-                entry("A", 3, false),
-                entry("B", 5, true),
-                entry("A", 5, false),
-                entry("B", 2, false),
-                entry("B", 3, false),
-                entry("C", 2, false),
-            ];
-            resolve_display_spans(&mut candidates, "abcde");
-            let kept: Vec<_> = candidates
-                .iter()
-                .map(|(candidate, _)| (candidate.text.as_str(), candidate.consumed_code_len, candidate.annotation.as_deref()))
-                .collect();
-            assert_eq!(kept, [("B", 5, None), ("A", 5, None), ("B", 2, Some("余码 cde")), ("B", 3, Some("余码 de")), ("C", 2, None)]);
+            assert_eq!(winners(&[short.clone(), full.clone()]), [false, true]);
+            full.attributes.push(CandidateAttribute::Correction);
+            assert_eq!(winners(&[full.clone(), long, short.clone()]), [false, false, true]);
+            full.score_q16 = 300;
+            assert_eq!(winners(&[short, full]), [false, true]);
+
+            let analysis = SegmentationAnalysis::new(&dict, "shur", 0);
+            let rows = [1, 3, 2].map(|span| Candidate {
+                consumed_code_len: span,
+                ..merge_candidate("书", "shu", 100)
+            });
+            assert_eq!(
+                display_span_winners(rows.iter(), &analysis, &dict).collect::<Vec<_>>(),
+                [false, true, false]
+            );
         }
 
         #[test]

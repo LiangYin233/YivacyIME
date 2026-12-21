@@ -393,6 +393,12 @@ impl<'a> CandidateRanker<'a> {
             {
                 return Ok(None);
             }
+            let mut keep = finalize::display_span_winners(
+                heads.iter().map(|&idx| &merged[idx as usize].candidate),
+                self.analysis,
+                self.dictionary,
+            );
+            heads.retain(|_| keep.next().expect("one decision per candidate"));
             let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
                 &merged,
                 &heads,

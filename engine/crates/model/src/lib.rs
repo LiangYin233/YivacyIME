@@ -3,7 +3,6 @@
 
 mod analysis;
 mod beam;
-mod char_readings;
 mod entry;
 mod ranking;
 mod recall;
@@ -16,6 +15,6 @@ mod unigram;
 pub(crate) mod tests;
 
 pub use beam::BeamStageTimings;
-pub use char_readings::DictionaryReranker;
+pub use ranking::DictionaryReranker;
 pub use refresh::{refresh, CandidateInput, CandidateOutput, RefreshCache};
 pub use timings::CandidateStageTimings;

@@ -2104,4 +2104,26 @@ macro_rules! yivacy_tests {
             );
         }
     };
+    (char_readings) => {
+        use super::*;
+        use yivacy_dict::DictionaryEntry as Row;
+
+        #[test]
+        fn sums_readings_and_indexes_only_strictly_rare_single_han_rows() {
+            let dictionary = MemoryDictionary::new([
+                Row::from_syllables("行", ["hang"], 1),
+                Row::from_syllables("行", ["xing"], 99),
+                Row::from_syllables("重", ["chong"], 1),
+                Row::from_syllables("重", ["zhong"], 19),
+                Row::from_syllables("单", ["dan"], 0),
+                Row::from_syllables("行走", ["xing", "zou"], 999),
+            ]);
+            let scale = DictionaryWeightScale::new(&dictionary);
+            let index = rare_readings(&dictionary, 0.05);
+            assert_eq!(index["hang"][&'行'], (0.01, scale.score_q16(1)));
+            assert_eq!(index["dan"][&'单'], (0.0, scale.score_q16(0)));
+            assert_eq!(index.values().map(|bucket| bucket.len()).sum::<usize>(), 2);
+            assert!(rare_readings(&dictionary, 0.0).is_empty());
+        }
+    };
 }

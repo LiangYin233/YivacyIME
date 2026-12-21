@@ -1,14 +1,14 @@
 //! Deep beam-search lattice and candidate decoding.
 //!
-//! `path` owns the arena, text history, and pruning; `ranking` scores the
+//! `path` owns the arena, text history, and pruning; `edge_ranking` scores the
 //! entries behind each edge; `learned` folds user words into the graph;
 //! `output` emits terminal candidates; and `cache` reuses the prefix snapshot.
 
 mod cache;
+mod edge_ranking;
 mod learned;
 mod output;
 mod path;
-mod ranking;
 
 use crate::analysis::{
     can_reach_end, edge_order, is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge,
@@ -23,6 +23,10 @@ use crate::scoring::{
 use crate::unigram::DictionaryWeightScale;
 pub use cache::BeamPrefixCache;
 use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket, SnapshotReuseQuery};
+use edge_ranking::{
+    edge_can_reach_floor, rank_edge_entries_with_mode, BeamRankCache, EdgeRankRequest,
+    RankEdgeScratch,
+};
 use learned::{
     add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, PreparedBeamEdgeData,
 };
@@ -30,10 +34,6 @@ use learned::{
 use path::{candidate_has_permanent_user_entry, PathFlags};
 use path::{
     prune_paths, BeamPathReserve, BeamQuota, EdgeTokenRef, PartialPath, PathArena, PruneScratch,
-};
-use ranking::{
-    edge_can_reach_floor, rank_edge_entries_with_mode, BeamRankCache, EdgeRankRequest,
-    RankEdgeScratch,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
@@ -290,15 +290,15 @@ impl<T> Drop for CacheLease<T> {
 
 /// Encapsulates shared read-only services and cancellation for one beam decode.
 #[derive(Clone, Copy)]
-pub(super) struct BeamDecodeEnv<'a, 'cache, 'user> {
-    pub(super) dictionary: &'cache MemoryDictionary,
-    pub(super) settings: &'a BeamModelSettings,
-    pub(super) scoring: &'a BeamScoringContext<'user>,
-    pub(super) cancellation: Option<&'a AtomicBool>,
+pub(crate) struct BeamDecodeEnv<'a, 'cache, 'user> {
+    pub(crate) dictionary: &'cache MemoryDictionary,
+    pub(crate) settings: &'a BeamModelSettings,
+    pub(crate) scoring: &'a BeamScoringContext<'user>,
+    pub(crate) cancellation: Option<&'a AtomicBool>,
 }
 
 /// Encapsulates beam expansion, batch pruning, and score-floor invariants.
-pub(super) struct BeamLattice {
+pub(crate) struct BeamLattice {
     arena: PathArena,
     beams: Vec<Vec<PartialPath>>,
     pending_prune: Vec<bool>,
@@ -519,7 +519,7 @@ impl BeamLattice {
 
     /// Decodes complete paths reusing session-scoped prepared buckets and
     /// optional prefix beam cache from the preceding keystroke.
-    pub(super) fn decode(
+    pub(crate) fn decode(
         env: BeamDecodeEnv<'_, '_, '_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
@@ -529,7 +529,7 @@ impl BeamLattice {
         Self::decode_with_mode::<true>(env, analysis, search, previous_beam_cache, timings)
     }
 
-    pub(super) fn decode_with_mode<const PRUNE: bool>(
+    pub(crate) fn decode_with_mode<const PRUNE: bool>(
         env: BeamDecodeEnv<'_, '_, '_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,

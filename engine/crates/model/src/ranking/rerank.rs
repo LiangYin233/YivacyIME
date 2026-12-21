@@ -1,13 +1,11 @@
 //! The optional neural rerank pass over the top-ranked candidates.
 //!
-//! The reranker only returns an index order; the in-place permutation and the
-//! post-rerank trim stay here so display policy never learns about the model
-//! and the model never learns about [`RankedEntry`].
+//! The reranker only returns an index order; the in-place permutation stays
+//! here so display policy never learns about the model and the model never
+//! learns about [`RankedEntry`]. Post-rerank trimming lives in `quota`.
 
-use super::policy::{
-    is_full_ascii_sentence, token_shape_key, CandidateRole, SentenceQuota,
-    ShortSentenceShapeReserve,
-};
+use super::policy::CandidateRole;
+use super::quota::{token_shape_key, ShortSentenceShapeReserve};
 use super::{append_attribute, CandidateRanker, RERANK_PROTECTED_TOP_RANKS};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
@@ -41,7 +39,7 @@ pub(super) enum RerankChannel {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RerankScoring {
+pub(super) enum RerankScoring {
     Variant,
     Linear,
     Lexical,
@@ -75,7 +73,7 @@ fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, R
 }
 
 impl RerankScoring {
-    fn accepts_lexical_role(self, role: CandidateRole) -> bool {
+    pub(super) fn accepts_lexical_role(self, role: CandidateRole) -> bool {
         matches!(
             (self, role),
             (Self::NextCharacter, CandidateRole::SingleChar)
@@ -255,7 +253,7 @@ impl<'a> CandidateRanker<'a> {
             && entry.candidate.text.chars().count() <= max_candidate_chars
     }
 
-    fn max_rerank_candidate_chars(binding: RerankerBinding<'_>) -> usize {
+    pub(super) fn max_rerank_candidate_chars(binding: RerankerBinding<'_>) -> usize {
         let special_tokens = if binding.params.context_enabled && !binding.context.is_empty() {
             2
         } else {
@@ -431,108 +429,6 @@ impl<'a> CandidateRanker<'a> {
         Some((selected, RerankScoring::Linear))
     }
 
-    pub(super) fn trim_final_sentences(
-        &self,
-        ranked: &mut Vec<RankedEntry>,
-        sentence_limit: usize,
-        protected: &[String],
-    ) {
-        let is_protected_sentence = |entry: &RankedEntry| {
-            entry.candidate.has_attribute(CandidateAttribute::Onnx)
-                && protected.iter().any(|text| text == &entry.candidate.text)
-        };
-        let use_shape_reserve = sentence_limit == decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
-            && sentence_limit >= 2;
-        let mut reserved = ranked
-            .iter()
-            .filter(|entry| {
-                self.counts_toward_sentence_quota(entry)
-                    && !entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                    && is_protected_sentence(entry)
-            })
-            .count()
-            .min(sentence_limit);
-        let mut rejected = vec![None; ranked.len()];
-        let mut quota = SentenceQuota::new(0);
-        loop {
-            let ordinary_limit = sentence_limit.saturating_sub(reserved);
-            quota.reset(ordinary_limit);
-            let mut shape_tracker =
-                ShortSentenceShapeReserve::new(if use_shape_reserve { ordinary_limit } else { 0 });
-            let mut kept_protected = 0usize;
-            let mut kept_ordinary = 0usize;
-            for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
-                if !self.counts_toward_sentence_quota(entry)
-                    || entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                {
-                    *rejection = None;
-                    continue;
-                }
-                let candidate = &entry.candidate;
-                let ascii_reserved = is_full_ascii_sentence(
-                    candidate,
-                    CandidateRole::ComposedSentence,
-                    self.input_code_len,
-                );
-                if is_protected_sentence(entry) {
-                    *rejection = if kept_protected >= sentence_limit {
-                        Some("role_quota")
-                    } else {
-                        quota
-                            .accept_protected(&candidate.text, ascii_reserved)
-                            .err()
-                    };
-                    kept_protected += usize::from(rejection.is_none());
-                    continue;
-                }
-                if use_shape_reserve && !ascii_reserved {
-                    let shape = token_shape_key(entry);
-                    if shape_tracker.should_defer(shape)
-                        && quota.stem_allowed(&candidate.text, ascii_reserved)
-                    {
-                        shape_tracker.defer(pos);
-                        *rejection = Some("shape_reserve");
-                        continue;
-                    }
-                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
-                    if result.is_ok() {
-                        shape_tracker.record(shape);
-                        kept_ordinary += 1;
-                    }
-                    *rejection = result.err();
-                } else {
-                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
-                    if result.is_ok() {
-                        kept_ordinary += 1;
-                    }
-                    *rejection = result.err();
-                }
-            }
-            if let Some(pos) = shape_tracker.take_deferred() {
-                if kept_ordinary < ordinary_limit {
-                    rejected[pos] = quota
-                        .accept(&ranked[pos].candidate.text, false, false, false)
-                        .err();
-                }
-            }
-            if kept_protected == reserved {
-                break;
-            }
-            // Backfill slots lost to stem deduplication, preserving rank-order dedup.
-            // Increasing the ordinary quota can only reduce the protected survivors.
-            reserved = kept_protected;
-        }
-        let mut rejected = rejected.into_iter();
-        ranked.retain(|_entry| {
-            let reason = rejected.next().expect("one trim result per candidate");
-            #[cfg(feature = "evaluation-diagnostics")]
-            if let Some(reason) = reason {
-                super::diagnostics::record_post_rerank_trim(_entry, reason);
-            }
-            reason.is_none()
-        });
-    }
-
     /// Runs the rerank pass selected for this refresh; `None` when cancelled.
     pub(super) fn apply_rerank(
         &self,
@@ -593,8 +489,6 @@ impl<'a> CandidateRanker<'a> {
     }
 }
 
-#[cfg(feature = "evaluation-diagnostics")]
-mod diagnostics;
 #[cfg(test)]
 mod tests {
     include!("tests.rs");

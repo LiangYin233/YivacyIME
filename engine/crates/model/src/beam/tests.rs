@@ -1,6 +1,6 @@
 macro_rules! yivacy_tests {
     (beam) => {
-        use super::ranking::beam_rank_cache_key;
+        use super::edge_ranking::beam_rank_cache_key;
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::scoring::{
@@ -566,7 +566,7 @@ macro_rules! yivacy_tests {
             let mut scratch = RankEdgeScratch::new();
             macro_rules! rank {
                 ($path:expr, $ends_input:expr, $prepared_context:expr) => {
-                    ranking::rank_edge_entries_with_mode::<true>(
+                    edge_ranking::rank_edge_entries_with_mode::<true>(
                         &EdgeRankRequest {
                             env,
                             path: $path,
@@ -691,7 +691,7 @@ macro_rules! yivacy_tests {
             };
             macro_rules! rank {
                 ($path:expr) => {
-                    ranking::rank_edge_entries_with_mode::<true>(
+                    edge_ranking::rank_edge_entries_with_mode::<true>(
                         &EdgeRankRequest {
                             path: $path,
                             ..req_a
@@ -1594,7 +1594,7 @@ macro_rules! yivacy_tests {
             let path_ctx_miss = path_ctx(&arena, &path_miss, None);
 
             // First octagram suffix misses both full and static caches.
-            let first = ranking::rank_edge_entries_with_mode::<true>(
+            let first = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_a, false, Some(&ctx_a)),
                 &mut score_cache,
                 &mut rank_cache,
@@ -1613,7 +1613,7 @@ macro_rules! yivacy_tests {
                 .collect();
 
             // Distinct octagram suffix misses full cache (suffix stays in key) but hits static cache.
-            let second = ranking::rank_edge_entries_with_mode::<true>(
+            let second = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_b, false, Some(&ctx_b)),
                 &mut score_cache,
                 &mut rank_cache,
@@ -1627,7 +1627,7 @@ macro_rules! yivacy_tests {
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
 
             // Repeating the first suffix hits the full cache and reproduces exact scores and order.
-            let repeat_a = ranking::rank_edge_entries_with_mode::<true>(
+            let repeat_a = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_a, false, Some(&ctx_a)),
                 &mut score_cache,
                 &mut rank_cache,
@@ -1645,7 +1645,7 @@ macro_rules! yivacy_tests {
             assert_eq!(actual_a, expected_a);
 
             // Unmatched context with ends_input=true reuses static bucket and evaluates rear with 0 dynamic evals.
-            let rear_only = ranking::rank_edge_entries_with_mode::<true>(
+            let rear_only = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_miss, true, Some(&ctx_miss)),
                 &mut score_cache,
                 &mut rank_cache,
@@ -1741,7 +1741,7 @@ macro_rules! yivacy_tests {
                         let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
                         let mut pruned_rc = BeamRankCache::default();
                         let mut pruned_scratch = RankEdgeScratch::new();
-                        let pruned_status = ranking::rank_edge_entries_with_mode::<true>(
+                        let pruned_status = edge_ranking::rank_edge_entries_with_mode::<true>(
                             &req,
                             &mut pruned_sc,
                             &mut pruned_rc,
@@ -1753,7 +1753,7 @@ macro_rules! yivacy_tests {
                         let mut full_sc = BeamScoreCache::new(&mut full_oct);
                         let mut full_rc = BeamRankCache::default();
                         let mut full_scratch = RankEdgeScratch::new();
-                        let full_status = ranking::rank_edge_entries_with_mode::<false>(
+                        let full_status = edge_ranking::rank_edge_entries_with_mode::<false>(
                             &req,
                             &mut full_sc,
                             &mut full_rc,

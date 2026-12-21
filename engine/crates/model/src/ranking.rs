@@ -2,16 +2,21 @@
 //!
 //! [`CandidateRanker`] holds the scoring context for one refresh. It scores recalled
 //! candidates, then delegates each stage that carries its own rules: `merge`
-//! collapses duplicate paths, `policy` assigns display roles and quotas,
-//! `rerank` runs the optional neural pass, and `finalize` projects the text and
-//! resolves learning paths.
+//! collapses duplicate paths, `policy` assigns display roles and section layout,
+//! `quota` enforces bucket quotas, diversity, and post-rerank trimming,
+//! `rerank` runs the optional neural pass with rare readings from `char_readings`,
+//! and `finalize` projects the text and resolves learning paths.
 
+mod char_readings;
 #[cfg(feature = "evaluation-diagnostics")]
-pub(super) mod diagnostics;
+pub(crate) mod diagnostics;
 mod finalize;
 mod merge;
 mod policy;
+mod quota;
 mod rerank;
+
+pub use char_readings::DictionaryReranker;
 
 use crate::analysis::SegmentationAnalysis;
 use crate::entry::{CandidateMatchKind, RankedEntry};

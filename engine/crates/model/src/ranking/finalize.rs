@@ -1,17 +1,17 @@
 //! Blocked-candidate pruning, final projection, and learning-path resolution.
 
-use super::{CandidateRanker, CandidateRole};
+use super::{append_attribute, CandidateRanker, CandidateRole};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use yivacy_rules::{ranking_defaults, CandidateOverrideKind};
 use yivacy_types::{
-    is_cancelled, lookup_candidate_override, Candidate, CandidateMetadata, CandidateSource,
-    LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    is_cancelled, lookup_candidate_override, Candidate, CandidateAttribute, CandidateMetadata,
+    CandidateSource, LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 impl<'a> CandidateRanker<'a> {
-    /// Filters normalized candidate keys before blocked entries can consume bucket quotas.
+    /// Filters blocked entries and marks pinned ones before span deduplication and quotas.
     pub(super) fn retain_unblocked_indexed(
         &self,
         entries: &mut [RankedEntry],
@@ -25,10 +25,16 @@ impl<'a> CandidateRanker<'a> {
         for &head in heads.iter() {
             let entry = &mut entries[head as usize];
             self.ensure_token_path(entry, None, cancellation)?;
-            if self.is_blocked(entry) {
-                #[cfg(feature = "evaluation-diagnostics")]
-                super::diagnostics::drop_entry(entry, "blocked_override");
-                continue;
+            match self.override_kind(entry) {
+                Some(CandidateOverrideKind::Blocked) => {
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    super::diagnostics::drop_entry(entry, "blocked_override");
+                    continue;
+                }
+                Some(CandidateOverrideKind::Pinned) => {
+                    append_attribute(&mut entry.candidate.attributes, CandidateAttribute::Pinned);
+                }
+                None => {}
             }
             keep.push(head);
         }
@@ -36,15 +42,15 @@ impl<'a> CandidateRanker<'a> {
         Some(())
     }
 
-    fn is_blocked(&self, entry: &RankedEntry) -> bool {
-        self.scoring.user_context.is_some_and(|snapshot| {
+    fn override_kind(&self, entry: &RankedEntry) -> Option<CandidateOverrideKind> {
+        self.scoring.user_context.and_then(|snapshot| {
             lookup_candidate_override(
                 snapshot,
                 &entry.candidate.code,
                 &entry.candidate.text,
                 &entry.token_path,
             )
-            .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
+            .map(|(_, stored)| stored.kind)
         })
     }
 
@@ -86,7 +92,7 @@ impl<'a> CandidateRanker<'a> {
             return;
         }
 
-        let entry = RankedEntry {
+        let mut entry = RankedEntry {
             candidate: Candidate {
                 id: 0,
                 text: prefix_text,
@@ -109,8 +115,12 @@ impl<'a> CandidateRanker<'a> {
             is_prefix_completion: false,
             preserve_lookup_code: false,
         };
-        if self.is_blocked(&entry) {
-            return;
+        match self.override_kind(&entry) {
+            Some(CandidateOverrideKind::Blocked) => return,
+            Some(CandidateOverrideKind::Pinned) => {
+                append_attribute(&mut entry.candidate.attributes, CandidateAttribute::Pinned);
+            }
+            None => {}
         }
         let insert_idx = ranked
             .iter()
@@ -315,8 +325,9 @@ pub(super) fn display_span_winners<'a>(
     let mut suffixes = None;
     let mut partial_priority = |candidate: &Candidate| {
         let span = usize::from(candidate.consumed_code_len);
+        let pinned = candidate.has_attribute(CandidateAttribute::Pinned);
         let words = suffixes.get_or_insert_with(|| suffix_word_counts(analysis, dictionary))[span];
-        (std::cmp::Reverse(words), candidate.score_q16, span)
+        (pinned, std::cmp::Reverse(words), candidate.score_q16, span)
     };
     // Pick the split independently so a valid tail cannot unconditionally
     // displace a higher-scoring correction of the whole input (nihaoo).
@@ -331,15 +342,23 @@ pub(super) fn display_span_winners<'a>(
     for (index, candidate) in candidates.enumerate() {
         let choices = winners.entry(&candidate.text).or_default();
         if usize::from(candidate.consumed_code_len) == len {
-            if choices
-                .full
-                .is_none_or(|(_, old)| old.is_correction() && !candidate.is_correction())
-            {
+            if choices.full.is_none_or(|(_, old)| {
+                (old.is_correction() && !candidate.is_correction())
+                    || (old.is_correction() == candidate.is_correction()
+                        && candidate.has_attribute(CandidateAttribute::Pinned)
+                        && !old.has_attribute(CandidateAttribute::Pinned))
+            }) {
                 choices.full = Some((index, candidate));
             }
         } else if choices.partial.is_none_or(|(_, old)| {
-            candidate.consumed_code_len != old.consumed_code_len
-                && partial_priority(candidate) > partial_priority(old)
+            let new_pinned = candidate.has_attribute(CandidateAttribute::Pinned);
+            let old_pinned = old.has_attribute(CandidateAttribute::Pinned);
+            if new_pinned != old_pinned {
+                new_pinned
+            } else {
+                candidate.consumed_code_len != old.consumed_code_len
+                    && partial_priority(candidate) > partial_priority(old)
+            }
         }) {
             choices.partial = Some((index, candidate));
         }
@@ -347,7 +366,9 @@ pub(super) fn display_span_winners<'a>(
     for choices in winners.into_values() {
         let index = match (choices.full, choices.partial) {
             (Some((_, full)), Some((i, partial)))
-                if full.is_correction() && partial.score_q16 > full.score_q16 =>
+                if full.is_correction()
+                    && (partial.has_attribute(CandidateAttribute::Pinned)
+                        || partial.score_q16 > full.score_q16) =>
             {
                 i
             }

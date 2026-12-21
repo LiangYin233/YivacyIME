@@ -7,11 +7,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_extensions::ExtensionTrigger;
-use yivacy_rules::{CandidateOverrideKind, OpenCcProfile};
+use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    is_cancelled, lookup_candidate_override, Candidate, CandidateAttribute, CandidateMetadata,
-    CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSelectionSignal, LearningToken,
-    YivacyError,
+    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode,
+    LearningSelectionSignal, LearningToken, YivacyError,
 };
 
 pub(super) struct CandidateInput {
@@ -248,35 +247,17 @@ pub(super) fn candidate_selection_signal(
 }
 
 /// Stably moves every pinned candidate to the front, leaving the rest in order.
-///
-/// Promoted rows also carry [`CandidateAttribute::Pinned`], so the UI can mark
-/// them and offer the action that unpins them.
-fn promote_pinned(
-    snapshot: &dyn ContextScoreSnapshot,
-    candidates: &mut Vec<Candidate>,
-    learning: &CandidateLearning,
-) {
-    let is_pinned = |candidate: &Candidate| {
-        learning
-            .metadata(candidate.id)
-            .and_then(|metadata| {
-                lookup_candidate_override(
-                    snapshot,
-                    &candidate.code,
-                    &metadata.canonical_text,
-                    &metadata.token_path,
-                )
-            })
-            .is_some_and(|(_, entry)| entry.kind == CandidateOverrideKind::Pinned)
-    };
-    if !candidates.iter().any(is_pinned) {
+fn promote_pinned(candidates: &mut Vec<Candidate>) {
+    if !candidates
+        .iter()
+        .any(|candidate| candidate.has_attribute(CandidateAttribute::Pinned))
+    {
         return;
     }
     let mut pinned = Vec::new();
     let mut rest = Vec::with_capacity(candidates.len());
-    for mut candidate in candidates.drain(..) {
-        if is_pinned(&candidate) {
-            candidate.attributes.push(CandidateAttribute::Pinned);
+    for candidate in candidates.drain(..) {
+        if candidate.has_attribute(CandidateAttribute::Pinned) {
             pinned.push(candidate);
         } else {
             rest.push(candidate);
@@ -476,8 +457,8 @@ impl Engine {
         else {
             return Ok(None);
         };
-        if let Some(snapshot) = user_context_snapshot.as_deref() {
-            promote_pinned(snapshot, &mut candidates, &learning);
+        if user_context_snapshot.is_some() {
+            promote_pinned(&mut candidates);
         }
         Ok(Some(CandidateComputation {
             #[cfg(feature = "benchmark-timings")]

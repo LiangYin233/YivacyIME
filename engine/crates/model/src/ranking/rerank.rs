@@ -419,6 +419,10 @@ impl<'a> CandidateRanker<'a> {
                 if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
                     continue;
                 }
+                if entry.candidate.has_attribute(CandidateAttribute::Pinned) {
+                    *rejection = None;
+                    continue;
+                }
                 let candidate = &entry.candidate;
                 let ascii_reserved = is_full_ascii_sentence(
                     candidate,
@@ -456,7 +460,9 @@ impl<'a> CandidateRanker<'a> {
     pub(super) fn trim_short_sentences(&self, ranked: &mut Vec<RankedEntry>) {
         let mut sentences = 0;
         ranked.retain(|entry| {
-            if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
+            if entry.candidate.has_attribute(CandidateAttribute::Pinned)
+                || self.classify_candidate(entry) != CandidateRole::ComposedSentence
+            {
                 return true;
             }
             sentences += 1;

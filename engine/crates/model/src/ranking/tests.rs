@@ -526,6 +526,74 @@ macro_rules! yivacy_tests {
                 display_span_winners(rows.iter(), &analysis, &dict).collect::<Vec<_>>(),
                 [false, true, false]
             );
+
+            // Pinned partial priority rules: ordinary full > pinned partial > unpinned partial / full correction.
+            let dict = make_dict(&[
+                ("cha", "差", 5_000, &["cha"] as &[&str]),
+                ("chai", "差", 5_000, &["chai"]),
+                ("shi", "是", 5_000, &["shi"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "chaishi", 0);
+            let mut cha_pinned = merge_candidate("差", "cha", 100);
+            cha_pinned.consumed_code_len = 3;
+            cha_pinned.attributes.push(CandidateAttribute::Pinned);
+            let mut chai_unpinned = merge_candidate("差", "chai", 500);
+            chai_unpinned.consumed_code_len = 4;
+            assert_eq!(
+                display_span_winners(
+                    [chai_unpinned.clone(), cha_pinned.clone()].iter(),
+                    &analysis,
+                    &dict,
+                )
+                .collect::<Vec<_>>(),
+                [false, true]
+            );
+
+            let mut full_correction = merge_candidate("差", "chaishi", 999);
+            full_correction.consumed_code_len = 7;
+            full_correction.attributes.push(CandidateAttribute::Correction);
+            assert_eq!(
+                display_span_winners(
+                    [full_correction, chai_unpinned.clone(), cha_pinned.clone()].iter(),
+                    &analysis,
+                    &dict,
+                )
+                .collect::<Vec<_>>(),
+                [false, false, true]
+            );
+
+            let mut chai_pinned = chai_unpinned.clone();
+            chai_pinned.attributes.push(CandidateAttribute::Pinned);
+            assert_eq!(
+                display_span_winners(
+                    [cha_pinned.clone(), chai_pinned].iter(),
+                    &analysis,
+                    &dict,
+                )
+                .collect::<Vec<_>>(),
+                [false, true]
+            );
+
+            // Same-span collision (e.g. after OpenCC projection) keeps the pinned entry.
+            let mut same_span_unpinned = merge_candidate("差", "chai", 900);
+            same_span_unpinned.consumed_code_len = 3;
+            assert_eq!(
+                display_span_winners(
+                    [same_span_unpinned, cha_pinned.clone()].iter(),
+                    &analysis,
+                    &dict,
+                )
+                .collect::<Vec<_>>(),
+                [false, true]
+            );
+
+            // Ordinary full match beats a pinned partial.
+            let chai_analysis = SegmentationAnalysis::new(&dict, "chai", 0);
+            assert_eq!(
+                display_span_winners([cha_pinned, chai_unpinned].iter(), &chai_analysis, &dict)
+                    .collect::<Vec<_>>(),
+                [false, true]
+            );
         }
 
         #[test]

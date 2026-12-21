@@ -15,7 +15,9 @@ use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
 use std::ops::Range;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
-use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
+use yivacy_types::{
+    Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, LearningToken,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CandidateRole {
@@ -532,6 +534,9 @@ impl<'a> CandidateRanker<'a> {
         let mut mixed_dedup = MixedSentenceDedup::default();
         tagged.retain(|&(idx, role)| {
             let entry = &candidates[idx as usize];
+            if entry.candidate.has_attribute(CandidateAttribute::Pinned) {
+                return true;
+            }
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
             let mut mixed_key = None;

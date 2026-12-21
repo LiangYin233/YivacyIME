@@ -2548,5 +2548,102 @@ macro_rules! yivacy_tests {
                 "exactly one candidate behind the quota must take the freed slot: {refilled:?}"
             );
         }
+
+        #[test]
+        fn pinned_reading_survives_span_deduplication_with_real_store() {
+            let db = TempDb::new("compute-pinned-reading-spans");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("差", ["cha"], 5_000),
+                DictionaryEntry::from_syllables("差", ["chai"], 6_000),
+                DictionaryEntry::from_syllables("是", ["shi"], 10_000),
+                DictionaryEntry::from_syllables("书", ["shu"], 5_000),
+                DictionaryEntry::from_syllables("数", ["shu"], 4_000),
+                DictionaryEntry::from_syllables("数", ["shuo"], 6_000),
+                DictionaryEntry::from_syllables("都", ["du"], 5_000),
+                DictionaryEntry::from_syllables("都", ["dou"], 8_000),
+                DictionaryEntry::from_syllables("会", ["hui"], 10_000),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_learning_sink(Arc::clone(&store));
+            let pin = |code: &str, text: &str| {
+                store
+                    .set_override(
+                        code.to_owned(),
+                        text.to_owned(),
+                        yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned),
+                    )
+                    .unwrap();
+            };
+            let clear = |code: &str, text: &str| {
+                store.clear_override(code.to_owned(), text.to_owned()).unwrap();
+            };
+            let run = |code: &str| engine.compute(&compute_input(code), None).unwrap().unwrap();
+            let count_text = |res: &CandidateComputation, text: &str| {
+                res.candidates.iter().filter(|c| c.text == text).count()
+            };
+            let pinned_attr_count = |c: &Candidate| {
+                c.attributes
+                    .iter()
+                    .filter(|&&attr| attr == CandidateAttribute::Pinned)
+                    .count()
+            };
+
+            pin("cha", "差");
+            let chaishi = run("chaishi");
+            assert_eq!(count_text(&chaishi, "差"), 1);
+            assert_eq!(chaishi.candidates[0].text, "差");
+            assert_eq!(chaishi.candidates[0].consumed_code_len, 3);
+            assert_eq!(pinned_attr_count(&chaishi.candidates[0]), 1);
+
+            let chait = run("chait");
+            assert_eq!(count_text(&chait, "差"), 1);
+            assert_eq!(chait.candidates[0].text, "差");
+            assert_eq!(chait.candidates[0].consumed_code_len, 3);
+            assert_eq!(pinned_attr_count(&chait.candidates[0]), 1);
+
+            let chai = run("chai");
+            assert_eq!(count_text(&chai, "差"), 1);
+            let chai_cand = chai.candidates.iter().find(|c| c.text == "差").unwrap();
+            assert_eq!(chai_cand.consumed_code_len, 4);
+
+            pin("shu", "书");
+            let shur_shu = run("shur");
+            assert_eq!(count_text(&shur_shu, "书"), 1);
+            assert_eq!(shur_shu.candidates[0].text, "书");
+            assert_eq!(pinned_attr_count(&shur_shu.candidates[0]), 1);
+            clear("shu", "书");
+
+            pin("shu", "数");
+            let shur_count = run("shur");
+            assert_eq!(count_text(&shur_count, "数"), 1);
+            assert_eq!(shur_count.candidates[0].text, "数");
+            assert_eq!(pinned_attr_count(&shur_count.candidates[0]), 1);
+
+            // `shuod` splits the valid syllable `shuo` on an ambiguous `o` seam, so `shuo -> 数`
+            // must not inherit the pin from `shu -> 数`; an explicit separator recalls `shu -> 数`.
+            let shuod = run("shuod");
+            assert_eq!(count_text(&shuod, "数"), 1, "shuod: {:?}", shuod.candidates);
+            let shuod_cand = shuod.candidates.iter().find(|c| c.text == "数").unwrap();
+            assert_eq!(shuod_cand.consumed_code_len, 4);
+            assert_eq!(pinned_attr_count(shuod_cand), 0);
+
+            let shu_od = run("shu'od");
+            assert_eq!(count_text(&shu_od, "数"), 1, "shu'od: {:?}", shu_od.candidates);
+            assert_eq!(shu_od.candidates[0].text, "数");
+            assert_eq!(shu_od.candidates[0].consumed_code_len, 4);
+            assert_eq!(pinned_attr_count(&shu_od.candidates[0]), 1);
+
+            pin("du", "都");
+            let duhui = run("duhui");
+            assert_eq!(duhui.candidates[0].text, "都");
+            assert_eq!(duhui.candidates[0].consumed_code_len, 2);
+            assert_eq!(pinned_attr_count(&duhui.candidates[0]), 1);
+
+            let douhui = run("douhui");
+            let dou_cand = douhui.candidates.iter().find(|c| c.text == "都").unwrap();
+            assert_eq!(pinned_attr_count(dou_cand), 0);
+        }
     };
 }

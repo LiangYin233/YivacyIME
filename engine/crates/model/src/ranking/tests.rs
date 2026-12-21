@@ -597,6 +597,33 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn short_sentence_quota_reserves_last_slot_for_alternate_shape() {
+            let dict = make_dict(&[
+                ("qing", "请", 2_000, &["qing"] as &[&str]),
+                ("qingyue", "清乐", 500, &["qing", "yue"]),
+                ("qingyue", "清月", 490, &["qing", "yue"]),
+                ("qingyue", "清越", 480, &["qing", "yue"]),
+                ("zai", "在", 5_000, &["zai"]),
+                ("zai", "再", 4_900, &["zai"]),
+                ("yuezai", "约在", 520, &["yue", "zai"]),
+            ]);
+            let texts: Vec<String> = refresh_with(
+                &dict,
+                None,
+                None,
+                None,
+                "qingyuezai",
+                &Default::default(),
+            )
+            .candidates
+            .into_iter()
+            .filter(|(c, _)| c.consumed_code_len == 10)
+            .map(|(c, _)| c.text)
+            .collect();
+            assert_eq!(texts, ["清乐在", "清乐再", "清月在", "清月再", "请约在"]);
+        }
+
+        #[test]
         fn indexed_merge_and_policy_preserve_ties_distinct_spans_stems_and_mixed_dedup() {
             // Same text with different consumed_code_len both survive and break ties by shorter span.
             let mut short_span = merge_candidate("同文", "ni", 500);

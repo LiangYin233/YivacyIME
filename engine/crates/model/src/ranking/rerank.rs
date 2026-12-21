@@ -4,7 +4,10 @@
 //! post-rerank trim stay here so display policy never learns about the model
 //! and the model never learns about [`RankedEntry`].
 
-use super::policy::{is_full_ascii_sentence, CandidateRole, SentenceQuota};
+use super::policy::{
+    is_full_ascii_sentence, token_shape_key, CandidateRole, SentenceQuota,
+    ShortSentenceShapeReserve,
+};
 use super::{append_attribute, CandidateRanker, RERANK_PROTECTED_TOP_RANKS};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
@@ -285,6 +288,13 @@ impl<'a> CandidateRanker<'a> {
         let mut indices = Vec::with_capacity(limit);
         indices.push(0);
         let mut composed_sentences = usize::from(first_role == CandidateRole::ComposedSentence);
+        let mut shape_tracker = ShortSentenceShapeReserve::new(
+            decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES,
+        );
+        if first_role == CandidateRole::ComposedSentence {
+            shape_tracker.record(token_shape_key(first));
+        }
+        let mut deferred_shape_index: Option<usize> = None;
         for (index, entry) in ranked.iter().enumerate().skip(1) {
             if indices.len() == limit {
                 break;
@@ -297,9 +307,22 @@ impl<'a> CandidateRanker<'a> {
                 if composed_sentences >= decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES {
                     continue;
                 }
+                let shape = token_shape_key(entry);
+                if shape_tracker.should_defer(shape) {
+                    deferred_shape_index.get_or_insert(index);
+                    continue;
+                }
+                shape_tracker.record(shape);
                 composed_sentences += 1;
             }
             indices.push(index);
+        }
+        if indices.len() < limit
+            && composed_sentences < decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES
+        {
+            if let Some(index) = deferred_shape_index {
+                indices.push(index);
+            }
         }
         (indices.len() >= 2).then_some((indices, scoring))
     }
@@ -346,10 +369,16 @@ impl<'a> CandidateRanker<'a> {
             }
         };
         let mut composed_sentences = 0usize;
+        let mut shape_tracker = ShortSentenceShapeReserve::new(if channel == RerankChannel::Long {
+            0
+        } else {
+            max_composed_sentences
+        });
+        let mut deferred_shape_index: Option<usize> = None;
         let eligible = ranked
             .iter()
             .enumerate()
-            .filter(|(_, entry)| {
+            .filter(|&(index, entry)| {
                 if !self.is_rerank_eligible(entry, max_candidate_chars)
                     || entry.candidate.text.chars().count() < min_chars
                 {
@@ -359,18 +388,29 @@ impl<'a> CandidateRanker<'a> {
                     if composed_sentences >= max_composed_sentences {
                         return false;
                     }
+                    let shape = token_shape_key(entry);
+                    if shape_tracker.should_defer(shape) {
+                        deferred_shape_index.get_or_insert(index);
+                        return false;
+                    }
+                    shape_tracker.record(shape);
                     composed_sentences += 1;
                 }
                 true
             })
             .map(|(index, _)| index);
-        let selected = if channel == RerankChannel::Variant {
+        let mut selected: Vec<usize> = if channel == RerankChannel::Variant {
             variant_slots(eligible, limit, |&index| {
                 ranked[index].candidate.is_correction()
             })
         } else {
             eligible.take(limit).collect()
         };
+        if selected.len() < limit && composed_sentences < max_composed_sentences {
+            if let Some(index) = deferred_shape_index {
+                selected.push(index);
+            }
+        }
         let &[first, second, ..] = selected.as_slice() else {
             return None;
         };
@@ -458,16 +498,37 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(super) fn trim_short_sentences(&self, ranked: &mut Vec<RankedEntry>) {
-        let mut sentences = 0;
-        ranked.retain(|entry| {
+        let limit = decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES;
+        let mut shape_tracker = ShortSentenceShapeReserve::new(limit);
+        let mut sentences = 0usize;
+        let mut deferred: Option<usize> = None;
+        let mut keep = vec![false; ranked.len()];
+        for (pos, entry) in ranked.iter().enumerate() {
             if entry.candidate.has_attribute(CandidateAttribute::Pinned)
                 || self.classify_candidate(entry) != CandidateRole::ComposedSentence
             {
-                return true;
+                keep[pos] = true;
+                continue;
             }
+            if sentences >= limit {
+                continue;
+            }
+            let shape = token_shape_key(entry);
+            if shape_tracker.should_defer(shape) {
+                deferred.get_or_insert(pos);
+                continue;
+            }
+            shape_tracker.record(shape);
             sentences += 1;
-            sentences <= decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
-        });
+            keep[pos] = true;
+        }
+        if let Some(pos) = deferred {
+            if sentences < limit {
+                keep[pos] = true;
+            }
+        }
+        let mut keep_iter = keep.into_iter();
+        ranked.retain(|_| keep_iter.next().expect("one trim result per candidate"));
     }
 
     /// Runs the rerank pass selected for this refresh; `false` when cancelled.

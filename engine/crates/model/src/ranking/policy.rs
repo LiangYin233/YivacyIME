@@ -109,6 +109,11 @@ impl<'a> SentenceQuota<'a> {
         }
     }
 
+    pub(super) fn stem_allowed(&self, text: &'a str, ascii: bool) -> bool {
+        Self::stem(text, ascii)
+            .is_none_or(|stem| usize::from(self.stem_count(stem)) < MAX_SENTENCES_PER_STEM)
+    }
+
     pub(super) fn accept(
         &mut self,
         text: &'a str,
@@ -204,6 +209,61 @@ pub(super) fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
 }
 
 pub(super) const MAX_SENTENCES_PER_STEM: usize = 2;
+
+/// Encodes a composed sentence's token-length layout (token count and up to
+/// four leading token char lengths) to distinguish splits like `[2, 1]` and `[1, 2]`.
+pub(super) fn token_shape_key(entry: &RankedEntry) -> Option<u32> {
+    if entry.token_path.len() < 2 {
+        return None;
+    }
+    let mut key = (entry.token_path.len().min(15) as u32) << 28;
+    for (shift, token) in entry.token_path.iter().take(4).enumerate() {
+        let len = token.text.chars().count().min(127) as u32;
+        key |= len << (shift * 7);
+    }
+    Some(key)
+}
+
+/// Reserves the last short-sentence slot for an alternate segmentation shape
+/// when every leading candidate shares the same token-length layout.
+pub(super) struct ShortSentenceShapeReserve {
+    limit: usize,
+    seen: usize,
+    first_shape: Option<u32>,
+    has_alt_shape: bool,
+}
+
+impl ShortSentenceShapeReserve {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            seen: 0,
+            first_shape: None,
+            has_alt_shape: false,
+        }
+    }
+
+    pub(super) fn should_defer(&self, shape: Option<u32>) -> bool {
+        self.limit >= 2
+            && self.seen + 1 == self.limit
+            && !self.has_alt_shape
+            && self.first_shape.is_some()
+            && shape == self.first_shape
+    }
+
+    pub(super) fn record(&mut self, shape: Option<u32>) {
+        if self.seen == 0 {
+            self.first_shape = shape;
+        } else if shape != self.first_shape {
+            self.has_alt_shape = true;
+        }
+        self.seen += 1;
+    }
+
+    pub(super) fn needs_backfill(&self) -> bool {
+        self.seen < self.limit
+    }
+}
 
 fn is_ascii_word_text(text: &str) -> bool {
     text.bytes().any(|byte| byte.is_ascii_alphabetic())
@@ -532,14 +592,26 @@ impl<'a> CandidateRanker<'a> {
             ..BucketCounts::default()
         };
         let mut mixed_dedup = MixedSentenceDedup::default();
-        tagged.retain(|&(idx, role)| {
+        let reserve_alt_shape = min_sentence_limit.is_none()
+            && sentence_limit == decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+            && effective_sentence_limit >= 2;
+        let mut shape_reserve = ShortSentenceShapeReserve::new(if reserve_alt_shape {
+            effective_sentence_limit
+        } else {
+            0
+        });
+        let mut deferred_last_sentence: Option<usize> = None;
+        let mut keep = vec![false; tagged.len()];
+        for (pos, &(idx, role)) in tagged.iter().enumerate() {
             let entry = &candidates[idx as usize];
             if entry.candidate.has_attribute(CandidateAttribute::Pinned) {
-                return true;
+                keep[pos] = true;
+                continue;
             }
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
             let mut mixed_key = None;
+            let mut shape = None;
             if role == CandidateRole::ComposedSentence {
                 if is_ascii_reserved {
                     if entry.uses_penalized_embedded_literal
@@ -548,7 +620,7 @@ impl<'a> CandidateRanker<'a> {
                     {
                         #[cfg(feature = "evaluation-diagnostics")]
                         super::diagnostics::drop_entry(entry, "embedded_literal");
-                        return false;
+                        continue;
                     }
                     let (effective_score, margin) = if entry.uses_penalized_embedded_literal {
                         (
@@ -573,21 +645,32 @@ impl<'a> CandidateRanker<'a> {
                                 "junk_sentence_margin"
                             },
                         );
-                        return false;
+                        continue;
                     }
                     let key = MixedSentenceKey::from_text(&entry.candidate.text);
                     if !mixed_dedup.allows(&key, entry.candidate.score_q16) {
                         #[cfg(feature = "evaluation-diagnostics")]
                         super::diagnostics::drop_entry(entry, "mixed_dedup");
-                        return false;
+                        continue;
                     }
                     mixed_key = Some(key);
-                } else if best_exact_full_word_score.is_some_and(|best_word| {
-                    entry.candidate.score_q16 < best_word.saturating_sub(junk_sentence_margin)
-                }) {
-                    #[cfg(feature = "evaluation-diagnostics")]
-                    super::diagnostics::drop_entry(entry, "junk_sentence_margin");
-                    return false;
+                } else {
+                    if best_exact_full_word_score.is_some_and(|best_word| {
+                        entry.candidate.score_q16 < best_word.saturating_sub(junk_sentence_margin)
+                    }) {
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        super::diagnostics::drop_entry(entry, "junk_sentence_margin");
+                        continue;
+                    }
+                    if reserve_alt_shape {
+                        shape = token_shape_key(entry);
+                        if shape_reserve.should_defer(shape)
+                            && counts.sentences.stem_allowed(&entry.candidate.text, false)
+                        {
+                            deferred_last_sentence.get_or_insert(pos);
+                            continue;
+                        }
+                    }
                 }
             }
             if counts.accept(
@@ -599,16 +682,25 @@ impl<'a> CandidateRanker<'a> {
             ) {
                 if let Some(key) = mixed_key {
                     mixed_dedup.record(key, entry.candidate.score_q16);
+                } else if role == CandidateRole::ComposedSentence && reserve_alt_shape {
+                    shape_reserve.record(shape);
                 }
-                true
+                keep[pos] = true;
             } else {
                 #[cfg(feature = "evaluation-diagnostics")]
                 if role != CandidateRole::ComposedSentence {
                     super::diagnostics::drop_entry(entry, "role_quota");
                 }
-                false
             }
-        });
+        }
+        // Backfill the reserved slot if no alternate segmentation shape existed.
+        if let Some(pos) = deferred_last_sentence {
+            if shape_reserve.needs_backfill() {
+                keep[pos] = true;
+            }
+        }
+        let mut keep_iter = keep.into_iter();
+        tagged.retain(|_| keep_iter.next().expect("one decision per candidate"));
         (tagged, sentence_limit)
     }
 

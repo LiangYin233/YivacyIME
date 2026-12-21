@@ -1,156 +1,101 @@
-YivacyIME LM v6 (YivacyIME-LM v6) Model Package - LICENSES and Source Record
-===========================================================================
+# YivacyIME LM v6 — Licenses and attribution
 
-Package contents: yivacyime_lm_v6.int8.onnx (static QDQ INT8 weights derived from
-the YivacyIME-LM v6 checkpoint), tokenizer.json (7,320-char vocabulary),
-reranker.json (27-dim linear fusion weights, protocol version=1), and this file.
+These records describe the sources used by the reranker. They do not grant
+additional redistribution rights. Review the mixed terms for Fineweb-Edu-Chinese
+and shibing624/medical before redistributing model weights.
 
-Model version: YivacyIME LM v6 (M1 architecture, 24.7M parameters, character-level
-7,320 vocabulary, RMSNorm + RoPE + SwiGLU, tied embeddings). Training lineage:
-Stage 1 pretraining plus Stage 2 targeted annealing over the clean v6 five-domain
-corpus shards (lccc / c4 / edu_v3 / wiki / medical), which aggregate the v3, v4,
-v5 and v6 corpus versions and the sources recorded below. The 27-dim fusion
-weights were refit on ranking features scored by the v6 INT8 model; the
-contextual policy constants are char_prior_weight=0.15,
-lexical_exact_word_overturn_min_delta=1.60, char_rare_reading_share_threshold=0.05.
-This file aggregates existing repository license records; it does not assert
-broader redistribution rights than those records declare. Sources with mixed
-upstream terms (for example shibing624/medical and the Fineweb-Edu-Chinese
-community terms) should be reviewed before public model-weight redistribution.
+## Training data and language resources
 
-==========================================================================
-SECTION A - Base corpus and tooling sources
-==========================================================================
-
-### 1. LCCC (Large-scale Cleaned Chinese Conversation)
+### LCCC (Large-scale Cleaned Chinese Conversation)
 
 - Source: https://huggingface.co/datasets/silver/lccc
 - Upstream project: https://github.com/thu-coai/CDial-GPT
 - License: MIT
-- Usage: v3 corpus base; v6 `daily` source (LCCC Base train tail).
 
-### 2. Fineweb-Edu-Chinese-V2.1
+### Fineweb-Edu-Chinese-V2.1
 
 - Source: https://huggingface.co/datasets/opencsg/Fineweb-Edu-Chinese-V2.1
 - License: Apache-2.0 tag plus OpenCSG Community License terms (commercial use
-  permitted with conditions; review before redistribution).
-- Usage: v3 `edu_v3` domain (high-score 3_4 / 4_5 slices).
+  permitted with conditions).
 
-### 3. SmolTalk-Chinese (everyday subset)
+### SmolTalk-Chinese (everyday subset)
 
 - Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
 - License: Apache-2.0
-- Usage: v3 corpus everyday subset.
 
-### 4. Chinese Wikipedia (20231101.zh)
+### Chinese Wikipedia (20231101.zh)
 
 - Source: https://huggingface.co/datasets/wikimedia/wikipedia
 - License: CC BY-SA 3.0 and GFDL
 - Attribution: Wikipedia contributors, Wikimedia Foundation
-- Usage: v3 `wiki` domain and clean-domain continuation shard.
 
-### 5. pinyin-data（多音字读音表）
+### pinyin-data（多音字读音表）
 
 - Source: https://github.com/mozillazg/pinyin-data
 - License: MIT
-- Usage: data/pinyin_data.txt 与 Rust pinyin crate 0.11.0 使用同一份读音数据，
-  用于 Python 特征工程与引擎多音字解析 100% 对齐。
 
-### 6. Wanxiang Pinyin dictionaries (万象拼音)
+### Wanxiang Pinyin dictionaries (万象拼音)
 
 - Source: https://github.com/amzxyz/rime-wanxiang-data and https://github.com/amzxyz/RIME-LMDG
-- License: CC-BY-4.0
+- License: CC BY 4.0
 - Attribution: rime-wanxiang (万象拼音) by amzxyz and contributors
 
-### 7. Wanxiang grammar model
+### Wanxiang grammar model
 
 - Source: https://github.com/amzxyz/rime_wanxiang
-- License: CC-BY-4.0
+- License: CC BY 4.0
 - Attribution: rime-wanxiang (万象拼音) by amzxyz and contributors
 
-### 8. data/curated_daily_v3.txt
+### Curated daily scenarios
 
-- Repository-authored daily-scenario lines (217 lines x 200 repeats), self-built.
+Original YivacyIME material (data/curated_daily_v3.txt).
 
-==========================================================================
-SECTION B - v4 / v5 / v6 incremental and clean-domain training sources
-==========================================================================
-
-### B1. LCCC Base (LCCC Base train split, tail dialogues)
-
-- Dataset: LCCC (Large-scale Cleaned Chinese Conversation), Base train split
-- Source: https://huggingface.co/datasets/silver/lccc
-- License: MIT (see data/raw/lccc/LICENSE)
-- Usage: v6 `daily` source; cleaned and deduplicated against v3/v6/eval.
-
-### B2. CrossWOZ
+### CrossWOZ
 
 - Source: https://github.com/thu-coai/CrossWOZ
-- License: Apache-2.0 (see data/raw/crosswoz/LICENSE.txt)
-- Usage: v4 user utterances; v6 `service` system replies (train split).
+- License: Apache-2.0
 
-### B3. KdConv (Zhou et al., ACL 2020)
+### KdConv
 
 - Source: https://github.com/thu-coai/KdConv
-- License: Apache-2.0 (see data/raw/kdconv/LICENSE.txt)
+- License: Apache-2.0
 - Citation: Zhou, Zheng, Huang, Huang, Zhu (ACL 2020)
-- Usage: v5 film / music / travel train dialogues.
 
-### B4. Amazon MASSIVE 1.1 (zh-CN)
+### Amazon MASSIVE 1.1 (zh-CN)
 
 - Source: https://huggingface.co/datasets/AmazonScience/massive
-- License: CC BY 4.0, Copyright Amazon.com Inc. or its affiliates
-  (see data/raw/massive/LICENSE.txt)
-- Usage: v4 zh-CN `utt` (partition=train).
+- License: CC BY 4.0
+- Copyright Amazon.com Inc. or its affiliates
 
-### B5. Google FLEURS (cmn_hans_cn train)
+### Google FLEURS (cmn_hans_cn train)
 
 - Source: https://huggingface.co/datasets/google/fleurs
-- License: CC BY 4.0 (see data/raw/fleurs/LICENSE.txt)
+- License: CC BY 4.0
 - Attribution: Conneau et al. (2022), Google FLEURS
-- Usage: v5 cmn_hans_cn train transcript column, cross-speaker deduplicated.
 
-### B6. OpenAssistant oasst2 (zh train)
+### OpenAssistant oasst2 (zh train)
 
 - Source: https://huggingface.co/datasets/OpenAssistant/oasst2
-- License: Apache-2.0 (see data/raw/oasst2/README.md)
-- Usage: v6 filtered Chinese human-authored train messages (approved, at least
-  two reviews, mean quality >= 0.7, selected risk labels without positive votes).
+- License: Apache-2.0
 
-### B7. Chinese C4 (shjwudp/chinese-c4)
+### Chinese C4
 
 - Source: https://huggingface.co/datasets/shjwudp/chinese-c4
-- License: CC BY 4.0 (shjwudp/chinese-c4 dataset authors; underlying web text via
-  CommonCrawl)
-- Usage: clean-domain `c4` shard (shards 0-1, document-hash split; eval docs excluded).
+- License: CC BY 4.0
+- Attribution: shjwudp/chinese-c4 dataset authors, with web text from Common Crawl
 
-### B8. shibing624/medical (pretrain files only)
+### shibing624/medical (pretrain files only)
 
 - Source: https://huggingface.co/datasets/shibing624/medical
 - Files: pretrain/train_encyclopedia.json, pretrain/medical_book_zh.json
 - License: Apache-2.0 declared by the dataset publisher; upstream components are
-  mixed (huatuo_encyclopedia_qa / MedQA textbook text). Review before commercial
-  redistribution.
-- Usage: clean-domain `medical` shard; OCR/typo noise filtered, eval docs excluded.
+  mixed (huatuo_encyclopedia_qa / MedQA textbook text).
 
-==========================================================================
-SECTION C - Fixed runtime assets and evaluation-only notes
-==========================================================================
+Training text was normalized, filtered, and deduplicated. Traditional Chinese
+characters were converted to simplified Chinese.
 
-- ONNX Runtime 1.23.x (onnxruntime.dll) - MIT.
-- Rust pinyin crate 0.11.0 uses pinyin-data (MIT).
-- YivacyIME engine / reranker source - MIT (repository LICENSE).
-- This package contains no evaluation-only corpus text. Independent acceptance
-  and reserve pools were kept out of training and are not redistributed here.
+## Software
 
-==========================================================================
-SECTION D - Handling rules applied
-==========================================================================
-
-- No paid APIs, no private chat logs, no scraped personal data.
-- Text normalized to UTF-8, simplified where traditional characters were detected,
-  filtered for contact info, web markup/boilerplate, ads, OCR/corruption noise,
-  homophone typos and dirty 的/地/得 usage, deduplicated by normalized sentence key
-  against reserved evaluation docs/keys, and checked against the 7,200-char table.
-- Validation sentences are held out from training; frozen test labels remain
-  sealed and are not included in this package.
+- ONNX Runtime (onnxruntime.dll) — MIT
+- Rust pinyin 0.11.0 — uses pinyin-data (MIT)
+- YivacyIME engine and reranker source code — MIT (repository LICENSE)

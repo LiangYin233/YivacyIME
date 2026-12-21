@@ -453,6 +453,17 @@ impl<'a> CandidateRanker<'a> {
         });
     }
 
+    pub(super) fn trim_short_sentences(&self, ranked: &mut Vec<RankedEntry>) {
+        let mut sentences = 0;
+        ranked.retain(|entry| {
+            if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
+                return true;
+            }
+            sentences += 1;
+            sentences <= decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+        });
+    }
+
     /// Runs the rerank pass selected for this refresh; `false` when cancelled.
     pub(super) fn apply_rerank(
         &self,
@@ -510,8 +521,11 @@ impl<'a> CandidateRanker<'a> {
                 None => {}
             }
         }
-        if channel == RerankChannel::Long {
-            self.trim_reranked_sentences(ranked, sentence_limit, &protected_sentences);
+        match channel {
+            RerankChannel::Long => {
+                self.trim_reranked_sentences(ranked, sentence_limit, &protected_sentences);
+            }
+            RerankChannel::Variant | RerankChannel::Contextual => self.trim_short_sentences(ranked),
         }
         true
     }

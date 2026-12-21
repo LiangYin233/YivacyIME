@@ -876,6 +876,22 @@ macro_rules! yivacy_tests {
                 );
             }
             assert!(!ranked.iter().any(|entry| entry.candidate.text == protected[2]));
+
+            // Direct matches keep their positions even after the fifth composed sentence.
+            let mut ranker = ranker;
+            ranker.set_exact_results(Vec::new(), ["你好吗", "你好嘛"].into_iter().collect());
+            let mut short: Vec<_> = [
+                "你号码", "你好吗", "拟好吗", "泥好吗", "倪好吗", "你豪吗", "你浩吗", "你好嘛", "你好马",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| make_entry(text.into(), index < 7))
+            .collect();
+            ranker.trim_short_sentences(&mut short);
+            assert_eq!(
+                short.iter().map(|entry| entry.candidate.text.as_str()).collect::<Vec<_>>(),
+                ["你号码", "你好吗", "拟好吗", "泥好吗", "倪好吗", "你豪吗", "你好嘛"]
+            );
         }
 
         #[cfg(feature = "neural-reranker")]

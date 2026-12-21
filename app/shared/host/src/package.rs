@@ -24,7 +24,7 @@ reranker_files!(
     (
         RERANKER_ONNX_FILE,
         DEFAULT_RERANKER_ONNX_PATH,
-        "yivacyime_lm_v4.int8.onnx"
+        "yivacyime_lm_v6.int8.onnx"
     ),
     (
         RERANKER_TOKENIZER_FILE,

@@ -898,7 +898,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v4.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v6.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
                 dylib.as_deref(),
@@ -1256,7 +1256,7 @@ macro_rules! yivacy_tests {
                     "\"std\": [1,1,1,1,1, 1,1e-5,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1]",
                 );
             let failing_reranker = NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v4.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v6.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 weights_text.as_bytes(),
                 dylib.as_deref(),

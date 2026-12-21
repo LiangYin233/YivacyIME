@@ -710,7 +710,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             let dylib = dylib.map(|path| CString::new(path.to_str().unwrap()).unwrap());
-            let onnx = std::fs::read(dir.join("yivacyime_lm_v4.int8.onnx")).unwrap();
+            let onnx = std::fs::read(dir.join("yivacyime_lm_v6.int8.onnx")).unwrap();
             let tokenizer = std::fs::read(dir.join("tokenizer.json")).unwrap();
             let weights = std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap();
             let mut opts = default_open_options();

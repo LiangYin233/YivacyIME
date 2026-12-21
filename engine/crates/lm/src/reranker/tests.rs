@@ -29,7 +29,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             RerankerTestAssets {
-                onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v4.int8.onnx")).unwrap(),
+                onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v6.int8.onnx")).unwrap(),
                 tokenizer_bytes: std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 weights_bytes: std::fs::read(root.join("tests/fixtures/reranker-linear.json"))
                     .unwrap(),
@@ -286,8 +286,8 @@ macro_rules! yivacy_tests {
                 candidates[order[0]].text.clone()
             };
             assert_eq!(top(""), "试试");
-            assert_eq!(top("小红对小明说"), "事实");
-            assert_eq!(top("小红对小明说"), top("小红对小明说"));
+            assert_eq!(top("这是一个真实的"), "事实");
+            assert_eq!(top("这是一个真实的"), top("这是一个真实的"));
         }
 
         #[test]

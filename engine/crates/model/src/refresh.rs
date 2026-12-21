@@ -11,6 +11,8 @@ use crate::analysis::SegmentationAnalysis;
 use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
+#[cfg(feature = "evaluation-diagnostics")]
+use crate::ranking::diagnostics;
 use crate::ranking::CandidateRanker;
 use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
@@ -219,7 +221,7 @@ pub fn refresh(
         user_context: user_context_for_ranking,
         user_context_word: input.user_context_word,
     };
-    let mut ranker = CandidateRanker::new(
+    let ranker = CandidateRanker::new(
         dictionary,
         &analysis,
         &beam_model_settings,
@@ -235,7 +237,7 @@ pub fn refresh(
     );
 
     // Exact texts and the presence of a complete match guide supplemental recall.
-    let Some((exact_candidates, direct_texts)) =
+    let Some((mut pool, direct_texts)) =
         yivacy_rules::measure_stage!(&mut timings, exact_candidates_ns, {
             exact_candidates_and_texts_with_analysis(
                 dictionary,
@@ -249,7 +251,10 @@ pub fn refresh(
     else {
         return Ok(None);
     };
-    ranker.set_exact_results(exact_candidates, direct_texts);
+    #[cfg(feature = "evaluation-diagnostics")]
+    diagnostics::stage("exact_candidates", pool.iter());
+    ranker.preserve_lookup_codes(&mut pool);
+    let ranker = ranker.with_exact_matches(&pool, direct_texts);
 
     let mut beam_timings = BeamStageTimings::default();
     let decoded = yivacy_rules::measure_stage!(&mut timings, decode_beam_ns, {
@@ -276,57 +281,60 @@ pub fn refresh(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    ranker.merge_beam_results(decoded_sentences, &mut timings);
+    #[cfg(feature = "evaluation-diagnostics")]
+    diagnostics::stage("beam_decoded", decoded_sentences.iter());
+    ranker.merge_beam_results(&mut pool, decoded_sentences, &mut timings);
 
     let allow_supplemental = !single_final_query || user_context_for_ranking.is_some();
     let long_full_spelling = analysis.full_spelling_coverage
         && code.len() > decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN;
     let has_ranking_context = ranker.has_ranking_context();
     let single_syllable_query = ranker.is_single_syllable_query();
+    let recall_options = || RecallOptions {
+        limit: decoder_defaults::MAX_PREFIX_ENTRIES,
+        excluded_texts: Some(ranker.direct_texts()),
+        has_context: has_ranking_context,
+        cancellation,
+    };
     if allow_supplemental && !long_full_spelling {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(abbreviations) = yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
-            abbreviation_candidates(
-                dictionary,
-                code,
-                analysis.spelling_rules(),
-                RecallOptions {
-                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
-                    excluded_texts: Some(ranker.direct_texts()),
-                    has_context: has_ranking_context,
-                    cancellation,
-                },
-                |candidate| {
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        timings.abbreviation_rows_scored += 1;
-                    }
-                    ranker.score_dictionary_candidate(candidate, cancellation);
-                },
-            )
-        }) else {
+        let Some(mut abbreviations) =
+            yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
+                abbreviation_candidates(
+                    dictionary,
+                    code,
+                    analysis.spelling_rules(),
+                    recall_options(),
+                    |candidate| {
+                        #[cfg(feature = "benchmark-timings")]
+                        {
+                            timings.abbreviation_rows_scored += 1;
+                        }
+                        ranker.score_dictionary_candidate(candidate, cancellation);
+                    },
+                )
+            })
+        else {
             return Ok(None);
         };
-        ranker.record_abbreviations(abbreviations);
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("abbreviation_candidates", abbreviations.iter());
+        ranker.preserve_lookup_codes(&mut abbreviations);
+        pool.extend(abbreviations);
     }
 
     if allow_supplemental && (!analysis.full_spelling_coverage || single_syllable_query) {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
+        let Some(mut prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
             let bounds = ranker.prefix_score_bounds();
             prefix_candidates(
                 dictionary,
                 analysis.code(),
-                RecallOptions {
-                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
-                    excluded_texts: Some(ranker.direct_texts()),
-                    has_context: has_ranking_context,
-                    cancellation,
-                },
+                recall_options(),
                 bounds,
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
@@ -339,9 +347,12 @@ pub fn refresh(
         }) else {
             return Ok(None);
         };
-        ranker.record_prefixes(prefixes);
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("prefix_candidates", prefixes.iter());
+        ranker.mark_prefix_completions(&mut prefixes);
+        pool.extend(prefixes);
     }
-    ranker.finish_supplemental_candidates();
+    ranker.finish_supplemental_candidates(&mut pool);
 
     // Leading selections are separate from whole-query prefix completions.
     if !single_syllable_query {
@@ -364,20 +375,18 @@ pub fn refresh(
         else {
             return Ok(None);
         };
-        ranker.record_partial_candidates(candidates);
+        pool.extend(candidates);
     }
 
-    // Merge, filter, rerank and project the finalized candidates.
-    if is_cancelled(cancellation) {
-        return Ok(None);
-    }
+    #[cfg(feature = "evaluation-diagnostics")]
+    diagnostics::stage("assembled", pool.iter());
     let Some(candidates) = ranker.finalize(
+        pool,
         projection,
         input.prior_utf16_len,
         cancellation,
         &mut timings,
-    )?
-    else {
+    ) else {
         return Ok(None);
     };
     let analysis_history = RefreshCache::next_analysis_history(

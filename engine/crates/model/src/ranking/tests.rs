@@ -9,6 +9,36 @@ macro_rules! yivacy_tests {
         use crate::tests::{build_gram_bytes, make_dict, refresh_with, tok};
         use yivacy_lm::{encode_unicode, OctagramModel};
 
+        #[cfg(feature = "evaluation-diagnostics")]
+        #[test]
+        fn diagnostics_locate_a_blocked_match_between_merge_and_quota() {
+            use yivacy_lm::diagnostics;
+            use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
+
+            let dict = make_dict(&[("ni", "你", 900, &["ni"]), ("ni", "泥", 300, &["ni"])]);
+            let mut user = crate::tests::TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            user.overrides.insert(
+                ("ni".into(), "你".into()),
+                CandidateOverride::new(CandidateOverrideKind::Blocked),
+            );
+            diagnostics::enable(true);
+            diagnostics::begin("blocked", "ni", "你");
+            let output = refresh_with(&dict, None, None, Some(&user), "ni", &Default::default());
+            let candidates: Vec<_> = output.candidates.into_iter().map(|(c, _)| c).collect();
+            let trace = diagnostics::snapshot(&candidates).unwrap();
+            diagnostics::enable(false);
+
+            assert_eq!(trace["post_merge"], true);
+            assert_eq!(trace["post_filter"], false);
+            assert_eq!(trace["drop_reason"], "blocked_override");
+            assert_eq!(trace["post_quota_count"], trace["arranged_count"]);
+            assert_eq!(trace["post_trim_count"], candidates.len());
+            assert!(candidates.iter().all(|c| c.text != "你"));
+        }
+
         #[test]
         fn prefix_preference_uses_the_decoded_reading() {
             let mut model = crate::tests::TestUserContext::default();
@@ -756,11 +786,152 @@ macro_rules! yivacy_tests {
             let (tagged, _) =
                 ranker.apply_bucket_quotas_indexed(&tailless, &[0, 1, 2], None, false);
             let retained = gather_entries(tailless, tagged.into_iter().map(|(idx, _)| idx));
+            assert!(
+                retained
+                    .iter()
+                    .map(|entry| entry.candidate.text.as_str())
+                    .eq(["你好APP尾", "你好app尾"])
+            );
+
+            // Distinct mixed stems sharing an ASCII tail cap at MAX_MIXED_TAIL_STEM_VARIANTS
+            // and enforce MIXED_TAIL_HOMOPHONE_MARGIN_Q16.
+            let mixed_tails = vec![
+                make_sentence("打开App", 1000),
+                make_sentence("打卡App", 999),
+                make_sentence("打咖App", 998),
+                make_sentence("打开Api", 1000),
+                make_sentence("低分Api", 1000 - 30_000),
+            ];
+            let (tagged, _) =
+                ranker.apply_bucket_quotas_indexed(&mixed_tails, &[0, 1, 2, 3, 4], None, false);
+            let retained = gather_entries(mixed_tails, tagged.into_iter().map(|(idx, _)| idx));
             let texts: Vec<&str> = retained
                 .iter()
                 .map(|entry| entry.candidate.text.as_str())
                 .collect();
-            assert_eq!(texts, ["你好APP尾", "你好app尾"]);
+            assert_eq!(texts, ["打开App", "打卡App", "打开Api"]);
+        }
+
+        #[cfg(feature = "evaluation-diagnostics")]
+        #[test]
+        fn diagnostics_record_shape_reserve_drop_and_actual_arrange_rule() {
+            let dict = make_dict(&[
+                ("qing", "请", 2_000, &["qing"]),
+                ("yue", "约", 2_000, &["yue"]),
+                ("zai", "在", 2_000, &["zai"]),
+            ]);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+
+            // Deferred sentence replaced by an alternate shape records drop_reason = "shape_reserve".
+            let analysis = SegmentationAnalysis::new(&dict, "qingyuezai", 0);
+            let ranker = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring,
+                None,
+                "qingyuezai",
+                false,
+            );
+            let make_sent = |text: &str, path: Vec<yivacy_types::LearningToken>, score: i32| {
+                RankedEntry::decoded(
+                    Candidate {
+                        id: 0,
+                        text: text.into(),
+                        consumed_code_len: 10,
+                        code: "qingyuezai".into(),
+                        source: CandidateSource::Dictionary,
+                        score_q16: score,
+                        attributes: Vec::new(),
+                        annotation: None,
+                    },
+                    CandidateMatchKind::FullSpelling,
+                    path,
+                    false,
+                    false,
+                )
+            };
+            let shape_2_1 = || {
+                vec![
+                    tok("qingyue", "清乐", &["qing", "yue"]),
+                    tok("zai", "在", &["zai"]),
+                ]
+            };
+            let shape_1_2 = || {
+                vec![
+                    tok("qing", "请", &["qing"]),
+                    tok("yuezai", "约在", &["yue", "zai"]),
+                ]
+            };
+            let entries = vec![
+                make_sent("清乐在", shape_2_1(), 500),
+                make_sent("清乐再", shape_2_1(), 499),
+                make_sent("清月在", shape_2_1(), 498),
+                make_sent("清月再", shape_2_1(), 497),
+                make_sent("清越在", shape_2_1(), 496),
+                make_sent("请约在", shape_1_2(), 494),
+            ];
+            yivacy_lm::diagnostics::enable(true);
+            yivacy_lm::diagnostics::begin("shape-reserve", "qingyuezai", "清越在");
+            let (tagged, _) =
+                ranker.apply_bucket_quotas_indexed(&entries, &[0, 1, 2, 3, 4, 5], None, false);
+            let trace = yivacy_lm::diagnostics::snapshot(&[]).expect("active trace");
+            yivacy_lm::diagnostics::enable(false);
+            let texts: Vec<&str> = tagged
+                .iter()
+                .map(|&(idx, _)| entries[idx as usize].candidate.text.as_str())
+                .collect();
+            assert_eq!(texts, ["清乐在", "清乐再", "清月在", "清月再", "请约在"]);
+            assert_eq!(trace["drop_reason"], "shape_reserve");
+
+            // arrange_candidate_sections_indexed records the real branch and only emits display_tier on it.
+            let check_rule = |code: &str, text: &str, expected_rule: &str, expect_tier: bool| {
+                let analysis = SegmentationAnalysis::new(&dict, code, 0);
+                let ranker = CandidateRanker::new(
+                    &dict,
+                    &analysis,
+                    &model_settings,
+                    scoring,
+                    None,
+                    code,
+                    false,
+                );
+                let candidate = RankedEntry::recalled(
+                    Candidate {
+                        id: 0,
+                        text: text.into(),
+                        consumed_code_len: code.len() as u16,
+                        code: code.into(),
+                        source: CandidateSource::Dictionary,
+                        score_q16: 100,
+                        attributes: Vec::new(),
+                        annotation: None,
+                    },
+                    None,
+                    CandidateMatchKind::FullSpelling,
+                );
+                let role = ranker.classify_candidate(&candidate);
+                yivacy_lm::diagnostics::enable(true);
+                yivacy_lm::diagnostics::begin("arrange-rule", code, text);
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["display_tier"] = 99.into();
+                });
+                let _ = ranker.arrange_candidate_sections_indexed(vec![candidate], vec![(0, role)]);
+                let trace = yivacy_lm::diagnostics::snapshot(&[]).expect("active trace");
+                yivacy_lm::diagnostics::enable(false);
+                assert_eq!(trace["arrange_rule"], expected_rule);
+                assert_eq!(!trace["display_tier"].is_null(), expect_tier);
+            };
+            check_rule("qing", "请", "single_canonical_syllable", false);
+            check_rule("q", "请", "single_initial", false);
+            check_rule("qingyue", "请约", "display_tier", true);
         }
     };
     (rerank) => {
@@ -971,8 +1142,7 @@ macro_rules! yivacy_tests {
             assert!(!ranked.iter().any(|entry| entry.candidate.text == protected[2]));
 
             // Direct matches keep their positions even after the fifth composed sentence.
-            let mut ranker = ranker;
-            ranker.set_exact_results(Vec::new(), ["你好吗", "你好嘛"].into_iter().collect());
+            let ranker = ranker.with_exact_matches(&[], ["你好吗", "你好嘛"].into_iter().collect());
             let mut short: Vec<_> = [
                 "你号码", "你好吗", "拟好吗", "泥好吗", "倪好吗", "你豪吗", "你浩吗", "你好嘛", "你好马",
             ]
@@ -1313,7 +1483,7 @@ macro_rules! yivacy_tests {
             ranker.trim_final_sentences(&mut mixed_roles, MAX_LONG_SENTENCE_CANDIDATES, &[]);
             assert_eq!(mixed_roles.len(), MAX_LONG_SENTENCE_CANDIDATES + 2);
 
-            // 9. Sentence quota rejection of a full correction does not consume correction quota.
+            // 9. Sentence quota rejection of full corrections does not affect non-sentence correction words.
             let mut atomic_quota: Vec<_> = (0..4u32)
                 .map(|i| {
                     make_sentence(
@@ -1390,6 +1560,61 @@ macro_rules! yivacy_tests {
                 shape_entries.iter().any(|e| e.candidate.text == "异形短句"),
                 "short sentence trim should reserve the last slot for an alternate segmentation shape"
             );
+
+            // 11. Short sentence backfill must re-check stem cap after a protected sentence consumes a slot.
+            let protected = vec!["今天天阴".to_owned()];
+            let same_shape = || {
+                vec![
+                    tok("ni", "今", &["ni"]),
+                    tok("hao", "天天", &["hao", "ma"]),
+                    tok("wo", "气", &["wo", "men"]),
+                ]
+            };
+            let mut backfill_entries = vec![
+                make_sentence("今天天气".into(), short_code, same_shape(), Vec::new(), 10_000),
+                make_sentence(
+                    "甲乙丙丁".into(),
+                    short_code,
+                    vec![
+                        tok("ni", "甲", &["ni"]),
+                        tok("hao", "乙丙", &["hao", "ma"]),
+                        tok("wo", "丁", &["wo", "men"]),
+                    ],
+                    Vec::new(),
+                    9_900,
+                ),
+                make_sentence(
+                    "戊己庚辛".into(),
+                    short_code,
+                    vec![
+                        tok("ni", "戊", &["ni"]),
+                        tok("hao", "己庚", &["hao", "ma"]),
+                        tok("wo", "辛", &["wo", "men"]),
+                    ],
+                    Vec::new(),
+                    9_800,
+                ),
+                make_sentence("今天天晴".into(), short_code, same_shape(), Vec::new(), 9_700),
+                make_sentence(
+                    "今天天阴".into(),
+                    short_code,
+                    same_shape(),
+                    vec![CandidateAttribute::Onnx],
+                    9_600,
+                ),
+            ];
+            short_ranker.trim_final_sentences(
+                &mut backfill_entries,
+                MAX_SHORT_SENTENCE_CANDIDATES,
+                &protected,
+            );
+            let stem_count = backfill_entries
+                .iter()
+                .filter(|entry| entry.candidate.text.starts_with("今天天"))
+                .count();
+            assert_eq!(stem_count, 2, "backfill must not exceed MAX_SENTENCES_PER_STEM");
+            assert!(backfill_entries.iter().any(|entry| entry.candidate.text == "今天天阴"));
+            assert!(!backfill_entries.iter().any(|entry| entry.candidate.text == "今天天晴"));
         }
 
         #[cfg(feature = "neural-reranker")]

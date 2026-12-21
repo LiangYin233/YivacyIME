@@ -1,13 +1,13 @@
 //! Deep post-decoding ranking, scoring policy, and candidate finalization.
 //!
-//! [`CandidateRanker`] owns one refresh's candidate set. It scores recalled
+//! [`CandidateRanker`] holds the scoring context for one refresh. It scores recalled
 //! candidates, then delegates each stage that carries its own rules: `merge`
 //! collapses duplicate paths, `policy` assigns display roles and quotas,
 //! `rerank` runs the optional neural pass, and `finalize` projects the text and
 //! resolves learning paths.
 
 #[cfg(feature = "evaluation-diagnostics")]
-mod diagnostics;
+pub(super) mod diagnostics;
 mod finalize;
 mod merge;
 mod policy;
@@ -16,12 +16,12 @@ mod rerank;
 use crate::analysis::SegmentationAnalysis;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{
-    prefix_score_q16, score_dictionary_text_with_context, BeamModelSettings, BeamScoringContext,
-    HistorySnapshot, OctagramHistory, PrefixScoreBounds,
+    apply_incomplete_code_penalty, prefix_score_q16, score_dictionary_text_with_context,
+    BeamModelSettings, BeamScoringContext, HistorySnapshot, OctagramHistory, PrefixScoreBounds,
 };
 use crate::timings::CandidateStageTimings;
 use merge::merge_regular_and_corrections_indexed;
-use policy::{apply_incomplete_code_penalty, candidate_has_learning_preference, CandidateRole};
+use policy::{candidate_has_learning_preference, CandidateRole};
 use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
 use rustc_hash::FxHashSet as HashSet;
@@ -30,15 +30,9 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, YivacyError,
+    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource,
 };
 
-const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
-const MAX_MIXED_CASE_VARIANTS: usize = 2;
-const MAX_MIXED_TAIL_STEM_VARIANTS: usize = 2;
-const MIXED_TAIL_HOMOPHONE_MARGIN_Q16: i32 = 24_576;
-const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
-const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
 /// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
 const RERANK_PROTECTED_TOP_RANKS: usize = 3;
 
@@ -54,7 +48,6 @@ pub(crate) struct CandidateRanker<'a> {
     root_history: HistorySnapshot,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<&'a str>,
-    candidates: Vec<RankedEntry>,
     canonical_code: &'a str,
     input_code_len: usize,
     flattened_code_len: usize,
@@ -102,7 +95,6 @@ impl<'a> CandidateRanker<'a> {
             root_history,
             root_octagram_context,
             direct_texts: HashSet::default(),
-            candidates: Vec::new(),
             canonical_code,
             input_code_len,
             flattened_code_len,
@@ -135,33 +127,30 @@ impl<'a> CandidateRanker<'a> {
         apply_incomplete_code_penalty(candidate, self.input_code_len);
     }
 
-    pub(crate) fn set_exact_results(
-        &mut self,
-        mut exact_candidates: Vec<RankedEntry>,
+    /// Only exact matches can influence subsequent exclusions and prefix scores.
+    pub(crate) fn with_exact_matches(
+        mut self,
+        exact: &[RankedEntry],
         direct_texts: HashSet<&'a str>,
-    ) {
-        #[cfg(feature = "evaluation-diagnostics")]
-        diagnostics::recall("exact_candidates", &exact_candidates);
-        let code = self.analysis.code();
-        for entry in &mut exact_candidates {
-            entry.preserve_lookup_code = entry.candidate.code != code;
-        }
-        self.candidates = exact_candidates;
+    ) -> Self {
         self.direct_texts = direct_texts;
-        self.complete_code_exists = self
-            .candidates
-            .iter()
-            .any(|entry| !entry.candidate.is_abbreviation());
+        self.complete_code_exists = exact.iter().any(|entry| !entry.candidate.is_abbreviation());
+        self
+    }
+
+    pub(crate) fn preserve_lookup_codes(&self, entries: &mut [RankedEntry]) {
+        for entry in entries {
+            entry.preserve_lookup_code = entry.candidate.code != self.analysis.code();
+        }
     }
 
     pub(crate) fn merge_beam_results(
-        &mut self,
+        &self,
+        candidates: &mut Vec<RankedEntry>,
         decoded_sentences: Vec<RankedEntry>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) {
-        #[cfg(feature = "evaluation-diagnostics")]
-        diagnostics::recall("beam_decoded", &decoded_sentences);
         yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
             for mut entry in decoded_sentences {
                 if !entry.candidate.is_correction() {
@@ -173,19 +162,9 @@ impl<'a> CandidateRanker<'a> {
                     && entry.match_kind == CandidateMatchKind::PrefixCompletion
                     && entry.token_path.len() == 1
                     && !self.direct_texts.contains(entry.candidate.text.as_str());
-                self.candidates.push(entry);
+                candidates.push(entry);
             }
         });
-    }
-
-    pub(crate) fn record_abbreviations(&mut self, mut abbreviations: Vec<RankedEntry>) {
-        #[cfg(feature = "evaluation-diagnostics")]
-        diagnostics::recall("abbreviation_candidates", &abbreviations);
-        let code = self.analysis.code();
-        for entry in &mut abbreviations {
-            entry.preserve_lookup_code = entry.candidate.code != code;
-        }
-        self.candidates.extend(abbreviations);
     }
 
     pub(crate) fn prefix_score_bounds(&self) -> Option<PrefixScoreBounds> {
@@ -233,27 +212,24 @@ impl<'a> CandidateRanker<'a> {
         );
     }
 
-    pub(crate) fn record_prefixes(&mut self, mut prefixes: Vec<RankedEntry>) {
-        #[cfg(feature = "evaluation-diagnostics")]
-        diagnostics::recall("prefix_candidates", &prefixes);
-        for entry in &mut prefixes {
+    pub(crate) fn mark_prefix_completions(&self, prefixes: &mut [RankedEntry]) {
+        for entry in prefixes {
             if entry.candidate.code.chars().count() > self.flattened_code_len {
                 entry.is_prefix_completion = true;
             }
         }
-        self.candidates.extend(prefixes);
     }
 
-    pub(crate) fn finish_supplemental_candidates(&mut self) {
+    pub(crate) fn finish_supplemental_candidates(&self, candidates: &mut Vec<RankedEntry>) {
         if self.single_final_query {
-            self.prune_for_single_final_query();
+            self.prune_for_single_final_query(candidates);
         }
-        self.ensure_fallback_candidate();
+        self.ensure_fallback_candidate(candidates);
     }
 
-    fn prune_for_single_final_query(&mut self) {
+    fn prune_for_single_final_query(&self, candidates: &mut Vec<RankedEntry>) {
         let user_context = self.scoring.user_context;
-        self.candidates.retain(|entry| {
+        candidates.retain(|entry| {
             let is_direct_full = entry.match_kind == CandidateMatchKind::FullSpelling
                 && !entry.is_prefix_completion
                 && !entry.candidate.is_abbreviation()
@@ -272,10 +248,10 @@ impl<'a> CandidateRanker<'a> {
         });
     }
 
-    fn ensure_fallback_candidate(&mut self) {
-        if self.candidates.is_empty() {
+    fn ensure_fallback_candidate(&self, candidates: &mut Vec<RankedEntry>) {
+        if candidates.is_empty() {
             let code = self.analysis.code();
-            self.candidates.push(RankedEntry::recalled(
+            candidates.push(RankedEntry::recalled(
                 Candidate {
                     id: 0,
                     text: code.to_owned(),
@@ -290,10 +266,6 @@ impl<'a> CandidateRanker<'a> {
                 CandidateMatchKind::FullSpelling,
             ));
         }
-    }
-
-    pub(crate) fn record_partial_candidates(&mut self, candidates: Vec<RankedEntry>) {
-        self.candidates.extend(candidates);
     }
 
     fn apply_dictionary_context_rank(
@@ -325,20 +297,43 @@ impl<'a> CandidateRanker<'a> {
         }
     }
 
-    /// Merges recall sources, removes blocked candidates, then applies quotas and reranking.
-    pub(crate) fn finalize(
-        mut self,
-        projection: Option<&dyn Fn(&str) -> String>,
-        prior_utf16_len: usize,
+    fn merge_candidates(
+        &self,
+        all_candidates: Vec<RankedEntry>,
+        rerank_variants: bool,
+    ) -> (Vec<RankedEntry>, Vec<u32>) {
+        let full_spelling_best = self
+            .analysis
+            .full_spelling_coverage
+            .then(|| {
+                all_candidates
+                    .iter()
+                    .filter(|entry| {
+                        !entry.uses_penalized_embedded_literal
+                            && !entry.candidate.is_correction()
+                            && entry.match_kind == CandidateMatchKind::FullSpelling
+                    })
+                    .map(|entry| entry.candidate.score_q16)
+                    .max()
+            })
+            .flatten();
+        merge_regular_and_corrections_indexed(
+            all_candidates,
+            self.analysis.code(),
+            self.canonical_code,
+            self.analysis.correction_edit_penalty_q16(),
+            full_spelling_best,
+            rerank_variants,
+            Some(self.dictionary),
+        )
+    }
+
+    fn select_candidates(
+        &self,
+        candidates: Vec<RankedEntry>,
+        rerank_channel: Option<(RerankerBinding<'_>, RerankChannel)>,
         cancellation: Option<&AtomicBool>,
-        #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
-        timings: &mut CandidateStageTimings,
-    ) -> Result<Option<Vec<(Candidate, CandidateMetadata)>>, YivacyError> {
-        if is_cancelled(cancellation) {
-            return Ok(None);
-        }
-        let code = self.analysis.code();
-        let rerank_channel = self.rerank_channel();
+    ) -> Option<(Vec<RankedEntry>, usize)> {
         let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
             Some((binding, RerankChannel::Long)) => (
                 Some(
@@ -353,82 +348,82 @@ impl<'a> CandidateRanker<'a> {
             ),
             _ => (None, false),
         };
-        let all_candidates = std::mem::take(&mut self.candidates);
-        let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
-            let full_spelling_best = self
-                .analysis
-                .full_spelling_coverage
-                .then(|| {
-                    all_candidates
-                        .iter()
-                        .filter(|entry| {
-                            !entry.uses_penalized_embedded_literal
-                                && !entry.candidate.is_correction()
-                                && entry.match_kind == CandidateMatchKind::FullSpelling
-                        })
-                        .map(|entry| entry.candidate.score_q16)
-                        .max()
-                })
-                .flatten();
-            let (mut merged, mut heads) = merge_regular_and_corrections_indexed(
-                all_candidates,
-                code,
-                self.canonical_code,
-                self.analysis.correction_edit_penalty_q16(),
-                full_spelling_best,
-                matches!(rerank_channel, Some((_, RerankChannel::Variant))),
-                Some(self.dictionary),
-            );
-            #[cfg(feature = "evaluation-diagnostics")]
-            {
-                let post_merge: Vec<_> = heads
-                    .iter()
-                    .map(|&idx| merged[idx as usize].clone())
-                    .collect();
-                diagnostics::recall("post_merge", &post_merge);
-            }
-            if self
-                .retain_unblocked_indexed(&mut merged, &mut heads, cancellation)
-                .is_none()
-            {
-                return Ok(None);
-            }
-            let mut keep = finalize::display_span_winners(
-                heads.iter().map(|&idx| &merged[idx as usize].candidate),
-                self.analysis,
-                self.dictionary,
-            );
-            heads.retain(|_| keep.next().expect("one decision per candidate"));
-            let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
-                &merged,
-                &heads,
-                pre_rerank_sentence_limit,
-                defer_stem_dedup,
-            );
-            (
-                self.arrange_candidate_sections_indexed(merged, tagged),
-                sentence_limit,
-            )
-        });
-        let Some(protected_sentences) =
-            self.apply_rerank(rerank_channel, &mut ranked, cancellation, timings)
-        else {
-            return Ok(None);
-        };
+        let variants = matches!(rerank_channel, Some((_, RerankChannel::Variant)));
+        let (mut merged, mut heads) = self.merge_candidates(candidates, variants);
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("post_merge", heads.iter().map(|&i| &merged[i as usize]));
+        self.retain_unblocked_indexed(&mut merged, &mut heads, cancellation)?;
+        let mut keep = finalize::display_span_winners(
+            heads.iter().map(|&idx| &merged[idx as usize].candidate),
+            self.analysis,
+            self.dictionary,
+        );
+        heads.retain(|_| keep.next().expect("one decision per candidate"));
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("post_filter", heads.iter().map(|&i| &merged[i as usize]));
+        let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
+            &merged,
+            &heads,
+            pre_rerank_sentence_limit,
+            defer_stem_dedup,
+        );
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage(
+            "post_quota",
+            tagged.iter().map(|&(i, _)| &merged[i as usize]),
+        );
+        Some((
+            self.arrange_candidate_sections_indexed(merged, tagged),
+            sentence_limit,
+        ))
+    }
+
+    /// Merges recall sources, removes blocked candidates, then applies quotas and reranking.
+    pub(crate) fn finalize(
+        self,
+        candidates: Vec<RankedEntry>,
+        projection: Option<&dyn Fn(&str) -> String>,
+        prior_utf16_len: usize,
+        cancellation: Option<&AtomicBool>,
+        #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
+        timings: &mut CandidateStageTimings,
+    ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         if is_cancelled(cancellation) {
-            return Ok(None);
+            return None;
         }
+        let rerank_channel = self.rerank_channel();
+        let (mut ranked, sentence_limit) =
+            yivacy_rules::measure_stage!(timings, final_merge_ns, {
+                self.select_candidates(candidates, rerank_channel, cancellation)
+            })?;
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("arranged", ranked.iter());
+        let protected_sentences =
+            self.apply_rerank(rerank_channel, &mut ranked, cancellation, timings)?;
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("post_rerank", ranked.iter());
         self.trim_final_sentences(&mut ranked, sentence_limit, &protected_sentences);
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("post_trim", ranked.iter());
         self.insert_composed_prefix_partial(&mut ranked);
-        let Some(ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
-            self.resolve_final_candidates(ranked, projection, prior_utf16_len, code, cancellation)
-        }) else {
-            return Ok(None);
-        };
+        #[cfg(feature = "evaluation-diagnostics")]
+        diagnostics::stage("post_compose", ranked.iter());
+        let ranked = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
+            self.resolve_final_candidates(
+                ranked,
+                projection,
+                prior_utf16_len,
+                self.analysis.code(),
+                cancellation,
+            )
+        })?;
         yivacy_rules::measure_stage!(timings, cleanup_ns, {
             drop(self);
         });
-        Ok(Some(ranked))
+        Some(ranked)
     }
 }
 

@@ -757,13 +757,13 @@ macro_rules! yivacy_tests {
                 ("xianwin", "限", 500, &["xian", "win"]),
             ]);
             let rules = SpellingRules::default();
-            let (rows, scored, legacy_scored) =
+            let (mut rows, scored, legacy_scored) =
                 compare_single_initial_search(&dictionary, "x", &rules, true, 64);
             assert!(legacy_scored > scored);
             assert_eq!(rows.len(), 3);
             let analysis = SegmentationAnalysis::new(&dictionary, "x", 0);
             let settings = BeamModelSettings::for_dictionary(&dictionary, 100, 0);
-            let mut ranker = CandidateRanker::new(
+            let ranker = CandidateRanker::new(
                 &dictionary,
                 &analysis,
                 &settings,
@@ -778,10 +778,9 @@ macro_rules! yivacy_tests {
                 "x",
                 false,
             );
-            ranker.record_abbreviations(rows);
+            ranker.preserve_lookup_codes(&mut rows);
             let candidates = ranker
-                .finalize(None, 0, None, &mut CandidateStageTimings::default())
-                .unwrap()
+                .finalize(rows, None, 0, None, &mut CandidateStageTimings::default())
                 .unwrap();
             let recall = |text| {
                 candidates

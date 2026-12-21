@@ -12,7 +12,9 @@ use yivacy_lm::{
     OCTAGRAM_CONTEXT_CHARS,
 };
 use yivacy_rules::{cache_defaults, decoder_defaults, octagram_defaults, ranking_defaults};
-use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearnedWord, LearningToken};
+use yivacy_types::{
+    Candidate, CandidateAttribute, ContextScoreSnapshot, LearnedWord, LearningToken,
+};
 
 /// Internal decoder view over a mapped dictionary row or a learned word.
 #[derive(Clone, Copy)]
@@ -869,6 +871,12 @@ pub(super) fn score_dictionary_text_with_context(
             false,
         ),
     )
+}
+
+pub(super) fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usize) {
+    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
+    let penalty = uncovered.saturating_mul(ranking_defaults::INCOMPLETE_CODE_PENALTY_Q16);
+    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
 #[cfg(test)]

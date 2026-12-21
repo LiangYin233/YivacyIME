@@ -198,9 +198,11 @@ pub(super) fn matches(trace: &Value, entry: &RankedEntry) -> bool {
         && trace["input_length"] == entry.candidate.consumed_code_len
 }
 
-pub(super) fn recall(field: &str, entries: &[RankedEntry]) {
+/// Rank is the position in this stage's output, before any later reordering.
+pub(crate) fn stage<'a>(field: &str, entries: impl ExactSizeIterator<Item = &'a RankedEntry>) {
     update(|trace| {
-        let found = entries.iter().enumerate().find(|(_, e)| matches(trace, e));
+        trace[format!("{field}_count")] = entries.len().into();
+        let found = entries.enumerate().find(|(_, e)| matches(trace, e));
         trace[field] = found.is_some().into();
         trace[format!("{field}_rank")] = found.map(|(i, _)| i + 1).into();
         trace[format!("{field}_score_q16")] = found.map(|(_, e)| e.candidate.score_q16).into();

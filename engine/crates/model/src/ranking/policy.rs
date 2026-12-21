@@ -5,11 +5,7 @@
 //! classification used by the quota, layout, and post-rerank trim stages.
 
 use super::merge::gather_entries;
-use super::{
-    CandidateRanker, MAX_MIXED_CASE_VARIANTS, MAX_MIXED_TAIL_STEM_VARIANTS,
-    MAX_RESERVED_FRONT_ASCII_WORDS, MIXED_TAIL_HOMOPHONE_MARGIN_Q16,
-    SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS, SINGLE_SYLLABLE_LEADING_EXACT,
-};
+use super::CandidateRanker;
 use crate::entry::RankedEntry;
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
@@ -18,6 +14,15 @@ use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, LearningToken,
 };
+
+const MAX_EXTRA_MIXED_SENTENCE_CANDIDATES: usize = 2;
+const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
+const MAX_MIXED_CASE_VARIANTS: usize = 2;
+const MAX_MIXED_TAIL_STEM_VARIANTS: usize = 2;
+const MIXED_TAIL_HOMOPHONE_MARGIN_Q16: i32 = 24_576;
+const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
+const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
+const MAX_SENTENCES_PER_STEM: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CandidateRole {
@@ -38,18 +43,10 @@ fn sentence_syllable_count(entry: &RankedEntry) -> usize {
 }
 
 #[derive(Default)]
-struct BucketCounts<'a> {
-    sentences: SentenceQuota<'a>,
-    partial_words: usize,
-    prefixes: usize,
-    corrections: usize,
-}
-
-#[derive(Default)]
 pub(super) struct SentenceQuota<'a> {
     remaining: usize,
     reserved_ascii: usize,
-    stems: Vec<(usize, &'a str, u8)>,
+    stems: Vec<(&'a str, u8)>,
 }
 
 impl<'a> SentenceQuota<'a> {
@@ -66,27 +63,27 @@ impl<'a> SentenceQuota<'a> {
         self.stems.clear();
     }
 
-    fn stem(text: &'a str, ascii: bool) -> Option<(usize, &'a str)> {
+    fn stem(text: &'a str, ascii: bool) -> Option<&'a str> {
         (!ascii).then(|| sentence_stem_prefix(text)).flatten()
     }
 
-    fn stem_count(&self, stem: (usize, &str)) -> u8 {
+    fn stem_count(&self, stem: &str) -> u8 {
         self.stems
             .iter()
-            .find(|(count, prefix, _)| (*count, *prefix) == stem)
-            .map_or(0, |(_, _, n)| *n)
+            .find(|(prefix, _)| *prefix == stem)
+            .map_or(0, |(_, n)| *n)
     }
 
-    fn push_stem(&mut self, stem: Option<(usize, &'a str)>) {
-        if let Some((char_count, prefix)) = stem {
-            if let Some((_, _, n)) = self
+    fn push_stem(&mut self, stem: Option<&'a str>) {
+        if let Some(prefix) = stem {
+            if let Some((_, n)) = self
                 .stems
                 .iter_mut()
-                .find(|(count, existing, _)| (*count, *existing) == (char_count, prefix))
+                .find(|(existing, _)| *existing == prefix)
             {
                 *n = n.saturating_add(1);
             } else {
-                self.stems.push((char_count, prefix, 1));
+                self.stems.push((prefix, 1));
             }
         }
     }
@@ -117,7 +114,7 @@ impl<'a> SentenceQuota<'a> {
         if self.remaining == 0 {
             if !allow_ascii_reserve
                 || !ascii
-                || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS
+                || self.reserved_ascii >= MAX_EXTRA_MIXED_SENTENCE_CANDIDATES
             {
                 return Err("role_quota");
             }
@@ -144,48 +141,7 @@ impl<'a> SentenceQuota<'a> {
     }
 }
 
-impl<'a> BucketCounts<'a> {
-    fn accept(
-        &mut self,
-        role: CandidateRole,
-        counts_as_sentence: bool,
-        text: &'a str,
-        ascii: bool,
-        defer_stem_dedup: bool,
-        prefix_limit: usize,
-    ) -> Result<(), &'static str> {
-        if counts_as_sentence && role == CandidateRole::Correction {
-            if self.corrections >= decoder_defaults::MAX_CORRECTION_CANDIDATES {
-                return Err("role_quota");
-            }
-            self.sentences.accept(text, ascii, defer_stem_dedup, true)?;
-            self.corrections += 1;
-            return Ok(());
-        }
-        let (count, limit) = match role {
-            CandidateRole::SingleChar | CandidateRole::ExactWord => return Ok(()),
-            CandidateRole::ComposedSentence => {
-                return self.sentences.accept(text, ascii, defer_stem_dedup, true);
-            }
-            CandidateRole::PartialWord => (
-                &mut self.partial_words,
-                decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
-            ),
-            CandidateRole::PrefixCompletion => (&mut self.prefixes, prefix_limit),
-            CandidateRole::Correction => (
-                &mut self.corrections,
-                decoder_defaults::MAX_CORRECTION_CANDIDATES,
-            ),
-        };
-        if *count >= limit {
-            return Err("role_quota");
-        }
-        *count += 1;
-        Ok(())
-    }
-}
-
-pub(super) fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
+pub(super) fn sentence_stem_prefix(text: &str) -> Option<&str> {
     let mut char_count = 0usize;
     let mut last_idx = 0usize;
     for (idx, _) in text.char_indices() {
@@ -195,10 +151,8 @@ pub(super) fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
     if char_count < 4 {
         return None;
     }
-    Some((char_count, &text[..last_idx]))
+    Some(&text[..last_idx])
 }
-
-pub(super) const MAX_SENTENCES_PER_STEM: usize = 2;
 
 /// Encodes a composed sentence's token-length layout (token count and up to
 /// four leading token char lengths) to distinguish splits like `[2, 1]` and `[1, 2]`.
@@ -221,6 +175,7 @@ pub(super) struct ShortSentenceShapeReserve {
     seen: usize,
     first_shape: Option<u32>,
     has_alt_shape: bool,
+    deferred: Option<usize>,
 }
 
 impl ShortSentenceShapeReserve {
@@ -230,6 +185,7 @@ impl ShortSentenceShapeReserve {
             seen: 0,
             first_shape: None,
             has_alt_shape: false,
+            deferred: None,
         }
     }
 
@@ -239,6 +195,10 @@ impl ShortSentenceShapeReserve {
             && !self.has_alt_shape
             && self.first_shape.is_some()
             && shape == self.first_shape
+    }
+
+    pub(super) fn defer(&mut self, index: usize) {
+        self.deferred.get_or_insert(index);
     }
 
     pub(super) fn record(&mut self, shape: Option<u32>) {
@@ -253,9 +213,13 @@ impl ShortSentenceShapeReserve {
     pub(super) fn needs_backfill(&self) -> bool {
         self.seen < self.limit
     }
+
+    pub(super) fn take_deferred(&mut self) -> Option<usize> {
+        self.deferred.take()
+    }
 }
 
-fn is_ascii_word_text(text: &str) -> bool {
+fn contains_ascii_letter(text: &str) -> bool {
     text.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
@@ -297,62 +261,56 @@ impl<'a> MixedSentenceKey<'a> {
     }
 }
 
+struct TailStats {
+    best_score_q16: i32,
+    distinct_stems: usize,
+}
+
 #[derive(Default)]
 struct MixedSentenceDedup {
-    next_stem_id: u32,
-    case_counts: HashMap<String, (u32, usize)>,
-    tails: HashMap<String, (i32, [u32; MAX_MIXED_TAIL_STEM_VARIANTS], u8)>,
+    case_counts: HashMap<String, usize>,
+    tails: HashMap<String, TailStats>,
 }
 
 impl MixedSentenceDedup {
     fn allows(&self, key: &MixedSentenceKey<'_>, score_q16: i32) -> bool {
-        let existing = self.case_counts.get(key.folded.as_ref()).copied();
-        if existing.is_some_and(|(_, count)| count >= MAX_MIXED_CASE_VARIANTS) {
-            return false;
+        if let Some(&count) = self.case_counts.get(key.folded.as_ref()) {
+            return count < MAX_MIXED_CASE_VARIANTS;
         }
         let Some(tail) = key.tail_str() else {
             return true;
         };
-        let Some(&(best_tail_score, ref stems, len)) = self.tails.get(tail) else {
+        let Some(stats) = self.tails.get(tail) else {
             return true;
         };
-        let active_stems = &stems[..usize::from(len)];
-        existing.is_some_and(|(id, _)| active_stems.contains(&id))
-            || (usize::from(len) < MAX_MIXED_TAIL_STEM_VARIANTS
-                && score_q16 >= best_tail_score.saturating_sub(MIXED_TAIL_HOMOPHONE_MARGIN_Q16))
+        stats.distinct_stems < MAX_MIXED_TAIL_STEM_VARIANTS
+            && score_q16
+                >= stats
+                    .best_score_q16
+                    .saturating_sub(MIXED_TAIL_HOMOPHONE_MARGIN_Q16)
     }
 
     fn record(&mut self, key: MixedSentenceKey<'_>, score_q16: i32) {
         let MixedSentenceKey { folded, tail } = key;
-        if let Some((id, count)) = self.case_counts.get_mut(folded.as_ref()) {
+        if let Some(count) = self.case_counts.get_mut(folded.as_ref()) {
             *count += 1;
-            let stem_id = *id;
-            if let Some(range) = tail {
-                self.record_tail(&folded[range], stem_id, score_q16);
-            }
-        } else {
-            let id = self.next_stem_id;
-            self.next_stem_id += 1;
-            if let Some(range) = tail {
-                self.record_tail(&folded[range], id, score_q16);
-            }
-            self.case_counts.insert(folded.into_owned(), (id, 1));
+            return;
         }
-    }
-
-    fn record_tail(&mut self, tail_str: &str, stem_id: u32, score_q16: i32) {
-        if let Some((_, stems, len)) = self.tails.get_mut(tail_str) {
-            let len_usize = usize::from(*len);
-            if !stems[..len_usize].contains(&stem_id) && len_usize < MAX_MIXED_TAIL_STEM_VARIANTS {
-                stems[len_usize] = stem_id;
-                *len += 1;
+        if let Some(range) = tail {
+            let tail_str = &folded[range];
+            if let Some(stats) = self.tails.get_mut(tail_str) {
+                stats.distinct_stems += 1;
+            } else {
+                self.tails.insert(
+                    tail_str.to_owned(),
+                    TailStats {
+                        best_score_q16: score_q16,
+                        distinct_stems: 1,
+                    },
+                );
             }
-        } else {
-            let mut stems = [0u32; MAX_MIXED_TAIL_STEM_VARIANTS];
-            stems[0] = stem_id;
-            self.tails
-                .insert(tail_str.to_owned(), (score_q16, stems, 1));
         }
+        self.case_counts.insert(folded.into_owned(), 1);
     }
 }
 
@@ -361,7 +319,7 @@ fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usi
         && usize::from(candidate.consumed_code_len) == input_code_len
         && !candidate.is_abbreviation()
         && !candidate.is_correction()
-        && is_ascii_word_text(&candidate.text)
+        && contains_ascii_letter(&candidate.text)
 }
 
 pub(super) fn is_exact_ascii_word(
@@ -434,12 +392,6 @@ fn take_at<T>(items: &mut Vec<T>, indices: &[usize]) -> Vec<T> {
         .collect();
     taken.reverse();
     taken
-}
-
-pub(super) fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usize) {
-    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
-    let penalty = uncovered.saturating_mul(ranking_defaults::INCOMPLETE_CODE_PENALTY_Q16);
-    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
 fn has_entry_learning_preference(model: &dyn ContextScoreSnapshot, code: &str, text: &str) -> bool {
@@ -545,11 +497,7 @@ impl<'a> CandidateRanker<'a> {
                     && !entry.candidate.is_abbreviation()
                     && entry.candidate.code.chars().count() == self.flattened_code_len);
             }
-            if role == CandidateRole::ExactWord
-                && !entry.candidate.is_abbreviation()
-                && !entry.candidate.is_correction()
-                && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
-            {
+            if role == CandidateRole::ExactWord && !entry.candidate.is_abbreviation() {
                 best_exact_full_word_score = Some(
                     best_exact_full_word_score.map_or(entry.candidate.score_q16, |best| {
                         best.max(entry.candidate.score_q16)
@@ -557,7 +505,6 @@ impl<'a> CandidateRanker<'a> {
                 );
             } else if role == CandidateRole::ComposedSentence
                 && !entry.uses_penalized_embedded_literal
-                && !entry.candidate.is_correction()
             {
                 best_non_penalized_sentence_score = Some(
                     best_non_penalized_sentence_score.map_or(entry.candidate.score_q16, |best| {
@@ -577,13 +524,11 @@ impl<'a> CandidateRanker<'a> {
             .max();
         #[cfg(feature = "evaluation-diagnostics")]
         yivacy_lm::diagnostics::update(|trace| {
-            let gates = self.display_tier_gates_indexed(candidates, &tagged);
             trace["best_exact_full_word_score"] = best_exact_full_word_score.into();
             for &(idx, role) in &tagged {
                 let entry = &candidates[idx as usize];
                 if super::diagnostics::matches(trace, entry) {
                     trace["role"] = format!("{role:?}").into();
-                    trace["display_tier"] = self.display_tier(entry, role, gates.0, gates.1).into();
                     break;
                 }
             }
@@ -601,10 +546,8 @@ impl<'a> CandidateRanker<'a> {
         } else {
             ranking_defaults::JUNK_SENTENCE_MARGIN_Q16
         };
-        let mut counts = BucketCounts {
-            sentences: SentenceQuota::new(effective_sentence_limit),
-            ..BucketCounts::default()
-        };
+        let mut sentences = SentenceQuota::new(effective_sentence_limit);
+        let mut prefixes = 0usize;
         let mut mixed_dedup = MixedSentenceDedup::default();
         let reserve_alt_shape = min_sentence_limit.is_none()
             && sentence_limit == decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
@@ -614,7 +557,6 @@ impl<'a> CandidateRanker<'a> {
         } else {
             0
         });
-        let mut deferred_last_sentence: Option<usize> = None;
         let mut keep = vec![false; tagged.len()];
         for (pos, &(idx, role)) in tagged.iter().enumerate() {
             let entry = &candidates[idx as usize];
@@ -680,22 +622,31 @@ impl<'a> CandidateRanker<'a> {
                     if reserve_alt_shape {
                         shape = token_shape_key(entry);
                         if shape_reserve.should_defer(shape)
-                            && counts.sentences.stem_allowed(&entry.candidate.text, false)
+                            && sentences.stem_allowed(&entry.candidate.text, false)
                         {
-                            deferred_last_sentence.get_or_insert(pos);
+                            shape_reserve.defer(pos);
                             continue;
                         }
                     }
                 }
             }
-            let accepted = counts.accept(
-                role,
-                counts_as_sentence,
-                &entry.candidate.text,
-                is_ascii_reserved,
-                defer_stem_dedup,
-                prefix_limit,
-            );
+            let accepted = if counts_as_sentence {
+                sentences.accept(
+                    &entry.candidate.text,
+                    is_ascii_reserved,
+                    defer_stem_dedup,
+                    true,
+                )
+            } else if role == CandidateRole::PrefixCompletion {
+                if prefixes >= prefix_limit {
+                    Err("role_quota")
+                } else {
+                    prefixes += 1;
+                    Ok(())
+                }
+            } else {
+                Ok(())
+            };
             if accepted.is_ok() {
                 if let Some(key) = mixed_key {
                     mixed_dedup.record(key, entry.candidate.score_q16);
@@ -714,9 +665,23 @@ impl<'a> CandidateRanker<'a> {
             }
         }
         // Backfill the reserved slot if no alternate segmentation shape existed.
-        if let Some(pos) = deferred_last_sentence {
+        if let Some(pos) = shape_reserve.take_deferred() {
+            let entry = &candidates[tagged[pos].0 as usize];
             if shape_reserve.needs_backfill() {
-                keep[pos] = true;
+                match sentences.accept(&entry.candidate.text, false, defer_stem_dedup, true) {
+                    Ok(()) => {
+                        keep[pos] = true;
+                    }
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    Err(reason) => {
+                        super::diagnostics::drop_sentence(&entry.candidate.text, reason);
+                    }
+                    #[cfg(not(feature = "evaluation-diagnostics"))]
+                    Err(_) => {}
+                }
+            } else {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::drop_sentence(&entry.candidate.text, "shape_reserve");
             }
         }
         let mut keep_iter = keep.into_iter();
@@ -729,9 +694,7 @@ impl<'a> CandidateRanker<'a> {
             role,
             CandidateRole::ExactWord | CandidateRole::ComposedSentence
         ) && !entry.candidate.is_abbreviation()
-            && !entry.candidate.is_correction()
             && !entry.uses_penalized_embedded_literal
-            && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
     }
 
     fn display_tier_gates_indexed(
@@ -750,7 +713,7 @@ impl<'a> CandidateRanker<'a> {
             has_complete_exact = true;
             if role == CandidateRole::ExactWord
                 || has_separator
-                || !is_ascii_word_text(&entry.candidate.text)
+                || !contains_ascii_letter(&entry.candidate.text)
             {
                 demote_corrections = true;
                 break;
@@ -766,6 +729,11 @@ impl<'a> CandidateRanker<'a> {
         has_complete_exact_non_abbr: bool,
         demote_corrections: bool,
     ) -> u8 {
+        let role = if role == CandidateRole::SingleChar {
+            self.classify_structural_role(entry)
+        } else {
+            role
+        };
         match role {
             CandidateRole::ExactWord | CandidateRole::ComposedSentence => {
                 if !has_complete_exact_non_abbr {
@@ -807,12 +775,7 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
             CandidateRole::PartialWord => 5,
-            CandidateRole::SingleChar => self.display_tier(
-                entry,
-                self.classify_structural_role(entry),
-                has_complete_exact_non_abbr,
-                demote_corrections,
-            ),
+            CandidateRole::SingleChar => unreachable!("structural role never yields SingleChar"),
         }
     }
 
@@ -825,6 +788,11 @@ impl<'a> CandidateRanker<'a> {
     ) -> Vec<RankedEntry> {
         let len = tagged.len();
         let mut arranged: Vec<(u32, CandidateRole)> = if self.single_canonical_syllable {
+            #[cfg(feature = "evaluation-diagnostics")]
+            yivacy_lm::diagnostics::update(|trace| {
+                trace["arrange_rule"] = "single_canonical_syllable".into();
+                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+            });
             tagged.sort_by_key(|&(idx, role)| {
                 let candidate = &candidates[idx as usize].candidate;
                 if self.is_exact_single_syllable_match(candidate, role) {
@@ -876,10 +844,34 @@ impl<'a> CandidateRanker<'a> {
                 tagged
             }
         } else if self.single_syllable_query {
+            #[cfg(feature = "evaluation-diagnostics")]
+            yivacy_lm::diagnostics::update(|trace| {
+                trace["arrange_rule"] = "single_initial".into();
+                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+            });
             tagged
         } else {
             let (has_complete_exact_non_abbr, demote_corrections) =
                 self.display_tier_gates_indexed(&candidates, &tagged);
+            #[cfg(feature = "evaluation-diagnostics")]
+            yivacy_lm::diagnostics::update(|trace| {
+                trace["arrange_rule"] = "display_tier".into();
+                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+                for &(idx, role) in &tagged {
+                    let entry = &candidates[idx as usize];
+                    if super::diagnostics::matches(trace, entry) {
+                        trace["display_tier"] = self
+                            .display_tier(
+                                entry,
+                                role,
+                                has_complete_exact_non_abbr,
+                                demote_corrections,
+                            )
+                            .into();
+                        break;
+                    }
+                }
+            });
             tagged.sort_by_key(|&(idx, role)| {
                 self.display_tier(
                     &candidates[idx as usize],
@@ -914,7 +906,7 @@ impl<'a> CandidateRanker<'a> {
             && !candidate.is_abbreviation()
             && !candidate.is_correction()
             && matches!(role, CandidateRole::SingleChar | CandidateRole::ExactWord)
-            && !is_ascii_word_text(&candidate.text)
+            && !contains_ascii_letter(&candidate.text)
             && (candidate.code == self.analysis.code() || candidate.code == self.canonical_code)
     }
 }

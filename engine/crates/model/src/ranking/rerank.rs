@@ -294,7 +294,6 @@ impl<'a> CandidateRanker<'a> {
         if first_role == CandidateRole::ComposedSentence {
             shape_tracker.record(token_shape_key(first));
         }
-        let mut deferred_shape_index: Option<usize> = None;
         for (index, entry) in ranked.iter().enumerate().skip(1) {
             if indices.len() == limit {
                 break;
@@ -309,7 +308,7 @@ impl<'a> CandidateRanker<'a> {
                 }
                 let shape = token_shape_key(entry);
                 if shape_tracker.should_defer(shape) {
-                    deferred_shape_index.get_or_insert(index);
+                    shape_tracker.defer(index);
                     continue;
                 }
                 shape_tracker.record(shape);
@@ -320,7 +319,7 @@ impl<'a> CandidateRanker<'a> {
         if indices.len() < limit
             && composed_sentences < decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES
         {
-            if let Some(index) = deferred_shape_index {
+            if let Some(index) = shape_tracker.take_deferred() {
                 indices.push(index);
             }
         }
@@ -374,7 +373,6 @@ impl<'a> CandidateRanker<'a> {
         } else {
             max_composed_sentences
         });
-        let mut deferred_shape_index: Option<usize> = None;
         let eligible = ranked
             .iter()
             .enumerate()
@@ -390,7 +388,7 @@ impl<'a> CandidateRanker<'a> {
                     }
                     let shape = token_shape_key(entry);
                     if shape_tracker.should_defer(shape) {
-                        deferred_shape_index.get_or_insert(index);
+                        shape_tracker.defer(index);
                         return false;
                     }
                     shape_tracker.record(shape);
@@ -407,7 +405,7 @@ impl<'a> CandidateRanker<'a> {
             eligible.take(limit).collect()
         };
         if selected.len() < limit && composed_sentences < max_composed_sentences {
-            if let Some(index) = deferred_shape_index {
+            if let Some(index) = shape_tracker.take_deferred() {
                 selected.push(index);
             }
         }
@@ -461,7 +459,6 @@ impl<'a> CandidateRanker<'a> {
             quota.reset(ordinary_limit);
             let mut shape_tracker =
                 ShortSentenceShapeReserve::new(if use_shape_reserve { ordinary_limit } else { 0 });
-            let mut deferred_shape: Option<usize> = None;
             let mut kept_protected = 0usize;
             let mut kept_ordinary = 0usize;
             for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
@@ -493,7 +490,7 @@ impl<'a> CandidateRanker<'a> {
                     if shape_tracker.should_defer(shape)
                         && quota.stem_allowed(&candidate.text, ascii_reserved)
                     {
-                        deferred_shape.get_or_insert(pos);
+                        shape_tracker.defer(pos);
                         *rejection = Some("shape_reserve");
                         continue;
                     }
@@ -511,9 +508,11 @@ impl<'a> CandidateRanker<'a> {
                     *rejection = result.err();
                 }
             }
-            if let Some(pos) = deferred_shape {
+            if let Some(pos) = shape_tracker.take_deferred() {
                 if kept_ordinary < ordinary_limit {
-                    rejected[pos] = None;
+                    rejected[pos] = quota
+                        .accept(&ranked[pos].candidate.text, false, false, false)
+                        .err();
                 }
             }
             if kept_protected == reserved {

@@ -433,7 +433,7 @@ impl<'a> CandidateRanker<'a> {
         Some((selected, RerankScoring::Linear))
     }
 
-    pub(super) fn trim_reranked_sentences(
+    pub(super) fn trim_final_sentences(
         &self,
         ranked: &mut Vec<RankedEntry>,
         sentence_limit: usize,
@@ -443,23 +443,31 @@ impl<'a> CandidateRanker<'a> {
             entry.candidate.has_attribute(CandidateAttribute::Onnx)
                 && protected.iter().any(|text| text == &entry.candidate.text)
         };
+        let use_shape_reserve = sentence_limit == decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+            && sentence_limit >= 2;
         let mut reserved = ranked
             .iter()
             .filter(|entry| {
-                self.classify_candidate(entry) == CandidateRole::ComposedSentence
+                self.counts_toward_sentence_quota(entry)
+                    && !entry.candidate.has_attribute(CandidateAttribute::Pinned)
                     && is_protected_sentence(entry)
             })
-            .count();
+            .count()
+            .min(sentence_limit);
         let mut rejected = vec![None; ranked.len()];
         let mut quota = SentenceQuota::new(0);
         loop {
-            quota.reset(sentence_limit.saturating_sub(reserved));
-            let mut kept_protected = 0;
-            for (entry, rejection) in ranked.iter().zip(&mut rejected) {
-                if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
-                    continue;
-                }
-                if entry.candidate.has_attribute(CandidateAttribute::Pinned) {
+            let ordinary_limit = sentence_limit.saturating_sub(reserved);
+            quota.reset(ordinary_limit);
+            let mut shape_tracker =
+                ShortSentenceShapeReserve::new(if use_shape_reserve { ordinary_limit } else { 0 });
+            let mut deferred_shape: Option<usize> = None;
+            let mut kept_protected = 0usize;
+            let mut kept_ordinary = 0usize;
+            for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
+                if !self.counts_toward_sentence_quota(entry)
+                    || entry.candidate.has_attribute(CandidateAttribute::Pinned)
+                {
                     *rejection = None;
                     continue;
                 }
@@ -469,15 +477,44 @@ impl<'a> CandidateRanker<'a> {
                     CandidateRole::ComposedSentence,
                     self.input_code_len,
                 );
-                let is_protected = is_protected_sentence(entry);
-                *rejection =
-                    if is_protected || !candidate.has_attribute(CandidateAttribute::Onnx) {
-                        quota.accept_stem_dedup(&candidate.text, ascii_reserved)
+                if is_protected_sentence(entry) {
+                    *rejection = if kept_protected >= sentence_limit {
+                        Some("role_quota")
                     } else {
-                        quota.accept(&candidate.text, ascii_reserved, false)
+                        quota
+                            .accept_protected(&candidate.text, ascii_reserved)
+                            .err()
+                    };
+                    kept_protected += usize::from(rejection.is_none());
+                    continue;
+                }
+                if use_shape_reserve && !ascii_reserved {
+                    let shape = token_shape_key(entry);
+                    if shape_tracker.should_defer(shape)
+                        && quota.stem_allowed(&candidate.text, ascii_reserved)
+                    {
+                        deferred_shape.get_or_insert(pos);
+                        *rejection = Some("shape_reserve");
+                        continue;
                     }
-                    .err();
-                kept_protected += usize::from(is_protected && rejection.is_none());
+                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
+                    if result.is_ok() {
+                        shape_tracker.record(shape);
+                        kept_ordinary += 1;
+                    }
+                    *rejection = result.err();
+                } else {
+                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
+                    if result.is_ok() {
+                        kept_ordinary += 1;
+                    }
+                    *rejection = result.err();
+                }
+            }
+            if let Some(pos) = deferred_shape {
+                if kept_ordinary < ordinary_limit {
+                    rejected[pos] = None;
+                }
             }
             if kept_protected == reserved {
                 break;
@@ -497,63 +534,28 @@ impl<'a> CandidateRanker<'a> {
         });
     }
 
-    pub(super) fn trim_short_sentences(&self, ranked: &mut Vec<RankedEntry>) {
-        let limit = decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES;
-        let mut shape_tracker = ShortSentenceShapeReserve::new(limit);
-        let mut sentences = 0usize;
-        let mut deferred: Option<usize> = None;
-        let mut keep = vec![false; ranked.len()];
-        for (pos, entry) in ranked.iter().enumerate() {
-            if entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                || self.classify_candidate(entry) != CandidateRole::ComposedSentence
-            {
-                keep[pos] = true;
-                continue;
-            }
-            if sentences >= limit {
-                continue;
-            }
-            let shape = token_shape_key(entry);
-            if shape_tracker.should_defer(shape) {
-                deferred.get_or_insert(pos);
-                continue;
-            }
-            shape_tracker.record(shape);
-            sentences += 1;
-            keep[pos] = true;
-        }
-        if let Some(pos) = deferred {
-            if sentences < limit {
-                keep[pos] = true;
-            }
-        }
-        let mut keep_iter = keep.into_iter();
-        ranked.retain(|_| keep_iter.next().expect("one trim result per candidate"));
-    }
-
-    /// Runs the rerank pass selected for this refresh; `false` when cancelled.
+    /// Runs the rerank pass selected for this refresh; `None` when cancelled.
     pub(super) fn apply_rerank(
         &self,
         rerank_channel: Option<(RerankerBinding<'a>, RerankChannel)>,
-        ranked: &mut Vec<RankedEntry>,
-        sentence_limit: usize,
+        ranked: &mut [RankedEntry],
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
-    ) -> bool {
+    ) -> Option<Vec<String>> {
         #[cfg(feature = "evaluation-diagnostics")]
         self.record_pre_rerank(ranked, rerank_channel);
         if yivacy_types::is_cancelled(cancellation) {
-            return false;
+            return None;
         }
         let Some((binding, channel)) = rerank_channel else {
-            return true;
+            return Some(Vec::new());
         };
         let protected_sentences: Vec<String> = if channel == RerankChannel::Long {
             ranked
                 .iter()
                 .take(RERANK_PROTECTED_TOP_RANKS)
-                .filter(|entry| self.classify_candidate(entry) == CandidateRole::ComposedSentence)
+                .filter(|entry| self.counts_toward_sentence_quota(entry))
                 .map(|entry| entry.candidate.text.clone())
                 .collect()
         } else {
@@ -561,7 +563,7 @@ impl<'a> CandidateRanker<'a> {
         };
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
             if yivacy_types::is_cancelled(cancellation) {
-                return false;
+                return None;
             }
             #[cfg(feature = "evaluation-diagnostics")]
             self.record_batch(binding, channel, ranked, &selected, scoring);
@@ -584,17 +586,11 @@ impl<'a> CandidateRanker<'a> {
                         );
                     }
                 }
-                None if yivacy_types::is_cancelled(cancellation) => return false,
+                None if yivacy_types::is_cancelled(cancellation) => return None,
                 None => {}
             }
         }
-        match channel {
-            RerankChannel::Long => {
-                self.trim_reranked_sentences(ranked, sentence_limit, &protected_sentences);
-            }
-            RerankChannel::Variant | RerankChannel::Contextual => self.trim_short_sentences(ranked),
-        }
-        true
+        Some(protected_sentences)
     }
 }
 

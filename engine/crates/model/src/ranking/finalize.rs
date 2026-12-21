@@ -24,7 +24,13 @@ impl<'a> CandidateRanker<'a> {
         let mut keep = Vec::with_capacity(heads.len());
         for &head in heads.iter() {
             let entry = &mut entries[head as usize];
-            self.ensure_token_path(entry, None, cancellation)?;
+            if entry.candidate.is_correction() {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
+            } else {
+                self.ensure_token_path(entry, None, cancellation)?;
+            }
             match self.override_kind(entry) {
                 Some(CandidateOverrideKind::Blocked) => {
                     #[cfg(feature = "evaluation-diagnostics")]
@@ -43,12 +49,17 @@ impl<'a> CandidateRanker<'a> {
     }
 
     fn override_kind(&self, entry: &RankedEntry) -> Option<CandidateOverrideKind> {
+        let token_path = if entry.candidate.is_correction() {
+            &[][..]
+        } else {
+            entry.token_path.as_slice()
+        };
         self.scoring.user_context.and_then(|snapshot| {
             lookup_candidate_override(
                 snapshot,
                 &entry.candidate.code,
                 &entry.candidate.text,
-                &entry.token_path,
+                token_path,
             )
             .map(|(_, stored)| stored.kind)
         })

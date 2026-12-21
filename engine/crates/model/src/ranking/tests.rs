@@ -954,14 +954,14 @@ macro_rules! yivacy_tests {
                     false,
                 )
             }));
-            ranker.trim_reranked_sentences(&mut ranked, 12, &protected);
+            ranker.trim_final_sentences(&mut ranked, 12, &protected);
 
             let reranked_count = ranked
                 .iter()
                 .filter(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx))
                 .count();
+            assert_eq!(ranked.len(), 12, "strict total sentence quota including unreranked entries");
             assert_eq!(reranked_count, 12, "reranked sentence quota");
-            assert_eq!(ranked.len() - reranked_count, 3, "unreranked pagination tail");
             for text in &protected[..2] {
                 assert!(
                     ranked.iter().any(|entry| &entry.candidate.text == text),
@@ -980,10 +980,415 @@ macro_rules! yivacy_tests {
             .enumerate()
             .map(|(index, text)| make_entry(text.into(), index < 7))
             .collect();
-            ranker.trim_short_sentences(&mut short);
+            ranker.trim_final_sentences(
+                &mut short,
+                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                &[],
+            );
             assert_eq!(
                 short.iter().map(|entry| entry.candidate.text.as_str()).collect::<Vec<_>>(),
                 ["你号码", "你好吗", "拟好吗", "泥好吗", "倪好吗", "你豪吗", "你好嘛"]
+            );
+        }
+
+        #[test]
+        fn final_sentence_quota_enforces_hard_cap_across_all_paths() {
+            use crate::analysis::SegmentationAnalysis;
+            use crate::entry::{CandidateMatchKind, RankedEntry};
+            use crate::ranking::CandidateRanker;
+            use crate::scoring::{BeamModelSettings, BeamScoringContext};
+            use crate::tests::{make_dict, TestUserContext};
+            use yivacy_rules::decoder_defaults::{
+                MAX_CORRECTION_CANDIDATES, MAX_LONG_SENTENCE_CANDIDATES,
+                MAX_SHORT_SENTENCE_CANDIDATES,
+            };
+            use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+
+            let dict = make_dict(&[
+                ("ni", "你", 5_000, &["ni"]),
+                ("hao", "好", 5_000, &["hao"]),
+                ("ma", "吗", 5_000, &["ma"]),
+                ("wo", "我", 5_000, &["wo"]),
+                ("men", "们", 5_000, &["men"]),
+                ("lai", "来", 5_000, &["lai"]),
+            ]);
+            let long_code = "nihaomawomenlai";
+            let long_analysis = SegmentationAnalysis::new(&dict, long_code, 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let user_context = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: Some(&user_context),
+            };
+            let ranker = CandidateRanker::new(
+                &dict,
+                &long_analysis,
+                &model_settings,
+                scoring,
+                None,
+                long_code,
+                false,
+            );
+            let six_syllable_tokens = || {
+                vec![
+                    tok("ni", "你", &["ni"]),
+                    tok("hao", "好", &["hao"]),
+                    tok("ma", "吗", &["ma"]),
+                    tok("wo", "我", &["wo"]),
+                    tok("men", "们", &["men"]),
+                    tok("lai", "来", &["lai"]),
+                ]
+            };
+            let five_syllable_tokens = || {
+                vec![
+                    tok("ni", "你", &["ni"]),
+                    tok("hao", "好", &["hao"]),
+                    tok("ma", "吗", &["ma"]),
+                    tok("wo", "我", &["wo"]),
+                    tok("men", "们", &["men"]),
+                ]
+            };
+            let make_sentence =
+                |text: String, code: &str, tokens: Vec<yivacy_types::LearningToken>, attrs: Vec<CandidateAttribute>, score_q16: i32| {
+                    RankedEntry::decoded(
+                        Candidate {
+                            id: 0,
+                            text,
+                            consumed_code_len: code.chars().count() as u16,
+                            code: code.into(),
+                            source: CandidateSource::Dictionary,
+                            score_q16,
+                            attributes: attrs,
+                            annotation: None,
+                        },
+                        CandidateMatchKind::FullSpelling,
+                        tokens,
+                        false,
+                        false,
+                    )
+                };
+            let cjk = |index: u32| char::from_u32(0x4e00 + index).expect("valid CJK scalar");
+
+            // 1. 32 long sentences: all ONNX, 8 ONNX + 24 unreranked, and all unreranked stay <= 4.
+            for onnx_count in [32usize, 8, 0] {
+                let mut entries: Vec<_> = (0..32u32)
+                    .map(|i| {
+                        let attrs = if (i as usize) < onnx_count {
+                            vec![CandidateAttribute::Onnx]
+                        } else {
+                            Vec::new()
+                        };
+                        make_sentence(
+                            format!("{}好吗{}来", cjk(i), cjk(i + 40)),
+                            long_code,
+                            six_syllable_tokens(),
+                            attrs,
+                            10_000 - i as i32,
+                        )
+                    })
+                    .collect();
+                ranker.trim_final_sentences(&mut entries, MAX_LONG_SENTENCE_CANDIDATES, &[]);
+                assert_eq!(entries.len(), MAX_LONG_SENTENCE_CANDIDATES, "onnx_count={onnx_count}");
+            }
+
+            // 2. 4 ordinary + 4 full correction sentences share the cap of 4 even with user_context.
+            let mut mixed_corr: Vec<_> = (0..4u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}普句{}来", cjk(i), cjk(i + 60)),
+                        long_code,
+                        six_syllable_tokens(),
+                        Vec::new(),
+                        20_000 - i as i32,
+                    )
+                })
+                .chain((0..4u32).map(|i| {
+                    make_sentence(
+                        format!("{}纠句{}来", cjk(i), cjk(i + 80)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Correction],
+                        19_000 - i as i32,
+                    )
+                }))
+                .collect();
+            let mut heads: Vec<u32> = (0..mixed_corr.len() as u32).collect();
+            ranker
+                .retain_unblocked_indexed(&mut mixed_corr, &mut heads, None)
+                .expect("not cancelled");
+            assert!(
+                mixed_corr[4..].iter().all(|entry| entry.token_path.len() == 6),
+                "retain_unblocked_indexed must preserve correction token_path for quota checks"
+            );
+            let (tagged, limit) = ranker.apply_bucket_quotas_indexed(&mixed_corr, &heads, None, false);
+            assert_eq!(limit, MAX_LONG_SENTENCE_CANDIDATES);
+            let mut retained = crate::ranking::merge::gather_entries(
+                mixed_corr,
+                tagged.into_iter().map(|(idx, _)| idx),
+            );
+            ranker.trim_final_sentences(&mut retained, limit, &[]);
+            assert_eq!(retained.len(), MAX_LONG_SENTENCE_CANDIDATES);
+            assert!(retained.iter().all(|e| !e.candidate.is_correction()));
+
+            // 3. All full correction long sentences -> limit 4 (not short default 5).
+            let mut all_corr_long: Vec<_> = (0..8u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}错长{}来", cjk(i), cjk(i + 100)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Correction],
+                        10_000 - i as i32,
+                    )
+                })
+                .collect();
+            let mut heads: Vec<u32> = (0..all_corr_long.len() as u32).collect();
+            ranker
+                .retain_unblocked_indexed(&mut all_corr_long, &mut heads, None)
+                .expect("not cancelled");
+            let (tagged, limit) =
+                ranker.apply_bucket_quotas_indexed(&all_corr_long, &heads, None, false);
+            assert_eq!(limit, MAX_LONG_SENTENCE_CANDIDATES);
+            assert!(tagged.len() <= MAX_LONG_SENTENCE_CANDIDATES);
+
+            // 4. All full correction short sentences (5 syllables) -> limit 5.
+            let short_code = "nihaomawomen";
+            let short_analysis = SegmentationAnalysis::new(&dict, short_code, 0);
+            let short_ranker = CandidateRanker::new(
+                &dict,
+                &short_analysis,
+                &model_settings,
+                scoring,
+                None,
+                short_code,
+                false,
+            );
+            let mut all_corr_short: Vec<_> = (0..8u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}错短{}们", cjk(i), cjk(i + 120)),
+                        short_code,
+                        five_syllable_tokens(),
+                        vec![CandidateAttribute::Correction],
+                        10_000 - i as i32,
+                    )
+                })
+                .collect();
+            let mut heads: Vec<u32> = (0..all_corr_short.len() as u32).collect();
+            short_ranker
+                .retain_unblocked_indexed(&mut all_corr_short, &mut heads, None)
+                .expect("not cancelled");
+            let (tagged, limit) =
+                short_ranker.apply_bucket_quotas_indexed(&all_corr_short, &heads, None, false);
+            assert_eq!(limit, MAX_SHORT_SENTENCE_CANDIDATES);
+            assert!(tagged.len() <= MAX_SHORT_SENTENCE_CANDIDATES);
+
+            // 5. 3 protected + 10 ordinary long sentences -> total strictly 4.
+            let protected: Vec<String> = (0..3u32)
+                .map(|i| format!("{}保句{}来", cjk(i), cjk(i + 140)))
+                .collect();
+            let mut entries: Vec<_> = (0..10u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}通句{}来", cjk(i), cjk(i + 160)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Onnx],
+                        10_000 - i as i32,
+                    )
+                })
+                .chain(protected.iter().enumerate().map(|(i, text)| {
+                    make_sentence(
+                        text.clone(),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Onnx],
+                        5_000 - i as i32,
+                    )
+                }))
+                .collect();
+            ranker.trim_final_sentences(&mut entries, MAX_LONG_SENTENCE_CANDIDATES, &protected);
+            assert_eq!(entries.len(), MAX_LONG_SENTENCE_CANDIDATES);
+            for text in &protected {
+                assert!(entries.iter().any(|entry| &entry.candidate.text == text));
+            }
+
+            // 6. Mixed ASCII sentences cannot exceed the final sentence quota.
+            let mut ascii_entries: Vec<_> = (0..4u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}混句{}来", cjk(i), cjk(i + 180)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Onnx],
+                        10_000 - i as i32,
+                    )
+                })
+                .chain((0..3u32).map(|i| {
+                    make_sentence(
+                        format!("A{}混句来", cjk(i + 200)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Onnx],
+                        9_000 - i as i32,
+                    )
+                }))
+                .collect();
+            ranker.trim_final_sentences(&mut ascii_entries, MAX_LONG_SENTENCE_CANDIDATES, &[]);
+            assert_eq!(ascii_entries.len(), MAX_LONG_SENTENCE_CANDIDATES);
+
+            // 7. Ordinary + correction sentences sharing a 4-char stem stay <= 2 combined.
+            let mut shared_stem = vec![
+                make_sentence(
+                    "今天天气真".into(),
+                    long_code,
+                    six_syllable_tokens(),
+                    Vec::new(),
+                    10_000,
+                ),
+                make_sentence(
+                    "今天天气好".into(),
+                    long_code,
+                    six_syllable_tokens(),
+                    vec![CandidateAttribute::Correction],
+                    9_999,
+                ),
+                make_sentence(
+                    "今天天气差".into(),
+                    long_code,
+                    six_syllable_tokens(),
+                    vec![CandidateAttribute::Correction],
+                    9_998,
+                ),
+            ];
+            ranker.trim_final_sentences(&mut shared_stem, MAX_LONG_SENTENCE_CANDIDATES, &[]);
+            assert_eq!(shared_stem.len(), 2);
+
+            // 8. Partial matches and single chars do not consume sentence quota.
+            let mut mixed_roles: Vec<_> = (0..4u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}长句{}来", cjk(i), cjk(i + 220)),
+                        long_code,
+                        six_syllable_tokens(),
+                        Vec::new(),
+                        10_000 - i as i32,
+                    )
+                })
+                .collect();
+            mixed_roles.push(RankedEntry::recalled(
+                Candidate {
+                    id: 0,
+                    text: "你好".into(),
+                    consumed_code_len: 5,
+                    code: "nihao".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 500,
+                    attributes: Vec::new(),
+                    annotation: None,
+                },
+                None,
+                CandidateMatchKind::FullSpelling,
+            ));
+            mixed_roles.push(RankedEntry::recalled(
+                Candidate {
+                    id: 0,
+                    text: "你".into(),
+                    consumed_code_len: 2,
+                    code: "ni".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 100,
+                    attributes: Vec::new(),
+                    annotation: None,
+                },
+                None,
+                CandidateMatchKind::FullSpelling,
+            ));
+            ranker.trim_final_sentences(&mut mixed_roles, MAX_LONG_SENTENCE_CANDIDATES, &[]);
+            assert_eq!(mixed_roles.len(), MAX_LONG_SENTENCE_CANDIDATES + 2);
+
+            // 9. Sentence quota rejection of a full correction does not consume correction quota.
+            let mut atomic_quota: Vec<_> = (0..4u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}占满{}来", cjk(i), cjk(i + 240)),
+                        long_code,
+                        six_syllable_tokens(),
+                        Vec::new(),
+                        20_000 - i as i32,
+                    )
+                })
+                .chain((0..MAX_CORRECTION_CANDIDATES as u32).map(|i| {
+                    make_sentence(
+                        format!("{}被拒{}来", cjk(i), cjk(i + 260)),
+                        long_code,
+                        six_syllable_tokens(),
+                        vec![CandidateAttribute::Correction],
+                        19_000 - i as i32,
+                    )
+                }))
+                .collect();
+            atomic_quota.push(RankedEntry::recalled(
+                Candidate {
+                    id: 0,
+                    text: "单纠词".into(),
+                    consumed_code_len: long_code.len() as u16,
+                    code: long_code.into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 18_000,
+                    attributes: vec![CandidateAttribute::Correction],
+                    annotation: None,
+                },
+                None,
+                CandidateMatchKind::FullSpelling,
+            ));
+            let heads: Vec<u32> = (0..atomic_quota.len() as u32).collect();
+            let (tagged, _) =
+                ranker.apply_bucket_quotas_indexed(&atomic_quota, &heads, None, false);
+            assert!(
+                tagged
+                    .iter()
+                    .any(|&(idx, _)| atomic_quota[idx as usize].candidate.text == "单纠词"),
+                "correction word must survive when correction sentences were rejected by sentence quota"
+            );
+
+            // 10. Short sentence trim preserves alternate token shape within the cap of 5.
+            let mut shape_entries: Vec<_> = (0..5u32)
+                .map(|i| {
+                    make_sentence(
+                        format!("{}同{}啊", cjk(i), cjk(i + 280)),
+                        short_code,
+                        vec![
+                            tok("ni", &cjk(i).to_string(), &["ni"]),
+                            tok("hao", &format!("同{}", cjk(i + 280)), &["hao", "ma"]),
+                            tok("wo", "啊", &["wo", "men"]),
+                        ],
+                        Vec::new(),
+                        10_000 - i as i32,
+                    )
+                })
+                .collect();
+            shape_entries.push(make_sentence(
+                "异形短句".into(),
+                short_code,
+                vec![
+                    tok("nihao", "异形", &["ni", "hao"]),
+                    tok("mawomen", "短句", &["ma", "wo", "men"]),
+                ],
+                Vec::new(),
+                9_000,
+            ));
+            short_ranker.trim_final_sentences(&mut shape_entries, MAX_SHORT_SENTENCE_CANDIDATES, &[]);
+            assert_eq!(shape_entries.len(), MAX_SHORT_SENTENCE_CANDIDATES);
+            assert!(
+                shape_entries.iter().any(|e| e.candidate.text == "异形短句"),
+                "short sentence trim should reserve the last slot for an alternate segmentation shape"
             );
         }
 

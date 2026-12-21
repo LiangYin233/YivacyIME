@@ -410,18 +410,15 @@ impl<'a> CandidateRanker<'a> {
                 sentence_limit,
             )
         });
-        if !self.apply_rerank(
-            rerank_channel,
-            &mut ranked,
-            sentence_limit,
-            cancellation,
-            timings,
-        ) {
+        let Some(protected_sentences) =
+            self.apply_rerank(rerank_channel, &mut ranked, cancellation, timings)
+        else {
             return Ok(None);
-        }
+        };
         if is_cancelled(cancellation) {
             return Ok(None);
         }
+        self.trim_final_sentences(&mut ranked, sentence_limit, &protected_sentences);
         self.insert_composed_prefix_partial(&mut ranked);
         let Some(ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
             self.resolve_final_candidates(ranked, projection, prior_utf16_len, code, cancellation)

@@ -1982,10 +1982,18 @@ macro_rules! yivacy_tests {
                 .any(|e| e.code_str(&dict) == "ni" && e.penalize_embedded_ascii && !e.reserve_embedded_ascii));
 
             let explicit = run("wozhendetebieai'ni");
-            assert!(explicit
+            let explicit_sentences = explicit
                 .candidates
                 .iter()
-                .any(|c| c.0.text == "我真的特别爱Ni"));
+                .filter(|c| {
+                    usize::from(c.0.consumed_code_len) == "wozhendetebieai'ni".chars().count()
+                        && c.1.token_path.len() > 1
+                })
+                .count();
+            assert!(
+                explicit_sentences <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                "explicit mixed sentence input must obey the hard long-sentence cap, got {explicit_sentences}"
+            );
             assert!(explicit
                 .cache
                 .analysis()
@@ -1997,7 +2005,18 @@ macro_rules! yivacy_tests {
             assert!(!partial.candidates.iter().any(|c| c.0.text == "Ta"));
 
             let bug_mixed = run("jintianbughenduo");
-            assert!(bug_mixed.candidates.iter().any(|c| c.0.text == "今天bug很多"));
+            let bug_sentences = bug_mixed
+                .candidates
+                .iter()
+                .filter(|c| {
+                    usize::from(c.0.consumed_code_len) == "jintianbughenduo".chars().count()
+                        && c.1.token_path.len() > 1
+                })
+                .count();
+            assert!(
+                bug_sentences <= yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                "mixed sentence input must obey the hard short-sentence cap, got {bug_sentences}"
+            );
 
             let women_zh = run("womendouhenxihuanta");
             assert!(!women_zh

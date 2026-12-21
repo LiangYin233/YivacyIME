@@ -37,24 +37,6 @@ fn sentence_syllable_count(entry: &RankedEntry) -> usize {
         .sum()
 }
 
-fn sentence_bucket_limit_indexed(
-    candidates: &[RankedEntry],
-    tagged: &[(u32, CandidateRole)],
-) -> usize {
-    let is_long = tagged
-        .iter()
-        .find(|(_, role)| *role == CandidateRole::ComposedSentence)
-        .is_some_and(|&(idx, _)| {
-            sentence_syllable_count(&candidates[idx as usize])
-                >= decoder_defaults::LONG_SENTENCE_MIN_SYLLABLES
-        });
-    if is_long {
-        decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
-    } else {
-        decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
-    }
-}
-
 #[derive(Default)]
 struct BucketCounts<'a> {
     sentences: SentenceQuota<'a>,
@@ -119,6 +101,7 @@ impl<'a> SentenceQuota<'a> {
         text: &'a str,
         ascii: bool,
         defer_stem_dedup: bool,
+        allow_ascii_reserve: bool,
     ) -> Result<(), &'static str> {
         let stem = Self::stem(text, ascii);
         if let Some(stem) = stem {
@@ -132,7 +115,10 @@ impl<'a> SentenceQuota<'a> {
             }
         }
         if self.remaining == 0 {
-            if !ascii || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS {
+            if !allow_ascii_reserve
+                || !ascii
+                || self.reserved_ascii >= MAX_RESERVED_FRONT_ASCII_WORDS
+            {
                 return Err("role_quota");
             }
             self.reserved_ascii += 1;
@@ -143,8 +129,8 @@ impl<'a> SentenceQuota<'a> {
         Ok(())
     }
 
-    /// Applies the post-rerank stem cap without consuming a sentence quota slot.
-    pub(super) fn accept_stem_dedup(
+    /// Applies the post-rerank stem cap for a pre-reserved protected sentence.
+    pub(super) fn accept_protected(
         &mut self,
         text: &'a str,
         ascii: bool,
@@ -162,20 +148,24 @@ impl<'a> BucketCounts<'a> {
     fn accept(
         &mut self,
         role: CandidateRole,
+        counts_as_sentence: bool,
         text: &'a str,
         ascii: bool,
         defer_stem_dedup: bool,
         prefix_limit: usize,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
+        if counts_as_sentence && role == CandidateRole::Correction {
+            if self.corrections >= decoder_defaults::MAX_CORRECTION_CANDIDATES {
+                return Err("role_quota");
+            }
+            self.sentences.accept(text, ascii, defer_stem_dedup, true)?;
+            self.corrections += 1;
+            return Ok(());
+        }
         let (count, limit) = match role {
-            CandidateRole::SingleChar | CandidateRole::ExactWord => return true,
+            CandidateRole::SingleChar | CandidateRole::ExactWord => return Ok(()),
             CandidateRole::ComposedSentence => {
-                let accepted = self.sentences.accept(text, ascii, defer_stem_dedup);
-                #[cfg(feature = "evaluation-diagnostics")]
-                if let Err(reason) = accepted {
-                    super::diagnostics::drop_sentence(text, reason);
-                }
-                return accepted.is_ok();
+                return self.sentences.accept(text, ascii, defer_stem_dedup, true);
             }
             CandidateRole::PartialWord => (
                 &mut self.partial_words,
@@ -188,10 +178,10 @@ impl<'a> BucketCounts<'a> {
             ),
         };
         if *count >= limit {
-            return false;
+            return Err("role_quota");
         }
         *count += 1;
-        true
+        Ok(())
     }
 }
 
@@ -481,6 +471,30 @@ impl<'a> CandidateRanker<'a> {
             && entry.token_path.len() > 1
     }
 
+    pub(super) fn counts_toward_sentence_quota(&self, entry: &RankedEntry) -> bool {
+        !yivacy_types::is_single_candidate_char(&entry.candidate.text)
+            && self.is_composed_sentence(entry)
+    }
+
+    fn sentence_bucket_limit_indexed(
+        &self,
+        candidates: &[RankedEntry],
+        tagged: &[(u32, CandidateRole)],
+    ) -> usize {
+        let is_long = tagged
+            .iter()
+            .find(|&&(idx, _)| self.counts_toward_sentence_quota(&candidates[idx as usize]))
+            .is_some_and(|&(idx, _)| {
+                sentence_syllable_count(&candidates[idx as usize])
+                    >= decoder_defaults::LONG_SENTENCE_MIN_SYLLABLES
+            });
+        if is_long {
+            decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+        } else {
+            decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+        }
+    }
+
     pub(super) fn classify_candidate(&self, entry: &RankedEntry) -> CandidateRole {
         if yivacy_types::is_single_candidate_char(&entry.candidate.text) {
             return CandidateRole::SingleChar;
@@ -574,7 +588,7 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
         });
-        let sentence_limit = sentence_bucket_limit_indexed(candidates, &tagged);
+        let sentence_limit = self.sentence_bucket_limit_indexed(candidates, &tagged);
         let effective_sentence_limit =
             min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
         let junk_sentence_margin = if self.has_ranking_context()
@@ -608,6 +622,7 @@ impl<'a> CandidateRanker<'a> {
                 keep[pos] = true;
                 continue;
             }
+            let counts_as_sentence = self.counts_toward_sentence_quota(entry);
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
             let mut mixed_key = None;
@@ -673,23 +688,28 @@ impl<'a> CandidateRanker<'a> {
                     }
                 }
             }
-            if counts.accept(
+            let accepted = counts.accept(
                 role,
+                counts_as_sentence,
                 &entry.candidate.text,
                 is_ascii_reserved,
                 defer_stem_dedup,
                 prefix_limit,
-            ) {
+            );
+            if accepted.is_ok() {
                 if let Some(key) = mixed_key {
                     mixed_dedup.record(key, entry.candidate.score_q16);
-                } else if role == CandidateRole::ComposedSentence && reserve_alt_shape {
-                    shape_reserve.record(shape);
+                } else if counts_as_sentence && reserve_alt_shape {
+                    shape_reserve.record(shape.or_else(|| token_shape_key(entry)));
                 }
                 keep[pos] = true;
-            } else {
-                #[cfg(feature = "evaluation-diagnostics")]
-                if role != CandidateRole::ComposedSentence {
-                    super::diagnostics::drop_entry(entry, "role_quota");
+            }
+            #[cfg(feature = "evaluation-diagnostics")]
+            if let Err(reason) = accepted {
+                if counts_as_sentence {
+                    super::diagnostics::drop_sentence(&entry.candidate.text, reason);
+                } else {
+                    super::diagnostics::drop_entry(entry, reason);
                 }
             }
         }

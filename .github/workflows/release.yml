@@ -127,7 +127,7 @@ jobs:
       - name: Fetch locked Cargo dependencies
         run: |
           foreach ($manifest in @("Cargo.toml", "engine/Cargo.toml", "app/ui/src-tauri/Cargo.toml")) {
-            cargo fetch --locked --manifest-path $manifest
+            cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path $manifest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -285,10 +285,37 @@ jobs:
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${installer}" "${manifest}" "${checksums}" --clobber
+            gh release edit "${RELEASE_TAG}" --prerelease
           else
             gh release create "${RELEASE_TAG}" \
               "${installer}" "${manifest}" "${checksums}" \
               --title "Yivacy IME ${RELEASE_VERSION}" \
               --generate-notes \
-              --latest
+              --prerelease
           fi
+
+      - name: Keep the 10 most recent CI releases and their tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_KEEP_COUNT: 10
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"
+          ]))
+          releases = [
+              release for page in pages for release in page
+              if not release["draft"]
+              and release["author"]["login"] == "github-actions[bot]"
+              and re.fullmatch(r"v\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7,40}", release["tag_name"])
+          ]
+          releases.sort(key=lambda r: (r["published_at"], r["id"]), reverse=True)
+          for release in releases[int(os.environ["RELEASE_KEEP_COUNT"]):]:
+              tag = release["tag_name"]
+              print(f"Deleting CI release and tag {tag}", flush=True)
+              subprocess.run(["gh", "release", "delete", tag, "--yes", "--cleanup-tag"], check=True)

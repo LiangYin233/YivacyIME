@@ -231,7 +231,7 @@ impl CharLogitsCache {
 #[cfg(feature = "neural-reranker")]
 struct RerankerInner {
     scorer: OrtLmScorer,
-    weights: LinearRerankerWeights,
+    weights: Arc<LinearRerankerWeights>,
 }
 
 /// Thread-safe, shared ONNX TinyLM + linear reranker handle.
@@ -282,10 +282,48 @@ impl NeuralReranker {
         intra_threads: Option<usize>,
     ) -> Result<Self, YivacyError> {
         let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
-        let weights = LinearRerankerWeights::from_bytes(weights_bytes)?;
+        let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
         let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
         Ok(Self {
             inner: Arc::new(RerankerInner { scorer, weights }),
+        })
+    }
+
+    /// Loads a model whose prepacked weights, tokenizer, linear weights, and score cache
+    /// can be shared by sibling sessions created via [`Self::open_worker_session`].
+    pub fn open_shared_from_bytes(
+        onnx_bytes: &[u8],
+        tokenizer_bytes: &[u8],
+        weights_bytes: &[u8],
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
+        let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
+        let scorer = OrtLmScorer::open_shared(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
+        Ok(Self {
+            inner: Arc::new(RerankerInner { scorer, weights }),
+        })
+    }
+
+    /// Opens an independent inference session sharing this model's tokenizer, linear
+    /// weights, score cache, and (when opened with [`Self::open_shared_from_bytes`])
+    /// prepacked weights container.
+    pub fn open_worker_session(
+        &self,
+        onnx_bytes: &[u8],
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        let scorer = self
+            .inner
+            .scorer
+            .open_worker(onnx_bytes, dylib_path, intra_threads)?;
+        Ok(Self {
+            inner: Arc::new(RerankerInner {
+                scorer,
+                weights: Arc::clone(&self.inner.weights),
+            }),
         })
     }
 

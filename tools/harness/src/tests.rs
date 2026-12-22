@@ -187,6 +187,34 @@ macro_rules! yivacy_tests {
             assert_eq!(result.replay[0].actual_commit.as_deref(), Some("背景"));
             assert_eq!(result.expected_rank, Some(1));
         }
+
+        #[test]
+        fn replay_handles_backspace_and_partial_select_before_commit() {
+            let mut seeded = case("partial", "xian", "西安", "session");
+            seeded.before = vec![
+                ReplayStep::Type {
+                    code: "beijingx".into(),
+                },
+                ReplayStep::Backspace,
+                ReplayStep::Type {
+                    code: "xian".into(),
+                },
+                ReplayStep::Select {
+                    text: "北京".into(),
+                    expected: None,
+                },
+                ReplayStep::Commit {
+                    expected: "北京西安".into(),
+                },
+            ];
+
+            let report = evaluate_engine(&eval_engine(), &[seeded], true).unwrap();
+            let result = &report.results[0];
+            assert!(result.replay_passed);
+            assert_eq!(result.replay[0].actual_commit, None);
+            assert_eq!(result.replay[1].actual_commit.as_deref(), Some("北京西安"));
+            assert_eq!(result.expected_rank, Some(1));
+        }
     };
 
     (prediction) => {

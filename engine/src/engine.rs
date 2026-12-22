@@ -247,10 +247,15 @@ impl Engine {
     /// Attaches an immutable neural reranker used to rerank eligible multi-character candidates.
     #[must_use]
     pub fn with_reranker_model(mut self, model: Arc<NeuralReranker>) -> Self {
-        self.reranker_model = Some(Arc::new(yivacy_model::DictionaryReranker::new(
-            model,
-            &self.dictionary,
-        )));
+        let wrapped = match &self.reranker_model {
+            Some(existing)
+                if existing.rare_reading_threshold() == model.rare_reading_threshold() =>
+            {
+                existing.with_model(model)
+            }
+            _ => yivacy_model::DictionaryReranker::new(model, &self.dictionary),
+        };
+        self.reranker_model = Some(Arc::new(wrapped));
         self
     }
 

@@ -134,24 +134,40 @@ pub fn evaluate_prediction_file(
     let intra_threads = (worker_count > 1).then_some(1);
     let start = Instant::now();
     let reranker_bytes = inputs.reranker.map(RerankerBytes::read).transpose()?;
-    let reranker_engine = if let Some(bytes) = &reranker_bytes {
-        Some(
-            base_engine
-                .clone()
-                .with_reranker_model(bytes.open_model(intra_threads)?),
+    let (reranker_engine, reranker_model) = if let Some(bytes) = &reranker_bytes {
+        let model = if worker_count > 1 {
+            bytes.open_shared_model(intra_threads)?
+        } else {
+            bytes.open_model(intra_threads)?
+        };
+        (
+            Some(
+                base_engine
+                    .clone()
+                    .with_reranker_model(std::sync::Arc::clone(&model)),
+            ),
+            Some(model),
         )
     } else {
-        None
+        (None, None)
     };
     let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     let (results, times) = if worker_count > 1 {
         let worker0 = reranker_engine.as_ref().unwrap_or(&base_engine);
+        let shared_reranker = reranker_bytes.as_ref().zip(reranker_model.as_deref());
+        let mut schedule: Vec<usize> = (0..cases.len()).collect();
+        schedule.sort_by_key(|&index| {
+            let case = &cases[index];
+            (
+                u8::from(matches!(case.mode, PredictionMode::Learned)),
+                index,
+            )
+        });
         run_with_workers(
-            &base_engine,
             worker0,
-            reranker_bytes.as_ref(),
-            cases.len(),
+            shared_reranker,
+            &schedule,
             worker_count,
             |worker_reranker, index, local_times| {
                 let reranker_ref = reranker_engine.is_some().then_some(worker_reranker);

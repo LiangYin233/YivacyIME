@@ -445,6 +445,31 @@ impl RerankerBytes {
         .map(Arc::new)
         .map_err(|error| format!("reranker load failed: {error}"))
     }
+
+    pub(crate) fn open_shared_model(
+        &self,
+        intra_threads: Option<usize>,
+    ) -> Result<Arc<NeuralReranker>, String> {
+        NeuralReranker::open_shared_from_bytes(
+            &self.onnx,
+            &self.tokenizer,
+            &self.weights,
+            self.dylib.as_deref(),
+            intra_threads,
+        )
+        .map(Arc::new)
+        .map_err(|error| format!("reranker load failed: {error}"))
+    }
+
+    pub(crate) fn open_worker_model(
+        &self,
+        base: &NeuralReranker,
+        intra_threads: Option<usize>,
+    ) -> Result<Arc<NeuralReranker>, String> {
+        base.open_worker_session(&self.onnx, self.dylib.as_deref(), intra_threads)
+            .map(Arc::new)
+            .map_err(|error| format!("reranker worker load failed: {error}"))
+    }
 }
 
 /// Fixed clock used by extension-mode evaluation so date and time cases stay deterministic.
@@ -510,10 +535,9 @@ pub(crate) fn hash_artifacts(
 }
 
 pub(crate) fn run_with_workers<R: Send>(
-    base_engine: &Engine,
     worker_engine_0: &Engine,
-    reranker_bytes: Option<&RerankerBytes>,
-    len: usize,
+    shared_reranker: Option<(&RerankerBytes, &NeuralReranker)>,
+    schedule: &[usize],
     worker_count: usize,
     eval_one: impl Fn(&Engine, usize, &mut Vec<f64>) -> Result<R, String> + Sync,
 ) -> Result<(Vec<R>, Vec<f64>), String> {
@@ -523,33 +547,31 @@ pub(crate) fn run_with_workers<R: Send>(
     let (mut indexed_results, times) = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for worker_id in 0..worker_count {
-            let worker_engine = if worker_id == 0 {
-                Ok(worker_engine_0.clone())
-            } else if let Some(bytes) = reranker_bytes {
-                bytes
-                    .open_model(Some(1))
-                    .map(|model| base_engine.clone().with_reranker_model(model))
-            } else {
-                Ok(worker_engine_0.clone())
-            };
             let next_index = &next_index;
             let eval_one = &eval_one;
             handles.push(scope.spawn(move || -> Result<WorkerOutput<R>, String> {
-                let worker_engine = worker_engine?;
+                let worker_engine = if worker_id == 0 {
+                    worker_engine_0.clone()
+                } else if let Some((bytes, base_model)) = shared_reranker {
+                    let model = bytes.open_worker_model(base_model, Some(1))?;
+                    worker_engine_0.clone().with_reranker_model(model)
+                } else {
+                    worker_engine_0.clone()
+                };
                 let mut local_results = Vec::new();
                 let mut local_times = Vec::new();
                 loop {
-                    let index = next_index.fetch_add(1, Ordering::Relaxed);
-                    if index >= len {
+                    let slot = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(&index) = schedule.get(slot) else {
                         break;
-                    }
+                    };
                     let result = eval_one(&worker_engine, index, &mut local_times)?;
                     local_results.push((index, result));
                 }
                 Ok((local_results, local_times))
             }));
         }
-        let mut all_results = Vec::with_capacity(len);
+        let mut all_results = Vec::with_capacity(schedule.len());
         let mut all_times = Vec::new();
         for handle in handles {
             let (mut local_results, mut local_times) = handle
@@ -566,6 +588,34 @@ pub(crate) fn run_with_workers<R: Send>(
         .map(|(_, result)| result)
         .collect();
     Ok((results, times))
+}
+
+#[cfg(not(any(feature = "evaluation-diagnostics", feature = "benchmark-timings")))]
+fn schedule_evaluation_cases(cases: &[EvaluationCase]) -> Vec<usize> {
+    let estimated_cost = |case: &EvaluationCase| -> usize {
+        let before_cost: usize = case
+            .before
+            .iter()
+            .map(|step| match step {
+                ReplayStep::Type { code } => code.len(),
+                ReplayStep::Select { text, .. } => text.len(),
+                _ => 1,
+            })
+            .sum();
+        case.code.len() + before_cost
+    };
+    let mut order: Vec<usize> = (0..cases.len()).collect();
+    // Run unique-context cases first so no-context entries stay warm in the shared score cache,
+    // and order each group longest-first to avoid tail stragglers across workers.
+    order.sort_by_key(|&index| {
+        let case = &cases[index];
+        (
+            u8::from(!case_has_context(case)),
+            std::cmp::Reverse(estimated_cost(case)),
+            index,
+        )
+    });
+    order
 }
 
 /// Evaluates a dictionary image and optionally streams every refresh's
@@ -607,21 +657,34 @@ pub fn evaluate_file_with_trace(
     }
     let grammar_load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let worker_count = resolve_jobs(jobs).min(cases.len().max(1));
-    let intra_threads = (worker_count > 1 && trace_path.is_none()).then_some(1);
+    let parallel_eval = cfg!(not(any(
+        feature = "evaluation-diagnostics",
+        feature = "benchmark-timings"
+    ))) && worker_count > 1
+        && trace_path.is_none();
+    let intra_threads = parallel_eval.then_some(1);
     let start = Instant::now();
     let reranker_bytes = reranker.map(RerankerBytes::read).transpose()?;
-    if let Some(bytes) = &reranker_bytes {
-        let model = bytes.open_model(intra_threads)?;
-        engine = engine.with_reranker_model(model);
-    }
+    let reranker_model = if let Some(bytes) = &reranker_bytes {
+        let model = if parallel_eval {
+            bytes.open_shared_model(intra_threads)?
+        } else {
+            bytes.open_model(intra_threads)?
+        };
+        engine = engine.with_reranker_model(Arc::clone(&model));
+        Some(model)
+    } else {
+        None
+    };
     let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let shared_reranker = reranker_bytes.as_ref().zip(reranker_model.as_deref());
     let mut trace = trace_path
         .map(std::fs::File::create)
         .transpose()?
         .map(BufWriter::new);
     let mut report = evaluate_engine_with_workers(
         &engine,
-        reranker_bytes.as_ref(),
+        shared_reranker,
         &cases,
         incremental,
         trace.as_mut().map(|writer| writer as &mut dyn Write),
@@ -770,37 +833,44 @@ fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
 fn replay_before(
     session: &mut Session,
     steps: &[ReplayStep],
-    incremental: bool,
 ) -> Result<Vec<ReplayCheck>, yivacy_engine::YivacyError> {
     let mut checks = Vec::new();
+    let mut needs_refresh = false;
     for (index, step) in steps.iter().enumerate() {
         let (expected, result) = match step {
             ReplayStep::Type { code } => {
-                if incremental {
-                    for key in code.chars() {
-                        session.handle(Action::InsertText(key.to_string()))?;
-                    }
-                } else {
-                    session.handle(Action::InsertText(code.clone()))?;
-                }
+                let edit = session.edit(Action::InsertText(code.clone()))?;
+                needs_refresh = !edit.snapshot.preedit.is_empty();
                 continue;
             }
             ReplayStep::Backspace => {
-                session.handle(Action::Backspace)?;
+                let edit = session.edit(Action::Backspace)?;
+                needs_refresh = !edit.snapshot.preedit.is_empty();
                 continue;
             }
             ReplayStep::Reset => {
                 session.handle(Action::Reset)?;
+                needs_refresh = false;
                 continue;
             }
             ReplayStep::Commit { expected } => {
+                if needs_refresh && !session.snapshot().preedit.is_empty() {
+                    session.refresh_candidates()?;
+                    needs_refresh = false;
+                }
                 (Some(expected.clone()), session.handle(Action::Commit)?)
             }
-            ReplayStep::Literal { text } => (
-                Some(text.clone()),
-                session.handle(Action::CommitText(text.clone()))?,
-            ),
+            ReplayStep::Literal { text } => {
+                needs_refresh = false;
+                (
+                    Some(text.clone()),
+                    session.handle(Action::CommitText(text.clone()))?,
+                )
+            }
             ReplayStep::Select { text, expected } => {
+                if needs_refresh && !session.snapshot().preedit.is_empty() {
+                    session.refresh_candidates()?;
+                }
                 let Some(candidate) = session
                     .snapshot()
                     .candidates
@@ -815,7 +885,9 @@ fn replay_before(
                     });
                     break;
                 };
-                (expected.clone(), session.commit_candidate(candidate.id)?)
+                let snapshot = session.select_candidate_deferred(candidate.id)?;
+                needs_refresh = snapshot.status != SnapshotStatus::Idle;
+                (expected.clone(), snapshot)
             }
         };
         let actual = result.committed.as_ref().map(|commit| commit.text.clone());
@@ -1063,7 +1135,7 @@ fn evaluate_single_case(
         };
         session.set_left_context(left_context)?;
     }
-    let replay = replay_before(&mut session, &case.before, incremental)
+    let replay = replay_before(&mut session, &case.before)
         .map_err(|error| format!("replay for {}: {error}", case.id))?;
     let ready = replay.iter().all(|check| check.missing_candidate.is_none())
         && session.snapshot().status == SnapshotStatus::Idle;
@@ -1174,7 +1246,7 @@ fn evaluate_single_case(
 
 fn evaluate_engine_with_workers(
     engine: &Engine,
-    reranker_bytes: Option<&RerankerBytes>,
+    shared_reranker: Option<(&RerankerBytes, &NeuralReranker)>,
     cases: &[EvaluationCase],
     incremental: bool,
     trace: Option<&mut dyn Write>,
@@ -1182,7 +1254,7 @@ fn evaluate_engine_with_workers(
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
     #[cfg(any(feature = "evaluation-diagnostics", feature = "benchmark-timings"))]
     {
-        let _ = (reranker_bytes, worker_count);
+        let _ = (shared_reranker, worker_count);
         return evaluate_engine_inner(engine, cases, incremental, trace);
     }
     #[cfg(not(any(feature = "evaluation-diagnostics", feature = "benchmark-timings")))]
@@ -1190,11 +1262,11 @@ fn evaluate_engine_with_workers(
         if worker_count <= 1 || trace.is_some() {
             return evaluate_engine_inner(engine, cases, incremental, trace);
         }
+        let schedule = schedule_evaluation_cases(cases);
         let (results, refresh_times) = run_with_workers(
             engine,
-            engine,
-            reranker_bytes,
-            cases.len(),
+            shared_reranker,
+            &schedule,
             worker_count,
             |worker_engine, index, local_times| {
                 evaluate_single_case(

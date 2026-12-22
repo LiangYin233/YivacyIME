@@ -4,7 +4,7 @@ use super::CharPrediction;
 use super::tokenizer::{BpeTokenizer, ScopedTokenCache, context_layout};
 use ort::environment::Environment;
 use ort::session::Session;
-use ort::session::builder::GraphOptimizationLevel;
+use ort::session::builder::{GraphOptimizationLevel, PrepackedWeights};
 use ort::value::Tensor;
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use std::collections::{HashMap as StdHashMap, VecDeque};
@@ -562,13 +562,25 @@ struct CancellableRunState {
     reusable_run_options: Option<Arc<ort::session::RunOptions>>,
 }
 
+struct TempOptimizedModel {
+    path: std::path::PathBuf,
+}
+
+impl Drop for TempOptimizedModel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 pub(crate) struct OrtLmScorer {
     model_id: u64,
     session: Mutex<Session>,
-    tokenizer: BpeTokenizer,
-    cache: Mutex<LmScoreCache>,
+    tokenizer: Arc<BpeTokenizer>,
+    cache: Arc<Mutex<LmScoreCache>>,
     last_logits_cache: Mutex<LastLogitsCache>,
     cancellable_run: Mutex<CancellableRunState>,
+    prepacked_weights: Option<PrepackedWeights>,
+    optimized_onnx_bytes: Option<Arc<[u8]>>,
     #[cfg(test)]
     onnx_calls: AtomicU64,
 }
@@ -596,12 +608,14 @@ impl Drop for ActiveRunGuard<'_> {
 }
 
 impl OrtLmScorer {
-    pub(crate) fn open(
+    fn build_session(
         onnx_bytes: &[u8],
-        tokenizer: BpeTokenizer,
         dylib_path: Option<&Path>,
         intra_threads: Option<usize>,
-    ) -> Result<Self, YivacyError> {
+        prepacked_weights: Option<&PrepackedWeights>,
+        save_optimized_to: Option<&Path>,
+        preoptimized: bool,
+    ) -> Result<Session, YivacyError> {
         if onnx_bytes.is_empty() {
             return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
@@ -614,25 +628,134 @@ impl OrtLmScorer {
             },
             |threads| threads.max(1),
         );
-        let session = Session::builder(env)
+        let opt_level = if preoptimized {
+            GraphOptimizationLevel::Disable
+        } else {
+            GraphOptimizationLevel::Level3
+        };
+        let mut builder = Session::builder(env)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .with_optimization_level(opt_level)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .with_intra_threads(intra_threads)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .with_inter_threads(1)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            // Input batch and sequence dimensions vary on every refresh.
+            .with_memory_pattern(false)
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        if let Some(path) = save_optimized_to {
+            builder = builder
+                .with_log_level(ort::logging::LogLevel::Error)
+                .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+                .with_optimized_model_path(path)
+                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        }
+        if let Some(prepacked) = prepacked_weights {
+            builder = builder
+                .with_prepacked_weights(prepacked)
+                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        }
+        let session = builder
             .commit_from_memory(onnx_bytes)
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-
         validate_input_shape(&session)?;
+        Ok(session)
+    }
+
+    pub(crate) fn open(
+        onnx_bytes: &[u8],
+        tokenizer: BpeTokenizer,
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        let session =
+            Self::build_session(onnx_bytes, dylib_path, intra_threads, None, None, false)?;
         Ok(Self {
             model_id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
             session: Mutex::new(session),
-            tokenizer,
-            cache: Mutex::new(LmScoreCache::default()),
+            tokenizer: Arc::new(tokenizer),
+            cache: Arc::new(Mutex::new(LmScoreCache::default())),
             last_logits_cache: Mutex::new(LastLogitsCache::default()),
             cancellable_run: Mutex::new(CancellableRunState::default()),
+            prepacked_weights: None,
+            optimized_onnx_bytes: None,
+            #[cfg(test)]
+            onnx_calls: AtomicU64::new(0),
+        })
+    }
+
+    pub(crate) fn open_shared(
+        onnx_bytes: &[u8],
+        tokenizer: BpeTokenizer,
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        if onnx_bytes.is_empty() {
+            return Err(YivacyError::new(ErrorCode::CorruptPack));
+        }
+        // Initialize the configured ORT dylib before creating any ORT object.
+        let _ = ort_environment(dylib_path)?;
+        let model_id = NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed);
+        let prepacked = PrepackedWeights::new();
+        let temp_model = TempOptimizedModel {
+            path: std::env::temp_dir().join(format!(
+                "yivacy-ort-opt-{}-{model_id}.onnx",
+                std::process::id()
+            )),
+        };
+        let session = Self::build_session(
+            onnx_bytes,
+            dylib_path,
+            intra_threads,
+            Some(&prepacked),
+            Some(&temp_model.path),
+            false,
+        )?;
+        // Read the optimized graph back into memory and remove the temporary file immediately.
+        let optimized_onnx_bytes = std::fs::read(&temp_model.path).ok().map(Arc::from);
+        drop(temp_model);
+        Ok(Self {
+            model_id,
+            session: Mutex::new(session),
+            tokenizer: Arc::new(tokenizer),
+            cache: Arc::new(Mutex::new(LmScoreCache::default())),
+            last_logits_cache: Mutex::new(LastLogitsCache::default()),
+            cancellable_run: Mutex::new(CancellableRunState::default()),
+            prepacked_weights: Some(prepacked),
+            optimized_onnx_bytes,
+            #[cfg(test)]
+            onnx_calls: AtomicU64::new(0),
+        })
+    }
+
+    pub(crate) fn open_worker(
+        &self,
+        onnx_bytes: &[u8],
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        let (bytes, preoptimized) = match self.optimized_onnx_bytes.as_deref() {
+            Some(opt_bytes) => (opt_bytes, true),
+            None => (onnx_bytes, false),
+        };
+        let session = Self::build_session(
+            bytes,
+            dylib_path,
+            intra_threads,
+            self.prepacked_weights.as_ref(),
+            None,
+            preoptimized,
+        )?;
+        Ok(Self {
+            model_id: self.model_id,
+            session: Mutex::new(session),
+            tokenizer: Arc::clone(&self.tokenizer),
+            cache: Arc::clone(&self.cache),
+            last_logits_cache: Mutex::new(LastLogitsCache::default()),
+            cancellable_run: Mutex::new(CancellableRunState::default()),
+            prepacked_weights: self.prepacked_weights.clone(),
+            optimized_onnx_bytes: self.optimized_onnx_bytes.clone(),
             #[cfg(test)]
             onnx_calls: AtomicU64::new(0),
         })
@@ -726,6 +849,9 @@ impl OrtLmScorer {
             cancellation,
             |logits, vocab_size| {
                 let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+                if last_position.iter().any(|value| !value.is_finite()) {
+                    return None;
+                }
                 if use_cache {
                     lock_cache().insert(
                         captured_generation,
@@ -1108,7 +1234,7 @@ impl OrtLmScorer {
             return None;
         }
         let expected_len = out_batch.checked_mul(out_seq)?.checked_mul(out_vocab)?;
-        if logits.len() != expected_len || logits.iter().any(|value| !value.is_finite()) {
+        if logits.len() != expected_len {
             return None;
         }
 

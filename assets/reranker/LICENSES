@@ -1,10 +1,24 @@
 # YivacyIME LM v6 — Licenses and attribution
 
-These records describe the sources used by the reranker. They do not grant
-additional redistribution rights. Review the mixed terms for Fineweb-Edu-Chinese
-and shibing624/medical before redistributing model weights.
+## Model weights
+
+The YivacyIME LM v6 model weights in `yivacyime_lm_v6.int8.onnx` are licensed
+under the Creative Commons Attribution-NonCommercial 4.0 International License
+(CC BY-NC 4.0) to the extent of the rights held by the licensor.
+
+- Attribution: LiangYin liangyingugugu@outlook.com
+- License: https://creativecommons.org/licenses/by-nc/4.0/
+
+This license applies only to the model weights. It does not cover the source
+code, tokenizer, reranker configuration, or training resources.
 
 ## Training data and language resources
+
+The following records do not grant additional redistribution rights to the
+training resources. The training resources listed below are subject
+to their respective licenses and terms of use. These include the additional
+conditions specified by Fineweb-Edu-Chinese and SmolTalk-Chinese, as well as
+the terms applicable to third-party content in shibing624/medical.
 
 ### LCCC (Large-scale Cleaned Chinese Conversation)
 
@@ -21,7 +35,8 @@ and shibing624/medical before redistributing model weights.
 ### SmolTalk-Chinese (everyday subset)
 
 - Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
-- License: Apache-2.0
+- License: Apache-2.0 tag plus OpenCSG Community License terms (commercial use
+  permitted with conditions).
 
 ### Chinese Wikipedia (20231101.zh)
 
@@ -48,7 +63,7 @@ and shibing624/medical before redistributing model weights.
 
 ### Curated daily scenarios
 
-Original YivacyIME material (data/curated_daily_v3.txt).
+Original YivacyIME material.
 
 ### CrossWOZ
 

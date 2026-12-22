@@ -219,7 +219,6 @@ impl Engine {
     }
 
     /// Attaches shared immutable extension resources and their runtime options.
-    #[cfg(test)]
     #[must_use]
     pub fn with_extension_resources(
         mut self,

@@ -263,9 +263,27 @@ impl NeuralReranker {
         weights_bytes: &[u8],
         dylib_path: Option<&Path>,
     ) -> Result<Self, YivacyError> {
+        Self::open_from_bytes_with_threads(
+            onnx_bytes,
+            tokenizer_bytes,
+            weights_bytes,
+            dylib_path,
+            None,
+        )
+    }
+
+    /// Loads tokenizer, linear weights, and ONNX Runtime session with an optional
+    /// intra-op thread count override (`None` uses the runtime default).
+    pub fn open_from_bytes_with_threads(
+        onnx_bytes: &[u8],
+        tokenizer_bytes: &[u8],
+        weights_bytes: &[u8],
+        dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
         let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
         let weights = LinearRerankerWeights::from_bytes(weights_bytes)?;
-        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path)?;
+        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
         Ok(Self {
             inner: Arc::new(RerankerInner { scorer, weights }),
         })

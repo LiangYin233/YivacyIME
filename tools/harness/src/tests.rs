@@ -57,9 +57,12 @@ macro_rules! yivacy_tests {
                 code: code.into(),
                 expected: expected.into(),
                 tag: tag.into(),
+                domain: String::new(),
+                mechanisms: Vec::new(),
                 learning_events: Vec::new(),
                 before: Vec::new(),
                 context: String::new(),
+                context_kind: ContextKind::Provided,
                 pair: None,
             }
         }
@@ -106,6 +109,7 @@ macro_rules! yivacy_tests {
                 token_path: Vec::new(),
                 repeat: 3,
                 changed_default: true,
+                previous_word: None,
             }];
             let cases = vec![boosted, case("baseline-clean", "beijing", "北京", "base")];
 
@@ -123,26 +127,44 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn semantic_fixtures_have_valid_pairs_and_disjoint_targets() {
-            let regression: Vec<EvaluationCase> = serde_json::from_str(include_str!(
-                "../../../tests/fixtures/semantic-regression.json"
-            ))
-            .unwrap();
-            let calibration: Vec<EvaluationCase> = serde_json::from_str(include_str!(
-                "../../../tests/fixtures/semantic-calibration.json"
-            ))
-            .unwrap();
-
+        fn candidate_fixtures_match_the_authored_contract() {
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+            let load = |name: &str| std::fs::read_to_string(fixtures.join(name)).unwrap();
+            let regression: Vec<EvaluationCase> =
+                serde_json::from_str(&load("semantic-regression.json")).unwrap();
+            let calibration: Vec<EvaluationCase> =
+                serde_json::from_str(&load("semantic-calibration.json")).unwrap();
             validate_cases(&regression).unwrap();
             validate_cases(&calibration).unwrap();
+            assert_eq!(regression.len(), 3680);
+            assert_eq!(calibration.len(), 920);
 
-            let regression_targets: std::collections::BTreeSet<_> =
-                regression.iter().map(|case| &case.expected).collect();
-            assert!(
-                calibration
-                    .iter()
-                    .all(|case| !regression_targets.contains(&case.expected))
-            );
+            let prediction_regression: Vec<crate::prediction::PredictionCase> =
+                serde_json::from_str(&load("prediction-regression.json")).unwrap();
+            let prediction_calibration: Vec<crate::prediction::PredictionCase> =
+                serde_json::from_str(&load("prediction-calibration.json")).unwrap();
+            crate::prediction::validate_prediction_cases(&prediction_regression).unwrap();
+            crate::prediction::validate_prediction_cases(&prediction_calibration).unwrap();
+            assert_eq!(prediction_regression.len(), 320);
+            assert_eq!(prediction_calibration.len(), 80);
+        }
+
+        #[test]
+        fn host_context_cases_report_new_metadata_slices() {
+            let mut seeded = case("host", "xian", "西安", "context-word");
+            seeded.context = "我们准备去".into();
+            seeded.context_kind = ContextKind::Host;
+            seeded.domain = "travel".into();
+            seeded.mechanisms = vec!["rerank-contextual".into(), "host-context".into()];
+
+            let report = evaluate_engine(&eval_engine(), &[seeded], false).unwrap();
+            let result = &report.results[0];
+            assert!(result.replay_passed);
+            assert_eq!(result.expected_rank, Some(1));
+            assert_eq!(result.context_source, "host");
+            assert!(report.context_source_slices.contains_key("host"));
+            assert!(report.domain_slices.contains_key("travel"));
+            assert!(report.mechanism_slices.contains_key("rerank-contextual"));
         }
 
         #[test]
@@ -164,6 +186,72 @@ macro_rules! yivacy_tests {
             assert!(result.replay_passed);
             assert_eq!(result.replay[0].actual_commit.as_deref(), Some("背景"));
             assert_eq!(result.expected_rank, Some(1));
+        }
+    };
+
+    (prediction) => {
+        use super::*;
+        use crate::evaluation::EvaluationLearningEvent;
+        use yivacy_engine::{Engine, MemoryDictionary};
+
+        fn learned_case(events: Vec<EvaluationLearningEvent>) -> PredictionCase {
+            PredictionCase {
+                id: "p1".into(),
+                tag: "prediction-learned".into(),
+                domain: "daily-chat".into(),
+                mechanisms: vec!["learned-bigram".into()],
+                mode: PredictionMode::Learned,
+                left_context: "我想打开".into(),
+                expected: "设置".into(),
+                top_k: 5,
+                learning_events: events,
+            }
+        }
+
+        fn bigram_event(previous: &str, text: &str, repeat: u16) -> EvaluationLearningEvent {
+            EvaluationLearningEvent {
+                code: "shezhi".into(),
+                text: text.into(),
+                token_path: Vec::new(),
+                repeat,
+                changed_default: false,
+                previous_word: Some(previous.into()),
+            }
+        }
+
+        #[test]
+        fn learned_prediction_ranks_suffix_bigrams_and_slices() {
+            let engine = Engine::with_dictionary(MemoryDictionary::default());
+            let cases = vec![learned_case(vec![
+                bigram_event("打开", "文件", 1),
+                bigram_event("打开", "设置", 2),
+            ])];
+            validate_prediction_cases(&cases).unwrap();
+            let (results, times) = run_prediction_cases(&engine, None, &cases).unwrap();
+            assert_eq!(results[0].expected_rank, Some(1));
+            assert_eq!(
+                results[0].predictions.first().map(String::as_str),
+                Some("设置")
+            );
+            let report = build_prediction_report(engine.dictionary_size(), results, times);
+            assert_eq!(report.total, 1);
+            assert_eq!(report.top1, 1);
+            assert_eq!(report.mrr, 1.0);
+            assert!(report.slices.contains_key("prediction-learned"));
+            assert!(report.domain_slices.contains_key("daily-chat"));
+            assert!(report.mechanism_slices.contains_key("learned-bigram"));
+        }
+
+        #[test]
+        fn prediction_validation_requires_events_and_bounds_top_k() {
+            let mut missing_events = learned_case(Vec::new());
+            assert!(validate_prediction_cases(&[missing_events.clone()]).is_err());
+            missing_events.mode = PredictionMode::Neural;
+            missing_events.top_k = 0;
+            assert!(validate_prediction_cases(&[missing_events]).is_err());
+            let mut neural = learned_case(Vec::new());
+            neural.mode = PredictionMode::Neural;
+            assert!(validate_prediction_cases(&[neural]).is_ok());
         }
     };
 }

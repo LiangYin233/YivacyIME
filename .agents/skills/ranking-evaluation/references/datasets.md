@@ -2,49 +2,71 @@
 
 | Fixture | Cases | Purpose |
 | --- | ---: | --- |
-| `tests/fixtures/semantic-regression.json` | 1,000 | Fixed regression |
-| `tests/fixtures/semantic-calibration.json` | 250 | Independent tuning |
-| `tests/fixtures/semantic-topical-2026-12-05.json` | 24 | Dated topical coverage |
+| `tests/fixtures/semantic-regression.json` | 3,680 | Fixed composition regression |
+| `tests/fixtures/semantic-calibration.json` | 920 | Independent composition tuning |
+| `tests/fixtures/prediction-regression.json` | 320 | Fixed `predict_next` regression |
+| `tests/fixtures/prediction-calibration.json` | 80 | Independent prediction tuning |
 | `tests/fixtures/golden.json` | 12 actions | Engine action and snapshot contract |
 
-The fixed regression set contains 350 conversion cases, 100 same-code pairs
-and 50 neutral controls, 100 typo or shorthand cases with 100 clean controls,
-150 sessions and 50 long-tail cases. Neutral cases reuse a contrast target
-and input code with an empty initial session. Sessions cover partial
-selection, backspace, punctuation, reset and continued input.
+The fixtures are generated from `tools/dev/candidate-bench-sessions.jsonl`, where
+every record is authored as a concrete user session rather than a word-list
+template. `python tools/dev/candidate-bench.py next` prints one authoring brief,
+`submit` validates and appends a session (with `--dry-run` for validation only),
+`status` reports quota progress, and `build` compiles the fixtures. `build --check`
+verifies the committed files match the source byte for byte. Pinyin codes for
+full-spelling composition records are derived with `pypinyin==0.55.0`; review
+polyphonic and proper-name readings when maintaining cases.
 
-Project-authored prompts and controlled spelling mutations supply most cases.
-The conversion strata also include 260 Tatoeba sentences in regression and 21
-in calibration. Tatoeba contributions use [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/).
-Each case credits its contributor and links to the original sentence. The
-frozen TSV retains the source text and contributor for reproducibility.
-The fixture removes terminal Chinese sentence punctuation and adds pinyin
-annotations. The selected sentences came from the
-[Mandarin detailed export](https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2),
-retrieved on 2026-12-05, SHA-256
-`a947161d29540c1fc4e0aa06f8444fbdbf28b4899a09217159fadec3a9c2f264`.
-Training overlap with imported public sentences is unknown.
+## Composition scenarios
 
-Use `pypinyin==0.55.0` to regenerate with
-`python tools/dev/prepare-semantic-bench.py`. Use `--check` to verify that
-the committed files match the generator byte for byte. Review polyphonic and
-proper-name readings when maintaining cases. Keep near-duplicates, spelling
-variants and same-code contrasts together. Each pair has two cases with the
-same code and different targets. A topical refresh creates a dated fixture
-with source URLs and independently authored prompts. Score each dated
-fixture separately.
+`semantic-regression.json` and `semantic-calibration.json` partition cases by
+`tag` (scenario): `no-context-character`, `context-character`,
+`no-context-word`, `context-word`, `no-context-short`, `context-short`,
+`no-context-long`, `context-long`, `variant-correction`, `session`,
+`personalization` and `extension`. Each record also carries `domain` and a
+`mechanisms` list used for slices.
+
+Context sources:
+
+- `session`: `before` replay steps commit earlier words and phrases.
+- `host`: `context` is supplied before the caret with `context_kind: "host"`;
+  the harness calls `set_left_context(LeftContext::Host(..))` so the whole
+  prefix is authoritative. Records with `context_kind` omitted use portable
+  `LeftContext::Provided(..)`. A record has at most one source.
+- no context: neither `before` nor `context` is present.
+
+Each `pair` has two records with the same code and scenario, different targets
+and different context, used to measure counterfactual contextual ranking.
+`variant-correction` groups a clean control and a spelling mutation (initials,
+mixed, omission, transpose or neighbor) with the same target. Session cases
+cover partial selection, backspace, punctuation, reset and continuous input.
+Personalization cases carry isolated `learning_events` (including optional
+`previous_word` bigrams). Extension cases cover emoji/symbol lookup,
+`uu` numeric conversion and `uu` date/time modes with the fixed evaluation
+clock (2026-12-22 10:30:00 +08:00, Tuesday).
+
+## Prediction scenarios
+
+`prediction-regression.json` and `prediction-calibration.json` evaluate
+`Engine::predict_next(left_context, top_k)` with `mode` `neural` (neural
+next-character source only), `learned` (learned-word bigrams only) or `fusion`
+(both sources). Each case supplies `left_context`, `expected`, `top_k` and, for
+learned/fusion modes, non-empty `learning_events` whose bigram event ends in
+`expected` with a matching `previous_word`. Results are slices by scenario
+(`prediction-character`, `prediction-learned`, `prediction-fusion`), domain and
+mechanism.
 
 ## Replay
 
 `before` prepares the session. `type` inserts pinyin. `select` picks the
-candidate by text and records the expected commit. Omit `expected` for
-a partial selection, then use `commit` to check the complete composed text.
-`backspace` and `reset` apply the corresponding session action. `literal`
-commits punctuation through `Action::CommitText`. The engine clears committed
-context on a literal fallback commit. Use dictionary-candidate commits for
-context seeds.
+candidate by text and records the expected commit. Omit `expected` for a partial
+selection, then use `commit` to check the complete composed text. `backspace`
+and `reset` apply the corresponding session action. `literal` commits
+punctuation through `Action::CommitText`; the engine clears committed context on
+a literal fallback commit. Use dictionary-candidate commits for context seeds.
+Session shorthand in the authoring source expands to these steps; keep
+`before_text` chunks short natural words so each selection succeeds.
 
-After the replay, the harness types `code`, scores `expected` in the final
-snapshot and checks the default commit. Keep each example within the engine's
-composition limits. For imported data, retain source revision, license and
-readings, and check for overlap with model training corpora.
+After replay, the harness types `code`, scores `expected` in the final snapshot
+and checks the default commit. Keep each case within the engine's composition
+limits (code ≤ 64 letters, preedit ≤ 256 UTF-16).

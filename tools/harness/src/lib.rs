@@ -1,6 +1,7 @@
 //! Deterministic JSON script runner for the portable engine.
 
 pub mod evaluation;
+pub mod prediction;
 
 #[cfg(test)]
 mod tests;

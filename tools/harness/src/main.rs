@@ -9,22 +9,35 @@ struct Args {
     #[arg(
         long,
         value_name = "fixture.json",
-        required_unless_present = "evaluate",
-        conflicts_with = "evaluate"
+        required_unless_present_any = ["evaluate", "evaluate_prediction"],
+        conflicts_with_all = ["evaluate", "evaluate_prediction"]
     )]
     script: Option<PathBuf>,
     /// Evaluation cases to run.
-    #[arg(long, value_name = "cases.json", requires = "dictionary")]
+    #[arg(
+        long,
+        value_name = "cases.json",
+        requires = "dictionary",
+        conflicts_with = "evaluate_prediction"
+    )]
     evaluate: Option<PathBuf>,
-    #[arg(long, value_name = "dictionary.bin", requires = "evaluate")]
+    /// Prediction evaluation cases to run.
+    #[arg(
+        long,
+        value_name = "cases.json",
+        requires = "dictionary",
+        conflicts_with = "evaluate"
+    )]
+    evaluate_prediction: Option<PathBuf>,
+    #[arg(long, value_name = "dictionary.bin")]
     dictionary: Option<PathBuf>,
     #[arg(long, value_name = "model.gram", requires = "evaluate")]
     gram: Option<PathBuf>,
-    #[arg(long, value_name = "reranker_dir", requires = "evaluate")]
+    #[arg(long, value_name = "reranker_dir")]
     reranker: Option<PathBuf>,
     #[arg(long, value_name = "onnxruntime.dll", requires = "reranker")]
     ort_dylib: Option<PathBuf>,
-    #[arg(long, value_name = "report.json", requires = "evaluate")]
+    #[arg(long, value_name = "report.json")]
     report: Option<PathBuf>,
     #[cfg(feature = "evaluation-diagnostics")]
     #[arg(long, value_name = "path.json", requires = "evaluate")]
@@ -38,6 +51,9 @@ struct Args {
     /// Overrides `reranker.context_enabled` for left-context conditioning.
     #[arg(long, value_name = "bool", num_args = 1, requires = "evaluate")]
     reranker_context: Option<bool>,
+    /// Worker threads for evaluation (0 = all available logical CPUs).
+    #[arg(short, long, value_name = "N", default_value_t = 1)]
+    jobs: usize,
 }
 
 fn main() {
@@ -48,6 +64,9 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<(), (i32, String)> {
+    if args.evaluate_prediction.is_some() {
+        return evaluate_prediction(args);
+    }
     if args.evaluate.is_some() {
         return evaluate(args);
     }
@@ -97,6 +116,7 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                     .reranker
                     .context_enabled,
             ),
+            jobs: args.jobs,
         },
     )
     .map_err(|error| (3, format!("evaluation failed: {error}")))?;
@@ -179,6 +199,49 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                 stages.work["beam_expanded_paths"].total,
             );
         }
+    } else {
+        println!("{json}");
+    }
+    Ok(())
+}
+
+fn evaluate_prediction(args: Args) -> Result<(), (i32, String)> {
+    let cases = args.evaluate_prediction.expect("prediction mode has cases");
+    let dictionary = args
+        .dictionary
+        .expect("clap requires --dictionary with --evaluate-prediction");
+    let reranker_paths = args.reranker.as_deref().map(|dir| {
+        let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
+        yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
+    });
+    let report = yivacy_harness::prediction::evaluate_prediction_file(
+        &yivacy_harness::prediction::PredictionInputs {
+            dictionary: &dictionary,
+            reranker: reranker_paths.as_ref(),
+            cases: &cases,
+            jobs: args.jobs,
+        },
+    )
+    .map_err(|error| (3, format!("prediction evaluation failed: {error}")))?;
+    let json = serde_json::to_string_pretty(&report).map_err(|error| {
+        (
+            10,
+            format!("could not serialize prediction evaluation: {error}"),
+        )
+    })?;
+    if let Some(path) = args.report {
+        std::fs::write(&path, &json)
+            .map_err(|error| (10, format!("could not write report: {error}")))?;
+        println!(
+            "prediction_cases={} top1={} top3={} top5={} recalled={} mrr={:.4} p95_ms={:.3}",
+            report.total,
+            report.top1,
+            report.top3,
+            report.top5,
+            report.recalled,
+            report.mrr,
+            report.predict_p95_ms,
+        );
     } else {
         println!("{json}");
     }

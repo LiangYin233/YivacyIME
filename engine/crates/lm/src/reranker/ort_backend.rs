@@ -600,14 +600,20 @@ impl OrtLmScorer {
         onnx_bytes: &[u8],
         tokenizer: BpeTokenizer,
         dylib_path: Option<&Path>,
+        intra_threads: Option<usize>,
     ) -> Result<Self, YivacyError> {
         if onnx_bytes.is_empty() {
             return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
         let env = ort_environment(dylib_path)?;
-        let intra_threads = std::thread::available_parallelism()
-            .map_or(2, usize::from)
-            .clamp(1, 4);
+        let intra_threads = intra_threads.map_or_else(
+            || {
+                std::thread::available_parallelism()
+                    .map_or(2, usize::from)
+                    .clamp(1, 4)
+            },
+            |threads| threads.max(1),
+        );
         let session = Session::builder(env)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .with_optimization_level(GraphOptimizationLevel::Level3)

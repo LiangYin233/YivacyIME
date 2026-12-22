@@ -5,17 +5,26 @@ use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
-    ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    LeftContext, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
-    SnapshotStatus,
+    ExtensionConfig, ExtensionResources, LearningEvent, LearningSelectionSignal, LearningSink,
+    LearningToken, LeftContext, LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel,
+    PhraseLearningMode, Session, SnapshotStatus,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_user::UserOverlay;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextKind {
+    #[default]
+    Provided,
+    Host,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EvaluationCase {
@@ -25,12 +34,19 @@ pub struct EvaluationCase {
     #[serde(default)]
     pub tag: String,
     #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub mechanisms: Vec<String>,
+    #[serde(default)]
     pub learning_events: Vec<EvaluationLearningEvent>,
     #[serde(default)]
     pub before: Vec<ReplayStep>,
     /// Left context committed before the caret, injected via `set_left_context`.
     #[serde(default)]
     pub context: String,
+    /// Whether `context` is portable provided text or the host's authoritative prefix.
+    #[serde(default)]
+    pub context_kind: ContextKind,
     pub pair: Option<String>,
 }
 
@@ -79,6 +95,9 @@ pub struct EvaluationLearningEvent {
     pub repeat: u16,
     #[serde(default)]
     pub changed_default: bool,
+    /// Last committed word before this event, used to learn a context bigram.
+    #[serde(default)]
+    pub previous_word: Option<String>,
 }
 
 fn one_repeat() -> u16 {
@@ -101,6 +120,9 @@ impl LearningSink for EvaluationLearningSink {
 pub struct CaseResult {
     pub id: String,
     pub tag: String,
+    pub domain: String,
+    pub mechanisms: Vec<String>,
+    pub context_source: String,
     pub code: String,
     pub expected: String,
     pub expected_rank: Option<usize>,
@@ -180,7 +202,11 @@ pub struct EvaluationReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_timings: Option<StageTimingReport>,
     pub slices: BTreeMap<String, EvaluationSlice>,
+    pub domain_slices: BTreeMap<String, EvaluationSlice>,
+    pub mechanism_slices: BTreeMap<String, EvaluationSlice>,
+    pub context_source_slices: BTreeMap<String, EvaluationSlice>,
     pub pairs: PairSummary,
+    pub pair_slices: BTreeMap<String, PairSummary>,
     pub results: Vec<CaseResult>,
 }
 
@@ -374,31 +400,86 @@ pub struct EvaluationInputs<'a> {
     pub extensions: ExtensionConfig,
     /// Overrides `reranker.context_enabled` for left-context conditioning.
     pub reranker_context: bool,
+    /// Worker threads (0 = all available logical CPUs).
+    pub jobs: usize,
 }
 
-/// Evaluates a dictionary image and optionally streams every refresh's
-/// candidates as JSONL.
-pub fn evaluate_file_with_trace(
-    inputs: &EvaluationInputs<'_>,
-) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
-    let EvaluationInputs {
-        dictionary,
-        grammar,
-        reranker,
-        cases: cases_path,
-        incremental,
-        trace: trace_path,
-        extensions,
-        reranker_context,
-    } = *inputs;
-    let case_bytes = std::fs::read(cases_path)?;
-    let cases: Vec<EvaluationCase> = serde_json::from_slice(&case_bytes)?;
-    validate_cases(&cases)?;
+pub(crate) fn resolve_jobs(jobs: usize) -> usize {
+    if jobs == 0 {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+    } else {
+        jobs
+    }
+}
+
+pub(crate) struct RerankerBytes {
+    onnx: Vec<u8>,
+    tokenizer: Vec<u8>,
+    weights: Vec<u8>,
+    dylib: Option<PathBuf>,
+}
+
+impl RerankerBytes {
+    pub(crate) fn read(paths: &RerankerFilePaths) -> std::io::Result<Self> {
+        Ok(Self {
+            onnx: std::fs::read(&paths.onnx_path)?,
+            tokenizer: std::fs::read(&paths.tokenizer_path)?,
+            weights: std::fs::read(&paths.weights_path)?,
+            dylib: paths.dylib_path.clone(),
+        })
+    }
+
+    pub(crate) fn open_model(
+        &self,
+        intra_threads: Option<usize>,
+    ) -> Result<Arc<NeuralReranker>, String> {
+        NeuralReranker::open_from_bytes_with_threads(
+            &self.onnx,
+            &self.tokenizer,
+            &self.weights,
+            self.dylib.as_deref(),
+            intra_threads,
+        )
+        .map(Arc::new)
+        .map_err(|error| format!("reranker load failed: {error}"))
+    }
+}
+
+/// Fixed clock used by extension-mode evaluation so date and time cases stay deterministic.
+pub(crate) fn fixed_evaluation_clock() -> LocalDateTime {
+    LocalDateTime {
+        year: 2026,
+        month: 12,
+        day: 22,
+        weekday: 2,
+        hour: 10,
+        minute: 30,
+        second: 0,
+        utc_offset_minutes: 480,
+        unix_seconds: 1_797_906_600,
+    }
+}
+
+pub(crate) fn evaluation_extension_resources() -> Arc<ExtensionResources> {
+    Arc::new(ExtensionResources::builtin_with_clock(
+        fixed_evaluation_clock,
+    ))
+}
+
+pub(crate) fn hash_artifacts(
+    cases_path: &Path,
+    case_bytes: &[u8],
+    dictionary: &Path,
+    grammar: Option<&Path>,
+    reranker: Option<&RerankerFilePaths>,
+) -> Result<BTreeMap<&'static str, EvaluationArtifact>, String> {
     let mut artifacts = BTreeMap::from([(
         "cases",
         EvaluationArtifact {
             path: cases_path.to_owned(),
-            sha256: yivacy_host::files::sha256_bytes(&case_bytes),
+            sha256: yivacy_host::files::sha256_bytes(case_bytes),
         },
     )]);
     let model_paths = reranker.into_iter().flat_map(|paths| {
@@ -425,6 +506,88 @@ pub fn evaluate_file_with_trace(
             );
         }
     }
+    Ok(artifacts)
+}
+
+pub(crate) fn run_with_workers<R: Send>(
+    base_engine: &Engine,
+    worker_engine_0: &Engine,
+    reranker_bytes: Option<&RerankerBytes>,
+    len: usize,
+    worker_count: usize,
+    eval_one: impl Fn(&Engine, usize, &mut Vec<f64>) -> Result<R, String> + Sync,
+) -> Result<(Vec<R>, Vec<f64>), String> {
+    type WorkerOutput<T> = (Vec<(usize, T)>, Vec<f64>);
+
+    let next_index = AtomicUsize::new(0);
+    let (mut indexed_results, times) = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for worker_id in 0..worker_count {
+            let worker_engine = if worker_id == 0 {
+                Ok(worker_engine_0.clone())
+            } else if let Some(bytes) = reranker_bytes {
+                bytes
+                    .open_model(Some(1))
+                    .map(|model| base_engine.clone().with_reranker_model(model))
+            } else {
+                Ok(worker_engine_0.clone())
+            };
+            let next_index = &next_index;
+            let eval_one = &eval_one;
+            handles.push(scope.spawn(move || -> Result<WorkerOutput<R>, String> {
+                let worker_engine = worker_engine?;
+                let mut local_results = Vec::new();
+                let mut local_times = Vec::new();
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    if index >= len {
+                        break;
+                    }
+                    let result = eval_one(&worker_engine, index, &mut local_times)?;
+                    local_results.push((index, result));
+                }
+                Ok((local_results, local_times))
+            }));
+        }
+        let mut all_results = Vec::with_capacity(len);
+        let mut all_times = Vec::new();
+        for handle in handles {
+            let (mut local_results, mut local_times) = handle
+                .join()
+                .map_err(|_| "evaluation worker thread panicked".to_owned())??;
+            all_results.append(&mut local_results);
+            all_times.append(&mut local_times);
+        }
+        Ok::<_, String>((all_results, all_times))
+    })?;
+    indexed_results.sort_by_key(|(index, _)| *index);
+    let results = indexed_results
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect();
+    Ok((results, times))
+}
+
+/// Evaluates a dictionary image and optionally streams every refresh's
+/// candidates as JSONL.
+pub fn evaluate_file_with_trace(
+    inputs: &EvaluationInputs<'_>,
+) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
+    let EvaluationInputs {
+        dictionary,
+        grammar,
+        reranker,
+        cases: cases_path,
+        incremental,
+        trace: trace_path,
+        extensions,
+        reranker_context,
+        jobs,
+    } = *inputs;
+    let case_bytes = std::fs::read(cases_path)?;
+    let cases: Vec<EvaluationCase> = serde_json::from_slice(&case_bytes)?;
+    validate_cases(&cases)?;
+    let artifacts = hash_artifacts(cases_path, &case_bytes, dictionary, grammar, reranker)?;
     let start = Instant::now();
     let dict_bytes = mmap_file(dictionary)?;
     let dictionary = MemoryDictionary::from_shared(dict_bytes)
@@ -435,7 +598,7 @@ pub fn evaluate_file_with_trace(
     parameters.reranker.context_enabled = reranker_context;
     let mut engine = Engine::from_parameters(dictionary, parameters)
         .map_err(|error| format!("invalid engine parameters: {error}"))?;
-    engine = engine.with_extension_config(extensions);
+    engine = engine.with_extension_resources(evaluation_extension_resources(), extensions);
     if let Some(path) = grammar {
         let gram_bytes = mmap_file(path)?;
         let model = OctagramModel::from_shared(gram_bytes)
@@ -443,30 +606,26 @@ pub fn evaluate_file_with_trace(
         engine = engine.with_octagram_model(Arc::new(model));
     }
     let grammar_load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let worker_count = resolve_jobs(jobs).min(cases.len().max(1));
+    let intra_threads = (worker_count > 1 && trace_path.is_none()).then_some(1);
     let start = Instant::now();
-    if let Some(paths) = reranker {
-        let onnx = std::fs::read(&paths.onnx_path)?;
-        let tokenizer = std::fs::read(&paths.tokenizer_path)?;
-        let weights = std::fs::read(&paths.weights_path)?;
-        let model = NeuralReranker::open_from_bytes(
-            &onnx,
-            &tokenizer,
-            &weights,
-            paths.dylib_path.as_deref(),
-        )
-        .map_err(|error| format!("reranker load failed: {error}"))?;
-        engine = engine.with_reranker_model(Arc::new(model));
+    let reranker_bytes = reranker.map(RerankerBytes::read).transpose()?;
+    if let Some(bytes) = &reranker_bytes {
+        let model = bytes.open_model(intra_threads)?;
+        engine = engine.with_reranker_model(model);
     }
     let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut trace = trace_path
         .map(std::fs::File::create)
         .transpose()?
         .map(BufWriter::new);
-    let mut report = evaluate_engine_inner(
+    let mut report = evaluate_engine_with_workers(
         &engine,
+        reranker_bytes.as_ref(),
         &cases,
         incremental,
         trace.as_mut().map(|writer| writer as &mut dyn Write),
+        worker_count,
     )?;
     if let Some(writer) = &mut trace {
         writer.flush()?;
@@ -549,6 +708,23 @@ fn write_refresh_trace(
     Ok(())
 }
 
+fn case_has_context(case: &EvaluationCase) -> bool {
+    !case.before.is_empty() || !case.context.is_empty()
+}
+
+fn context_source_label(case: &EvaluationCase) -> &'static str {
+    if !case.context.is_empty() {
+        match case.context_kind {
+            ContextKind::Host => "host",
+            ContextKind::Provided => "provided",
+        }
+    } else if !case.before.is_empty() {
+        "session"
+    } else {
+        "none"
+    }
+}
+
 fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
     use std::collections::BTreeSet;
 
@@ -564,6 +740,9 @@ fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
                 case.id
             ));
         }
+        if case.context_kind == ContextKind::Host && case.context.is_empty() {
+            return Err(format!("case {} marks an empty host context", case.id));
+        }
         if !ids.insert(&case.id) {
             return Err(format!("duplicate case ID {}", case.id));
         }
@@ -577,8 +756,8 @@ fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
         };
         if left.code != right.code
             || left.expected == right.expected
-            || left.before.is_empty()
-            || right.before.is_empty()
+            || !case_has_context(left)
+            || !case_has_context(right)
         {
             return Err(format!(
                 "pair {pair} requires the same code, different targets and context"
@@ -650,23 +829,35 @@ fn replay_before(
     Ok(checks)
 }
 
-fn engine_for_case(engine: &Engine, learning_events: &[EvaluationLearningEvent]) -> Engine {
+pub(crate) fn engine_for_case(
+    engine: &Engine,
+    learning_events: &[EvaluationLearningEvent],
+) -> Engine {
     if learning_events.is_empty() {
         return engine.clone();
     }
     let mut overlay = UserOverlay::default();
     for event in learning_events {
+        let token_path = if event.token_path.is_empty() {
+            vec![LearningToken {
+                code: event.code.clone(),
+                text: event.text.clone(),
+                reading: Vec::new(),
+            }]
+        } else {
+            event.token_path.clone()
+        };
         let learning_event = LearningEvent {
             code: event.code.clone(),
             text: event.text.clone(),
             source: CandidateSource::Dictionary,
-            token_path: event.token_path.clone(),
+            token_path,
             selection_signals: vec![LearningSelectionSignal {
                 rank: if event.changed_default { 2 } else { 1 },
                 changed_default: event.changed_default,
             }],
             phrase_mode: PhraseLearningMode::FrequencyOnly,
-            previous_word: None,
+            previous_word: event.previous_word.clone(),
         };
         for _ in 0..event.repeat {
             overlay.increment(&learning_event);
@@ -713,13 +904,7 @@ fn summarize_cases(cases: &[&CaseResult]) -> EvaluationSlice {
     }
 }
 
-fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
-    let mut pairs: BTreeMap<&str, Vec<&CaseResult>> = BTreeMap::new();
-    for result in results {
-        if let Some(pair) = &result.pair {
-            pairs.entry(pair).or_default().push(result);
-        }
-    }
+fn pair_summary(pairs: &BTreeMap<&str, Vec<&CaseResult>>) -> PairSummary {
     PairSummary {
         total: pairs.len(),
         replay_passed: pairs
@@ -736,6 +921,47 @@ fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
     }
 }
 
+fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
+    let mut pairs: BTreeMap<&str, Vec<&CaseResult>> = BTreeMap::new();
+    for result in results {
+        if let Some(pair) = &result.pair {
+            pairs.entry(pair).or_default().push(result);
+        }
+    }
+    pair_summary(&pairs)
+}
+
+fn summarize_slices(
+    groups: &BTreeMap<String, Vec<&CaseResult>>,
+) -> BTreeMap<String, EvaluationSlice> {
+    groups
+        .iter()
+        .map(|(name, cases)| (name.clone(), summarize_cases(cases)))
+        .collect()
+}
+
+fn pair_slices_by_tag(
+    cases: &[CaseResult],
+    key: impl Fn(&CaseResult) -> Option<&str>,
+) -> BTreeMap<String, PairSummary> {
+    let mut groups: BTreeMap<&str, BTreeMap<&str, Vec<&CaseResult>>> = BTreeMap::new();
+    for result in cases {
+        let (Some(pair), Some(slice)) = (result.pair.as_deref(), key(result)) else {
+            continue;
+        };
+        groups
+            .entry(slice)
+            .or_default()
+            .entry(pair)
+            .or_default()
+            .push(result);
+    }
+    groups
+        .into_iter()
+        .map(|(slice, pairs)| (slice.to_owned(), pair_summary(&pairs)))
+        .collect()
+}
+
 fn build_evaluation_report(
     engine: &Engine,
     cases: Vec<CaseResult>,
@@ -745,18 +971,46 @@ fn build_evaluation_report(
 ) -> EvaluationReport {
     refresh_times.sort_by(f64::total_cmp);
     let mut cases_by_tag: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    let mut cases_by_domain: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    let mut cases_by_mechanism: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    let mut cases_by_context_source: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
     for result in &cases {
-        cases_by_tag
-            .entry(result.tag.clone())
-            .or_default()
-            .push(result);
+        if !result.tag.is_empty() {
+            cases_by_tag
+                .entry(result.tag.clone())
+                .or_default()
+                .push(result);
+        }
+        if !result.domain.is_empty() {
+            cases_by_domain
+                .entry(result.domain.clone())
+                .or_default()
+                .push(result);
+        }
+        if !result.context_source.is_empty() {
+            cases_by_context_source
+                .entry(result.context_source.clone())
+                .or_default()
+                .push(result);
+        }
+        for (index, mechanism) in result.mechanisms.iter().enumerate() {
+            if !mechanism.is_empty() && !result.mechanisms[..index].contains(mechanism) {
+                cases_by_mechanism
+                    .entry(mechanism.clone())
+                    .or_default()
+                    .push(result);
+            }
+        }
     }
-    let slices = cases_by_tag
-        .into_iter()
-        .map(|(tag, cases)| (tag, summarize_cases(&cases)))
-        .collect();
+    let slices = summarize_slices(&cases_by_tag);
+    let domain_slices = summarize_slices(&cases_by_domain);
+    let mechanism_slices = summarize_slices(&cases_by_mechanism);
+    let context_source_slices = summarize_slices(&cases_by_context_source);
     let total = summarize_cases(&cases.iter().collect::<Vec<_>>());
     let pairs = summarize_pairs(&cases);
+    let pair_slices = pair_slices_by_tag(&cases, |result| {
+        (!result.tag.is_empty()).then_some(result.tag.as_str())
+    });
     EvaluationReport {
         git_revision: option_env!("YIVACY_HARNESS_REVISION").map(str::to_owned),
         git_dirty: option_env!("YIVACY_HARNESS_DIRTY").and_then(|value| value.parse().ok()),
@@ -783,8 +1037,183 @@ fn build_evaluation_report(
         refresh_max_ms: *refresh_times.last().unwrap_or(&0.0),
         stage_timings,
         slices,
+        domain_slices,
+        mechanism_slices,
+        context_source_slices,
         pairs,
+        pair_slices,
         results: cases,
+    }
+}
+
+fn evaluate_single_case(
+    engine: &Engine,
+    case: &EvaluationCase,
+    incremental: bool,
+    trace: &mut Option<&mut dyn Write>,
+    refresh_times: &mut Vec<f64>,
+    #[cfg(feature = "benchmark-timings")] stage_samples: &mut StageTimingSamples,
+) -> Result<CaseResult, Box<dyn std::error::Error + Send + Sync>> {
+    let case_engine = engine_for_case(engine, &case.learning_events);
+    let mut session = case_engine.new_session();
+    if !case.context.is_empty() {
+        let left_context = match case.context_kind {
+            ContextKind::Provided => LeftContext::Provided(&case.context),
+            ContextKind::Host => LeftContext::Host(&case.context),
+        };
+        session.set_left_context(left_context)?;
+    }
+    let replay = replay_before(&mut session, &case.before, incremental)
+        .map_err(|error| format!("replay for {}: {error}", case.id))?;
+    let ready = replay.iter().all(|check| check.missing_candidate.is_none())
+        && session.snapshot().status == SnapshotStatus::Idle;
+    let replay_passed = ready && replay.iter().all(ReplayCheck::passed);
+    #[cfg(feature = "evaluation-diagnostics")]
+    let mut snapshot_trace = None;
+    let case_start = Instant::now();
+    let mut refresh_max_ms = 0.0_f64;
+    let mut step_count = 0;
+    let mut char_buf = [0u8; 4];
+    let mut run_step =
+        |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            let _ = session.edit(Action::InsertText(text.to_owned()))?;
+            #[cfg(feature = "evaluation-diagnostics")]
+            if !incremental || step_index == case.code.chars().count() {
+                yivacy_engine::diagnostics::begin(&case.id, &case.code, &case.expected);
+            }
+            let start = Instant::now();
+            session.refresh_candidates()?;
+            let elapsed = start.elapsed();
+            let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
+            refresh_max_ms = refresh_max_ms.max(elapsed_ms);
+            refresh_times.push(elapsed_ms);
+            step_count += 1;
+            #[cfg(feature = "benchmark-timings")]
+            stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
+            write_refresh_trace(trace, &case.id, step_index, &session)
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        };
+    let (expected_rank, expected_marked_onnx, committed, final_idle) = if ready {
+        if incremental {
+            for (index, letter) in case.code.chars().enumerate() {
+                run_step(index + 1, letter.encode_utf8(&mut char_buf))?;
+            }
+        } else {
+            run_step(1, &case.code)?;
+        }
+        let input_length = case.code.chars().count();
+        let matched = session
+            .snapshot()
+            .candidates
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| {
+                candidate.text == case.expected
+                    && usize::from(candidate.consumed_code_len) == input_length
+            });
+        let rank = matched.map(|(index, _)| index + 1);
+        let onnx =
+            matched.is_some_and(|(_, candidate)| candidate.has_attribute(CandidateAttribute::Onnx));
+        #[cfg(feature = "evaluation-diagnostics")]
+        {
+            snapshot_trace = yivacy_engine::diagnostics::snapshot(&session.snapshot().candidates);
+        }
+        let committed = session
+            .handle(Action::Commit)?
+            .committed
+            .as_ref()
+            .map(|commit| commit.text.clone());
+        (
+            rank,
+            onnx,
+            committed,
+            session.snapshot().status == SnapshotStatus::Idle,
+        )
+    } else {
+        (None, false, None, false)
+    };
+    let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "evaluation-diagnostics")]
+    yivacy_engine::diagnostics::finish(
+        snapshot_trace,
+        serde_json::json!({
+            "id": case.id,
+            "tag": case.tag,
+            "pair": case.pair,
+            "context": case.context,
+            "code": case.code,
+            "expected": case.expected,
+            "expected_rank": expected_rank,
+            "expected_marked_onnx": expected_marked_onnx,
+            "committed": committed,
+            "replay_passed": replay_passed,
+            "top5_texts": [],
+        }),
+    );
+    Ok(CaseResult {
+        id: case.id.clone(),
+        tag: case.tag.clone(),
+        domain: case.domain.clone(),
+        mechanisms: case.mechanisms.clone(),
+        context_source: context_source_label(case).to_owned(),
+        code: case.code.clone(),
+        expected: case.expected.clone(),
+        expected_rank,
+        expected_marked_onnx,
+        pair: case.pair.clone(),
+        replay,
+        replay_passed,
+        final_idle,
+        refreshes: step_count,
+        elapsed_ms,
+        refresh_max_ms,
+        committed,
+    })
+}
+
+fn evaluate_engine_with_workers(
+    engine: &Engine,
+    reranker_bytes: Option<&RerankerBytes>,
+    cases: &[EvaluationCase],
+    incremental: bool,
+    trace: Option<&mut dyn Write>,
+    worker_count: usize,
+) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
+    #[cfg(any(feature = "evaluation-diagnostics", feature = "benchmark-timings"))]
+    {
+        let _ = (reranker_bytes, worker_count);
+        return evaluate_engine_inner(engine, cases, incremental, trace);
+    }
+    #[cfg(not(any(feature = "evaluation-diagnostics", feature = "benchmark-timings")))]
+    {
+        if worker_count <= 1 || trace.is_some() {
+            return evaluate_engine_inner(engine, cases, incremental, trace);
+        }
+        let (results, refresh_times) = run_with_workers(
+            engine,
+            engine,
+            reranker_bytes,
+            cases.len(),
+            worker_count,
+            |worker_engine, index, local_times| {
+                evaluate_single_case(
+                    worker_engine,
+                    &cases[index],
+                    incremental,
+                    &mut None,
+                    local_times,
+                )
+                .map_err(|error| error.to_string())
+            },
+        )?;
+        Ok(build_evaluation_report(
+            engine,
+            results,
+            refresh_times,
+            incremental,
+            None,
+        ))
     }
 }
 
@@ -799,116 +1228,17 @@ fn evaluate_engine_inner(
     #[cfg(feature = "benchmark-timings")]
     let mut stage_samples = StageTimingSamples::default();
     for case in cases {
-        let case_engine = engine_for_case(engine, &case.learning_events);
-        let mut session = case_engine.new_session();
-        if !case.context.is_empty() {
-            session.set_left_context(LeftContext::Provided(&case.context))?;
-        }
-        let replay = replay_before(&mut session, &case.before, incremental)
-            .map_err(|error| format!("replay for {}: {error}", case.id))?;
-        let ready = replay.iter().all(|check| check.missing_candidate.is_none())
-            && session.snapshot().status == SnapshotStatus::Idle;
-        let replay_passed = ready && replay.iter().all(ReplayCheck::passed);
-        #[cfg(feature = "evaluation-diagnostics")]
-        let mut snapshot_trace = None;
-        let case_start = Instant::now();
-        let mut refresh_max_ms = 0.0_f64;
-        let mut step_count = 0;
-        let mut char_buf = [0u8; 4];
-        let mut run_step =
-            |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error>> {
-                let _ = session.edit(Action::InsertText(text.to_owned()))?;
-                #[cfg(feature = "evaluation-diagnostics")]
-                if !incremental || step_index == case.code.chars().count() {
-                    yivacy_engine::diagnostics::begin(&case.id, &case.code, &case.expected);
-                }
-                let start = Instant::now();
-                session.refresh_candidates()?;
-                let elapsed = start.elapsed();
-                let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
-                refresh_max_ms = refresh_max_ms.max(elapsed_ms);
-                refresh_times.push(elapsed_ms);
-                step_count += 1;
-                #[cfg(feature = "benchmark-timings")]
-                stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
-                write_refresh_trace(&mut trace, &case.id, step_index, &session)?;
-                Ok(())
-            };
-        let (expected_rank, expected_marked_onnx, committed, final_idle) = if ready {
-            if incremental {
-                for (index, letter) in case.code.chars().enumerate() {
-                    run_step(index + 1, letter.encode_utf8(&mut char_buf))?;
-                }
-            } else {
-                run_step(1, &case.code)?;
-            }
-            let input_length = case.code.chars().count();
-            let matched =
-                session
-                    .snapshot()
-                    .candidates
-                    .iter()
-                    .enumerate()
-                    .find(|(_, candidate)| {
-                        candidate.text == case.expected
-                            && usize::from(candidate.consumed_code_len) == input_length
-                    });
-            let rank = matched.map(|(index, _)| index + 1);
-            let onnx = matched
-                .is_some_and(|(_, candidate)| candidate.has_attribute(CandidateAttribute::Onnx));
-            #[cfg(feature = "evaluation-diagnostics")]
-            {
-                snapshot_trace =
-                    yivacy_engine::diagnostics::snapshot(&session.snapshot().candidates);
-            }
-            let committed = session
-                .handle(Action::Commit)?
-                .committed
-                .as_ref()
-                .map(|commit| commit.text.clone());
-            (
-                rank,
-                onnx,
-                committed,
-                session.snapshot().status == SnapshotStatus::Idle,
-            )
-        } else {
-            (None, false, None, false)
-        };
-        let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
-        #[cfg(feature = "evaluation-diagnostics")]
-        yivacy_engine::diagnostics::finish(
-            snapshot_trace,
-            serde_json::json!({
-                "id": case.id,
-                "tag": case.tag,
-                "pair": case.pair,
-                "context": case.context,
-                "code": case.code,
-                "expected": case.expected,
-                "expected_rank": expected_rank,
-                "expected_marked_onnx": expected_marked_onnx,
-                "committed": committed,
-                "replay_passed": replay_passed,
-                "top5_texts": [],
-            }),
-        );
-        results.push(CaseResult {
-            id: case.id.clone(),
-            tag: case.tag.clone(),
-            code: case.code.clone(),
-            expected: case.expected.clone(),
-            expected_rank,
-            expected_marked_onnx,
-            pair: case.pair.clone(),
-            replay,
-            replay_passed,
-            final_idle,
-            refreshes: step_count,
-            elapsed_ms,
-            refresh_max_ms,
-            committed,
-        });
+        let result = evaluate_single_case(
+            engine,
+            case,
+            incremental,
+            &mut trace,
+            &mut refresh_times,
+            #[cfg(feature = "benchmark-timings")]
+            &mut stage_samples,
+        )
+        .map_err(|error| error.to_string())?;
+        results.push(result);
     }
     #[cfg(feature = "benchmark-timings")]
     let stage_timings = Some(stage_samples.finish());

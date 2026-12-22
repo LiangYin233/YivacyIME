@@ -61,6 +61,16 @@ fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
     ] {
         assert_eq!(canonicalize_code(raw), canonical, "raw={raw}");
     }
+    for (raw, canonical) in [
+        ("xvex", "xuex"),
+        ("luew", "lvew"),
+        ("luer", "luer"),
+        ("nuer", "nuer"),
+        ("lu'e", "lu'e"),
+        ("bluetooth", "bluetooth"),
+    ] {
+        assert_eq!(crate::canonicalize_query_code(raw), canonical);
+    }
     assert_eq!(flatten_code(" Xi'An "), "xian");
     assert_eq!(
         split_pinyin_paths("xian"),

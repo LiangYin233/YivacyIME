@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
-use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
+use yivacy_pinyin::{canonicalize_query_code, is_single_vowel_syllable};
 use yivacy_rules::{
     EngineParameters, PinyinParameters, cache_defaults, decoder_defaults, ranking_defaults,
 };
@@ -36,7 +36,7 @@ use yivacy_types::{
 /// Everything one refresh needs from its caller.
 pub struct CandidateInput<'a> {
     pub code: &'a str,
-    /// Up to two committed learning tokens, most recent last.
+    /// Selected tokens covering the Octagram context window, most recent last.
     pub context: &'a [LearningToken],
     /// Trailing committed text from earlier commits in this session, fed only to Octagram.
     pub octagram_context: &'a str,
@@ -330,12 +330,12 @@ pub fn refresh(
             return Ok(None);
         }
         let Some(mut prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
-            let bounds = ranker.prefix_score_bounds();
             prefix_candidates(
                 dictionary,
                 analysis.code(),
+                &canonical_code,
                 recall_options(),
-                bounds,
+                |prefix| ranker.prefix_score_bounds(prefix),
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
                     {
@@ -408,24 +408,6 @@ pub fn refresh(
 /// Returns whether the code can only ever resolve to one terminal vowel.
 fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
     !code.contains('\'') && is_single_vowel_syllable(canonical_code)
-}
-
-/// Rewrites u/v aliases per apostrophe-separated segment, only where the
-/// result is a valid pinyin spelling (so `bluetooth` is never altered).
-fn canonicalize_query_code(code: &str) -> String {
-    let mut result = String::with_capacity(code.len());
-    for (index, segment) in code.split('\'').enumerate() {
-        if index > 0 {
-            result.push('\'');
-        }
-        let candidate = canonicalize_code(segment);
-        if candidate != segment && can_split_pinyin(&candidate) {
-            result.push_str(&candidate);
-        } else {
-            result.push_str(segment);
-        }
-    }
-    result
 }
 
 #[cfg(test)]

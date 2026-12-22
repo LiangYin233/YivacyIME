@@ -188,7 +188,7 @@ pub(super) struct BeamPrefixSnapshot {
     pub(super) max_correction_edits: u8,
     pub(super) start_beam_width: usize,
     pub(super) start_positions: Arc<[bool]>,
-    pub(super) can_reach_end: Arc<[bool]>,
+    pub(super) min_suffix_edits: Arc<[u8]>,
     pub(super) edges_by_start: Vec<Arc<SnapshotEdgeBucket>>,
     pub(super) finalized_beams: Vec<Arc<[PartialPath]>>,
     pub(super) arena_len_before_pos: Vec<usize>,
@@ -240,8 +240,8 @@ impl BeamPrefixSnapshot {
         if seen.insert(Arc::as_ptr(&self.start_positions) as *const () as usize) {
             *total += self.start_positions.len();
         }
-        if seen.insert(Arc::as_ptr(&self.can_reach_end) as *const () as usize) {
-            *total += self.can_reach_end.len();
+        if seen.insert(Arc::as_ptr(&self.min_suffix_edits) as *const () as usize) {
+            *total += self.min_suffix_edits.len();
         }
         for bucket in &self.edges_by_start {
             if seen.insert(Arc::as_ptr(bucket) as usize) {
@@ -414,7 +414,7 @@ pub(super) struct SnapshotReuseQuery<'a> {
     pub(super) long_sentence_diversity: bool,
     pub(super) start: &'a StartDiversification,
     pub(super) edges_by_start: &'a [Vec<BeamEdge<'a>>],
-    pub(super) can_reach_end: &'a [bool],
+    pub(super) min_suffix_edits: &'a [u8],
 }
 
 impl BeamPrefixSnapshot {
@@ -436,7 +436,7 @@ impl BeamPrefixSnapshot {
         let mut horizon = 0;
         for (pos, curr_edges) in query.edges_by_start.iter().enumerate().take(limit) {
             if self.start_positions[pos] != query.start.positions[pos]
-                || self.can_reach_end[pos] != query.can_reach_end[pos]
+                || self.min_suffix_edits[pos] != query.min_suffix_edits[pos]
             {
                 break;
             }

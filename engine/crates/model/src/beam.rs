@@ -580,7 +580,7 @@ impl BeamLattice {
             }
             return Some((candidates, Some(cache)));
         }
-        let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
+        let mut edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
                 env.dictionary,
                 analysis,
@@ -594,12 +594,7 @@ impl BeamLattice {
             return None;
         }
 
-        let can_reach_end = crate::analysis::can_reach_end(
-            code_len,
-            &edges_by_start,
-            |edge| edge.edge.end,
-            |edge| edge.edge.end <= code_len,
-        );
+        let min_suffix_edits = suppress_redundant_beam_abbreviations(&mut edges_by_start);
         let start = StartDiversification::for_decode(
             code_len,
             search,
@@ -617,7 +612,7 @@ impl BeamLattice {
                 long_sentence_diversity,
                 start: &start,
                 edges_by_start: &edges_by_start,
-                can_reach_end: &can_reach_end,
+                min_suffix_edits: &min_suffix_edits,
             })
         });
         let (initial_arena, _arena_copied_nodes, _word_pool_copied_words) = if horizon > 0 {
@@ -680,7 +675,7 @@ impl BeamLattice {
             .expand_positions::<PRUNE>(
                 env,
                 &edges_by_start,
-                &can_reach_end,
+                &min_suffix_edits,
                 prepared_lease.value_mut(),
                 prev_slot,
                 horizon,
@@ -755,7 +750,7 @@ impl BeamLattice {
             max_correction_edits,
             start_beam_width: lattice.start.beam_width,
             start_positions: Arc::from(std::mem::take(&mut lattice.start.positions)),
-            can_reach_end: Arc::from(can_reach_end),
+            min_suffix_edits: Arc::from(min_suffix_edits),
             edges_by_start: snapshot_edges_by_start,
             finalized_beams,
             arena_len_before_pos,
@@ -794,7 +789,7 @@ impl BeamLattice {
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
         edges_by_start: &[Vec<BeamEdge<'user>>],
-        can_reach_end: &[bool],
+        min_suffix_edits: &[u8],
         prepared_entries: &'data mut PreparedEntryCache,
         previous_beam_cache: Option<&BeamPrefixSnapshot>,
         horizon: usize,
@@ -835,7 +830,8 @@ impl BeamLattice {
                 if prev.edges_by_start[position].max_end < horizon
                     || finalized_beams[position].is_empty()
                     || !search_edges.iter().any(|search_edge| {
-                        search_edge.edge.end >= horizon && can_reach_end[search_edge.edge.end]
+                        search_edge.edge.end >= horizon
+                            && min_suffix_edits[search_edge.edge.end] <= self.max_correction_edits
                     })
                 {
                     continue;
@@ -846,7 +842,7 @@ impl BeamLattice {
                     position,
                     code_len,
                     horizon,
-                    can_reach_end,
+                    min_suffix_edits,
                     &finalized_beams[position],
                     search_edges,
                     &mut scratch,
@@ -869,7 +865,7 @@ impl BeamLattice {
             let current: Arc<[PartialPath]> = Arc::from(std::mem::take(&mut self.beams[position]));
             finalized_beams[position] = Arc::clone(&current);
             scratch.rank_cache.begin_position();
-            if current.is_empty() || !can_reach_end[position] {
+            if current.is_empty() || min_suffix_edits[position] > self.max_correction_edits {
                 continue;
             }
             self.expand_position_paths::<PRUNE>(
@@ -877,7 +873,7 @@ impl BeamLattice {
                 position,
                 code_len,
                 0,
-                can_reach_end,
+                min_suffix_edits,
                 &current,
                 search_edges,
                 &mut scratch,
@@ -908,7 +904,7 @@ impl BeamLattice {
         position: usize,
         code_len: usize,
         min_edge_end: usize,
-        can_reach_end: &[bool],
+        min_suffix_edits: &[u8],
         current: &[PartialPath],
         search_edges: &[BeamEdge<'user>],
         scratch: &mut DecodeScratch<'data>,
@@ -934,7 +930,9 @@ impl BeamLattice {
                 if is_cancelled(env.cancellation) {
                     return None;
                 }
-                if search_edge.edge.end < min_edge_end || !can_reach_end[search_edge.edge.end] {
+                if search_edge.edge.end < min_edge_end
+                    || min_suffix_edits[search_edge.edge.end] > self.max_correction_edits
+                {
                     prepared_edges.push(None);
                     continue;
                 }
@@ -989,6 +987,7 @@ impl BeamLattice {
                     .flags
                     .correction_edits
                     .saturating_add(search_edge.edge.correction_edits)
+                    .saturating_add(min_suffix_edits[search_edge.edge.end])
                     > self.max_correction_edits
                 {
                     continue;
@@ -1345,7 +1344,6 @@ fn build_beam_edges<'user>(
             cancellation,
         )?;
     }
-    suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
         if is_cancelled(cancellation) {
             return None;

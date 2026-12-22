@@ -147,7 +147,12 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
 /// The supported u/v aliases are normalized within each syllable, without
 /// crossing explicit apostrophe boundaries.
 pub fn canonicalize_code(code: &str) -> String {
-    rewrite_pinyin_aliases(code)
+    rewrite_pinyin_aliases(code, false)
+}
+
+/// Normalizes a live query, allowing an unfinished final syllable.
+pub fn canonicalize_query_code(code: &str) -> String {
+    rewrite_pinyin_aliases(code, true)
 }
 
 /// Normalizes one spelling token, applying u/v aliases only when they yield a
@@ -155,7 +160,7 @@ pub fn canonicalize_code(code: &str) -> String {
 #[must_use]
 pub fn canonicalize_syllable(token: &str) -> String {
     let stripped = strip_code_separators(token);
-    let rewritten = rewrite_pinyin_aliases(&stripped);
+    let rewritten = canonicalize_code(&stripped);
     if rewritten != stripped && is_pinyin_syllable(&rewritten) {
         rewritten
     } else {
@@ -208,21 +213,28 @@ fn matches_char_readings(text: &str, path: &[String]) -> bool {
         })
 }
 
-fn rewrite_pinyin_aliases(code: &str) -> String {
+fn rewrite_pinyin_aliases(code: &str, query: bool) -> String {
     if !code.contains(['u', 'v']) {
         return code.to_owned();
     }
     let mut output = String::with_capacity(code.len());
-    for (seg_idx, segment) in code.split('\'').enumerate() {
+    let mut segments = code.split('\'').enumerate().peekable();
+    while let Some((seg_idx, segment)) = segments.next() {
         if seg_idx > 0 {
             output.push('\'');
         }
-        rewrite_segment_aliases(segment, &mut output);
+        let start = output.len();
+        let allow_partial = query && segments.peek().is_none();
+        rewrite_segment_aliases(segment, &mut output, allow_partial);
+        if query && &output[start..] != segment && !can_split(&output[start..], allow_partial) {
+            output.truncate(start);
+            output.push_str(segment);
+        }
     }
     output
 }
 
-fn rewrite_segment_aliases(segment: &str, out: &mut String) {
+fn rewrite_segment_aliases(segment: &str, out: &mut String, allow_partial: bool) {
     // First apply `jqxy + v -> u`, which never crosses a syllable boundary because
     // `v` is never a Pinyin initial.
     let mut chars: Vec<char> = segment.chars().collect();
@@ -252,6 +264,9 @@ fn rewrite_segment_aliases(segment: &str, out: &mut String) {
                 let from_e = std::str::from_utf8(&bytes[index + 2..]).unwrap_or("");
                 let starts_new_syllable = after_ue.is_empty()
                     || can_split_pinyin(after_ue)
+                    || (allow_partial
+                        && !can_split_pinyin(from_e)
+                        && can_split_with_terminal_prefix(after_ue))
                     || !can_split_with_terminal_prefix(from_e);
                 if starts_new_syllable {
                     bytes[index + 1] = b'v';

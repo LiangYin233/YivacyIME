@@ -172,7 +172,7 @@ impl<'a> CandidateRanker<'a> {
         });
     }
 
-    pub(crate) fn prefix_score_bounds(&self) -> Option<PrefixScoreBounds> {
+    pub(crate) fn prefix_score_bounds(&self, prefix: &str) -> Option<PrefixScoreBounds> {
         if self.input_code_len <= 1 {
             return None;
         }
@@ -180,7 +180,7 @@ impl<'a> CandidateRanker<'a> {
             let history = &self.root_history.tokens;
             snapshot.prefix_user_score_upper_bound_q16(
                 history,
-                &yivacy_pinyin::strip_code_separators(self.analysis.code()),
+                prefix,
                 self.model_settings.user_context_weight_percent(),
             )?
         } else {

@@ -55,8 +55,9 @@ impl PrefixBaseScore {
 pub(crate) fn prefix_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
+    canonical_code: &str,
     options: RecallOptions<'_>,
-    bounds: Option<PrefixScoreBounds>,
+    bounds_for: impl Fn(&str) -> Option<PrefixScoreBounds>,
     rank: impl FnMut(&mut Candidate),
 ) -> Option<Vec<RankedEntry>> {
     let RecallOptions {
@@ -120,14 +121,21 @@ pub(crate) fn prefix_candidates(
             }
         }
     } else {
-        let keys = dictionary.prefix_code_range(&stripped_code);
-        if let Some(bounds) = bounds {
-            recall.collect(root, &keys, PrefixRowClass::Single)?;
-            recall.search_words(root, &keys, &bounds)?;
-        } else {
-            // Context scoring can raise any row's score. Visit all matching
-            // rows in lexical order when a score bound is unavailable.
-            recall.collect(root, &keys, PrefixRowClass::Any)?;
+        // Both ranges compete in one selection. Only pinyin readings may
+        // match through an alias, never a rewritten literal shortcut.
+        let mut search = |prefix: &str, alias: bool| {
+            recall.alias_input = alias.then_some(stripped_code.as_bytes());
+            let keys = dictionary.prefix_code_range(prefix);
+            if let Some(bounds) = bounds_for(prefix) {
+                recall.collect(root, &keys, PrefixRowClass::Single)?;
+                recall.search_words(root, &keys, &bounds)
+            } else {
+                recall.collect(root, &keys, PrefixRowClass::Any)
+            }
+        };
+        search(&stripped_code, false)?;
+        if canonical_code != code {
+            search(&yivacy_pinyin::strip_code_separators(canonical_code), true)?;
         }
     }
     let candidates = recall.selection.finish();
@@ -185,6 +193,7 @@ fn entry_respects_boundaries(entry: DictionaryEntryView<'_>, boundary_offsets: &
 
 struct PrefixRecall<'a, Rank> {
     scoring: PrefixBaseScore,
+    alias_input: Option<&'a [u8]>,
     boundary_offsets: &'a [usize],
     excluded_texts: Option<&'a HashSet<&'a str>>,
     selection: RecallSelection<'a>,
@@ -206,6 +215,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
     ) -> Self {
         Self {
             scoring: PrefixBaseScore::new(dictionary, input_len),
+            alias_input: None,
             boundary_offsets: &[],
             excluded_texts,
             selection: RecallSelection::new(limit),
@@ -217,9 +227,35 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
         }
     }
 
-    fn is_excluded(&self, text: &str) -> bool {
-        self.excluded_texts
-            .is_some_and(|texts| texts.contains(text))
+    fn accepts(&self, entry: DictionaryEntryView<'_>) -> bool {
+        if self
+            .excluded_texts
+            .is_some_and(|texts| texts.contains(entry.text()))
+            || !entry_respects_boundaries(entry, self.boundary_offsets)
+        {
+            return false;
+        }
+        let Some(mut raw) = self.alias_input else {
+            return true;
+        };
+        if !entry.reading_is_authoritative() {
+            return false;
+        }
+        for syllable in entry.syllables() {
+            if raw.is_empty() {
+                break;
+            }
+            let len = raw.len().min(syllable.len());
+            if raw[..len] != syllable.as_bytes()[..len]
+                && (!yivacy_pinyin::is_pinyin_syllable(syllable)
+                    // The alias lue -> lve applies to one syllable, never lv + e.
+                    || matches!(syllable, "lv" | "nv"))
+            {
+                return false;
+            }
+            raw = &raw[len..];
+        }
+        true
     }
 
     fn with_stripped_query(mut self, stripped_len: usize, boundary_offsets: &'a [usize]) -> Self {
@@ -250,9 +286,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                     return None;
                 }
                 let text = entry.text();
-                if !entry_respects_boundaries(entry, self.boundary_offsets)
-                    || self.is_excluded(text)
-                {
+                if !self.accepts(entry) {
                     continue;
                 }
                 let single_char = single_candidate_char(text);
@@ -329,10 +363,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                     return None;
                 }
                 let text = entry.text();
-                if single_candidate_char(text).is_some()
-                    || !entry_respects_boundaries(entry, self.boundary_offsets)
-                    || self.is_excluded(text)
-                {
+                if single_candidate_char(text).is_some() || !self.accepts(entry) {
                     continue;
                 }
                 let code_len = entry.code().chars().count();

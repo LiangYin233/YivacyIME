@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::{PinyinGraph, PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
+use yivacy_pinyin::{PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
 
@@ -16,17 +16,34 @@ fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
     edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.syllable_len() == Some(1)
 }
 
-pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
-    for edges in edges_by_start {
-        let has_full_spelling = edges
-            .iter()
-            .any(|edge| is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 == 0);
-        if has_full_spelling {
-            edges.retain(|edge| {
-                !(is_single_syllable_exact(&edge.edge) && edge.edge.is_abbreviation)
+pub(super) fn suppress_redundant_beam_abbreviations(
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+) -> Vec<u8> {
+    // A longer syllable can strand the suffix (wan + pai vs w + anpai).
+    // Only prefer it if it can finish within the same remaining edit budget.
+    let len = edges_by_start.len();
+    let mut min_edits = vec![u8::MAX; len + 1];
+    min_edits[len] = 0;
+    for (start, edges) in edges_by_start.iter_mut().enumerate().rev() {
+        let mut full_edits = u8::MAX;
+        for item in edges.iter() {
+            let edge = &item.edge;
+            let edits = edge.correction_edits.saturating_add(min_edits[edge.end]);
+            min_edits[start] = min_edits[start].min(edits);
+            if is_single_syllable_exact(edge) && !edge.is_abbreviation && edge.penalty_q16 == 0 {
+                full_edits = full_edits.min(edits);
+            }
+        }
+        if full_edits != u8::MAX {
+            edges.retain(|item| {
+                let edge = &item.edge;
+                !edge.is_abbreviation
+                    || !is_single_syllable_exact(edge)
+                    || min_edits[edge.end] < full_edits
             });
         }
     }
+    min_edits
 }
 
 /// Immutable beam-search edge specification after graph construction completes.
@@ -150,10 +167,8 @@ fn group_matches(
 }
 
 fn collect_index_matches(
-    graph: &PinyinGraph,
-    correction_graph: Option<&PinyinGraph>,
+    analysis: &SegmentationAnalysis,
     trie: &dyn ReadingTrie,
-    correction_edit_penalty_q16: i32,
     scratch: &mut TrieSearchScratch,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<(usize, Vec<PinyinGraphMatch>)>> {
@@ -161,9 +176,11 @@ fn collect_index_matches(
         return Some(Vec::new());
     }
     let max_states = decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START;
-    graph.match_reading_trie(trie, 0, 0, max_states, scratch, || {
-        is_cancelled(cancellation)
-    })?;
+    analysis
+        .pinyin_graph
+        .match_reading_trie(trie, 0, 0, max_states, scratch, || {
+            is_cancelled(cancellation)
+        })?;
     let mut by_group = group_matches(scratch, |matches| {
         matches.sort_by(|left, right| {
             left.match_penalty
@@ -174,25 +191,19 @@ fn collect_index_matches(
                 .then_with(|| left.is_partial.cmp(&right.is_partial))
         })
     });
-    if let Some(corr_graph) = correction_graph {
+    if let Some(corr_graph) = &analysis.correction_graph {
         corr_graph.match_reading_trie(
             trie,
             1,
-            corr_graph.max_correction_edits(),
+            analysis.max_sentence_correction_edits,
             max_states,
             scratch,
             || is_cancelled(cancellation),
         )?;
-        let corr_by_group = group_matches(scratch, |corrected| {
-            corrected.sort_by_key(|matched| {
-                matched.match_penalty.saturating_add(
-                    i32::from(matched.correction_syllables)
-                        .saturating_mul(correction_edit_penalty_q16),
-                )
-            });
-        });
-        for (group_index, corrected) in corr_by_group {
-            by_group.entry(group_index).or_default().extend(corrected);
+        // The trie already keeps the best match per (group, start, end, partial).
+        // Different ends have different continuations and must compete in the beam.
+        for (group, matched) in scratch.drain_matches() {
+            by_group.entry(group).or_default().push(matched);
         }
     }
 
@@ -207,18 +218,12 @@ pub(super) fn add_learned_edges<'a>(
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     let graph = &analysis.pinyin_graph;
-    let correction_graph = analysis.correction_graph.as_ref();
     let correction_edit_penalty_q16 = analysis.correction_edit_penalty_q16();
     if graph.input_len() == 0 {
         return Some(());
     }
-    let matched_learned_words = collect_matched_learned_words(
-        graph,
-        correction_graph,
-        user_context,
-        correction_edit_penalty_q16,
-        cancellation,
-    )?;
+    let matched_learned_words =
+        collect_matched_learned_words(analysis, user_context, cancellation)?;
     if matched_learned_words.is_empty() {
         return Some(());
     }
@@ -233,10 +238,8 @@ pub(super) fn add_learned_edges<'a>(
 
 /// Collects the learned words whose readings match this input, in preference order.
 fn collect_matched_learned_words<'a>(
-    graph: &PinyinGraph,
-    correction_graph: Option<&PinyinGraph>,
+    analysis: &SegmentationAnalysis,
     user_context: &'a dyn ContextScoreSnapshot,
-    correction_edit_penalty_q16: i32,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let Some(layer) = user_context
@@ -246,14 +249,8 @@ fn collect_matched_learned_words<'a>(
         return Some(Vec::new());
     };
     let mut scratch = TrieSearchScratch::default();
-    let index_matches = collect_index_matches(
-        graph,
-        correction_graph,
-        layer.reading_trie(),
-        correction_edit_penalty_q16,
-        &mut scratch,
-        cancellation,
-    )?;
+    let index_matches =
+        collect_index_matches(analysis, layer.reading_trie(), &mut scratch, cancellation)?;
     let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
         decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH,
     );

@@ -1063,6 +1063,39 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn alias_prefixes_keep_raw_shortcuts_and_canonical_learning_readings() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("学习", ["xue", "xi"], 1000),
+                DictionaryEntry::from_syllables("决定", ["jue", "ding"], 1000),
+                DictionaryEntry::from_syllables("略微", ["lve", "wei"], 1000),
+                DictionaryEntry::from_syllables("虐待", ["nve", "dai"], 1000),
+                DictionaryEntry::from_literal_code("RAW", "xveabc", 100),
+                DictionaryEntry::from_literal_code("OTHER", "xueabc", 100),
+                DictionaryEntry::from_syllables("绿萼梅", ["lv", "e", "mei"], 100),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let run = |code| refresh_with(&dict, None, None, None, code, &params);
+            for (code, expected, reading) in [
+                ("xve", "学习", "xuexi"), ("xvex", "学习", "xuexi"),
+                ("xve'x", "学习", "xuexi"), ("jve", "决定", "jueding"),
+                ("lue", "略微", "lvewei"), ("luew", "略微", "lvewei"),
+                ("nue", "虐待", "nvedai"),
+            ] {
+                let result = run(code);
+                let mut matches = result.candidates.iter().filter(|(c, _)| c.text == expected);
+                let (candidate, metadata) = matches.next().unwrap_or_else(|| panic!("{code}"));
+                assert_eq!(usize::from(candidate.consumed_code_len), code.len());
+                assert_eq!(metadata.token_path[0].reading.concat(), reading);
+                assert!(matches.next().is_none());
+            }
+            assert!(!run("lue").candidates.iter().any(|(c, _)| c.text == "绿萼梅"));
+            let result = run("xve");
+            assert!(result.candidates.iter().any(|(c, _)| c.text == "RAW"));
+            assert!(!result.candidates.iter().any(|(c, _)| c.text == "OTHER"));
+            assert!(!run("lu'e").candidates.iter().any(|(c, _)| c.text == "略微"));
+        }
+
+        #[test]
         fn unified_caps_preserve_cross_source_order_and_decode_luv_and_fuzzy() {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("卢尔", ["lu", "er"], 500),

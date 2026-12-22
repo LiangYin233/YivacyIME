@@ -291,7 +291,7 @@ macro_rules! yivacy_tests {
                 false,
             );
             let bounds = ranker
-                .prefix_score_bounds()
+                .prefix_score_bounds("re")
                 .expect("initial Octagram context must keep prefix_score_bounds active");
             assert!(bounds.context_adjustment_upper_q16 > 0);
 

@@ -33,6 +33,40 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn mixed_spelling_keeps_initial_when_full_syllable_cannot_finish_without_edits() {
+            let params = Arc::new(EngineParameters::default());
+            for with_correction in [false, true] {
+                let mut rows = vec![
+                    DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                    DictionaryEntry::from_syllables("安排", ["an", "pai"], 1_000),
+                    DictionaryEntry::from_syllables("晚", ["wan"], 1),
+                ];
+                if with_correction {
+                    // After "wan", "pai" can only reach "pao" by substitution.
+                    rows.push(DictionaryEntry::from_syllables("跑", ["pao"], 100));
+                }
+                let dict = MemoryDictionary::new(rows);
+                let result = refresh_with(&dict, None, None, None, "wanpai", &params);
+                let (first, meta) = &result.candidates[0];
+                assert_eq!(first.text, "我安排");
+                assert!(first.is_abbreviation() && !first.is_correction());
+                assert_eq!(first.consumed_code_len, 6);
+                assert_eq!(meta.token_path, [
+                    tok("wo", "我", &["wo"]),
+                    tok("anpai", "安排", &["an", "pai"]),
+                ]);
+                if with_correction {
+                    assert!(result.candidates.iter().any(|(candidate, _)| {
+                        candidate.text == "晚跑" && candidate.is_correction()
+                    }));
+                    // Both splits can finish "wanp" without edits. Prefer the full "wan".
+                    let prefix = refresh_with(&dict, None, None, None, "wanp", &params);
+                    assert_eq!(prefix.candidates[0].0.text, "晚跑");
+                }
+            }
+        }
+
+        #[test]
         fn correction_analysis_handles_weak_compounds_omissions_and_saturated_buckets() {
             let dictionary = make_dict(&[
                 ("huanjie", "缓解", 50746, &["huan", "jie"]),
@@ -756,6 +790,65 @@ macro_rules! yivacy_tests {
                     "terminal flags must keep alternatives out of the same recombination group"
                 );
             }
+        }
+
+        #[test]
+        fn learned_corrections_keep_competing_ends_and_obey_the_sentence_budget() {
+            let dict = make_dict(&[("ma", "吗", 1000, &["ma"])]);
+            let user = TestUserContext {
+                active: true,
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
+                    code: "nihao".into(),
+                    text: "尼豪".into(),
+                    reading: vec!["ni".into(), "hao".into()],
+                    preference_q16: 20_000,
+                    permanent: true,
+                }])),
+                ..Default::default()
+            };
+            let params = Arc::new(EngineParameters::default());
+            let run = |code, params: &Arc<EngineParameters>| {
+                refresh_with(&dict, None, None, Some(&user), code, params)
+            };
+            for (code, text) in [
+                ("nihao", "尼豪"),
+                ("inhoa", "尼豪"),
+                ("niihaoo", "尼豪"),
+                ("inhoama", "尼豪吗"),
+                ("niihaooma", "尼豪吗"),
+                ("inhoainhoa", "尼豪尼豪"),
+            ] {
+                let result = run(code, &params);
+                let first = &result.candidates[0].0;
+                assert_eq!(first.text, text, "{code}");
+                assert_eq!(first.is_correction(), code != "nihao");
+                let mut cache = None;
+                for end in 1..=code.len() {
+                    let prefix = &code[..end];
+                    let incremental = crate::refresh::refresh(
+                        &dict,
+                        None,
+                        None,
+                        Some(&user),
+                        &CandidateInput {
+                            previous_cache: cache.as_ref(),
+                            ..candidate_input(prefix, &params)
+                        },
+                        None,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(incremental.candidates, run(prefix, &params).candidates, "{prefix}");
+                    cache = Some(incremental.cache);
+                }
+                assert_eq!(usize::from(first.consumed_code_len), code.len());
+            }
+            let mut disabled = EngineParameters::default();
+            disabled.pinyin.max_correction_edits = 0;
+            assert!(!run("inhoa", &Arc::new(disabled)).candidates.iter()
+                .any(|(c, _)| c.text == "尼豪"));
+            assert!(!run("inhoainhoainhao", &params).candidates.iter()
+                .any(|(c, _)| c.text == "尼豪尼豪尼豪"));
         }
 
         #[test]

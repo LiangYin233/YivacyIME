@@ -991,6 +991,22 @@ macro_rules! yivacy_tests {
             assert_eq!(query.cursor_utf16, 5);
         }
         #[test]
+        fn selected_tokens_cover_the_octagram_window() {
+            let dict = MemoryDictionary::new([
+                ("他", "ta"), ("我", "wo"), ("今", "jin"), ("天", "tian"),
+                ("想", "xiang"), ("买", "mai"), ("书", "shu"),
+            ].map(|(word, code)| DictionaryEntry::from_syllables(word, [code], 1000)));
+            let mut session = Engine::with_dictionary(dict).new_session();
+            let mut snapshot = insert(&mut session, "tawojintianxiangmaishu");
+            for word in ["他", "我", "今", "天", "想", "买"] {
+                let id = snapshot.candidates.iter().find(|c| c.text == word).unwrap().id;
+                snapshot = select(&mut session, id);
+            }
+            let input = session.candidate_input("shu".into(), &session.selection_history);
+            assert_eq!(input.context.iter().map(|t| t.text.as_str()).collect::<String>(), "我今天想买");
+        }
+
+        #[test]
         fn committed_gram_context_tracks_text_filters_non_text_and_respects_toggle() {
             let sink = Arc::new(RecordingSink::default());
             let mut enabled_params = EngineParameters::default();

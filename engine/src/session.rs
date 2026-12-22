@@ -230,11 +230,11 @@ fn derive_status(
 }
 
 fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken> {
-    let mut context = Vec::with_capacity(2);
+    let mut context = Vec::with_capacity(yivacy_lm::OCTAGRAM_CONTEXT_CHARS);
     for selection in selections.iter().rev() {
         for token in selection.token_path.iter().rev() {
             context.push(token.clone());
-            if context.len() == 2 {
+            if context.len() == yivacy_lm::OCTAGRAM_CONTEXT_CHARS {
                 context.reverse();
                 return context;
             }

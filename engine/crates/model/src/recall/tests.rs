@@ -114,7 +114,7 @@ macro_rules! yivacy_tests {
                 ("wu'g", "5G手机", None),
                 ("ad'ga", "AD钙奶", None),
             ] {
-                let hits = prefix_candidates(&dict, code, opts(8), None, |_| {}).unwrap();
+                let hits = prefix_candidates(&dict, code, code, opts(8), |_| None, |_| {}).unwrap();
                 assert!(hits.iter().any(|c| c.candidate.text == expected), "code={code}");
                 if let Some(unexpected) = unexpected {
                     assert!(!hits.iter().any(|c| c.candidate.text == unexpected), "code={code}");
@@ -122,7 +122,7 @@ macro_rules! yivacy_tests {
             }
 
             // Literal single-letter ASCII "A" is retained via word budget rather than SingleChar.
-            let a_hits = prefix_candidates(&dict, "ai", opts(8), None, |_| {}).unwrap();
+            let a_hits = prefix_candidates(&dict, "ai", "ai", opts(8), |_| None, |_| {}).unwrap();
             assert!(a_hits.iter().any(|c| c.candidate.text == "AI"));
         }
 
@@ -378,13 +378,14 @@ macro_rules! yivacy_tests {
             assert!(prefix_candidates(
                 &dict,
                 "ni",
+                "ni",
                 RecallOptions {
                     limit: 4,
                     excluded_texts: None,
                     has_context: false,
                     cancellation: Some(&cancelled),
                 },
-                None,
+                |_| None,
                 |_| {},
             )
             .is_none());

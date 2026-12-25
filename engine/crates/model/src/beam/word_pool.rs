@@ -22,26 +22,15 @@ fn index_words(words: &[Arc<str>], start_id: usize) -> HashMap<Arc<str>, u32> {
 struct WordPoolBase {
     words: Box<[Arc<str>]>,
     ids: HashMap<Arc<str>, u32>,
-    bytes: usize,
 }
 
 impl WordPoolBase {
     fn from_words(words: Vec<Arc<str>>) -> Self {
-        let str_bytes: usize = words.iter().map(|word| word.len() + 16).sum();
         let ids = index_words(&words[1..], 1);
-        let vec_bytes = words.len() * std::mem::size_of::<Arc<str>>();
-        let map_bytes =
-            ids.capacity() * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>() + 1);
         Self {
             words: words.into_boxed_slice(),
             ids,
-            bytes: str_bytes + vec_bytes + map_bytes + std::mem::size_of::<Self>(),
         }
-    }
-
-    #[inline(always)]
-    fn estimated_bytes(&self) -> usize {
-        self.bytes
     }
 }
 
@@ -179,27 +168,5 @@ impl WordPool {
                 .unwrap_or("");
         }
         self.extra_words.get(idx).map(AsRef::as_ref).unwrap_or("")
-    }
-
-    fn estimated_extra_bytes(&self) -> usize {
-        let str_bytes: usize = self.extra_words.iter().map(|w| w.len() + 16).sum();
-        let vec_bytes = self.extra_words.capacity() * std::mem::size_of::<Arc<str>>();
-        let map_bytes = self.extra_ids.capacity()
-            * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>() + 1);
-        str_bytes + vec_bytes + map_bytes
-    }
-
-    pub(super) fn add_unique_bytes(
-        &self,
-        seen: &mut rustc_hash::FxHashSet<usize>,
-        total: &mut usize,
-    ) {
-        if let Some(base) = &self.base {
-            let ptr = Arc::as_ptr(base) as usize;
-            if seen.insert(ptr) {
-                *total += base.estimated_bytes();
-            }
-        }
-        *total += self.estimated_extra_bytes();
     }
 }

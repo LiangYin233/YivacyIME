@@ -46,8 +46,6 @@ pub struct BeamStageTimings {
     #[cfg(feature = "benchmark-timings")]
     pub snapshot_count: u64,
     #[cfg(feature = "benchmark-timings")]
-    pub snapshot_bytes: u64,
-    #[cfg(feature = "benchmark-timings")]
     pub arena_nodes: u64,
     #[cfg(feature = "benchmark-timings")]
     pub word_pool_len: u64,

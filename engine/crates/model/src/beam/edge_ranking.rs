@@ -591,7 +591,6 @@ where
                     .as_ref()
                     .expect("non-zero user context computes a history rank key"),
                 static_entry.entry,
-                weight_percent,
                 metadata,
             ),
         };

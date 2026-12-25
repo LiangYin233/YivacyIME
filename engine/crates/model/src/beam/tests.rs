@@ -592,7 +592,10 @@ macro_rules! yivacy_tests {
                 cancellation: None,
             };
             let mut octagram_contexts = OctagramContextCache::with_default_limit();
-            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
+            let mut score_cache = BeamScoreCache::new(
+                &mut octagram_contexts,
+                env.settings.user_context_weight_percent(),
+            );
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
             macro_rules! rank {
@@ -699,7 +702,10 @@ macro_rules! yivacy_tests {
                 cancellation: None,
             };
             let mut octagram_contexts = OctagramContextCache::with_default_limit();
-            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
+            let mut score_cache = BeamScoreCache::new(
+                &mut octagram_contexts,
+                env.settings.user_context_weight_percent(),
+            );
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
 
@@ -1669,7 +1675,10 @@ macro_rules! yivacy_tests {
                 prepared_context,
             };
             let mut octagram_contexts = OctagramContextCache::with_default_limit();
-            let mut score_cache = BeamScoreCache::new(&mut octagram_contexts);
+            let mut score_cache = BeamScoreCache::new(
+                &mut octagram_contexts,
+                env.settings.user_context_weight_percent(),
+            );
             let mut rank_cache = BeamRankCache::default();
             let mut scratch = RankEdgeScratch::new();
             let mut arena = PathArena::default();
@@ -1828,7 +1837,10 @@ macro_rules! yivacy_tests {
                             prepared_context: prep_ctx.as_ref(),
                         };
                         let mut pruned_oct = OctagramContextCache::with_default_limit();
-                        let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+                        let mut pruned_sc = BeamScoreCache::new(
+                &mut pruned_oct,
+                env.settings.user_context_weight_percent(),
+            );
                         let mut pruned_rc = BeamRankCache::default();
                         let mut pruned_scratch = RankEdgeScratch::new();
                         let pruned_status = edge_ranking::rank_edge_entries_with_mode::<true>(
@@ -1840,7 +1852,10 @@ macro_rules! yivacy_tests {
                         .unwrap();
 
                         let mut full_oct = OctagramContextCache::with_default_limit();
-                        let mut full_sc = BeamScoreCache::new(&mut full_oct);
+                        let mut full_sc = BeamScoreCache::new(
+                &mut full_oct,
+                env.settings.user_context_weight_percent(),
+            );
                         let mut full_rc = BeamRankCache::default();
                         let mut full_scratch = RankEdgeScratch::new();
                         let full_status = edge_ranking::rank_edge_entries_with_mode::<false>(
@@ -2201,12 +2216,6 @@ macro_rules! yivacy_tests {
                             <= crate::defaults::cache_defaults::MAX_PREFIX_SNAPSHOTS as u64,
                         "snapshot count exceeded cap at len {i}"
                     );
-                    assert!(
-                        out.timings.beam.snapshot_bytes
-                            <= crate::defaults::cache_defaults::MAX_PREFIX_SNAPSHOT_BYTES as u64
-                            || out.timings.beam.snapshot_count == 1,
-                        "snapshot bytes exceeded cap at len {i}"
-                    );
                     prev = Some(out.cache);
                 }
                 let back = run_step(
@@ -2280,7 +2289,10 @@ macro_rules! yivacy_tests {
                     prepared_context: prep_ctx.as_ref(),
                 };
                 let mut pruned_oct = OctagramContextCache::with_default_limit();
-                let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+                let mut pruned_sc = BeamScoreCache::new(
+                &mut pruned_oct,
+                env.settings.user_context_weight_percent(),
+            );
                 let mut pruned_rc = BeamRankCache::default();
                 let mut pruned_scratch = RankEdgeScratch::new();
                 edge_ranking::rank_edge_entries_with_mode::<true>(
@@ -2292,7 +2304,10 @@ macro_rules! yivacy_tests {
                 .unwrap();
 
                 let mut full_oct = OctagramContextCache::with_default_limit();
-                let mut full_sc = BeamScoreCache::new(&mut full_oct);
+                let mut full_sc = BeamScoreCache::new(
+                &mut full_oct,
+                env.settings.user_context_weight_percent(),
+            );
                 let mut full_rc = BeamRankCache::default();
                 let mut full_scratch = RankEdgeScratch::new();
                 edge_ranking::rank_edge_entries_with_mode::<false>(
@@ -2426,7 +2441,10 @@ macro_rules! yivacy_tests {
                         prepared_context: prep_ctx.as_ref(),
                     };
                     let mut pruned_oct = OctagramContextCache::with_default_limit();
-                    let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+                    let mut pruned_sc = BeamScoreCache::new(
+                &mut pruned_oct,
+                env.settings.user_context_weight_percent(),
+            );
                     let mut pruned_rc = BeamRankCache::default();
                     let mut pruned_scratch = RankEdgeScratch::new();
                     let pruned_status = edge_ranking::rank_edge_entries_with_mode::<true>(
@@ -2438,7 +2456,10 @@ macro_rules! yivacy_tests {
                     .unwrap();
 
                     let mut full_oct = OctagramContextCache::with_default_limit();
-                    let mut full_sc = BeamScoreCache::new(&mut full_oct);
+                    let mut full_sc = BeamScoreCache::new(
+                &mut full_oct,
+                env.settings.user_context_weight_percent(),
+            );
                     let mut full_rc = BeamRankCache::default();
                     let mut full_scratch = RankEdgeScratch::new();
                     let full_status = edge_ranking::rank_edge_entries_with_mode::<false>(
@@ -2676,7 +2697,10 @@ macro_rules! yivacy_tests {
                 prepared_context: None,
             };
             let mut pruned_oct = OctagramContextCache::with_default_limit();
-            let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+            let mut pruned_sc = BeamScoreCache::new(
+                &mut pruned_oct,
+                env.settings.user_context_weight_percent(),
+            );
             let mut pruned_rc = BeamRankCache::default();
             let mut pruned_scratch = RankEdgeScratch::new();
             edge_ranking::rank_edge_entries_with_mode::<true>(
@@ -2688,7 +2712,10 @@ macro_rules! yivacy_tests {
             .unwrap();
 
             let mut full_oct = OctagramContextCache::with_default_limit();
-            let mut full_sc = BeamScoreCache::new(&mut full_oct);
+            let mut full_sc = BeamScoreCache::new(
+                &mut full_oct,
+                env.settings.user_context_weight_percent(),
+            );
             let mut full_rc = BeamRankCache::default();
             let mut full_scratch = RankEdgeScratch::new();
             edge_ranking::rank_edge_entries_with_mode::<false>(

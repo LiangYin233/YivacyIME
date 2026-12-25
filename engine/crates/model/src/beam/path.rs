@@ -159,32 +159,9 @@ struct PathNode {
     recombined: Option<Box<Vec<RecombinedArc>>>,
 }
 
-#[derive(Clone, Debug)]
-struct PathNodeBlock {
-    nodes: Vec<PathNode>,
-    bytes: usize,
-}
-
-impl PathNodeBlock {
-    fn seal(nodes: Vec<PathNode>) -> Self {
-        let mut bytes =
-            nodes.capacity() * std::mem::size_of::<PathNode>() + std::mem::size_of::<Self>();
-        for node in &nodes {
-            if let Some(annotation) = &node.annotation {
-                bytes += annotation.len();
-            }
-            if let Some(recombined) = &node.recombined {
-                bytes += std::mem::size_of::<Vec<RecombinedArc>>()
-                    + recombined.capacity() * std::mem::size_of::<RecombinedArc>();
-            }
-        }
-        Self { nodes, bytes }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct PathArena {
-    full_blocks: Vec<Arc<PathNodeBlock>>,
+    full_blocks: Vec<Arc<Vec<PathNode>>>,
     tail: Vec<PathNode>,
     sealed_len: usize,
     word_pool: WordPool,
@@ -210,35 +187,9 @@ impl PathArena {
         self.word_pool.freeze_if_needed();
         if self.tail.len() == NODE_BLOCK_SIZE {
             let full = std::mem::take(&mut self.tail);
-            self.full_blocks.push(Arc::new(PathNodeBlock::seal(full)));
+            self.full_blocks.push(Arc::new(full));
         }
         self.sealed_len = self.len();
-    }
-
-    pub(super) fn add_unique_bytes(
-        &self,
-        seen: &mut rustc_hash::FxHashSet<usize>,
-        total: &mut usize,
-    ) {
-        for block in &self.full_blocks {
-            let ptr = Arc::as_ptr(block) as usize;
-            if seen.insert(ptr) {
-                *total += block.bytes;
-            }
-        }
-        let mut tail_bytes = self.tail.capacity() * std::mem::size_of::<PathNode>();
-        for node in &self.tail {
-            if let Some(annotation) = &node.annotation {
-                tail_bytes += annotation.len();
-            }
-            if let Some(recombined) = &node.recombined {
-                tail_bytes += std::mem::size_of::<Vec<RecombinedArc>>()
-                    + recombined.capacity() * std::mem::size_of::<RecombinedArc>();
-            }
-        }
-        *total +=
-            tail_bytes + self.full_blocks.capacity() * std::mem::size_of::<Arc<PathNodeBlock>>();
-        self.word_pool.add_unique_bytes(seen, total);
     }
 
     pub(super) fn intern_word(&mut self, text: &str) -> u32 {
@@ -265,7 +216,7 @@ impl PathArena {
         let (tail, copied_nodes) = if tail_len > 0 {
             let mut tail = Vec::with_capacity(NODE_BLOCK_SIZE);
             if full_count < self.full_blocks.len() {
-                tail.extend_from_slice(&self.full_blocks[full_count].nodes[..tail_len]);
+                tail.extend_from_slice(&self.full_blocks[full_count][..tail_len]);
             } else {
                 tail.extend_from_slice(&self.tail[..tail_len]);
             }
@@ -296,7 +247,7 @@ impl PathArena {
         let id = u32::try_from(self.len()).expect("beam path node count fits in u32");
         if self.tail.len() == NODE_BLOCK_SIZE {
             let full = std::mem::replace(&mut self.tail, Vec::with_capacity(NODE_BLOCK_SIZE));
-            self.full_blocks.push(Arc::new(PathNodeBlock::seal(full)));
+            self.full_blocks.push(Arc::new(full));
         }
         self.tail.push(PathNode {
             parent,
@@ -322,34 +273,21 @@ impl PathArena {
             self.sealed_len
         );
         let full_len = self.full_blocks.len() << NODE_BLOCK_SHIFT;
-        let (node, block_bytes) = if idx >= full_len {
-            (&mut self.tail[idx - full_len], None)
+        let node = if idx >= full_len {
+            &mut self.tail[idx - full_len]
         } else {
             let block = Arc::make_mut(&mut self.full_blocks[idx >> NODE_BLOCK_SHIFT]);
-            (
-                &mut block.nodes[idx & NODE_BLOCK_MASK],
-                Some(&mut block.bytes),
-            )
+            &mut block[idx & NODE_BLOCK_MASK]
         };
-        let was_none = node.recombined.is_none();
         let arcs = node
             .recombined
             .get_or_insert_with(|| Box::new(Vec::with_capacity(2)));
-        let old_cap = arcs.capacity();
         if arcs.len() < MAX_RECOMBINED_ALTERNATIVES
             && !arcs
                 .iter()
                 .any(|existing| existing.alt_node == arc.alt_node)
         {
             arcs.push(arc);
-            if let Some(bytes) = block_bytes {
-                if was_none {
-                    *bytes += std::mem::size_of::<Vec<RecombinedArc>>()
-                        + arcs.capacity() * std::mem::size_of::<RecombinedArc>();
-                } else if arcs.capacity() > old_cap {
-                    *bytes += (arcs.capacity() - old_cap) * std::mem::size_of::<RecombinedArc>();
-                }
-            }
         }
     }
 
@@ -449,7 +387,7 @@ impl PathArena {
         } else {
             self.full_blocks
                 .get(idx >> NODE_BLOCK_SHIFT)
-                .and_then(|block| block.nodes.get(idx & NODE_BLOCK_MASK))
+                .and_then(|block| block.get(idx & NODE_BLOCK_MASK))
         }
     }
 

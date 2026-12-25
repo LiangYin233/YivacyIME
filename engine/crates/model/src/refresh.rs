@@ -252,7 +252,6 @@ pub fn refresh(
     };
     #[cfg(feature = "evaluation-diagnostics")]
     diagnostics::stage("exact_candidates", pool.iter());
-    ranker.preserve_lookup_codes(&mut pool);
     let ranker = ranker.with_exact_matches(&pool, direct_texts);
 
     let beam_scoring = BeamScoringContext {
@@ -305,7 +304,7 @@ pub fn refresh(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(mut abbreviations) = crate::measure_stage!(&mut timings, abbreviation_ns, {
+        let Some(abbreviations) = crate::measure_stage!(&mut timings, abbreviation_ns, {
             abbreviation_candidates(
                 dictionary,
                 code,
@@ -324,7 +323,6 @@ pub fn refresh(
         };
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("abbreviation_candidates", abbreviations.iter());
-        ranker.preserve_lookup_codes(&mut abbreviations);
         pool.extend(abbreviations);
     }
 

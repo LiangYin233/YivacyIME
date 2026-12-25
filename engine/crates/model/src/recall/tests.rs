@@ -277,7 +277,7 @@ macro_rules! yivacy_tests {
                 ("xianwin", "限", 500, &["xian", "win"]),
             ]);
             let rules = SpellingRules::default();
-            let (mut rows, scored, legacy_scored) =
+            let (rows, scored, legacy_scored) =
                 compare_single_initial_search(&dictionary, "x", &rules, true, 64);
             assert!(legacy_scored > scored);
             assert_eq!(rows.len(), 3);
@@ -298,7 +298,6 @@ macro_rules! yivacy_tests {
                 "x",
                 false,
             );
-            ranker.preserve_lookup_codes(&mut rows);
             let candidates = ranker
                 .finalize(rows, None, 0, None, &mut CandidateStageTimings::default())
                 .unwrap();

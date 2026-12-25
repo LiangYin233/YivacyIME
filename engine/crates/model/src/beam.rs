@@ -419,7 +419,6 @@ impl BeamLattice {
                 timings.reused_positions = code_len as u64;
                 timings.expanded_positions = 0;
                 timings.snapshot_count = cache.snapshot_count() as u64;
-                timings.snapshot_bytes = cache.snapshot_bytes() as u64;
                 timings.arena_nodes = exact.arena.len() as u64;
                 timings.word_pool_len = exact.arena.word_pool_len() as u64;
             }
@@ -491,7 +490,6 @@ impl BeamLattice {
             env.dictionary.owner_id(),
             octagram_owner_id,
             user_context_owner_id,
-            env.settings,
         );
 
         let root = (horizon == 0).then(|| {
@@ -586,7 +584,6 @@ impl BeamLattice {
             dictionary_owner_id: env_key.dictionary_owner_id,
             octagram_owner_id,
             user_context_owner_id,
-            settings_signature: env_key.settings_signature,
             initial_context: env.scoring.initial_context.to_vec().into_boxed_slice(),
             octagram_context: env.scoring.octagram_context.into(),
             user_context_word: env.scoring.user_context_word.map(Box::from),
@@ -613,7 +610,6 @@ impl BeamLattice {
         #[cfg(feature = "benchmark-timings")]
         {
             timings.snapshot_count = cache.snapshot_count() as u64;
-            timings.snapshot_bytes = cache.snapshot_bytes() as u64;
         }
         crate::measure_stage!(timings, cleanup_ns, {
             drop(lattice);

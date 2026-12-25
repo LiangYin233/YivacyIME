@@ -139,7 +139,6 @@ pub(crate) struct PreparedEntryCache {
     dictionary_owner_id: u64,
     octagram_owner_id: Option<u64>,
     user_context_owner_id: Option<u64>,
-    budget_signature: (usize, usize, usize),
     buckets: HashMap<u32, PreparedBeamBucket>,
     #[cfg(feature = "benchmark-timings")]
     prepared_rows: usize,
@@ -150,14 +149,19 @@ pub(crate) struct PreparedEntryCache {
 /// Scores reused across paths in one beam decode with immutable scoring models.
 pub(crate) struct BeamScoreCache<'data> {
     limit: usize,
+    weight_percent: u8,
     octagram_contexts: &'data mut OctagramContextCache,
-    pub(super) user_scores: HashMap<(HistoryRankKey, &'data str, &'data str, u8), i32>,
+    pub(super) user_scores: HashMap<(HistoryRankKey, &'data str, &'data str), i32>,
 }
 
 impl<'data> BeamScoreCache<'data> {
-    pub(crate) fn new(octagram_contexts: &'data mut OctagramContextCache) -> Self {
+    pub(crate) fn new(
+        octagram_contexts: &'data mut OctagramContextCache,
+        weight_percent: u8,
+    ) -> Self {
         Self {
             limit: cache_defaults::MAX_BEAM_USER_SCORES,
+            weight_percent,
             octagram_contexts,
             user_scores: HashMap::default(),
         }
@@ -177,20 +181,18 @@ impl<'data> BeamScoreCache<'data> {
         model: &dyn ContextScoreSnapshot,
         history_key: &HistoryRankKey,
         entry: BeamEntry<'data>,
-        weight_percent: u8,
         prepared_entry: &PreparedEntryMetadata,
     ) -> i32 {
-        let key = (
-            history_key.clone(),
-            entry.code(),
-            entry.text(),
-            weight_percent,
-        );
+        let key = (history_key.clone(), entry.code(), entry.text());
         if let Some(&score_q16) = self.user_scores.get(&key) {
             return score_q16;
         }
-        let score_q16 =
-            prepared_entry.user_score_q16(model, &history_key.tokens, entry.text(), weight_percent);
+        let score_q16 = prepared_entry.user_score_q16(
+            model,
+            &history_key.tokens,
+            entry.text(),
+            self.weight_percent,
+        );
         if self.user_scores.len() < self.limit {
             self.user_scores.insert(key, score_q16);
         }
@@ -199,28 +201,24 @@ impl<'data> BeamScoreCache<'data> {
 }
 
 impl PreparedEntryCache {
+    /// Prepares bucket caching for one decode.
+    ///
+    /// Cross-refresh reuse assumes `BeamModelSettings` is derived solely from
+    /// `(dictionary, octagram.is_some())`, so owner IDs uniquely identify it.
     pub(crate) fn prepare_for_decode(
         &mut self,
         dictionary_owner_id: u64,
         octagram_owner_id: Option<u64>,
         user_context_owner_id: Option<u64>,
-        settings: &BeamModelSettings,
     ) {
-        let budget_signature = (
-            settings.max_edge_entries,
-            settings.max_octagram_single_syllable_entries,
-            settings.max_octagram_multi_syllable_entries,
-        );
         if self.dictionary_owner_id != dictionary_owner_id
             || self.octagram_owner_id != octagram_owner_id
             || self.user_context_owner_id != user_context_owner_id
-            || self.budget_signature != budget_signature
         {
             self.buckets.clear();
             self.dictionary_owner_id = dictionary_owner_id;
             self.octagram_owner_id = octagram_owner_id;
             self.user_context_owner_id = user_context_owner_id;
-            self.budget_signature = budget_signature;
         } else if self.buckets.len() > (cache_defaults::MAX_PREPARED_BUCKETS * 3) / 4 {
             self.buckets.clear();
         }

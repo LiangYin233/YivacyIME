@@ -7,6 +7,7 @@ use ort::session::Session;
 use ort::session::builder::{GraphOptimizationLevel, PrepackedWeights};
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,87 +48,6 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
             .map_err(|_| reranker_error(ErrorCode::Internal, RerankerError::OrtEnvInit))
     });
     result.as_ref().map_err(|error| *error)
-}
-
-/// Above this unique-candidate count, batch deduplication switches from linear scan to a hash map.
-const INLINE_DEDUP_LIMIT: usize = 16;
-
-struct UncachedBatch<'a> {
-    texts: Vec<&'a str>,
-    indices: Vec<(usize, usize)>,
-    map: Option<HashMap<&'a str, usize>>,
-}
-
-impl<'a> UncachedBatch<'a> {
-    fn new(expected_len: usize) -> Self {
-        let map = (expected_len > INLINE_DEDUP_LIMIT)
-            .then(|| HashMap::with_capacity_and_hasher(expected_len, Default::default()));
-        Self {
-            texts: Vec::new(),
-            indices: Vec::new(),
-            map,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.texts.is_empty()
-    }
-
-    fn find(&self, text: &str) -> Option<usize> {
-        match &self.map {
-            Some(map) => map.get(text).copied(),
-            None => self.texts.iter().position(|&existing| existing == text),
-        }
-    }
-
-    fn record_duplicate(&mut self, result_index: usize, unique_idx: usize) {
-        self.indices.push((result_index, unique_idx));
-    }
-
-    fn push_unique(&mut self, result_index: usize, text: &'a str, remaining: usize) {
-        if self.texts.is_empty() {
-            self.texts.reserve(remaining);
-            self.indices.reserve(remaining);
-        }
-        let unique_idx = self.texts.len();
-        self.texts.push(text);
-        self.indices.push((result_index, unique_idx));
-        if let Some(map) = &mut self.map {
-            map.insert(text, unique_idx);
-        }
-    }
-
-    /// Deduplicates `texts` into `self`, returning `false` when every slice is already unique.
-    fn deduplicate(&mut self, texts: &[&'a str]) -> bool {
-        if texts.len() <= 1 {
-            return false;
-        }
-        for (index, &text) in texts.iter().enumerate() {
-            let duplicate = match &self.map {
-                Some(map) => map.get(text).copied(),
-                None => texts[..index].iter().position(|&existing| existing == text),
-            };
-            if let Some(first) = duplicate {
-                self.texts.reserve(texts.len() - 1);
-                self.indices.reserve(texts.len());
-                self.texts.extend_from_slice(&texts[..index]);
-                self.indices.extend((0..index).map(|i| (i, i)));
-                self.record_duplicate(index, first);
-                for (later_idx, &later) in texts.iter().enumerate().skip(index + 1) {
-                    if let Some(pos) = self.find(later) {
-                        self.record_duplicate(later_idx, pos);
-                    } else {
-                        self.push_unique(later_idx, later, texts.len() - later_idx);
-                    }
-                }
-                return true;
-            }
-            if let Some(map) = &mut self.map {
-                map.insert(text, index);
-            }
-        }
-        false
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -499,43 +419,53 @@ impl OrtLmScorer {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
 
-        let mut results = Vec::new();
-        let mut uncached = UncachedBatch::new(texts.len());
-        let mut cache_hit_context = false;
+        let mut results = vec![LmTextScore::default(); texts.len()];
+        let mut uncached_texts = Vec::new();
+        let mut uncached_indices = Vec::new();
+        let mut uncached_map = HashMap::default();
+        let mut context_cached = false;
 
         if use_shared_cache {
             let mut cache = lock_cache();
             if let Some(ctx_slot) = cache.prepare_context(left_context) {
-                cache_hit_context = true;
+                context_cached = true;
                 for (index, &text) in texts.iter().enumerate() {
-                    if let Some(unique_idx) = uncached.find(text) {
-                        uncached.record_duplicate(index, unique_idx);
+                    if let Some(&unique_idx) = uncached_map.get(text) {
+                        uncached_indices.push((index, unique_idx));
                     } else if let Some(cached) = cache.get_with_prepared_context(ctx_slot, text) {
-                        if results.is_empty() {
-                            results.resize(texts.len(), LmTextScore::default());
-                        }
                         results[index] = cached;
                     } else {
-                        uncached.push_unique(index, text, texts.len() - index);
+                        let unique_idx = uncached_texts.len();
+                        uncached_texts.push(text);
+                        uncached_map.insert(text, unique_idx);
+                        uncached_indices.push((index, unique_idx));
                     }
                 }
-                if uncached.is_empty() {
+                if uncached_texts.is_empty() {
                     return Some(results);
                 }
             }
         }
-
-        let uncached_slice = if !cache_hit_context && !uncached.deduplicate(texts) {
-            texts
-        } else {
-            uncached.texts.as_slice()
-        };
+        if !context_cached {
+            for (index, &text) in texts.iter().enumerate() {
+                let unique_idx = match uncached_map.entry(text) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => {
+                        let idx = uncached_texts.len();
+                        uncached_texts.push(text);
+                        entry.insert(idx);
+                        idx
+                    }
+                };
+                uncached_indices.push((index, unique_idx));
+            }
+        }
 
         #[cfg(feature = "evaluation-diagnostics")]
         let mut details = Vec::new();
         let computed = self.score_uncached_batch(
             left_context,
-            uncached_slice,
+            &uncached_texts,
             cancellation,
             #[cfg(feature = "evaluation-diagnostics")]
             &mut details,
@@ -546,23 +476,16 @@ impl OrtLmScorer {
         if let Some(mut cache) = use_shared_cache.then(lock_cache) {
             let ctx_slot = cache.get_or_create_context(left_context);
             #[cfg(feature = "evaluation-diagnostics")]
-            for ((&text, &score), loss) in uncached_slice.iter().zip(&computed).zip(details) {
+            for ((&text, &score), loss) in uncached_texts.iter().zip(&computed).zip(details) {
                 cache.insert_in_context(ctx_slot, text, score, loss);
                 loss.record(text, (score.mean_nll, score.sum_nll));
             }
             #[cfg(not(feature = "evaluation-diagnostics"))]
-            for (&text, &score) in uncached_slice.iter().zip(&computed) {
+            for (&text, &score) in uncached_texts.iter().zip(&computed) {
                 cache.insert_in_context(ctx_slot, text, score);
             }
         }
-
-        if results.is_empty() && uncached_slice.len() == texts.len() {
-            return Some(computed);
-        }
-        if results.is_empty() {
-            results.resize(texts.len(), LmTextScore::default());
-        }
-        for (index, unique_idx) in uncached.indices {
+        for (index, unique_idx) in uncached_indices {
             results[index] = computed[unique_idx];
         }
         Some(results)

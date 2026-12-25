@@ -145,12 +145,6 @@ impl<'a> CandidateRanker<'a> {
         self
     }
 
-    pub(crate) fn preserve_lookup_codes(&self, entries: &mut [RankedEntry]) {
-        for entry in entries {
-            entry.preserve_lookup_code = entry.candidate.code != self.analysis.code();
-        }
-    }
-
     pub(crate) fn merge_beam_results(
         &self,
         candidates: &mut Vec<RankedEntry>,

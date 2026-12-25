@@ -578,28 +578,28 @@ impl<'a> CandidateRanker<'a> {
                     kept_protected += usize::from(rejection.is_none());
                     continue;
                 }
-                if use_shape_reserve && !ascii_reserved {
-                    let shape = token_shape_key(entry);
-                    if shape_tracker.should_defer(shape)
-                        && quota.stem_allowed(&candidate.text, ascii_reserved)
-                    {
-                        shape_tracker.defer(pos);
-                        *rejection = Some("shape_reserve");
-                        continue;
-                    }
-                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
-                    if result.is_ok() {
-                        shape_tracker.record(shape);
-                        kept_ordinary += 1;
-                    }
-                    *rejection = result.err();
+                let track_shape = use_shape_reserve && !ascii_reserved;
+                let shape = if track_shape {
+                    token_shape_key(entry)
                 } else {
-                    let result = quota.accept(&candidate.text, ascii_reserved, false, false);
-                    if result.is_ok() {
-                        kept_ordinary += 1;
-                    }
-                    *rejection = result.err();
+                    None
+                };
+                if track_shape
+                    && shape_tracker.should_defer(shape)
+                    && quota.stem_allowed(&candidate.text, false)
+                {
+                    shape_tracker.defer(pos);
+                    *rejection = Some("shape_reserve");
+                    continue;
                 }
+                let result = quota.accept(&candidate.text, ascii_reserved, false, false);
+                if result.is_ok() {
+                    if track_shape {
+                        shape_tracker.record(shape);
+                    }
+                    kept_ordinary += 1;
+                }
+                *rejection = result.err();
             }
             if let Some(pos) = shape_tracker.take_deferred()
                 && kept_ordinary < ordinary_limit

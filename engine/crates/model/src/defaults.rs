@@ -121,8 +121,6 @@ pub(crate) mod cache_defaults {
     pub(crate) const MAX_PREPARED_BUCKETS: usize = 2048;
     /// Maximum number of retained incremental beam prefix snapshots per session.
     pub(crate) const MAX_PREFIX_SNAPSHOTS: usize = 16;
-    /// Soft cap on deduplicated memory retained across beam prefix snapshots.
-    pub(crate) const MAX_PREFIX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
     /// Maximum number of retained segmentation analyses for backspace reuse.
     pub(crate) const MAX_ANALYSIS_SNAPSHOTS: usize = 16;
 }

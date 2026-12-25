@@ -11,43 +11,20 @@ use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification, beam_path_r
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::defaults::{cache_defaults, decoder_defaults};
 use crate::entry::RankedEntry;
-use crate::scoring::{BeamModelSettings, PreparedEntryCache};
-use rustc_hash::FxHashSet;
+use crate::scoring::PreparedEntryCache;
 use std::sync::{Arc, Mutex};
 use yivacy_lm::{OctagramContextCache, OctagramModel};
 use yivacy_types::{LearnedWord, LearningToken};
 
-/// Immutable scoring/budget settings signature that governs beam decoding results.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct BeamModelSignature {
-    user_context_weight_percent: u8,
-    boundary_penalty_units: u8,
-    max_edge_entries: usize,
-    max_octagram_single_syllable_entries: usize,
-    max_octagram_multi_syllable_entries: usize,
-    octagram_start_edge_entries: usize,
-}
-
-impl BeamModelSignature {
-    pub(super) fn from_settings(settings: &BeamModelSettings) -> Self {
-        Self {
-            user_context_weight_percent: settings.user_context_weight_percent,
-            boundary_penalty_units: settings.boundary_penalty_units,
-            max_edge_entries: settings.max_edge_entries,
-            max_octagram_single_syllable_entries: settings.max_octagram_single_syllable_entries,
-            max_octagram_multi_syllable_entries: settings.max_octagram_multi_syllable_entries,
-            octagram_start_edge_entries: settings.octagram_start_edge_entries,
-        }
-    }
-}
-
 /// Borrowed identity of the session and scoring inputs that govern snapshot reuse.
+///
+/// Cross-refresh reuse assumes `BeamModelSettings` is derived solely from
+/// `(dictionary, octagram.is_some())`, so owner IDs uniquely identify it.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct SessionEnvKey<'a> {
     pub(super) dictionary_owner_id: u64,
     pub(super) octagram_owner_id: Option<u64>,
     pub(super) user_context_owner_id: Option<u64>,
-    pub(super) settings_signature: BeamModelSignature,
     pub(super) initial_context: &'a [LearningToken],
     pub(super) octagram_context: &'a str,
     pub(super) user_context_word: Option<&'a str>,
@@ -62,7 +39,6 @@ impl<'a> SessionEnvKey<'a> {
                 .scoring
                 .user_context
                 .map(yivacy_types::ContextScoreSnapshot::owner_id),
-            settings_signature: BeamModelSignature::from_settings(env.settings),
             initial_context: env.scoring.initial_context,
             octagram_context: env.scoring.octagram_context,
             user_context_word: env.scoring.user_context_word,
@@ -81,50 +57,30 @@ pub(super) struct SnapshotEdgeBucket {
     /// which rules out ABA reuse after a snapshot swap.
     pub(super) learned_ptrs: Box<[Option<Box<[usize]>>]>,
     pub(super) max_end: usize,
-    bytes: usize,
 }
 
 impl SnapshotEdgeBucket {
     pub(super) fn from_beam_edges(edges: &[BeamEdge<'_>]) -> Self {
         let mut max_end = 0usize;
         let mut has_learned = false;
-        let mut owned_bytes = 0usize;
         let mut snapshot_edges = Vec::with_capacity(edges.len());
         for beam_edge in edges {
             max_end = max_end.max(beam_edge.edge.end);
             has_learned |= beam_edge.learned_bucket.is_some();
-            if let Some((code, reading)) = beam_edge.edge.owned_parts() {
-                owned_bytes += code.len()
-                    + std::mem::size_of_val(reading)
-                    + reading.iter().map(String::len).sum::<usize>();
-            }
             snapshot_edges.push(beam_edge.edge.clone());
         }
-        let mut learned_bytes = 0usize;
         let learned_ptrs: Box<[Option<Box<[usize]>>]> = if has_learned {
             edges
                 .iter()
-                .map(|beam_edge| {
-                    let ptrs = learned_bucket_word_ptrs(beam_edge.learned_bucket.as_ref());
-                    if let Some(p) = &ptrs {
-                        learned_bytes += p.len() * std::mem::size_of::<usize>();
-                    }
-                    ptrs
-                })
+                .map(|beam_edge| learned_bucket_word_ptrs(beam_edge.learned_bucket.as_ref()))
                 .collect()
         } else {
             Box::default()
         };
-        let bytes = snapshot_edges.len() * std::mem::size_of::<SegmentEdge>()
-            + learned_ptrs.len() * std::mem::size_of::<Option<Box<[usize]>>>()
-            + owned_bytes
-            + learned_bytes
-            + std::mem::size_of::<Self>();
         Self {
             edges: snapshot_edges.into_boxed_slice(),
             learned_ptrs,
             max_end,
-            bytes,
         }
     }
 
@@ -155,11 +111,6 @@ impl SnapshotEdgeBucket {
                     }
             })
     }
-
-    #[inline(always)]
-    fn estimated_bytes(&self) -> usize {
-        self.bytes
-    }
 }
 
 pub(super) fn learned_bucket_word_ptrs(
@@ -179,7 +130,6 @@ pub(super) struct BeamPrefixSnapshot {
     pub(super) dictionary_owner_id: u64,
     pub(super) octagram_owner_id: Option<u64>,
     pub(super) user_context_owner_id: Option<u64>,
-    pub(super) settings_signature: BeamModelSignature,
     pub(super) initial_context: Box<[LearningToken]>,
     pub(super) octagram_context: Box<str>,
     pub(super) user_context_word: Option<Box<str>>,
@@ -220,42 +170,9 @@ impl BeamPrefixSnapshot {
             dictionary_owner_id: self.dictionary_owner_id,
             octagram_owner_id: self.octagram_owner_id,
             user_context_owner_id: self.user_context_owner_id,
-            settings_signature: self.settings_signature,
             initial_context: &self.initial_context,
             octagram_context: &self.octagram_context,
             user_context_word: self.user_context_word.as_deref(),
-        }
-    }
-
-    fn add_unique_bytes(&self, seen: &mut FxHashSet<usize>, total: &mut usize) {
-        *total += std::mem::size_of::<Self>()
-            + self.code.len()
-            + self.octagram_context.len()
-            + self.user_context_word.as_deref().map_or(0, str::len)
-            + self.initial_context.len() * std::mem::size_of::<LearningToken>()
-            + self.edges_by_start.capacity() * std::mem::size_of::<Arc<SnapshotEdgeBucket>>()
-            + self.finalized_beams.capacity() * std::mem::size_of::<Arc<[PartialPath]>>()
-            + self.arena_len_before_pos.capacity() * std::mem::size_of::<usize>()
-            + self.word_pool_len_before_pos.capacity() * std::mem::size_of::<usize>();
-        if seen.insert(Arc::as_ptr(&self.start_positions) as *const () as usize) {
-            *total += self.start_positions.len();
-        }
-        if seen.insert(Arc::as_ptr(&self.min_suffix_edits) as *const () as usize) {
-            *total += self.min_suffix_edits.len();
-        }
-        for bucket in &self.edges_by_start {
-            if seen.insert(Arc::as_ptr(bucket) as usize) {
-                *total += bucket.estimated_bytes();
-            }
-        }
-        for beam in &self.finalized_beams {
-            if seen.insert(Arc::as_ptr(beam) as *const () as usize) {
-                *total += beam.len() * std::mem::size_of::<PartialPath>();
-            }
-        }
-        self.arena.add_unique_bytes(seen, total);
-        if seen.insert(Arc::as_ptr(&self.decoded_candidates) as *const () as usize) {
-            *total += self.decoded_candidates.len() * std::mem::size_of::<RankedEntry>();
         }
     }
 }
@@ -267,7 +184,6 @@ pub struct BeamPrefixCache {
     pub(super) octagram_contexts: Arc<Mutex<OctagramContextCache>>,
     pub(super) prepared_entries: Arc<Mutex<PreparedEntryCache>>,
     pub(super) snapshots: Vec<Arc<BeamPrefixSnapshot>>,
-    pub(super) estimated_bytes: usize,
 }
 
 impl BeamPrefixCache {
@@ -275,17 +191,15 @@ impl BeamPrefixCache {
         octagram_owner_id: Option<u64>,
         octagram_contexts: Arc<Mutex<OctagramContextCache>>,
         prepared_entries: Arc<Mutex<PreparedEntryCache>>,
-        snapshots: Vec<Arc<BeamPrefixSnapshot>>,
+        mut snapshots: Vec<Arc<BeamPrefixSnapshot>>,
     ) -> Self {
-        let mut cache = Self {
+        snapshots.truncate(cache_defaults::MAX_PREFIX_SNAPSHOTS);
+        Self {
             octagram_owner_id,
             octagram_contexts,
             prepared_entries,
             snapshots,
-            estimated_bytes: 0,
-        };
-        cache.enforce_limits();
-        cache
+        }
     }
 
     pub(super) fn with_promoted(previous: &Self, promoted: &Arc<BeamPrefixSnapshot>) -> Self {
@@ -299,7 +213,6 @@ impl BeamPrefixCache {
             octagram_contexts: Arc::clone(&previous.octagram_contexts),
             prepared_entries: Arc::clone(&previous.prepared_entries),
             snapshots,
-            estimated_bytes: previous.estimated_bytes,
         }
     }
 
@@ -316,17 +229,6 @@ impl BeamPrefixCache {
                         && existing.full_spelling_coverage == head.full_spelling_coverage)
             },
         )
-    }
-
-    fn enforce_limits(&mut self) {
-        self.snapshots
-            .truncate(cache_defaults::MAX_PREFIX_SNAPSHOTS);
-        let mut total = deduplicated_snapshot_bytes(&self.snapshots);
-        while self.snapshots.len() > 1 && total > cache_defaults::MAX_PREFIX_SNAPSHOT_BYTES {
-            self.snapshots.pop();
-            total = deduplicated_snapshot_bytes(&self.snapshots);
-        }
-        self.estimated_bytes = total;
     }
 
     pub(super) fn find_exact_hit(
@@ -366,11 +268,6 @@ impl BeamPrefixCache {
     pub(super) fn snapshot_count(&self) -> usize {
         self.snapshots.len()
     }
-
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) fn snapshot_bytes(&self) -> usize {
-        self.estimated_bytes
-    }
 }
 
 fn push_mru(
@@ -393,17 +290,6 @@ fn push_mru(
         }
     }
     snapshots
-}
-
-fn deduplicated_snapshot_bytes(snapshots: &[Arc<BeamPrefixSnapshot>]) -> usize {
-    let mut seen = FxHashSet::default();
-    let mut total = 0usize;
-    for snapshot in snapshots {
-        if seen.insert(Arc::as_ptr(snapshot) as usize) {
-            snapshot.add_unique_bytes(&mut seen, &mut total);
-        }
-    }
-    total
 }
 
 pub(super) struct SnapshotReuseQuery<'a> {

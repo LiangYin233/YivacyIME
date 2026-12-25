@@ -708,7 +708,7 @@ macro_rules! yivacy_tests {
             assert!(!merged[1].candidate.has_attribute(CandidateAttribute::Gram));
 
             // Equal-score abbreviation lookup_code is only captured when candidate.code is overwritten.
-            let mut abbr_entry = RankedEntry::recalled(
+            let abbr_entry = RankedEntry::recalled(
                 Candidate {
                     id: 0,
                     text: "你好".to_owned(),
@@ -722,7 +722,6 @@ macro_rules! yivacy_tests {
                 Some(9),
                 CandidateMatchKind::Abbreviation,
             );
-            abbr_entry.preserve_lookup_code = true;
             let (abbr_entries, abbr_heads) = merge_regular_and_corrections_indexed(
                 vec![abbr_entry],
                 "nh",

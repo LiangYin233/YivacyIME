@@ -785,7 +785,7 @@ macro_rules! yivacy_tests {
                 Some(Vec::new())
             );
 
-            // Large batch (> INLINE_DEDUP_LIMIT = 16) with duplicates and unique items.
+            // Large batch with duplicates and unique items.
             let ctx = "今天天气真不错我们下午去";
             let large_cands: Vec<&str> = vec![
                 "图书馆", "公园里", "吃晚饭", "看电影", "打篮球", "买东西",
@@ -841,7 +841,7 @@ macro_rules! yivacy_tests {
                 assert!(scorer.cache_for_test().get(host_ctx, cand).is_none());
             }
 
-            // Large all-unique batch (> INLINE_DEDUP_LIMIT) hits the `false` branch of `UncachedBatch::deduplicate`.
+            // Large all-unique batch preserves exact scores without cache pollution.
             let unique_large = &large_cands[..18];
             let unique_out = scorer
                 .score_texts(TextScoringContext::Host(host_ctx), unique_large, None)

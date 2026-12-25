@@ -108,28 +108,20 @@ macro_rules! yivacy_tests {
             let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None, 0);
 
             let mut octagram_contexts = OctagramContextCache::with_default_limit();
-            let mut cache = BeamScoreCache::new(&mut octagram_contexts);
+            let mut cache = BeamScoreCache::new(
+                &mut octagram_contexts,
+                settings.user_context_weight_percent(),
+            );
             let history_a = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            let weight_percent = settings.user_context_weight_percent();
             let entry = BeamEntry::Image(entry);
-            let score_a = cache.user_score_q16_prepared(
-                &ctx,
-                &history_a.rank_key(&ctx),
-                entry,
-                weight_percent,
-                &meta,
-            );
+            let score_a =
+                cache.user_score_q16_prepared(&ctx, &history_a.rank_key(&ctx), entry, &meta);
             assert_eq!(score_a, 6_000);
             assert_eq!(cache.user_scores.len(), 1);
 
-            let score_b = cache.user_score_q16_prepared(
-                &ctx,
-                &history_b.rank_key(&ctx),
-                entry,
-                weight_percent,
-                &meta,
-            );
+            let score_b =
+                cache.user_score_q16_prepared(&ctx, &history_b.rank_key(&ctx), entry, &meta);
             // Shares cached window entry despite different earlier token "远B".
             assert_eq!(cache.user_scores.len(), 1);
             assert_eq!(score_b, score_a);
@@ -150,7 +142,6 @@ macro_rules! yivacy_tests {
                     &unwindowed_ctx,
                     &history.rank_key(&unwindowed_ctx),
                     entry,
-                    weight_percent,
                     &meta,
                 );
             }

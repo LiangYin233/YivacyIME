@@ -148,7 +148,10 @@ impl BeamLattice {
             prepared_entries,
             prepared_edges: Vec::new(),
             learned_prepared: HashMap::default(),
-            score_cache: BeamScoreCache::new(octagram_contexts),
+            score_cache: BeamScoreCache::new(
+                octagram_contexts,
+                env.settings.user_context_weight_percent(),
+            ),
             rank_cache: BeamRankCache::default(),
             rank_scratch: RankEdgeScratch::new(),
         };

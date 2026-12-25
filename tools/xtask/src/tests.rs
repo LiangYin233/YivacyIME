@@ -212,30 +212,45 @@ result_large_err = "allow"
 
             // Toolchain metadata sync and member inheritance.
             let ws_meta_ok: toml_edit::Document =
-                "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\n"
+                "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
             let ui_meta_ok: toml_edit::Document =
-                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\n"
+                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
             let ui_meta_drift: toml_edit::Document =
-                "[package]\nedition = \"2024\"\nrust-version = \"1.95\"\n"
+                "[package]\nedition = \"2024\"\nrust-version = \"1.95\"\nlicense = \"MIT\"\n"
+                    .parse()
+                    .unwrap();
+            let ui_license_drift: toml_edit::Document =
+                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT OR Apache-2.0\"\n"
                     .parse()
                     .unwrap();
             assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_ok).is_ok());
             assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_drift).is_err());
+            assert!(
+                check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_license_drift).is_err()
+            );
 
             let member_meta_ok: toml_edit::Document =
-                "[package]\nedition.workspace = true\nrust-version.workspace = true\n"
+                "[package]\nedition.workspace = true\nrust-version.workspace = true\nlicense.workspace = true\n"
                     .parse()
                     .unwrap();
             let member_meta_bad: toml_edit::Document =
-                "[package]\nedition = \"2024\"\nrust-version.workspace = true\n"
+                "[package]\nedition = \"2024\"\nrust-version.workspace = true\nlicense.workspace = true\n"
+                    .parse()
+                    .unwrap();
+            let member_license_bad: toml_edit::Document =
+                "[package]\nedition.workspace = true\nrust-version.workspace = true\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
             assert!(check_member_inherits_workspace_metadata(&member_meta_ok, "ok").is_ok());
             assert!(check_member_inherits_workspace_metadata(&member_meta_bad, "bad").is_err());
+            assert!(
+                check_member_inherits_workspace_metadata(&member_license_bad, "license_bad")
+                    .is_err()
+            );
 
             // Direct external dependency version sync allows differing features but catches drift.
             let mut dep_decls = BTreeMap::new();

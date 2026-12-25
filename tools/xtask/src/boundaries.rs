@@ -665,7 +665,7 @@ fn check_member_inherits_workspace_metadata(
         .get("package")
         .and_then(Item::as_table_like)
         .ok_or_else(|| format!("{label} is missing [package]"))?;
-    for key in ["edition", "rust-version"] {
+    for key in ["edition", "rust-version", "license"] {
         let inherits = package
             .get(key)
             .and_then(Item::as_table_like)
@@ -685,7 +685,7 @@ fn read_toolchain_metadata(
     manifest: &Document,
     table_kind: &str,
     label: &str,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, String), String> {
     let table = if table_kind == "workspace.package" {
         manifest
             .get("workspace")
@@ -706,7 +706,12 @@ fn read_toolchain_metadata(
         .and_then(Item::as_str)
         .ok_or_else(|| format!("{label} [{table_kind}] is missing rust-version"))?
         .to_owned();
-    Ok((edition, rust_version))
+    let license = table
+        .get("license")
+        .and_then(Item::as_str)
+        .ok_or_else(|| format!("{label} [{table_kind}] is missing license"))?
+        .to_owned();
+    Ok((edition, rust_version, license))
 }
 
 fn check_toolchain_metadata_sync(
@@ -722,7 +727,7 @@ fn check_toolchain_metadata_sync(
         let actual = read_toolchain_metadata(manifest, table_kind, label)?;
         if actual != expected {
             return Err(format!(
-                "toolchain metadata ({table_kind}: edition/rust-version) in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
+                "toolchain metadata ({table_kind}: edition/rust-version/license) in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
             ));
         }
     }

@@ -180,34 +180,20 @@ fn emit_link_directive(target: ResourceTarget<'_>, res_path: &Path) {
 
 fn compile_resource(rc_path: &Path, res_path: &Path) {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    if target_env == "msvc" {
-        let rc_exe = find_rc_exe().expect("locate Windows SDK rc.exe for PE version resources");
-        compile_with_tool(
-            "rc.exe",
-            &rc_exe,
-            &[
-                OsStr::new("/nologo"),
-                OsStr::new("/x"),
-                OsStr::new("/fo"),
-                res_path.as_os_str(),
-                rc_path.as_os_str(),
-            ],
-        );
-        return;
-    }
-
-    let windres = find_windres()
-        .unwrap_or_else(|| panic!("locate windres for non-MSVC Windows target env {target_env}"));
+    assert_eq!(
+        target_env, "msvc",
+        "unsupported Windows target env {target_env}; PE version resources require MSVC"
+    );
+    let rc_exe = find_rc_exe().expect("locate Windows SDK rc.exe for PE version resources");
     compile_with_tool(
-        "windres",
-        &windres,
+        "rc.exe",
+        &rc_exe,
         &[
-            OsStr::new("-O"),
-            OsStr::new("coff"),
-            OsStr::new("-i"),
-            rc_path.as_os_str(),
-            OsStr::new("-o"),
+            OsStr::new("/nologo"),
+            OsStr::new("/x"),
+            OsStr::new("/fo"),
             res_path.as_os_str(),
+            rc_path.as_os_str(),
         ],
     );
 }
@@ -227,7 +213,7 @@ fn compile_with_tool(tool_name: &str, tool_path: &Path, args: &[&OsStr]) {
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
-    if let Some(explicit) = env_override_tool(&["RC"]) {
+    if let Some(explicit) = env_override_tool("RC") {
         return Some(explicit);
     }
     if let Some(on_path) = find_on_path("rc.exe") {
@@ -248,38 +234,21 @@ fn find_rc_exe() -> Option<PathBuf> {
     None
 }
 
-fn find_windres() -> Option<PathBuf> {
-    if let Some(explicit) = env_override_tool(&["RC", "WINDRES"]) {
-        return Some(explicit);
-    }
-    let target = env::var("TARGET").unwrap_or_default();
-    let prefixed = match target.split('-').next() {
-        Some("x86_64") => "x86_64-w64-mingw32-windres",
-        Some("i686") => "i686-w64-mingw32-windres",
-        Some("aarch64") => "aarch64-w64-mingw32-windres",
-        _ => "windres",
-    };
-    find_on_path(prefixed).or_else(|| find_on_path("windres"))
-}
-
-fn env_override_tool(prefixes: &[&str]) -> Option<PathBuf> {
+fn env_override_tool(prefix: &str) -> Option<PathBuf> {
     let target = env::var("TARGET").ok();
-    for prefix in prefixes {
-        if let Some(target) = target.as_deref() {
-            for key in [
-                format!("{prefix}_{target}"),
-                format!("{prefix}_{}", target.replace('-', "_")),
-            ] {
-                if let Some(value) = env::var_os(&key).filter(|v| !v.is_empty()) {
-                    return Some(PathBuf::from(value));
-                }
+    if let Some(target) = target.as_deref() {
+        for key in [
+            format!("{prefix}_{target}"),
+            format!("{prefix}_{}", target.replace('-', "_")),
+        ] {
+            if let Some(value) = env::var_os(&key).filter(|v| !v.is_empty()) {
+                return Some(PathBuf::from(value));
             }
         }
-        if let Some(value) = env::var_os(prefix).filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(value));
-        }
     }
-    None
+    env::var_os(prefix)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 fn find_on_path(tool: &str) -> Option<PathBuf> {

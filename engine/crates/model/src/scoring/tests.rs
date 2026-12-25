@@ -51,6 +51,7 @@ macro_rules! yivacy_tests {
                 BeamEntry::Image(zero_entry),
                 &BeamModelSettings::default_test(),
                 None,
+                0,
             );
             assert!(zero_meta.score_q16() < 0);
 
@@ -85,6 +86,7 @@ macro_rules! yivacy_tests {
                     ranking_defaults::BOUNDARY_PENALTY_UNITS,
                 ),
                 None,
+                0,
             );
             assert_eq!(learned_meta.score_q16(), base_scale.learned_score_q16());
         }
@@ -103,7 +105,7 @@ macro_rules! yivacy_tests {
             let dict = make_dict(&[("hou", "后", 100, &["hou"])]);
             let entry = dict.lookup("hou", 1).into_iter().next().unwrap();
             let settings = BeamModelSettings::new(100, 3, DictionaryWeightScale::default());
-            let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
+            let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None, 0);
 
             let mut octagram_contexts = OctagramContextCache::with_default_limit();
             let mut cache = BeamScoreCache::new(&mut octagram_contexts);
@@ -111,13 +113,23 @@ macro_rules! yivacy_tests {
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
             let weight_percent = settings.user_context_weight_percent();
             let entry = BeamEntry::Image(entry);
-            let score_a =
-                cache.user_score_q16_prepared(&ctx, &history_a, entry, weight_percent, &meta);
+            let score_a = cache.user_score_q16_prepared(
+                &ctx,
+                &history_a.rank_key(&ctx),
+                entry,
+                weight_percent,
+                &meta,
+            );
             assert_eq!(score_a, 6_000);
             assert_eq!(cache.user_scores.len(), 1);
 
-            let score_b =
-                cache.user_score_q16_prepared(&ctx, &history_b, entry, weight_percent, &meta);
+            let score_b = cache.user_score_q16_prepared(
+                &ctx,
+                &history_b.rank_key(&ctx),
+                entry,
+                weight_percent,
+                &meta,
+            );
             // Shares cached window entry despite different earlier token "远B".
             assert_eq!(cache.user_scores.len(), 1);
             assert_eq!(score_b, score_a);
@@ -136,7 +148,7 @@ macro_rules! yivacy_tests {
             for history in [&history_a2, &history_b2] {
                 let _ = cache.user_score_q16_prepared(
                     &unwindowed_ctx,
-                    history,
+                    &history.rank_key(&unwindowed_ctx),
                     entry,
                     weight_percent,
                     &meta,

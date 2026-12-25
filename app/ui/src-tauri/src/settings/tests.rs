@@ -95,8 +95,8 @@ macro_rules! yivacy_tests {
             let active = root.read_runtime_config().unwrap().unwrap();
             assert_eq!(active.active_octagram_model_id(), Some(id.as_str()));
             // Imported model files must use the expected `.gram` extension.
-            assert!(import_file_name(Path::new("extra.gram"), "gram", "bad").is_ok());
-            assert!(import_file_name(Path::new("wrong.yaml"), "gram", "bad").is_err());
+            assert!(gram_file_name(Path::new("extra.gram")).is_ok());
+            assert!(gram_file_name(Path::new("wrong.yaml")).is_err());
         }
     };
 
@@ -141,12 +141,7 @@ macro_rules! yivacy_tests {
         }
 
         fn build_report(directory: &Path) -> yivacy_dict::importer::BuildReport {
-            let loaded = yivacy_host::files::read_dictionary_sources(directory).unwrap();
-            yivacy_dict::importer::build_sources(
-                yivacy_host::files::dictionary_source_inputs(&loaded),
-                yivacy_dict::importer::BuildOptions::default(),
-            )
-            .unwrap()
+            yivacy_host::files::build_dictionary_directory(directory).unwrap()
         }
 
         fn build_into(directory: &Path) -> yivacy_dict::importer::BuildReport {
@@ -325,29 +320,29 @@ macro_rules! yivacy_tests {
             let dir = crate::settings::tests::TempDir::new("candidate-reload");
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();
             let writer = SettingsStateStore::for_root(root.clone());
-            let reader = SettingsStateStore::for_root(root);
-            let initial = reader.ui_preferences();
-            let mut ui = writer.candidate_ui();
+            let reader = UiPreferencesCache::for_root(root.clone());
+            let initial = reader.snapshot();
+            let mut ui = initial.candidate_ui.clone();
             ui.candidates_per_page = if ui.candidates_per_page == 5 { 6 } else { 5 };
             writer
                 .apply(SettingsChange::CandidateUi {
                     config: Box::new(ui.clone()),
                 })
                 .unwrap();
-            let mut tags = writer.candidate_tags();
+            let mut tags = initial.candidate_tags;
             tags.user = !tags.user;
             writer
                 .apply(SettingsChange::CandidateTags {
                     candidate_tags: tags,
                 })
                 .unwrap();
-            assert_eq!(reader.ui_preferences(), initial);
-            let (old, new) = reader.reload_ui_preferences().unwrap();
+            assert_eq!(reader.snapshot(), initial);
+            let (old, new) = reader.reload().unwrap();
             assert_eq!(old, initial);
-            assert_eq!(new, writer.ui_preferences());
+            assert_eq!(new, ui_preferences::load(&root));
             assert_eq!(reader.candidate_ui(), ui);
             assert_eq!(reader.candidate_tags(), tags);
-            assert!(reader.reload_ui_preferences().is_none());
+            assert!(reader.reload().is_none());
         }
 
         #[test]
@@ -396,17 +391,23 @@ macro_rules! yivacy_tests {
                 candidate_tags: custom_tags,
             });
             assert_eq!(
-                (state.candidate_tags, store.candidate_tags()),
+                (
+                    state.candidate_tags,
+                    ui_preferences::load(&root).candidate_tags
+                ),
                 (custom_tags, custom_tags)
             );
-            let mut ui = store.candidate_ui();
+            let mut ui = state.candidate_ui;
             ui.candidates_per_page = 5;
             let state = apply(SettingsChange::CandidateUi {
                 config: Box::new(ui.clone()),
             });
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
-            assert_eq!(store.candidate_ui().candidates_per_page, 5);
-            assert_eq!(store.candidate_tags(), custom_tags);
+            assert_eq!(
+                ui_preferences::load(&root).candidate_ui.candidates_per_page,
+                5
+            );
+            assert_eq!(ui_preferences::load(&root).candidate_tags, custom_tags);
             let updated_tags = CandidateTagConfig {
                 gram: true,
                 user: false,
@@ -418,20 +419,23 @@ macro_rules! yivacy_tests {
             });
             assert_eq!(state.candidate_tags, updated_tags);
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
-            // Invalid candidate UI fails validation and keeps the last valid in-memory config.
+            // Invalid candidate UI fails validation and keeps the last valid config on disk.
             ui.colors.accent = "bad".into();
             let error = apply_err(SettingsChange::CandidateUi {
                 config: Box::new(ui),
             });
             assert_eq!(error.code, "invalid_candidate_ui");
-            assert_eq!(store.candidate_ui().candidates_per_page, 5);
+            assert_eq!(
+                ui_preferences::load(&root).candidate_ui.candidates_per_page,
+                5
+            );
             // A corrupt sibling runtime config fails before writing ui.json to disk.
             let broken_dir = crate::settings::tests::TempDir::new("store-sibling-err");
             let broken_root = DataRoot::from_path(broken_dir.0.join("data")).unwrap();
             broken_root.ensure_layout().unwrap();
             std::fs::write(broken_root.desired_config_path(), "{ invalid json").unwrap();
             let broken_store = SettingsStateStore::for_root(broken_root.clone());
-            let mut updated_ui = broken_store.candidate_ui();
+            let mut updated_ui = ui_preferences::load(&broken_root).candidate_ui;
             updated_ui.candidates_per_page = 6;
             let error = broken_store
                 .apply(SettingsChange::CandidateUi {
@@ -461,7 +465,6 @@ macro_rules! yivacy_tests {
             let dir = crate::settings::tests::TempDir::new("recovery");
             let root = DataRoot::from_path(dir.0.join("data")).unwrap();
             root.ensure_layout().unwrap();
-            let store = SettingsStateStore::for_root(root.clone());
             std::fs::write(root.ui_preferences_path(), "{ bad json").unwrap();
             std::fs::write(root.engine_parameters_path(), r#"{"unexpected":true}"#).unwrap();
             // Both corrupt documents are reported, with the UI parse error carrying a location.
@@ -475,15 +478,16 @@ macro_rules! yivacy_tests {
                     .iter()
                     .any(|issue| matches!(issue.file, ConfigFile::Engine))
             );
-            // Restoring backs up the corrupt file and republishes defaults.
-            let ui_restored = restore(&store, ConfigFile::Ui).unwrap();
+            // Restoring backs up the corrupt file and persists defaults.
+            let ui_restored = restore(&root, ConfigFile::Ui).unwrap();
             assert!(std::path::Path::new(ui_restored.as_ref().unwrap()).is_file());
             let defaults = crate::ui_preferences::UiPreferences::default();
+            let persisted = crate::ui_preferences::load(&root);
             assert_eq!(
-                (store.candidate_ui(), store.candidate_tags()),
+                (persisted.candidate_ui, persisted.candidate_tags),
                 (defaults.candidate_ui, defaults.candidate_tags)
             );
-            let engine_restored = restore(&store, ConfigFile::Engine).unwrap();
+            let engine_restored = restore(&root, ConfigFile::Engine).unwrap();
             assert!(std::path::Path::new(engine_restored.as_ref().unwrap()).is_file());
             assert!(issues(&root).unwrap().is_empty());
         }
@@ -506,7 +510,7 @@ macro_rules! yivacy_tests {
             let ui_res = restore_config_with_actions(
                 &store,
                 ConfigFile::Ui,
-                |_| ui_notified += 1,
+                || ui_notified += 1,
                 || {
                     engine_restarted = true;
                     true
@@ -520,7 +524,7 @@ macro_rules! yivacy_tests {
             let engine_res = restore_config_with_actions(
                 &store,
                 ConfigFile::Engine,
-                |_| ui_notified += 1,
+                || ui_notified += 1,
                 || {
                     engine_restarted = true;
                     true

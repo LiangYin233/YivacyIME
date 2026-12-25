@@ -639,9 +639,7 @@ pub fn evaluate_file_with_trace(
     validate_cases(&cases)?;
     let artifacts = hash_artifacts(cases_path, &case_bytes, dictionary, grammar, reranker)?;
     let start = Instant::now();
-    let dict_bytes = mmap_file(dictionary)?;
-    let dictionary = MemoryDictionary::from_shared(dict_bytes)
-        .map_err(|error| format!("dictionary load failed: {error}"))?;
+    let dictionary = load_dictionary_mmap(dictionary)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
     let mut parameters = yivacy_engine::EngineParameters::default();
@@ -662,22 +660,15 @@ pub fn evaluate_file_with_trace(
         feature = "benchmark-timings"
     ))) && worker_count > 1
         && trace_path.is_none();
-    let intra_threads = parallel_eval.then_some(1);
-    let start = Instant::now();
-    let reranker_bytes = reranker.map(RerankerBytes::read).transpose()?;
-    let reranker_model = if let Some(bytes) = &reranker_bytes {
-        let model = if parallel_eval {
-            bytes.open_shared_model(intra_threads)?
-        } else {
-            bytes.open_model(intra_threads)?
-        };
-        engine = engine.with_reranker_model(Arc::clone(&model));
-        Some(model)
-    } else {
-        None
-    };
-    let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let shared_reranker = reranker_bytes.as_ref().zip(reranker_model.as_deref());
+    let loaded_reranker = load_reranker_for_workers(reranker, parallel_eval)?;
+    if let Some(model) = &loaded_reranker.model {
+        engine = engine.with_reranker_model(Arc::clone(model));
+    }
+    let reranker_load_ms = loaded_reranker.load_ms;
+    let shared_reranker = loaded_reranker
+        .bytes
+        .as_ref()
+        .zip(loaded_reranker.model.as_deref());
     let mut trace = trace_path
         .map(std::fs::File::create)
         .transpose()?
@@ -1003,15 +994,6 @@ fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
     pair_summary(&pairs)
 }
 
-fn summarize_slices(
-    groups: &BTreeMap<String, Vec<&CaseResult>>,
-) -> BTreeMap<String, EvaluationSlice> {
-    groups
-        .iter()
-        .map(|(name, cases)| (name.clone(), summarize_cases(cases)))
-        .collect()
-}
-
 fn pair_slices_by_tag(
     cases: &[CaseResult],
     key: impl Fn(&CaseResult) -> Option<&str>,
@@ -1042,42 +1024,26 @@ fn build_evaluation_report(
     stage_timings: Option<StageTimingReport>,
 ) -> EvaluationReport {
     refresh_times.sort_by(f64::total_cmp);
-    let mut cases_by_tag: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
-    let mut cases_by_domain: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
-    let mut cases_by_mechanism: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    let common = bucket_common_slices(&cases, |result| {
+        (
+            result.tag.as_str(),
+            result.domain.as_str(),
+            result.mechanisms.as_slice(),
+        )
+    });
     let mut cases_by_context_source: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
     for result in &cases {
-        if !result.tag.is_empty() {
-            cases_by_tag
-                .entry(result.tag.clone())
-                .or_default()
-                .push(result);
-        }
-        if !result.domain.is_empty() {
-            cases_by_domain
-                .entry(result.domain.clone())
-                .or_default()
-                .push(result);
-        }
         if !result.context_source.is_empty() {
             cases_by_context_source
                 .entry(result.context_source.clone())
                 .or_default()
                 .push(result);
         }
-        for (index, mechanism) in result.mechanisms.iter().enumerate() {
-            if !mechanism.is_empty() && !result.mechanisms[..index].contains(mechanism) {
-                cases_by_mechanism
-                    .entry(mechanism.clone())
-                    .or_default()
-                    .push(result);
-            }
-        }
     }
-    let slices = summarize_slices(&cases_by_tag);
-    let domain_slices = summarize_slices(&cases_by_domain);
-    let mechanism_slices = summarize_slices(&cases_by_mechanism);
-    let context_source_slices = summarize_slices(&cases_by_context_source);
+    let slices = summarize_groups(&common.by_tag, summarize_cases);
+    let domain_slices = summarize_groups(&common.by_domain, summarize_cases);
+    let mechanism_slices = summarize_groups(&common.by_mechanism, summarize_cases);
+    let context_source_slices = summarize_groups(&cases_by_context_source, summarize_cases);
     let total = summarize_cases(&cases.iter().collect::<Vec<_>>());
     let pairs = summarize_pairs(&cases);
     let pair_slices = pair_slices_by_tag(&cases, |result| {
@@ -1325,7 +1291,92 @@ fn evaluate_engine_inner(
     ))
 }
 
-fn percentile(sorted: &[f64], quantile: f64) -> f64 {
+pub(crate) struct LoadedReranker {
+    pub(crate) bytes: Option<RerankerBytes>,
+    pub(crate) model: Option<Arc<yivacy_engine::NeuralReranker>>,
+    pub(crate) load_ms: f64,
+}
+
+pub(crate) fn load_reranker_for_workers(
+    reranker: Option<&RerankerFilePaths>,
+    parallel: bool,
+) -> Result<LoadedReranker, Box<dyn std::error::Error>> {
+    let intra_threads = parallel.then_some(1);
+    let start = Instant::now();
+    let bytes = reranker.map(RerankerBytes::read).transpose()?;
+    let model = if let Some(bytes) = &bytes {
+        let model = if parallel {
+            bytes.open_shared_model(intra_threads)?
+        } else {
+            bytes.open_model(intra_threads)?
+        };
+        Some(model)
+    } else {
+        None
+    };
+    Ok(LoadedReranker {
+        bytes,
+        model,
+        load_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+pub(crate) fn load_dictionary_mmap(
+    path: &Path,
+) -> Result<MemoryDictionary, Box<dyn std::error::Error>> {
+    let dict_bytes = mmap_file(path)?;
+    Ok(MemoryDictionary::from_shared(dict_bytes)
+        .map_err(|error| format!("dictionary load failed: {error}"))?)
+}
+
+pub(crate) struct CommonSlices<'a, T> {
+    pub(crate) by_tag: BTreeMap<String, Vec<&'a T>>,
+    pub(crate) by_domain: BTreeMap<String, Vec<&'a T>>,
+    pub(crate) by_mechanism: BTreeMap<String, Vec<&'a T>>,
+}
+
+pub(crate) fn bucket_common_slices<'a, T>(
+    items: &'a [T],
+    meta: impl Fn(&'a T) -> (&'a str, &'a str, &'a [String]),
+) -> CommonSlices<'a, T> {
+    let mut by_tag: BTreeMap<String, Vec<&'a T>> = BTreeMap::new();
+    let mut by_domain: BTreeMap<String, Vec<&'a T>> = BTreeMap::new();
+    let mut by_mechanism: BTreeMap<String, Vec<&'a T>> = BTreeMap::new();
+    for item in items {
+        let (tag, domain, mechanisms) = meta(item);
+        if !tag.is_empty() {
+            by_tag.entry(tag.to_owned()).or_default().push(item);
+        }
+        if !domain.is_empty() {
+            by_domain.entry(domain.to_owned()).or_default().push(item);
+        }
+        for (index, mechanism) in mechanisms.iter().enumerate() {
+            if !mechanism.is_empty() && !mechanisms[..index].contains(mechanism) {
+                by_mechanism
+                    .entry(mechanism.clone())
+                    .or_default()
+                    .push(item);
+            }
+        }
+    }
+    CommonSlices {
+        by_tag,
+        by_domain,
+        by_mechanism,
+    }
+}
+
+pub(crate) fn summarize_groups<'a, T, S>(
+    groups: &BTreeMap<String, Vec<&'a T>>,
+    summarize: impl Fn(&[&'a T]) -> S,
+) -> BTreeMap<String, S> {
+    groups
+        .iter()
+        .map(|(name, items)| (name.clone(), summarize(items)))
+        .collect()
+}
+
+pub(crate) fn percentile(sorted: &[f64], quantile: f64) -> f64 {
     let index = ((sorted.len() as f64 * quantile).ceil() as usize).saturating_sub(1);
     sorted.get(index).copied().unwrap_or_default()
 }

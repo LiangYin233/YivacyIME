@@ -21,10 +21,7 @@ mod math;
 #[cfg(test)]
 pub(super) use cache::MAX_NLL_CACHE_ENTRIES;
 pub(super) use cache::{LastLogitsCache, LmScoreCache, LmTextScore};
-pub(super) use cancellation::with_cancellation_token;
-use cancellation::{
-    ActiveCancellableRun, ActiveRunGuard, CancellableRunState, current_thread_cancel_token,
-};
+use cancellation::{ActiveCancellableRun, ActiveRunGuard, CancellableRunState};
 #[cfg(test)]
 pub(super) use math::{row_logsumexp, select_top_k, token_nll};
 #[cfg(not(test))]
@@ -51,15 +48,17 @@ const INLINE_DEDUP_LIMIT: usize = 16;
 struct UncachedBatch<'a> {
     texts: Vec<&'a str>,
     indices: Vec<(usize, usize)>,
-    map: HashMap<&'a str, usize>,
+    map: Option<HashMap<&'a str, usize>>,
 }
 
 impl<'a> UncachedBatch<'a> {
-    fn new() -> Self {
+    fn new(expected_len: usize) -> Self {
+        let map = (expected_len > INLINE_DEDUP_LIMIT)
+            .then(|| HashMap::with_capacity_and_hasher(expected_len, Default::default()));
         Self {
             texts: Vec::new(),
             indices: Vec::new(),
-            map: HashMap::default(),
+            map,
         }
     }
 
@@ -68,13 +67,9 @@ impl<'a> UncachedBatch<'a> {
     }
 
     fn find(&self, text: &str) -> Option<usize> {
-        if self.texts.is_empty() {
-            return None;
-        }
-        if !self.map.is_empty() {
-            self.map.get(text).copied()
-        } else {
-            self.texts.iter().position(|&existing| existing == text)
+        match &self.map {
+            Some(map) => map.get(text).copied(),
+            None => self.texts.iter().position(|&existing| existing == text),
         }
     }
 
@@ -90,13 +85,8 @@ impl<'a> UncachedBatch<'a> {
         let unique_idx = self.texts.len();
         self.texts.push(text);
         self.indices.push((result_index, unique_idx));
-        if self.map.is_empty() && self.texts.len() > INLINE_DEDUP_LIMIT {
-            self.map.reserve(self.texts.len() + remaining - 1);
-            for (idx, &existing) in self.texts.iter().enumerate() {
-                self.map.insert(existing, idx);
-            }
-        } else if !self.map.is_empty() {
-            self.map.insert(text, unique_idx);
+        if let Some(map) = &mut self.map {
+            map.insert(text, unique_idx);
         }
     }
 
@@ -105,15 +95,12 @@ impl<'a> UncachedBatch<'a> {
         if texts.len() <= 1 {
             return false;
         }
-        let mut map: HashMap<&'a str, usize> = HashMap::default();
         for (index, &text) in texts.iter().enumerate() {
-            let duplicate = if !map.is_empty() {
-                map.get(text).copied()
-            } else {
-                texts[..index].iter().position(|&existing| existing == text)
+            let duplicate = match &self.map {
+                Some(map) => map.get(text).copied(),
+                None => texts[..index].iter().position(|&existing| existing == text),
             };
             if let Some(first) = duplicate {
-                self.map = map;
                 self.texts.reserve(texts.len() - 1);
                 self.indices.reserve(texts.len());
                 self.texts.extend_from_slice(&texts[..index]);
@@ -128,13 +115,7 @@ impl<'a> UncachedBatch<'a> {
                 }
                 return true;
             }
-            if index == INLINE_DEDUP_LIMIT {
-                map.reserve(texts.len());
-                for (prev, &existing) in texts[..index].iter().enumerate() {
-                    map.insert(existing, prev);
-                }
-            }
-            if !map.is_empty() {
+            if let Some(map) = &mut self.map {
                 map.insert(text, index);
             }
         }
@@ -375,11 +356,9 @@ impl OrtLmScorer {
             .cancellable_run
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target_addr = Arc::as_ptr(target) as usize;
         if let Some(active) = state.active.as_mut()
-            && active
-                .token
-                .as_ref()
-                .is_some_and(|act| Arc::ptr_eq(target, act))
+            && active.token_addr == target_addr
             && !active.terminated
         {
             active.terminated = true;
@@ -505,7 +484,7 @@ impl OrtLmScorer {
         };
 
         let mut results = Vec::new();
-        let mut uncached = UncachedBatch::new();
+        let mut uncached = UncachedBatch::new(texts.len());
         let mut cache_hit_context = false;
 
         if use_shared_cache {
@@ -791,7 +770,7 @@ impl OrtLmScorer {
         let mut _active_guard: Option<ActiveRunGuard<'_>> = None;
         #[cfg(test)]
         self.onnx_calls.fetch_add(1, Ordering::Relaxed);
-        let outputs = if cancellation.is_some() {
+        let outputs = if let Some(cancel) = cancellation {
             let guard = {
                 let mut state = self
                     .cancellable_run
@@ -803,12 +782,12 @@ impl OrtLmScorer {
                 };
                 // Check cancellation while holding the lock so a concurrent cancel
                 // either sets this flag before we observe it or terminates `active`.
-                if is_cancelled(cancellation) {
+                if is_cancelled(Some(cancel)) {
                     state.reusable_run_options = Some(run_options);
                     return None;
                 }
                 state.active = Some(ActiveCancellableRun {
-                    token: current_thread_cancel_token(),
+                    token_addr: std::ptr::from_ref(cancel) as usize,
                     run_options: Arc::clone(&run_options),
                     terminated: false,
                 });

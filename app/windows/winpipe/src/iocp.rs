@@ -18,8 +18,7 @@ pub struct ReactorConfig {
 mod imp {
     use super::{PipeError, ReactorConfig, ReactorHandler};
     use crate::windows_pipe::{
-        create_server_pipe, is_product_pipe, pipe_security_for_name, session_scoped_name,
-        wait_milliseconds,
+        create_server_pipe, pipe_security_for_name, session_scoped_name, wait_milliseconds,
     };
     use crate::{FRAME_HEADER_BYTES, frame_length_from_header, own, pipe_io_error, win32_code};
     use std::collections::{HashMap, HashSet, VecDeque};
@@ -292,9 +291,7 @@ mod imp {
         ) -> Result<(), PipeError> {
             let wide_name = session_scoped_name(&config.pipe_name)?;
             // Prime security cache on product pipes before entering the accept loop.
-            if is_product_pipe(&config.pipe_name) {
-                let _ = pipe_security_for_name(&config.pipe_name).map_err(PipeError::Io)?;
-            }
+            let _ = pipe_security_for_name(&config.pipe_name).map_err(PipeError::Io)?;
             // SAFETY: creating a new standalone IOCP handle with valid parameters.
             let raw_port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }
                 .map_err(|error| PipeError::Io(pipe_io_error(error)))?;

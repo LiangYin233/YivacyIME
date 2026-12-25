@@ -274,9 +274,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(windows)]
         #[test]
-        fn engine_pipe_exchange_paths_cover_deadlines_probe_greetings_and_wrong_response_ids() {
-            assert!(!probe_ready_on(&unique_pipe("none"), Duration::from_millis(30)));
-
+        fn engine_pipe_exchange_paths_cover_deadlines_greetings_and_wrong_response_ids() {
             // 1. An expired deadline fails the write; a wrong response id is a decode failure.
             let pipe = unique_pipe("response-id");
             let wrong_id = std::thread::spawn({
@@ -354,9 +352,14 @@ macro_rules! yivacy_tests {
                     );
                 }
             });
-            let err = connect_on(&pipe, Duration::from_secs(2), Instant::now() + Duration::from_secs(2))
-                .err()
-                .unwrap();
+            let err = exchange_once_on(
+                &pipe,
+                &EngineRequest::Status,
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            )
+            .err()
+            .unwrap();
             assert!(matches!(
                 err,
                 ExchangeError::Rejected(yivacy_ipc::engine::error_code::RESOURCE_LIMIT)

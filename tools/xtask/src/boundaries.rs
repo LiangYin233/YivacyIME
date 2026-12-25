@@ -4,27 +4,8 @@ use std::path::Path;
 use std::process::Command;
 use toml_edit::{Document, Item, Table, Value};
 
-/// Portable engine facade crate manifest.
-const ENGINE_FACADE_MANIFEST: &str = "engine/crates/engine/Cargo.toml";
 /// Windows engine server manifest: engine, IPC, and shared host services.
 const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
-/// Shared host service dependency surface.
-const HOST_MANIFEST: &str = "app/shared/host/Cargo.toml";
-const HOST_ALLOWED: &[&str] = &[
-    "chrono",
-    "garde",
-    "memmap2",
-    "serde",
-    "serde_json",
-    "serde_path_to_error",
-    "sha2", // Package file digests and stable database ownership keys.
-    "tempfile",
-    "yivacy-ipc",
-    "yivacy-dict",
-    "yivacy-rules",
-    "windows",
-];
-
 /// Host component source roots whose modules stay inside their owning crates.
 const HOST_COMPONENTS: &[&str] = &[
     "app/windows/server",
@@ -88,100 +69,133 @@ const ENGINE_COMPONENTS: &[&str] = &[
     "engine/ffi",
 ];
 
-/// Rules crate manifest and its allowed dependencies.
-const RULES_MANIFEST: &str = "engine/crates/rules/Cargo.toml";
-const RULES_ALLOWED: &[&str] = &["serde"];
-
-/// Core types crate manifest and its allowed dependencies.
-const TYPES_MANIFEST: &str = "engine/crates/types/Cargo.toml";
-const TYPES_ALLOWED: &[&str] = &["serde", "yivacy-rules"];
-
-/// Pinyin crate manifest and its allowed dependencies.
-const PINYIN_MANIFEST: &str = "engine/crates/pinyin/Cargo.toml";
-const PINYIN_ALLOWED: &[&str] = &["pinyin", "yivacy-rules", "yivacy-types"];
-
-/// Dictionary crate manifest, allowed dependencies, and compiler-only optional dependencies.
 const DICT_MANIFEST: &str = "engine/crates/dict/Cargo.toml";
-const DICT_ALLOWED: &[&str] = &[
-    "ferrous-opencc",
-    "pinyin",
-    "rustc-hash",
-    "serde",
-    "serde_yaml",
-    "sha2",
-    "yivacy-pinyin",
-    "yivacy-rules",
-    "yivacy-types",
-];
 const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde_yaml", "sha2"];
 
-/// User-learning crate manifest and its allowed dependencies.
-const USER_MANIFEST: &str = "engine/crates/user/Cargo.toml";
-const USER_ALLOWED: &[&str] = &[
-    "rusqlite",
-    "serde",
-    "serde_json",
-    "yivacy-pinyin",
-    "yivacy-rules",
-    "yivacy-types",
-];
-
-/// Decoder/ranking model crate manifest and its allowed dependencies.
-const MODEL_MANIFEST: &str = "engine/crates/model/Cargo.toml";
-const MODEL_ALLOWED: &[&str] = &[
-    "rustc-hash",
-    "yivacy-dict",
-    "yivacy-lm",
-    "yivacy-pinyin",
-    "yivacy-rules",
-    "yivacy-types",
-];
-
-/// Portable crates the engine orchestration facade links directly.
-const CORE_ALLOWED: &[&str] = &[
-    "yivacy-dict",
-    "yivacy-extensions",
-    "yivacy-lm",
-    "yivacy-model",
-    "yivacy-pinyin",
-    "yivacy-rules",
-    "yivacy-types",
-];
-
-/// Extension subsystem manifest and its allowed dependencies.
-const EXTENSIONS_MANIFEST: &str = "engine/crates/extensions/Cargo.toml";
-const EXTENSIONS_ALLOWED: &[&str] = &[
-    "ferrous-opencc",
-    "serde",
-    "serde_json",
-    "yivacy-pinyin",
-    "yivacy-rules",
-    "yivacy-types",
-];
-
-/// Language-model crate manifest and its allowed dependencies.
-///
-/// `yivacy-lm` reads models that are trained outside this repository. It must
-/// stay below the decoder: no dictionary, pinyin, user or model crate.
-const LM_MANIFEST: &str = "engine/crates/lm/Cargo.toml";
-const LM_ALLOWED: &[&str] = &[
-    "ort",
-    "pinyin",
-    "rustc-hash",
-    "serde",
-    "serde_json",
-    "yivacy-rules",
-    "yivacy-types",
-];
-
-/// Portable C FFI crate manifest and its allowed dependencies.
-const FFI_MANIFEST: &str = "engine/ffi/Cargo.toml";
-const FFI_ALLOWED: &[&str] = &[
-    "serde",
-    "serde_json",
-    "yivacy-engine",
-    "yivacy-dict",
-    "yivacy-user",
+/// Declarative dependency allowlists: `(manifest, allowed_deps, subject)`.
+const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
+    (
+        "app/shared/host/Cargo.toml",
+        &[
+            "chrono",
+            "garde",
+            "memmap2",
+            "serde",
+            "serde_json",
+            "serde_path_to_error",
+            "sha2", // Package file digests and stable database ownership keys.
+            "tempfile",
+            "yivacy-ipc",
+            "yivacy-dict",
+            "yivacy-rules",
+            "windows",
+        ],
+        "shared host services",
+    ),
+    (
+        "engine/crates/engine/Cargo.toml",
+        &[
+            "yivacy-dict",
+            "yivacy-extensions",
+            "yivacy-lm",
+            "yivacy-model",
+            "yivacy-pinyin",
+            "yivacy-rules",
+            "yivacy-types",
+        ],
+        "the engine facade",
+    ),
+    (
+        "engine/crates/rules/Cargo.toml",
+        &["serde"],
+        "the engine rules crate",
+    ),
+    (
+        "engine/crates/types/Cargo.toml",
+        &["serde", "yivacy-rules"],
+        "the engine types crate",
+    ),
+    (
+        "engine/crates/pinyin/Cargo.toml",
+        &["yivacy-rules", "yivacy-types"],
+        "the engine pinyin crate",
+    ),
+    (
+        DICT_MANIFEST,
+        &[
+            "ferrous-opencc",
+            "pinyin",
+            "rustc-hash",
+            "serde",
+            "serde_yaml",
+            "sha2",
+            "yivacy-pinyin",
+            "yivacy-types",
+        ],
+        "the engine dictionary crate",
+    ),
+    (
+        "engine/crates/user/Cargo.toml",
+        &[
+            "rusqlite",
+            "serde",
+            "serde_json",
+            "yivacy-pinyin",
+            "yivacy-rules",
+            "yivacy-types",
+        ],
+        "the engine user crate",
+    ),
+    (
+        "engine/crates/model/Cargo.toml",
+        &[
+            "rustc-hash",
+            "yivacy-dict",
+            "yivacy-lm",
+            "yivacy-pinyin",
+            "yivacy-rules",
+            "yivacy-types",
+        ],
+        "the engine model crate",
+    ),
+    (
+        "engine/crates/extensions/Cargo.toml",
+        &[
+            "ferrous-opencc",
+            "serde",
+            "serde_json",
+            "yivacy-pinyin",
+            "yivacy-rules",
+            "yivacy-types",
+        ],
+        "the engine extensions crate",
+    ),
+    // `yivacy-lm` reads models trained outside this repository and stays below the decoder.
+    (
+        "engine/crates/lm/Cargo.toml",
+        &[
+            "ort",
+            "pinyin",
+            "rustc-hash",
+            "serde",
+            "serde_json",
+            "yivacy-rules",
+            "yivacy-types",
+        ],
+        "the engine language models crate",
+    ),
+    // The C FFI crate bridges the portable engine and must stay platform-neutral too.
+    (
+        "engine/ffi/Cargo.toml",
+        &[
+            "serde",
+            "serde_json",
+            "yivacy-engine",
+            "yivacy-dict",
+            "yivacy-user",
+        ],
+        "the engine C FFI crate",
+    ),
 ];
 
 /// Verifies the dependency seams before anything is built.
@@ -222,72 +236,14 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         "the engine server",
     )?;
 
-    let host_manifest = read_manifest(root, HOST_MANIFEST)?;
-    check_manifest_dependencies(&host_manifest, HOST_ALLOWED, &[], "shared host services")?;
-    for component in HOST_COMPONENTS {
-        check_source_module_paths(&root.join(component))?;
+    for &(manifest_path, allowed, subject) in CRATE_ALLOWLISTS {
+        let manifest = read_manifest(root, manifest_path)?;
+        check_manifest_dependencies(&manifest, allowed, &[], subject)?;
+        if manifest_path == DICT_MANIFEST {
+            check_optional_dependencies(&manifest, DICT_COMPILER_ONLY, subject)?;
+        }
     }
-
-    // The engine facade is the library, so it carries no platform-specific part.
-    let library_manifest = read_manifest(root, ENGINE_FACADE_MANIFEST)?;
-    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
-    let rules_manifest = read_manifest(root, RULES_MANIFEST)?;
-    check_manifest_dependencies(
-        &rules_manifest,
-        RULES_ALLOWED,
-        &[],
-        "the engine rules crate",
-    )?;
-    let types_manifest = read_manifest(root, TYPES_MANIFEST)?;
-    check_manifest_dependencies(
-        &types_manifest,
-        TYPES_ALLOWED,
-        &[],
-        "the engine types crate",
-    )?;
-    let pinyin_manifest = read_manifest(root, PINYIN_MANIFEST)?;
-    check_manifest_dependencies(
-        &pinyin_manifest,
-        PINYIN_ALLOWED,
-        &[],
-        "the engine pinyin crate",
-    )?;
-    let dict_manifest = read_manifest(root, DICT_MANIFEST)?;
-    check_manifest_dependencies(
-        &dict_manifest,
-        DICT_ALLOWED,
-        &[],
-        "the engine dictionary crate",
-    )?;
-    check_optional_dependencies(
-        &dict_manifest,
-        DICT_COMPILER_ONLY,
-        "the engine dictionary crate",
-    )?;
-    let user_manifest = read_manifest(root, USER_MANIFEST)?;
-    check_manifest_dependencies(&user_manifest, USER_ALLOWED, &[], "the engine user crate")?;
-    let model_manifest = read_manifest(root, MODEL_MANIFEST)?;
-    check_manifest_dependencies(
-        &model_manifest,
-        MODEL_ALLOWED,
-        &[],
-        "the engine model crate",
-    )?;
-    let lm_manifest = read_manifest(root, LM_MANIFEST)?;
-    check_manifest_dependencies(
-        &lm_manifest,
-        LM_ALLOWED,
-        &[],
-        "the engine language models crate",
-    )?;
-    let extensions_manifest = read_manifest(root, EXTENSIONS_MANIFEST)?;
-    check_manifest_dependencies(
-        &extensions_manifest,
-        EXTENSIONS_ALLOWED,
-        &[],
-        "the engine extensions crate",
-    )?;
-    for component in ENGINE_COMPONENTS {
+    for component in HOST_COMPONENTS.iter().chain(ENGINE_COMPONENTS) {
         check_source_module_paths(&root.join(component))?;
     }
     check_tree_platform_neutral(
@@ -295,10 +251,6 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         &root.join("engine"),
         Some(&root.join(ENGINE_TARGET_DIR)),
     )?;
-
-    // The C FFI crate bridges the portable engine and must stay platform-neutral too.
-    let ffi_manifest = read_manifest(root, FFI_MANIFEST)?;
-    check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
 
     // The UI compiles dictionaries via host and verifies Windows registration.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
@@ -704,23 +656,18 @@ fn check_workspace_resolver(manifest: &Document, label: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn check_workspace_resolvers(manifests: &[(&Document, &str)]) -> Result<(), String> {
-    for (manifest, label) in manifests {
-        check_workspace_resolver(manifest, label)?;
-    }
-    Ok(())
-}
-
 fn check_workspace_config(root: &Path) -> Result<(), String> {
     let app = read_manifest(root, APP_MANIFEST)?;
     let engine = read_manifest(root, ENGINE_MANIFEST)?;
     let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
 
-    check_workspace_resolvers(&[
+    for (manifest, label) in [
         (&app, APP_MANIFEST),
         (&engine, ENGINE_MANIFEST),
         (&frontend, FRONTEND_MANIFEST),
-    ])?;
+    ] {
+        check_workspace_resolver(manifest, label)?;
+    }
 
     let expected = canonical_workspace_lints(&app, APP_MANIFEST)?;
     for (manifest, label) in [(&engine, ENGINE_MANIFEST), (&frontend, FRONTEND_MANIFEST)] {
@@ -749,16 +696,13 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
                 .as_str()
                 .ok_or_else(|| format!("{manifest_path} has non-string workspace member"))?;
             let member_manifest_path = workspace_dir.join(rel).join("Cargo.toml");
-            let label = member_manifest_path
+            let relative = member_manifest_path
                 .strip_prefix(root)
                 .unwrap_or(&member_manifest_path)
                 .display()
                 .to_string();
-            let member_manifest: Document = std::fs::read_to_string(&member_manifest_path)
-                .map_err(|error| format!("could not read {label}: {error}"))?
-                .parse()
-                .map_err(|error| format!("could not parse {label}: {error}"))?;
-            check_member_inherits_lints(&member_manifest, &label)?;
+            let member_manifest = read_manifest(root, &relative)?;
+            check_member_inherits_lints(&member_manifest, &relative)?;
         }
     }
     check_member_inherits_lints(&frontend, FRONTEND_MANIFEST)

@@ -186,67 +186,96 @@ fn char_pinyin_options(ch: char) -> Vec<String> {
     options
 }
 
-/// Resolves polyphonic Pinyin readings against `code`, returning `(syllables, seg_match, seg_full_ratio)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SyllableAlignment {
+    pub(crate) syllable_count: usize,
+    pub(crate) full_len: usize,
+    pub(crate) seg_match: f64,
+    pub(crate) seg_full_ratio: f64,
+}
+
+#[derive(Clone, Copy)]
+struct AlignState {
+    full_count: usize,
+    exact_count: usize,
+    total_len: usize,
+}
+
+/// Resolves polyphonic Pinyin readings against `code` without reconstructing chosen strings.
 pub(crate) fn resolve_syllables_for_code(
     code: &str,
     text: &str,
     fuzzy: FuzzyPinyinConfig,
-) -> (Vec<String>, f64, f64) {
-    let options_per_char: Vec<Vec<String>> = text
-        .chars()
-        .map(char_pinyin_options)
-        .filter(|options| !options.is_empty())
-        .collect();
-    align_syllables(code, options_per_char, fuzzy)
+) -> SyllableAlignment {
+    align_syllables(
+        code,
+        text.chars()
+            .map(char_pinyin_options)
+            .filter(|options| !options.is_empty()),
+        fuzzy,
+    )
 }
 
-fn align_syllables(
+fn align_syllables<O, S>(
     code: &str,
-    options_per_char: Vec<Vec<String>>,
+    options_per_char: impl IntoIterator<Item = S>,
     fuzzy: FuzzyPinyinConfig,
-) -> (Vec<String>, f64, f64) {
-    if options_per_char.is_empty() {
-        return (Vec::new(), 0.0, 0.0);
-    }
-
+) -> SyllableAlignment
+where
+    O: AsRef<str>,
+    S: AsRef<[O]>,
+{
     let fuzzy_enabled = fuzzy.is_any_enabled();
-    let mut curr = vec![None; code.len() + 1];
-    let mut next = vec![None; code.len() + 1];
-    curr[0] = Some((0usize, 0usize));
-    let mut steps = Vec::with_capacity(options_per_char.len());
+    let mut curr: Vec<Option<AlignState>> = vec![None; code.len() + 1];
+    let mut next: Vec<Option<AlignState>> = vec![None; code.len() + 1];
+    curr[0] = Some(AlignState {
+        full_count: 0,
+        exact_count: 0,
+        total_len: 0,
+    });
+    let mut char_count = 0usize;
+    let mut default_len = 0usize;
+    let mut reachable = true;
 
-    for options in &options_per_char {
+    for options_group in options_per_char {
+        let options = options_group.as_ref();
+        if options.is_empty() {
+            continue;
+        }
+        char_count += 1;
+        default_len += options[0].as_ref().len();
+        if !reachable {
+            continue;
+        }
         next.fill(None);
-        let mut step_back = vec![None; code.len() + 1];
-        let mut relax = |end: usize,
-                         cand: (usize, usize),
-                         pos: usize,
-                         opt_idx: usize,
-                         fuzzy_variant: Option<&'static str>| {
-            if next[end].is_none_or(|best| cand > best) {
+        let mut relax = |end: usize, cand: AlignState| {
+            if next[end].is_none_or(|best| {
+                (cand.full_count, cand.exact_count) > (best.full_count, best.exact_count)
+            }) {
                 next[end] = Some(cand);
-                step_back[end] = Some((pos, opt_idx, fuzzy_variant));
             }
         };
 
         for (pos, &state) in curr.iter().enumerate() {
-            let Some((full_count, exact_count)) = state else {
+            let Some(state) = state else {
                 continue;
             };
             let Some(rest) = code.get(pos..) else {
                 continue;
             };
-            for (opt_idx, syllable) in options.iter().enumerate() {
-                if rest.starts_with(syllable.as_str()) {
+            for option in options {
+                let syllable = option.as_ref();
+                if rest.starts_with(syllable) {
                     relax(
                         pos + syllable.len(),
-                        (full_count + 1, exact_count + 1),
-                        pos,
-                        opt_idx,
-                        None,
+                        AlignState {
+                            full_count: state.full_count + 1,
+                            exact_count: state.exact_count + 1,
+                            total_len: state.total_len + syllable.len(),
+                        },
                     );
                 }
-                let alias = match syllable.as_str() {
+                let alias = match syllable {
                     "lve" => Some("lue"),
                     "nve" => Some("nue"),
                     "lue" => Some("lve"),
@@ -256,10 +285,11 @@ fn align_syllables(
                 if let Some(variant) = alias.filter(|variant| rest.starts_with(*variant)) {
                     relax(
                         pos + variant.len(),
-                        (full_count + 1, exact_count),
-                        pos,
-                        opt_idx,
-                        Some(variant),
+                        AlignState {
+                            full_count: state.full_count + 1,
+                            exact_count: state.exact_count,
+                            total_len: state.total_len + variant.len(),
+                        },
                     );
                 }
                 if fuzzy_enabled {
@@ -267,54 +297,57 @@ fn align_syllables(
                         if rest.starts_with(variant) {
                             relax(
                                 pos + variant.len(),
-                                (full_count + 1, exact_count),
-                                pos,
-                                opt_idx,
-                                Some(variant),
+                                AlignState {
+                                    full_count: state.full_count + 1,
+                                    exact_count: state.exact_count,
+                                    total_len: state.total_len + variant.len(),
+                                },
                             );
                         }
                     }
                 }
                 if syllable.len() > 1 && rest.starts_with(&syllable[..1]) {
-                    relax(pos + 1, (full_count, exact_count), pos, opt_idx, None);
+                    relax(
+                        pos + 1,
+                        AlignState {
+                            full_count: state.full_count,
+                            exact_count: state.exact_count,
+                            total_len: state.total_len + syllable.len(),
+                        },
+                    );
                 }
             }
         }
         std::mem::swap(&mut curr, &mut next);
         if curr.iter().all(Option::is_none) {
-            break;
+            reachable = false;
         }
-        steps.push(step_back);
     }
 
-    if steps.len() == options_per_char.len()
-        && let Some((best_full, _)) = curr[code.len()]
-    {
-        let mut chosen = Vec::with_capacity(options_per_char.len());
-        let mut pos = code.len();
-        for (i, step_back) in steps.iter().enumerate().rev() {
-            let (prev_pos, opt_idx, fuzzy_variant) =
-                step_back[pos].expect("reachable position has a predecessor");
-            let syllable = match fuzzy_variant {
-                Some(variant) => variant.to_owned(),
-                None => options_per_char[i][opt_idx].clone(),
-            };
-            chosen.push(syllable);
-            pos = prev_pos;
-        }
-        chosen.reverse();
-        return (
-            chosen,
-            1.0,
-            best_full as f64 / options_per_char.len() as f64,
-        );
+    if char_count == 0 {
+        return SyllableAlignment {
+            syllable_count: 0,
+            full_len: 0,
+            seg_match: 0.0,
+            seg_full_ratio: 0.0,
+        };
     }
 
-    let default_syllables = options_per_char
-        .into_iter()
-        .map(|mut options| options.swap_remove(0))
-        .collect();
-    (default_syllables, 0.0, 0.0)
+    if reachable && let Some(best) = curr[code.len()] {
+        return SyllableAlignment {
+            syllable_count: char_count,
+            full_len: best.total_len,
+            seg_match: 1.0,
+            seg_full_ratio: best.full_count as f64 / char_count as f64,
+        };
+    }
+
+    SyllableAlignment {
+        syllable_count: char_count,
+        full_len: default_len,
+        seg_match: 0.0,
+        seg_full_ratio: 0.0,
+    }
 }
 
 fn zscore(values: &[f64]) -> Vec<f64> {
@@ -399,22 +432,21 @@ pub(crate) fn build_feature_rows(
                 (reading.len(), code_stripped.len(), 1.0, 1.0)
             }
             reading => {
-                let (syllables, matched, ratio) = match reading {
+                let alignment = match reading {
                     Some(parts) => align_syllables(
                         &code_stripped,
                         parts
                             .iter()
-                            .map(|part| vec![part.to_ascii_lowercase().replace('ü', "v")])
-                            .collect(),
+                            .map(|part| [part.to_ascii_lowercase().replace('ü', "v")]),
                         fuzzy,
                     ),
                     None => resolve_syllables_for_code(&code_stripped, &cand.text, fuzzy),
                 };
                 (
-                    syllables.len(),
-                    syllables.iter().map(String::len).sum(),
-                    matched,
-                    ratio,
+                    alignment.syllable_count,
+                    alignment.full_len,
+                    alignment.seg_match,
+                    alignment.seg_full_ratio,
                 )
             }
         };

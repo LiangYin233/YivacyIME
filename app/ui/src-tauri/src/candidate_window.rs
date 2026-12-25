@@ -11,7 +11,7 @@ use crate::candidate_pipe::CandidatePipeEvent;
 use crate::candidate_pipe::{CandidateRouting, RoutingError};
 use crate::diagnostics::ui_debug;
 use crate::error::UiError;
-use crate::settings::SettingsStateStore;
+use crate::settings::UiPreferencesCache;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -442,7 +442,7 @@ pub(crate) fn candidate_finish_exit(
 
 fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let delay = u64::from(app.state::<SettingsStateStore>().candidate_exit_ms());
+    let delay = u64::from(app.state::<UiPreferencesCache>().candidate_exit_ms());
     let target = app.clone();
     let current = state.clone();
     tauri::async_runtime::spawn(async move {

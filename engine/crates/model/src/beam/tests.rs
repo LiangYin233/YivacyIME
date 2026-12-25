@@ -431,10 +431,11 @@ macro_rules! yivacy_tests {
                 penalize_embedded_ascii: false,
                 reserve_embedded_ascii: false,
             };
-            let texts = |entries: &[crate::scoring::PreparedBeamEntry]| {
-                entries
+            let texts = |bucket: &crate::scoring::PreparedBeamBucket| {
+                bucket
+                    .entries
                     .iter()
-                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
+                    .map(|r| dict.entry_view(bucket.key_id, r.row_id).text())
                     .collect::<Vec<_>>()
             };
 
@@ -443,8 +444,7 @@ macro_rules! yivacy_tests {
             let yi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), None);
             assert_eq!(yi_bucket.entries.len(), 4);
-            assert!(yi_bucket.sorted_by_static_score);
-            assert_eq!(texts(&yi_bucket.entries), vec!["一", "以", "意", "议"]);
+            assert_eq!(texts(&yi_bucket), vec!["一", "以", "意", "议"]);
 
             let yishi_edge = edge(
                 0,
@@ -466,24 +466,21 @@ macro_rules! yivacy_tests {
                 Some(&no_tail_pref_ctx),
             );
             assert_eq!(yishi_bucket.entries.len(), 3);
-            assert!(yishi_bucket.sorted_by_static_score);
-            assert_eq!(texts(&yishi_bucket.entries), vec!["一时", "意识", "仪式"]);
+            assert_eq!(texts(&yishi_bucket), vec!["一时", "意识", "仪式"]);
 
             // Non-uniform bucket with octagram keeps top 4 by static score (including "西安").
             let xian_edge = edge(0, 4, "xian", None, false, 0);
             let xian_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), None);
             assert_eq!(xian_bucket.entries.len(), 4);
-            assert!(xian_bucket.sorted_by_static_score);
-            assert_eq!(texts(&xian_bucket.entries)[0], "西安");
+            assert_eq!(texts(&xian_bucket)[0], "西安");
 
             // Non-uniform bucket without octagram/user context truncates to max_edge_entries by static score.
             let mut cache_plain = PreparedEntryCache::default();
             let xian_plain =
                 cache_plain.get_or_prepare_bucket(&dict, &xian_edge, &settings, None, None);
             assert_eq!(xian_plain.entries.len(), 2);
-            assert!(xian_plain.sorted_by_static_score);
-            assert_eq!(texts(&xian_plain.entries), vec!["西安", "先"]);
+            assert_eq!(texts(&xian_plain), vec!["西安", "先"]);
 
             // Tail entry beyond octagram_bucket_limit with user preference must be retained.
             let mut tail_pref_ctx = TestUserContext {
@@ -503,7 +500,7 @@ macro_rules! yivacy_tests {
                 Some(&tail_pref_ctx),
             );
             assert!(
-                texts(&yi_with_pref.entries).contains(&"易"),
+                texts(&yi_with_pref).contains(&"易"),
                 "permanent tail entry 易 must be retained even without a bonus"
             );
             let yishi_with_pref = tail_cache.get_or_prepare_bucket(
@@ -514,7 +511,7 @@ macro_rules! yivacy_tests {
                 Some(&tail_pref_ctx),
             );
             assert!(
-                texts(&yishi_with_pref.entries).contains(&"遗失"),
+                texts(&yishi_with_pref).contains(&"遗失"),
                 "tail entry 遗失 with phrase_bonus_q16 > 0 must be retained in octagram bucket"
             );
         }
@@ -2629,16 +2626,16 @@ macro_rules! yivacy_tests {
             let neg_row = user_dict_bucket
                 .entries
                 .iter()
-                .find(|entry| fixture.dict.entry_view(entry.key_id, entry.row_id).text() == "neg")
+                .find(|entry| {
+                    fixture
+                        .dict
+                        .entry_view(user_dict_bucket.key_id, entry.row_id)
+                        .text()
+                        == "neg"
+                })
                 .expect("negative phrase row must be present");
-            let neg_entry = fixture.dict.entry_view(neg_row.key_id, neg_row.row_id);
             assert_eq!(
-                neg_row
-                    .metadata
-                    .phrase_bonus_q16_with(
-                        Some(&user),
-                        crate::scoring::BeamEntry::Image(neg_entry),
-                    ),
+                neg_row.metadata.phrase_bonus_q16(),
                 -5_000,
                 "negative phrase bonus must not be overwritten with zero"
             );

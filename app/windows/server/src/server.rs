@@ -59,17 +59,6 @@ impl Logger {
             return;
         }
         let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
-        self.write_line(&line, &mut std::io::stdout().lock());
-    }
-
-    fn connection_warn(&self, connection: ConnectionId, message: fmt::Arguments<'_>) {
-        self.log(
-            LogSeverity::Warn,
-            &format!("connection {connection} {message}"),
-        );
-    }
-
-    fn write_line(&self, line: &str, console: &mut impl std::io::Write) {
         if let Some(path) = &self.path {
             let written = std::fs::OpenOptions::new()
                 .create(true)
@@ -83,7 +72,15 @@ impl Logger {
                 return;
             }
         }
-        let _ = writeln!(console, "{line}");
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout().lock(), "{line}");
+    }
+
+    fn connection_warn(&self, connection: ConnectionId, message: fmt::Arguments<'_>) {
+        self.log(
+            LogSeverity::Warn,
+            &format!("connection {connection} {message}"),
+        );
     }
 }
 
@@ -196,11 +193,11 @@ impl QueryWorker {
         }
     }
 
-    fn submit(&self, work: HostWork) -> bool {
+    fn submit(&self, work: HostWork) {
         let mut state = self.state.lock().expect("query worker lock poisoned");
         if state.shutdown {
             cancel(work);
-            return false;
+            return;
         }
         state.latest = Some((work.owner, work.query_id));
         state.completed = None;
@@ -208,7 +205,6 @@ impl QueryWorker {
             cancel(replaced);
         }
         self.notify.notify_one();
-        true
     }
 
     fn take_completed(&self) -> Option<QueryComplete> {
@@ -285,7 +281,7 @@ fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
 }
 
 struct ServerCore {
-    parameters: yivacy_host::ServerParameters,
+    shutdown_ack_timeout: Duration,
     logs_dir: Option<PathBuf>,
     host: Option<EngineHost>,
     logger: Logger,
@@ -296,7 +292,7 @@ struct ServerCore {
 
 impl ServerCore {
     fn new(
-        parameters: yivacy_host::ServerParameters,
+        shutdown_ack_timeout: Duration,
         logs_dir: Option<PathBuf>,
         host: EngineHost,
         logger: Logger,
@@ -308,7 +304,7 @@ impl ServerCore {
             );
         })?;
         Ok(Self {
-            parameters,
+            shutdown_ack_timeout,
             logs_dir,
             host: Some(host),
             logger,
@@ -417,9 +413,7 @@ impl ServerCore {
             }
             self.send_pushes(step.pushes, control);
             self.send_replies(step.replies, control);
-            control.shutdown_after_flush(Duration::from_millis(
-                self.parameters.shutdown_ack_timeout_ms,
-            ));
+            control.shutdown_after_flush(self.shutdown_ack_timeout);
             return;
         }
         self.send_replies(step.replies, control);
@@ -433,31 +427,16 @@ impl ServerCore {
             crate::spawn_ui_process(self.logs_dir.as_deref(), Some(target));
         }
         if let Some(work) = step.work {
-            let (owner, query_id) = (work.owner, work.query_id);
-            if !self.query_worker.submit(work)
-                && let Some(host) = self.host.as_mut()
-            {
-                let recovery = host.finish_query(
-                    owner,
-                    query_id,
-                    Err(yivacy_engine::YivacyError::new(
-                        yivacy_engine::ErrorCode::Internal,
-                    )),
-                );
-                self.dispatch_step(recovery, control);
-            }
+            self.query_worker.submit(work);
         }
     }
 
     fn drain_completed_queries(&mut self, control: &mut ReactorControl<'_>) {
-        if let Some(completed) = self.query_worker.take_completed() {
-            if !self.connections.contains_key(&completed.owner) {
-                return;
-            }
-            if let Some(host) = self.host.as_mut() {
-                let step = host.finish_query(completed.owner, completed.query_id, completed.result);
-                self.dispatch_step(step, control);
-            }
+        if let Some(completed) = self.query_worker.take_completed()
+            && let Some(host) = self.host.as_mut()
+        {
+            let step = host.finish_query(completed.owner, completed.query_id, completed.result);
+            self.dispatch_step(step, control);
         }
     }
 }
@@ -550,7 +529,12 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), io::Error> 
         inter_frame_timeout: Some(frame_timeout),
         write_timeout: Duration::from_millis(options.parameters.write_timeout_ms),
     };
-    let mut core = ServerCore::new(options.parameters, options.logs_dir, host, logger.clone())?;
+    let mut core = ServerCore::new(
+        Duration::from_millis(options.parameters.shutdown_ack_timeout_ms),
+        options.logs_dir,
+        host,
+        logger.clone(),
+    )?;
     let result = PipeReactor::run(config, &mut core);
     // The reactor has completed its bounded flush and shutdown before this wait.
     if let Err(error) = result {

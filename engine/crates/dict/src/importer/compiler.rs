@@ -15,8 +15,8 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use yivacy_pinyin::{
-    MAX_CODE_LENGTH, canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling,
-    is_pinyin_syllable, normalize_code_char,
+    MAX_CODE_LENGTH, canonicalize_syllable, flatten_code, is_erased_spelling, is_pinyin_syllable,
+    normalize_code_char, split_pinyin_paths,
 };
 use yivacy_types::{ErrorCode, YivacyError, is_valid_entry_text};
 
@@ -532,6 +532,38 @@ fn explicit_entry(
         Some(syllables) => DictionaryEntry::from_canonical_syllables(text, syllables, weight),
         None => DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), weight),
     })
+}
+
+/// Infers one deterministic reading for an unseparated source code.
+///
+/// A path whose syllable count matches the text length and whose syllables
+/// match the per-character polyphone table is preferred. This distinguishes
+/// `西安` (`xi` + `an`) from the single syllable `xian`.
+fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
+    let char_count = text.chars().count();
+    let paths = split_pinyin_paths(code);
+    if char_count > 1
+        && let Some(path) = paths
+            .iter()
+            .find(|path| path.len() == char_count && matches_char_readings(text, path))
+            .or_else(|| paths.iter().find(|path| path.len() == char_count))
+    {
+        return Some(path.clone());
+    }
+    paths.into_iter().next()
+}
+
+fn matches_char_readings(text: &str, path: &[String]) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.len() == path.len()
+        && chars.iter().zip(path).all(|(&ch, syllable)| {
+            ch.to_pinyin_multi().is_some_and(|multi| {
+                multi.into_iter().any(|reading| {
+                    let plain = reading.plain().replace('ü', "v");
+                    plain == *syllable
+                })
+            })
+        })
 }
 
 impl BuildState {

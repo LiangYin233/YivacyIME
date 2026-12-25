@@ -380,6 +380,9 @@ impl OctagramModel {
         if live_suffixes.is_empty() {
             return CollocationUpperQ16::default();
         }
+        const _: () = assert!(
+            octagram_defaults::COLLOCATION_PENALTY >= octagram_defaults::WEAK_COLLOCATION_PENALTY
+        );
         let max_val = self.max_leaf_value();
         let strong_q = collocation_value_upper_q16(max_val, octagram_defaults::COLLOCATION_PENALTY);
         let weak_q =
@@ -388,19 +391,11 @@ impl OctagramModel {
         let has_strong_single = live_suffixes.iter().any(|suffix| {
             usize::from(suffix.suffix_length) >= strong_single_min || suffix.is_full_context
         });
-        let has_len1_suffix = live_suffixes
-            .iter()
-            .any(|suffix| usize::from(suffix.suffix_length) == 1);
         let single_char = if has_strong_single { strong_q } else { weak_q };
-        let multi_char = if has_len1_suffix {
-            strong_q.max(weak_q)
-        } else {
-            strong_q
-        };
         CollocationUpperQ16 {
             single_char,
-            multi_char,
-            any: single_char.max(multi_char),
+            multi_char: strong_q,
+            any: strong_q,
         }
     }
 

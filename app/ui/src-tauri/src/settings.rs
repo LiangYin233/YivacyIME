@@ -18,7 +18,7 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use store::{SettingsStateStore, default_data_root, ensure_layout};
+pub(crate) use store::{SettingsStateStore, UiPreferencesCache, default_data_root, ensure_layout};
 
 /// Stores a section requested before the settings WebView finishes mounting.
 #[derive(Default)]

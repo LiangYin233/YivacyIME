@@ -89,7 +89,6 @@ impl BeamLattice {
             seen_texts: HashSet::with_capacity_and_hasher(candidate_limit, Default::default()),
             correction_words: 0,
             correction_first_words: HashMap::default(),
-            correction_slots: HashMap::default(),
             embedded_emitted: 0,
             profiles: Vec::with_capacity(candidate_limit),
         };
@@ -403,7 +402,6 @@ struct DecodedCandidateSink<'a> {
     seen_texts: HashSet<String>,
     correction_words: usize,
     correction_first_words: HashMap<String, usize>,
-    correction_slots: HashMap<(String, Option<(usize, usize)>), usize>,
     embedded_emitted: usize,
     profiles: Vec<EmittedProfile>,
 }
@@ -457,23 +455,15 @@ impl DecodedCandidateSink<'_> {
                 .chain_first_word(&item.nodes)
                 .unwrap_or("")
                 .to_owned();
-            let edit_span = self
-                .arena
-                .chain_first_correction_span(&item.nodes, edges_by_start);
             let first_word_slots = self
                 .correction_first_words
                 .get(&first_word)
                 .copied()
                 .unwrap_or(0);
-            let slot_key = (first_word.clone(), edit_span);
-            let slot_count = self.correction_slots.get(&slot_key).copied().unwrap_or(0);
-            if first_word_slots >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD
-                || slot_count >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_EDIT_POSITION
-            {
+            if first_word_slots >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD {
                 return false;
             }
             *self.correction_first_words.entry(first_word).or_default() += 1;
-            *self.correction_slots.entry(slot_key).or_default() += 1;
             self.correction_words += 1;
         }
         // Quota-rejected paths must not mask another path to the same text.

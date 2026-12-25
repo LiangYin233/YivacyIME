@@ -400,21 +400,6 @@ impl PathArena {
         Some(self.word(item.word_id))
     }
 
-    pub(super) fn chain_first_correction_span(
-        &self,
-        chain: &[u32],
-        edges_by_start: &[Vec<BeamEdge<'_>>],
-    ) -> Option<(usize, usize)> {
-        chain.iter().find_map(|&node| {
-            let item = self.get(node)?;
-            let edge = &edges_by_start
-                .get(usize::from(item.token.position))?
-                .get(usize::from(item.token.edge_index))?
-                .edge;
-            (edge.correction_edits > 0).then_some((edge.start, edge.end))
-        })
-    }
-
     pub(super) fn chain_learning_tokens(
         &self,
         chain: &[u32],

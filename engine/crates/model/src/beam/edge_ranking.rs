@@ -204,7 +204,6 @@ pub(super) fn resolve_default_max_edge_entries(
 ) -> usize {
     if settings.max_edge_entries != decoder_defaults::MAX_EDGE_ENTRIES
         || edge.learned_bucket.is_some()
-        || !prepared.dictionary_sorted_by_static_score()
     {
         return settings.max_edge_entries;
     }
@@ -378,17 +377,12 @@ fn insert_top_sorted<'a>(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "hot-path edge scorer passes borrowed decode state and precomputed bounds"
-)]
 fn score_edge_entries<'data, 'dictionary, 'user, const PRUNE: bool>(
     request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     static_bucket: &mut StaticRankBucket<'data>,
     max_entries: usize,
     prior_word_is_ascii: bool,
     ctx_bounds: Option<(i32, i32)>,
-    user_bucket_scores: Option<&[i32]>,
     score_cache: &mut BeamScoreCache<'data>,
     all_parts: &mut Vec<RelativeScoredBeamEntry<'data>>,
 ) -> Option<ScoreEdgeOutcome>
@@ -466,7 +460,18 @@ where
     } else {
         CollocationUpperQ16::default()
     };
-    let user_scores = user_bucket_scores;
+    let history_key = if !ctx_identically_zero {
+        user_context.map(|model| {
+            request
+                .env
+                .scoring
+                .history_snapshot(request.path)
+                .expect("user context creates a history snapshot")
+                .rank_key(model)
+        })
+    } else {
+        None
+    };
     all_parts.clear();
     let reserve_rows = if early_stop_on_limit || can_prune_by_upper_bound {
         max_entries
@@ -580,23 +585,15 @@ where
         let raw_user_score = match user_context {
             None => 0,
             Some(_) if ctx_identically_zero => static_entry.phrase_bonus_q16,
-            Some(model) => match user_scores.and_then(|scores| scores.get(row_index).copied()) {
-                Some(score) => score,
-                None => {
-                    let history = request
-                        .env
-                        .scoring
-                        .history_snapshot(request.path)
-                        .expect("user context creates a history snapshot");
-                    score_cache.user_score_q16_prepared(
-                        model,
-                        history,
-                        static_entry.entry,
-                        weight_percent,
-                        metadata,
-                    )
-                }
-            },
+            Some(model) => score_cache.user_score_q16_prepared(
+                model,
+                history_key
+                    .as_ref()
+                    .expect("non-zero user context computes a history rank key"),
+                static_entry.entry,
+                weight_percent,
+                metadata,
+            ),
         };
         let user_score = if is_correction_edge {
             raw_user_score.min(0)
@@ -713,8 +710,6 @@ where
                 request.prepared,
                 request.env.settings,
                 request.edge.edge.penalize_embedded_ascii,
-                has_octagram,
-                request.env.scoring.user_context,
                 &mut scratch.text_indices,
             );
             if can_insert_static {
@@ -733,34 +728,12 @@ where
         let history = request.env.scoring.history_snapshot(request.path)?;
         model.context_score_bounds_q16(&history.tokens)
     });
-    let ctx_identically_zero = ctx_bounds == Some((0, 0));
-    let is_correction_edge = request.edge.edge.correction_edits > 0;
-    let skip_user_bucket_precompute = request.env.scoring.user_context.is_none()
-        || ctx_identically_zero
-        || (PRUNE
-            && request.edge.learned_bucket.is_none()
-            && static_bucket.entries.len() > max_entries
-            && (is_correction_edge || ctx_bounds.is_some()));
-    let user_bucket_scores = if skip_user_bucket_precompute {
-        None
-    } else {
-        BeamRankCache::user_bucket_scores(
-            &mut rank_cache.user_buckets,
-            &mut rank_cache.user_bucket_rows,
-            request.env,
-            request.path,
-            request.edge,
-            request.prepared,
-            score_cache,
-        )?
-    };
     let outcome = score_edge_entries::<PRUNE>(
         request,
         static_bucket,
         max_entries,
         prior_word_is_ascii,
         ctx_bounds,
-        user_bucket_scores.as_deref(),
         score_cache,
         &mut scratch.all_parts,
     )?;

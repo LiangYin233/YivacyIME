@@ -1,6 +1,5 @@
 //! Configuration recovery does not depend on loading the settings projection.
 
-use super::SettingsStateStore;
 use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
 use serde::{Deserialize, Serialize};
@@ -82,11 +81,7 @@ pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
         .collect())
 }
 
-pub(crate) fn restore(
-    store: &SettingsStateStore,
-    file: ConfigFile,
-) -> Result<Option<String>, UiError> {
-    let root = store.root();
+pub(crate) fn restore(root: &DataRoot, file: ConfigFile) -> Result<Option<String>, UiError> {
     match file {
         ConfigFile::Runtime => {
             let server = super::lifecycle::engine_server_path()?;
@@ -111,7 +106,6 @@ pub(crate) fn restore(
             transaction
                 .write_ui_document(&defaults)
                 .map_err(|_| UiError::new("config_restore_write_failed"))?;
-            store.publish_ui_preferences(defaults);
             Ok(backup_path)
         }
     }

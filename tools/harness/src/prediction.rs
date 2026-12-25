@@ -1,15 +1,16 @@
 //! Replayable evaluation of next-character and learned-word predictions.
 
 use crate::evaluation::{
-    EvaluationArtifact, EvaluationLearningEvent, RerankerBytes, engine_for_case, hash_artifacts,
-    resolve_jobs, run_with_workers,
+    EvaluationArtifact, EvaluationLearningEvent, bucket_common_slices, engine_for_case,
+    hash_artifacts, load_dictionary_mmap, load_reranker_for_workers, percentile, resolve_jobs,
+    run_with_workers, summarize_groups,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use yivacy_engine::{Engine, MemoryDictionary};
-use yivacy_host::files::{RerankerFilePaths, mmap_file};
+use yivacy_engine::Engine;
+use yivacy_host::files::RerankerFilePaths;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -124,38 +125,25 @@ pub fn evaluate_prediction_file(
         None,
         inputs.reranker,
     )?;
-    let dict_bytes = mmap_file(inputs.dictionary)?;
-    let dictionary = MemoryDictionary::from_shared(dict_bytes)
-        .map_err(|error| format!("dictionary load failed: {error}"))?;
+    let dictionary = load_dictionary_mmap(inputs.dictionary)?;
     let base_engine =
         Engine::from_parameters(dictionary, yivacy_engine::EngineParameters::default())
             .map_err(|error| format!("invalid engine parameters: {error}"))?;
     let worker_count = resolve_jobs(inputs.jobs).min(cases.len().max(1));
-    let intra_threads = (worker_count > 1).then_some(1);
-    let start = Instant::now();
-    let reranker_bytes = inputs.reranker.map(RerankerBytes::read).transpose()?;
-    let (reranker_engine, reranker_model) = if let Some(bytes) = &reranker_bytes {
-        let model = if worker_count > 1 {
-            bytes.open_shared_model(intra_threads)?
-        } else {
-            bytes.open_model(intra_threads)?
-        };
-        (
-            Some(
-                base_engine
-                    .clone()
-                    .with_reranker_model(std::sync::Arc::clone(&model)),
-            ),
-            Some(model),
-        )
-    } else {
-        (None, None)
-    };
-    let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let loaded_reranker = load_reranker_for_workers(inputs.reranker, worker_count > 1)?;
+    let reranker_engine = loaded_reranker.model.as_ref().map(|model| {
+        base_engine
+            .clone()
+            .with_reranker_model(std::sync::Arc::clone(model))
+    });
+    let reranker_load_ms = loaded_reranker.load_ms;
 
     let (results, times) = if worker_count > 1 {
         let worker0 = reranker_engine.as_ref().unwrap_or(&base_engine);
-        let shared_reranker = reranker_bytes.as_ref().zip(reranker_model.as_deref());
+        let shared_reranker = loaded_reranker
+            .bytes
+            .as_ref()
+            .zip(loaded_reranker.model.as_deref());
         let mut schedule: Vec<usize> = (0..cases.len()).collect();
         schedule.sort_by_key(|&index| {
             let case = &cases[index];
@@ -318,43 +306,19 @@ fn summarize_prediction_cases(cases: &[&PredictionCaseResult]) -> PredictionSlic
     }
 }
 
-fn summarize_prediction_groups(
-    groups: &BTreeMap<String, Vec<&PredictionCaseResult>>,
-) -> BTreeMap<String, PredictionSlice> {
-    groups
-        .iter()
-        .map(|(name, cases)| (name.clone(), summarize_prediction_cases(cases)))
-        .collect()
-}
-
 fn build_prediction_report(
     dictionary_rows: usize,
     cases: Vec<PredictionCaseResult>,
     mut times: Vec<f64>,
 ) -> PredictionReport {
     times.sort_by(f64::total_cmp);
-    let mut by_tag: BTreeMap<String, Vec<&PredictionCaseResult>> = BTreeMap::new();
-    let mut by_domain: BTreeMap<String, Vec<&PredictionCaseResult>> = BTreeMap::new();
-    let mut by_mechanism: BTreeMap<String, Vec<&PredictionCaseResult>> = BTreeMap::new();
-    for result in &cases {
-        if !result.tag.is_empty() {
-            by_tag.entry(result.tag.clone()).or_default().push(result);
-        }
-        if !result.domain.is_empty() {
-            by_domain
-                .entry(result.domain.clone())
-                .or_default()
-                .push(result);
-        }
-        for (index, mechanism) in result.mechanisms.iter().enumerate() {
-            if !mechanism.is_empty() && !result.mechanisms[..index].contains(mechanism) {
-                by_mechanism
-                    .entry(mechanism.clone())
-                    .or_default()
-                    .push(result);
-            }
-        }
-    }
+    let common = bucket_common_slices(&cases, |result| {
+        (
+            result.tag.as_str(),
+            result.domain.as_str(),
+            result.mechanisms.as_slice(),
+        )
+    });
     let total = summarize_prediction_cases(&cases.iter().collect::<Vec<_>>());
     PredictionReport {
         git_revision: option_env!("YIVACY_HARNESS_REVISION").map(str::to_owned),
@@ -372,16 +336,11 @@ fn build_prediction_report(
         predict_p50_ms: percentile(&times, 0.50),
         predict_p95_ms: percentile(&times, 0.95),
         predict_max_ms: *times.last().unwrap_or(&0.0),
-        slices: summarize_prediction_groups(&by_tag),
-        domain_slices: summarize_prediction_groups(&by_domain),
-        mechanism_slices: summarize_prediction_groups(&by_mechanism),
+        slices: summarize_groups(&common.by_tag, summarize_prediction_cases),
+        domain_slices: summarize_groups(&common.by_domain, summarize_prediction_cases),
+        mechanism_slices: summarize_groups(&common.by_mechanism, summarize_prediction_cases),
         results: cases,
     }
-}
-
-fn percentile(sorted: &[f64], quantile: f64) -> f64 {
-    let index = ((sorted.len() as f64 * quantile).ceil() as usize).saturating_sub(1);
-    sorted.get(index).copied().unwrap_or_default()
 }
 
 #[cfg(test)]

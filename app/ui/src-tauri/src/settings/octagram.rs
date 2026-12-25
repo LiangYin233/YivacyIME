@@ -11,19 +11,15 @@ use yivacy_host::{ConfigError, DataRoot, OctagramMetadata, RuntimeConfig};
 
 const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
 
-pub(crate) fn import_file_name<'a>(
-    path: &'a Path,
-    extension: &str,
-    error: &str,
-) -> Result<&'a str, UiError> {
+fn gram_file_name(path: &Path) -> Result<&str, UiError> {
     path.file_name()
         .and_then(|name| name.to_str())
         .filter(|_| {
             path.extension()
                 .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+                .is_some_and(|value| value.eq_ignore_ascii_case("gram"))
         })
-        .ok_or_else(|| UiError::new(error))
+        .ok_or_else(|| UiError::new("invalid_octagram_file"))
 }
 
 pub(crate) fn discover_octagram_model(
@@ -120,7 +116,7 @@ pub(crate) fn import_octagram_model_from_path(
     root: &DataRoot,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
-    let source_file_name = import_file_name(source_path, "gram", "invalid_octagram_file")?;
+    let source_file_name = gram_file_name(source_path)?;
     let source =
         std::fs::File::open(source_path).map_err(|_| UiError::new("octagram_file_unavailable"))?;
     let metadata = source

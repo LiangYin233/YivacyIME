@@ -241,6 +241,11 @@ impl MemoryDictionary {
         })
     }
 
+    /// Performs full structural and UTF-8 validation of compiled image bytes without building runtime indices.
+    pub fn validate_bytes(bytes: &[u8]) -> Result<(), YivacyError> {
+        ImageLayout::parse_header(bytes)?.validate_full(bytes)
+    }
+
     /// Runs exhaustive structural and UTF-8 validation across every section.
     pub fn validate(&self) -> Result<(), YivacyError> {
         self.layout.validate_full(self.bytes())

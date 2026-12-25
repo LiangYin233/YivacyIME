@@ -23,10 +23,74 @@ pub(crate) fn ensure_layout(root: &DataRoot) -> Result<(), UiError> {
         .map_err(|_| UiError::new("data_dir_unavailable"))
 }
 
+/// In-memory cache of `ui.json` owned exclusively by the candidate-window process.
+pub(crate) struct UiPreferencesCache {
+    root: DataRoot,
+    current: std::sync::RwLock<UiPreferences>,
+}
+
+impl Default for UiPreferencesCache {
+    fn default() -> Self {
+        Self::for_root(default_data_root())
+    }
+}
+
+impl UiPreferencesCache {
+    pub(crate) fn for_root(root: DataRoot) -> Self {
+        let current = std::sync::RwLock::new(ui_preferences::load(&root));
+        Self { root, current }
+    }
+
+    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
+        self.read(|preferences| preferences.candidate_ui.clone())
+    }
+
+    pub(crate) fn candidate_tags(&self) -> CandidateTagConfig {
+        self.read(|preferences| preferences.candidate_tags)
+    }
+
+    /// Fade-out duration of the candidate window, read without copying the palette.
+    pub(crate) fn candidate_exit_ms(&self) -> u16 {
+        self.read(|preferences| preferences.candidate_ui.exit_ms)
+    }
+
+    /// Arrangement of the candidate window, which the action menu follows.
+    pub(crate) fn candidate_layout(&self) -> CandidateLayout {
+        self.read(|preferences| preferences.candidate_ui.layout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> UiPreferences {
+        self.read(UiPreferences::clone)
+    }
+
+    /// Copies out only what `read` returns, so callers never clone the whole document.
+    fn read<T>(&self, read: impl FnOnce(&UiPreferences) -> T) -> T {
+        let preferences = self
+            .current
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&preferences)
+    }
+
+    pub(crate) fn reload(&self) -> Option<(UiPreferences, UiPreferences)> {
+        let next = ui_preferences::load(&self.root);
+        let mut guard = self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if next == *guard {
+            return None;
+        }
+        let previous = std::mem::replace(&mut *guard, next.clone());
+        Some((previous, next))
+    }
+}
+
+/// Disk-backed settings store owned exclusively by the settings process.
 #[derive(Clone)]
 pub(crate) struct SettingsStateStore {
     root: DataRoot,
-    ui_preferences: std::sync::Arc<std::sync::RwLock<UiPreferences>>,
 }
 
 impl Default for SettingsStateStore {
@@ -99,60 +163,7 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn for_root(root: DataRoot) -> Self {
-        let ui_preferences =
-            std::sync::Arc::new(std::sync::RwLock::new(ui_preferences::load(&root)));
-        Self {
-            root,
-            ui_preferences,
-        }
-    }
-
-    pub(crate) fn ui_preferences(&self) -> UiPreferences {
-        self.read_ui_preferences(UiPreferences::clone)
-    }
-
-    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
-        self.read_ui_preferences(|preferences| preferences.candidate_ui.clone())
-    }
-
-    pub(crate) fn candidate_tags(&self) -> CandidateTagConfig {
-        self.read_ui_preferences(|preferences| preferences.candidate_tags)
-    }
-
-    /// Fade-out duration of the candidate window, read without copying the palette.
-    pub(crate) fn candidate_exit_ms(&self) -> u16 {
-        self.read_ui_preferences(|preferences| preferences.candidate_ui.exit_ms)
-    }
-
-    /// Arrangement of the candidate window, which the action menu follows.
-    pub(crate) fn candidate_layout(&self) -> CandidateLayout {
-        self.read_ui_preferences(|preferences| preferences.candidate_ui.layout)
-    }
-
-    /// Copies out only what `read` returns, so callers never clone the whole document.
-    fn read_ui_preferences<T>(&self, read: impl FnOnce(&UiPreferences) -> T) -> T {
-        let preferences = self
-            .ui_preferences
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        read(&preferences)
-    }
-
-    pub(crate) fn reload_ui_preferences(&self) -> Option<(UiPreferences, UiPreferences)> {
-        let next = ui_preferences::load(self.root());
-        let previous = self.ui_preferences();
-        if next == previous {
-            return None;
-        }
-        self.publish_ui_preferences(next.clone());
-        Some((previous, next))
-    }
-
-    pub(crate) fn publish_ui_preferences(&self, preferences: UiPreferences) {
-        *self
-            .ui_preferences
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = preferences;
+        Self { root }
     }
 
     pub(crate) fn root(&self) -> &DataRoot {
@@ -209,7 +220,7 @@ impl SettingsStateStore {
         &self,
         update: impl FnOnce(&mut UiPreferences),
     ) -> Result<SettingsState, UiError> {
-        let (next, preferences) = self.in_transaction(|transaction| {
+        self.in_transaction(|transaction| {
             let config = read_runtime_config(transaction)?;
             let engine = read_engine_parameters(transaction)?;
             let mut preferences = read_ui_preferences(transaction)?;
@@ -223,12 +234,14 @@ impl SettingsStateStore {
                         UiError::new("ui_preferences_write_failed")
                     }
                 })?;
-            let state =
-                settings_from_parts(transaction, &config, &engine, preferences.clone(), false);
-            Ok((state, preferences))
-        })?;
-        self.publish_ui_preferences(preferences);
-        Ok(next)
+            Ok(settings_from_parts(
+                transaction,
+                &config,
+                &engine,
+                preferences,
+                false,
+            ))
+        })
     }
 
     fn set_toggle_shortcuts(&self, keys: Vec<ToggleShortcutKey>) -> Result<SettingsState, UiError> {

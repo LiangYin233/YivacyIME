@@ -13,20 +13,16 @@ use yivacy_host::DataRoot;
 use yivacy_ipc::engine::{EngineRequest, EngineResponse, EngineStatus};
 
 pub(crate) fn engine_server_path() -> Result<PathBuf, UiError> {
-    executable_path(
-        "yivacy-server.exe",
-        "engine_restart_path_unavailable",
-        "engine_server_missing",
-    )
-}
-
-fn executable_path(name: &str, path_error: &str, missing_error: &str) -> Result<PathBuf, UiError> {
-    let current = std::env::current_exe().map_err(|_| UiError::new(path_error))?;
+    let current =
+        std::env::current_exe().map_err(|_| UiError::new("engine_restart_path_unavailable"))?;
     let development = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../artifacts"));
-    [current.with_file_name(name), development.join(name)]
-        .into_iter()
-        .find(|path| path.is_file())
-        .ok_or_else(|| UiError::new(missing_error))
+    [
+        current.with_file_name("yivacy-server.exe"),
+        development.join("yivacy-server.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .ok_or_else(|| UiError::new("engine_server_missing"))
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {

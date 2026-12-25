@@ -30,8 +30,6 @@ pub(crate) mod decoder_defaults {
     pub(crate) const MAX_CORRECTION_CANDIDATES: usize = 16;
     /// At most this many correction candidates share the same decoded first word.
     pub(crate) const MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD: usize = 2;
-    /// At most this many correction candidates share a first word and corrected span.
-    pub(crate) const MAX_CORRECTION_CANDIDATES_PER_EDIT_POSITION: usize = 2;
     pub(crate) const WORDS_BEFORE_SINGLE_CHARS: usize = 5;
     pub(crate) const MAX_ABBREVIATION_CODES: usize = 64;
     pub(crate) const MAX_SPELLING_STATES: usize = 4_096;
@@ -119,7 +117,6 @@ pub(crate) mod ranking_defaults {
 pub(crate) mod cache_defaults {
     pub(crate) const MAX_BEAM_RANKS: usize = 1024;
     pub(crate) const MAX_STATIC_BEAM_RANKS: usize = 2048;
-    pub(crate) const MAX_USER_BUCKET_ROWS: usize = 65536;
     pub(crate) const MAX_BEAM_USER_SCORES: usize = 16384;
     pub(crate) const MAX_PREPARED_BUCKETS: usize = 2048;
     /// Maximum number of retained incremental beam prefix snapshots per session.

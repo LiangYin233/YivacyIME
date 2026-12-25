@@ -1,7 +1,6 @@
 //! Engine greetings and request exchanges over the shared framed transport.
 
 use crate::{PipeError, PipeStream, read_frame_timeout_into, write_preframed_timeout};
-use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use yivacy_ipc::ProtocolErrorCode;
 use yivacy_ipc::engine::{
@@ -10,10 +9,6 @@ use yivacy_ipc::engine::{
 };
 
 const SINGLE_REQUEST_ID: u64 = 1;
-
-thread_local! {
-    static THREAD_IO_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
 
 #[derive(Debug)]
 pub enum ExchangeError {
@@ -71,29 +66,26 @@ pub fn exchange(
     request: &EngineRequest,
     deadline: Instant,
 ) -> Result<EngineResponse, ExchangeError> {
-    THREAD_IO_BUF.with(|slot| {
-        let mut buf = slot.borrow_mut();
-        buf.clear();
-        encode_framed_engine_request_into(SINGLE_REQUEST_ID, request, &mut buf)
-            .map_err(ExchangeError::Encode)?;
-        write_preframed_timeout(
-            stream,
-            &buf,
-            remaining(deadline).map_err(ExchangeError::Write)?,
-        )
-        .map_err(ExchangeError::Write)?;
+    let mut buf = Vec::new();
+    encode_framed_engine_request_into(SINGLE_REQUEST_ID, request, &mut buf)
+        .map_err(ExchangeError::Encode)?;
+    write_preframed_timeout(
+        stream,
+        &buf,
+        remaining(deadline).map_err(ExchangeError::Write)?,
+    )
+    .map_err(ExchangeError::Write)?;
 
-        let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
-        if !read_frame_timeout_into(stream, timeout, &mut buf).map_err(ExchangeError::Read)? {
-            return Err(ExchangeError::Disconnected);
-        }
-        let (request_id, response) =
-            decode_engine_response_frame(&buf).map_err(ExchangeError::Decode)?;
-        if request_id != SINGLE_REQUEST_ID {
-            return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
-        }
-        Ok(response)
-    })
+    let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
+    if !read_frame_timeout_into(stream, timeout, &mut buf).map_err(ExchangeError::Read)? {
+        return Err(ExchangeError::Disconnected);
+    }
+    let (request_id, response) =
+        decode_engine_response_frame(&buf).map_err(ExchangeError::Decode)?;
+    if request_id != SINGLE_REQUEST_ID {
+        return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
+    }
+    Ok(response)
 }
 
 pub fn handshake_with_role(
@@ -121,22 +113,6 @@ pub fn exchange_once(
     exchange_once_on(ENGINE_PIPE_NAME, request, connect_timeout, exchange_timeout)
 }
 
-/// Checks whether the engine Named Pipe accepts a connection and `Hello` greeting within `timeout`.
-pub fn probe_ready(timeout: Duration) -> bool {
-    probe_ready_on(ENGINE_PIPE_NAME, timeout)
-}
-
-fn connect_on(
-    pipe_name: &str,
-    connect_timeout: Duration,
-    handshake_deadline: Instant,
-) -> Result<PipeStream, ExchangeError> {
-    let mut stream =
-        PipeStream::connect(pipe_name, connect_timeout).map_err(ExchangeError::Connect)?;
-    let _ = handshake(&mut stream, handshake_deadline)?;
-    Ok(stream)
-}
-
 fn exchange_once_on(
     pipe_name: &str,
     request: &EngineRequest,
@@ -144,12 +120,10 @@ fn exchange_once_on(
     exchange_timeout: Duration,
 ) -> Result<EngineResponse, ExchangeError> {
     let deadline = Instant::now() + exchange_timeout;
-    let mut stream = connect_on(pipe_name, connect_timeout, deadline)?;
+    let mut stream =
+        PipeStream::connect(pipe_name, connect_timeout).map_err(ExchangeError::Connect)?;
+    let _ = handshake(&mut stream, deadline)?;
     exchange(&mut stream, request, deadline)
-}
-
-fn probe_ready_on(pipe_name: &str, timeout: Duration) -> bool {
-    connect_on(pipe_name, timeout, Instant::now() + timeout).is_ok()
 }
 
 #[cfg(test)]

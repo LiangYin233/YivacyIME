@@ -1,15 +1,13 @@
 //! History-independent static buckets, user score buckets, and per-position rank cache.
 
-use super::BeamDecodeEnv;
 use super::edge_ranking::{
     PreparedTextGroups, RelativeScoredBeamEntry, resolve_default_max_edge_entries,
 };
 use super::learned::{BeamEdge, PreparedBeamEdgeData};
-use crate::defaults::{cache_defaults, ranking_defaults};
+use crate::defaults::ranking_defaults;
 use crate::scoring::{
-    BUCKET_HAS_ASCII, BUCKET_HAS_NON_ASCII, BeamEntry, BeamModelSettings, BeamScoreCache,
-    BeamScoringContext, HistoryRankKey, PathScoringContext, PreparedBeamBucket, entry_shape_flags,
-    function_word_bonus_q16, octagram_net_score_q16,
+    BUCKET_HAS_ASCII, BUCKET_HAS_NON_ASCII, BeamEntry, BeamModelSettings, BeamScoringContext,
+    HistoryRankKey, PathScoringContext, PreparedBeamBucket, octagram_net_score_q16,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
@@ -17,7 +15,6 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{
     OctagramModel, OctagramScoringContextKey, PreparedOctagramContext, octagram_defaults,
 };
-use yivacy_types::{ContextScoreSnapshot, is_cancelled};
 
 #[derive(Hash, Eq, PartialEq)]
 pub(super) struct BeamRankCacheKey {
@@ -97,18 +94,12 @@ pub(super) struct StaticRankBucket<'a> {
 }
 
 impl<'a> StaticRankBucket<'a> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal static bucket builder takes borrowed decode inputs directly"
-    )]
     pub(super) fn build<'dictionary, 'user>(
         dictionary: &'dictionary MemoryDictionary,
         edge: &BeamEdge<'user>,
         prepared: &PreparedBeamEdgeData,
         settings: &BeamModelSettings,
         penalize_embedded_ascii: bool,
-        has_octagram: bool,
-        user_context: Option<&dyn ContextScoreSnapshot>,
         text_indices: &mut HashMap<&'a str, usize>,
     ) -> Self
     where
@@ -124,16 +115,15 @@ impl<'a> StaticRankBucket<'a> {
         let mut entries = Vec::with_capacity(row_count);
         let mut has_nonzero_phrase_bonus = false;
         for (entry, metadata) in prepared.prepared_entries(edge, dictionary) {
-            let text = entry.text();
-            let shape_flags = entry_shape_flags(text, has_octagram);
+            let shape_flags = metadata.shape_flags();
             let ascii_penalty =
                 if embedded_literal_penalty_q16 > 0 && (shape_flags & BUCKET_HAS_ASCII != 0) {
                     embedded_literal_penalty_q16
                 } else {
                     0
                 };
-            let bonus = function_word_bonus_q16(text, entry.code(), has_octagram);
-            let phrase_bonus_q16 = metadata.phrase_bonus_q16_with(user_context, entry);
+            let bonus = metadata.function_word_bonus_q16();
+            let phrase_bonus_q16 = metadata.phrase_bonus_q16();
             has_nonzero_phrase_bonus |= phrase_bonus_q16 != 0;
             entries.push(StaticRankEntry {
                 entry,
@@ -170,9 +160,8 @@ impl<'a> StaticRankBucket<'a> {
             .learned_bucket
             .is_some()
             .then(|| PreparedTextGroups::new(&entries, text_indices));
-        let sorted_by_base_score = edge.learned_bucket.is_none()
-            && prepared.dictionary_sorted_by_static_score()
-            && embedded_literal_penalty_q16 == 0;
+        let sorted_by_base_score =
+            edge.learned_bucket.is_none() && embedded_literal_penalty_q16 == 0;
         let default_max_edge_entries = resolve_default_max_edge_entries(edge, prepared, settings);
         Self {
             _dictionary_bucket: Arc::clone(&prepared.dictionary_entries),
@@ -249,29 +238,17 @@ impl<'a> StaticRankBucket<'a> {
     }
 }
 
-#[derive(Hash, Eq, PartialEq)]
-pub(super) struct UserBucketCacheKey {
-    dictionary_bucket_identity: usize,
-    learned_bucket_identity: Option<usize>,
-    history: HistoryRankKey,
-    weight_percent: u8,
-}
-
 #[derive(Default)]
 pub(super) struct BeamRankCache<'a> {
     pub(super) buckets: HashMap<BeamRankCacheKey, (u32, u32)>,
     pub(super) bucket_arena: Vec<RelativeScoredBeamEntry<'a>>,
     pub(super) static_buckets: HashMap<StaticRankCacheKey, StaticRankBucket<'a>>,
-    pub(super) user_buckets: HashMap<UserBucketCacheKey, Arc<[i32]>>,
-    pub(super) user_bucket_rows: usize,
 }
 
 impl BeamRankCache<'_> {
     pub(super) fn begin_position(&mut self) {
         self.buckets.clear();
         self.bucket_arena.clear();
-        self.user_buckets.clear();
-        self.user_bucket_rows = 0;
     }
 
     pub(super) fn cached_rear_upper_q16(
@@ -283,56 +260,6 @@ impl BeamRankCache<'_> {
         let key = StaticRankCacheKey::new(prepared, edge, has_octagram);
         let bucket = self.static_buckets.get(&key)?;
         bucket.rear.as_ref().map(|rear| rear.max_q16)
-    }
-
-    pub(super) fn user_bucket_scores<'data, 'dictionary, 'user>(
-        user_buckets: &mut HashMap<UserBucketCacheKey, Arc<[i32]>>,
-        user_bucket_rows: &mut usize,
-        env: BeamDecodeEnv<'_, 'dictionary, 'user>,
-        path: &PathScoringContext<'_>,
-        edge: &BeamEdge<'user>,
-        prepared: &PreparedBeamEdgeData,
-        score_cache: &mut BeamScoreCache<'data>,
-    ) -> Option<Option<Arc<[i32]>>>
-    where
-        'dictionary: 'data,
-        'user: 'data,
-    {
-        let Some(model) = env.scoring.user_context else {
-            return Some(None);
-        };
-        let history = env.scoring.history_snapshot(path)?;
-        let weight_percent = env.settings.user_context_weight_percent();
-        let key = UserBucketCacheKey {
-            dictionary_bucket_identity: prepared.dictionary_bucket_identity(),
-            learned_bucket_identity: PreparedBeamEdgeData::learned_bucket_identity(edge),
-            history: history.rank_key(model),
-            weight_percent,
-        };
-        if let Some(scores) = user_buckets.get(&key) {
-            return Some(Some(Arc::clone(scores)));
-        }
-        let row_count = prepared.row_count(edge);
-        if row_count > cache_defaults::MAX_USER_BUCKET_ROWS.saturating_sub(*user_bucket_rows) {
-            return Some(None);
-        }
-        let mut scores = Vec::with_capacity(row_count);
-        for (entry, metadata) in prepared.prepared_entries(edge, env.dictionary) {
-            if is_cancelled(env.cancellation) {
-                return None;
-            }
-            scores.push(score_cache.user_score_q16_prepared(
-                model,
-                history,
-                entry,
-                weight_percent,
-                metadata,
-            ));
-        }
-        let scores: Arc<[i32]> = scores.into();
-        *user_bucket_rows += row_count;
-        user_buckets.insert(key, Arc::clone(&scores));
-        Some(Some(scores))
     }
 }
 

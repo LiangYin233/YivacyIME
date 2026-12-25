@@ -391,31 +391,43 @@ pub(super) fn prune_paths(
     scratch.segmentation_counts.clear();
     scratch.selected_segments.clear();
     scratch.selected_prefixes.clear();
-    let dominant_segmentation = paths.first().map(segmentation_key);
-    let dominant_prefix = paths.first().map(|path| path.prefix_words);
-    for path in paths.iter() {
-        *scratch
-            .segmentation_counts
-            .entry(segmentation_key(path))
-            .or_default() += 1;
-    }
-    let has_segmentation_alternatives = dominant_segmentation.is_some_and(|dominant| {
-        paths.iter().any(|path| {
-            let key = segmentation_key(path);
-            key != dominant && scratch.segmentation_counts.get(&key).copied().unwrap_or(0) >= 2
-        })
-    });
-    let segmentation_reserve = if scratch.long_sentence_diversity && has_segmentation_alternatives {
-        segmentation_reserve_slots(beam_width)
+    let dominant_segmentation = scratch
+        .long_sentence_diversity
+        .then(|| paths.first().map(segmentation_key))
+        .flatten();
+    let dominant_prefix = scratch
+        .long_sentence_diversity
+        .then(|| paths.first().map(|path| path.prefix_words))
+        .flatten();
+    let (segmentation_reserve, prefix_reserve) = if scratch.long_sentence_diversity {
+        for path in paths.iter() {
+            *scratch
+                .segmentation_counts
+                .entry(segmentation_key(path))
+                .or_default() += 1;
+        }
+        let has_segmentation_alternatives = dominant_segmentation.is_some_and(|dominant| {
+            scratch
+                .segmentation_counts
+                .iter()
+                .any(|(&key, &count)| key != dominant && count >= 2)
+        });
+        let has_prefix_alternatives = dominant_prefix
+            .is_some_and(|dominant| paths.iter().any(|path| path.prefix_words != dominant));
+        (
+            if has_segmentation_alternatives {
+                segmentation_reserve_slots(beam_width)
+            } else {
+                0
+            },
+            if has_prefix_alternatives {
+                prefix_reserve_slots(beam_width)
+            } else {
+                0
+            },
+        )
     } else {
-        0
-    };
-    let has_prefix_alternatives = dominant_prefix
-        .is_some_and(|dominant| paths.iter().any(|path| path.prefix_words != dominant));
-    let prefix_reserve = if scratch.long_sentence_diversity && has_prefix_alternatives {
-        prefix_reserve_slots(beam_width)
-    } else {
-        0
+        (0, 0)
     };
     let quota = BeamQuota::new(
         beam_width,
@@ -520,8 +532,10 @@ pub(super) fn prune_paths(
                     .entry(path.last_word_id)
                     .or_default() += 1;
             }
-            scratch.selected_segments.push(segmentation);
-            scratch.selected_prefixes.push(prefix);
+            if scratch.long_sentence_diversity {
+                scratch.selected_segments.push(segmentation);
+                scratch.selected_prefixes.push(prefix);
+            }
             if takes_omission_slot {
                 selected_omission += 1;
             }

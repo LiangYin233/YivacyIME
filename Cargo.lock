@@ -1386,7 +1386,6 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -1483,7 +1482,6 @@ dependencies = [
 name = "yivacy-pinyin"
 version = "0.0.0"
 dependencies = [
- "pinyin",
  "yivacy-rules",
  "yivacy-types",
 ]

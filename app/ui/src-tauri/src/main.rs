@@ -24,7 +24,7 @@ use crate::candidate_window::{
     start_candidate_client,
 };
 use crate::diagnostics::ui_debug;
-use crate::settings::{PendingSettingsSection, SettingsStateStore};
+use crate::settings::{PendingSettingsSection, SettingsStateStore, UiPreferencesCache};
 use tauri::{Emitter, Manager, WindowEvent};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
@@ -113,10 +113,11 @@ fn main() {
         .app
         .windows
         .retain(|window| owns_window(open_target.is_some(), &window.label));
-    let builder = tauri::Builder::default().manage(SettingsStateStore::default());
+    let builder = tauri::Builder::default();
     let builder = if let Some(target) = open_target {
         builder
             .plugin(tauri_plugin_dialog::init())
+            .manage(SettingsStateStore::default())
             .manage(PendingSettingsSection::default())
             .invoke_handler(tauri::generate_handler![
                 settings::commands::settings_get_state,
@@ -158,6 +159,7 @@ fn main() {
             })
     } else {
         builder
+            .manage(UiPreferencesCache::default())
             .manage(CandidateState::default())
             .invoke_handler(tauri::generate_handler![
                 candidate_window::get_candidate_snapshot,

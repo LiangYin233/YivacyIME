@@ -283,9 +283,30 @@ pub(super) fn beside_position(
 }
 
 #[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub(super) use windows::apply_popup_geometry;
+/// Moves and resizes a popup without activating it.
+pub(super) fn apply_popup_geometry(
+    window: &WebviewWindow,
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+) -> Result<(), UiError> {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+
+    let hwnd = window
+        .hwnd()
+        .map_err(|_| UiError::new("candidate_geometry_failed"))?;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            position.x,
+            position.y,
+            size.width as i32,
+            size.height as i32,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    }
+    .map_err(|_| UiError::new("candidate_geometry_failed"))
+}
 
 #[cfg(not(windows))]
 /// Moves and resizes a popup without activating it.
@@ -368,26 +389,20 @@ pub(super) fn candidate_physical_size(
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CandidateWindowGeometryPlan {
-    target_size: PhysicalSize<u32>,
-    target_position: PhysicalPosition<i32>,
-    update: bool,
-}
-
-fn candidate_window_geometry_plan(
+pub(super) fn apply_candidate_window_geometry(
+    window: &WebviewWindow,
     display: CandidateDisplay,
-    current_size: PhysicalSize<u32>,
-    current_position: Option<PhysicalPosition<i32>>,
     requested_size: PhysicalSize<u32>,
-) -> CandidateWindowGeometryPlan {
-    let maximum = PhysicalSize::new(
-        area_width(display.work_area).max(1),
-        area_height(display.work_area).max(1),
-    );
+) -> Result<(), UiError> {
     let target_size = PhysicalSize::new(
-        requested_size.width.min(maximum.width).max(1),
-        requested_size.height.min(maximum.height).max(1),
+        requested_size
+            .width
+            .min(area_width(display.work_area).max(1))
+            .max(1),
+        requested_size
+            .height
+            .min(area_height(display.work_area).max(1))
+            .max(1),
     );
     let target_position = candidate_window_position(
         display.anchor,
@@ -395,30 +410,13 @@ fn candidate_window_geometry_plan(
         target_size,
         display.scale_factor,
     );
-
-    CandidateWindowGeometryPlan {
-        target_size,
-        target_position,
-        update: current_size != target_size || current_position != Some(target_position),
-    }
-}
-
-pub(super) fn apply_candidate_window_geometry(
-    window: &WebviewWindow,
-    display: CandidateDisplay,
-    requested_size: PhysicalSize<u32>,
-) -> Result<(), UiError> {
-    let plan = candidate_window_geometry_plan(
-        display,
-        window.outer_size().unwrap_or(requested_size),
-        window.outer_position().ok(),
-        requested_size,
-    );
-    if !plan.update {
+    if window.outer_size().ok() == Some(target_size)
+        && window.outer_position().ok() == Some(target_position)
+    {
         return Ok(());
     }
 
-    apply_popup_geometry(window, plan.target_position, plan.target_size)
+    apply_popup_geometry(window, target_position, target_size)
 }
 
 #[cfg(test)]

@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-pinyin.workspace = true
 yivacy-rules.workspace = true
 yivacy-types.workspace = true
 

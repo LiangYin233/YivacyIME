@@ -78,10 +78,6 @@ impl PreparedBeamEdgeData {
                 .map_or(0, |bucket| bucket.len())
     }
 
-    pub(super) fn dictionary_sorted_by_static_score(&self) -> bool {
-        self.dictionary_entries.sorted_by_static_score
-    }
-
     pub(super) fn prepared_entries<'edge, 'dictionary, 'user, 'data>(
         &'edge self,
         beam_edge: &'edge BeamEdge<'user>,
@@ -92,12 +88,13 @@ impl PreparedBeamEdgeData {
         'dictionary: 'data,
         'user: 'data,
     {
+        let key_id = self.dictionary_entries.key_id;
         self.dictionary_entries
             .entries
             .iter()
             .map(move |row| {
                 (
-                    BeamEntry::Image(dictionary.entry_view(row.key_id, row.row_id)),
+                    BeamEntry::Image(dictionary.entry_view(key_id, row.row_id)),
                     &row.metadata,
                 )
             })

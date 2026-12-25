@@ -314,9 +314,10 @@ impl Session {
             return Ok(self.pass_through(identity));
         }
         match output {
-            ConfigKeyOutput::CommitTextAfterComposition { text } => self
-                .execute_mapped_text(identity, text, context)
-                .map(|(decision, _)| decision),
+            ConfigKeyOutput::CommitTextAfterComposition { text } => {
+                let outcome = self.execute_mapped_text(identity, text, context);
+                self.or_consume_on_limit(identity, outcome)
+            }
             ConfigKeyOutput::AlternateTextAfterComposition { first, second } => {
                 if stroke.repeat {
                     return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
@@ -328,11 +329,11 @@ impl Session {
                     .copied()
                     .unwrap_or(false);
                 let text = if uses_second { second } else { first };
-                let (decision, executed) = self.execute_mapped_text(identity, text, context)?;
-                if executed {
+                let outcome = self.execute_mapped_text(identity, text, context);
+                if outcome.is_ok() {
                     self.key_state.toggle_alternating(mapping_index);
                 }
-                Ok(decision)
+                self.or_consume_on_limit(identity, outcome)
             }
             ConfigKeyOutput::InsertCode { text } => {
                 self.execute_edit(identity, Action::InsertText(text))
@@ -348,9 +349,10 @@ impl Session {
                 let result = self.handle(Action::Cancel);
                 self.finish_handle_on_limit(identity, result, |_| true)
             }
-            ConfigKeyOutput::Commit => self
-                .commit_active_with_suffix(context, "", identity)
-                .map(|(decision, _)| decision),
+            ConfigKeyOutput::Commit => {
+                let outcome = self.commit_active_with_suffix(context, "", identity);
+                self.or_consume_on_limit(identity, outcome)
+            }
             ConfigKeyOutput::SelectCandidate => self.select_current_candidate(context, identity),
             ConfigKeyOutput::SelectCandidateAt { ordinal } => {
                 self.select_candidate_at(context, usize::from(ordinal), identity)
@@ -415,7 +417,7 @@ impl Session {
         identity: KeyIdentity,
         text: String,
         context: &KeyRoutingContext,
-    ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         if !self.is_composing() {
             let text = if context.preceded_by_digit {
                 smart_digit_punctuation(text)
@@ -423,30 +425,9 @@ impl Session {
                 text
             };
             let result = self.handle(Action::CommitText(text));
-            self.finish_handle_on_limit_flag(identity, result, |_| false)
+            self.finish_handle(identity, result, |_| false)
         } else {
             self.commit_active_with_suffix(context, &text, identity)
-        }
-    }
-
-    fn or_consume_on_limit_flag(
-        &mut self,
-        identity: KeyIdentity,
-        outcome: Result<KeyRoutingDecision, YivacyError>,
-    ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
-        match outcome {
-            Ok(decision) => Ok((decision, true)),
-            Err(error) if is_limit_error(&error) => Ok((
-                self.decision(
-                    identity,
-                    KeyDisposition::Consume,
-                    None,
-                    Some(Arc::clone(&self.snapshot)),
-                    false,
-                ),
-                false,
-            )),
-            Err(error) => Err(error),
         }
     }
 
@@ -455,17 +436,26 @@ impl Session {
         identity: KeyIdentity,
         outcome: Result<KeyRoutingDecision, YivacyError>,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        self.or_consume_on_limit_flag(identity, outcome)
-            .map(|(decision, _)| decision)
+        match outcome {
+            Ok(decision) => Ok(decision),
+            Err(error) if is_limit_error(&error) => Ok(self.decision(
+                identity,
+                KeyDisposition::Consume,
+                None,
+                Some(Arc::clone(&self.snapshot)),
+                false,
+            )),
+            Err(error) => Err(error),
+        }
     }
 
-    fn finish_handle_on_limit_flag(
+    fn finish_handle(
         &mut self,
         identity: KeyIdentity,
         result: Result<Arc<Snapshot>, YivacyError>,
         candidates_changed: impl FnOnce(&Snapshot) -> bool,
-    ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
-        let outcome = result.map(|snapshot| {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        result.map(|snapshot| {
             let changed = candidates_changed(&snapshot);
             self.decision(
                 identity,
@@ -474,8 +464,7 @@ impl Session {
                 Some(snapshot),
                 changed,
             )
-        });
-        self.or_consume_on_limit_flag(identity, outcome)
+        })
     }
 
     fn finish_handle_on_limit(
@@ -484,18 +473,18 @@ impl Session {
         result: Result<Arc<Snapshot>, YivacyError>,
         candidates_changed: impl FnOnce(&Snapshot) -> bool,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        self.finish_handle_on_limit_flag(identity, result, candidates_changed)
-            .map(|(decision, _)| decision)
+        let outcome = self.finish_handle(identity, result, candidates_changed);
+        self.or_consume_on_limit(identity, outcome)
     }
 
-    fn commit_default_on_limit_flag(
+    fn commit_default(
         &mut self,
         identity: KeyIdentity,
         suffix: &str,
         candidates_changed_on_clear: bool,
-    ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let result = self.commit_default_candidate(self.mode, suffix);
-        self.finish_handle_on_limit_flag(identity, result, |snapshot| {
+        self.finish_handle(identity, result, |snapshot| {
             snapshot.committed.is_some() || candidates_changed_on_clear
         })
     }
@@ -505,22 +494,19 @@ impl Session {
         context: &KeyRoutingContext,
         suffix: &str,
         identity: KeyIdentity,
-    ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let before_candidates_empty = self.snapshot.candidates.is_empty();
         if self.mode.is_extension() && before_candidates_empty {
-            return Ok((
-                self.decision(identity, KeyDisposition::Consume, None, None, false),
-                true,
-            ));
+            return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
         }
         if let Some(candidate_id) = self.active_candidate(context) {
             let result = self.commit_candidate_with_suffix(candidate_id, suffix);
-            return self.finish_handle_on_limit_flag(identity, result, |snapshot| {
+            return self.finish_handle(identity, result, |snapshot| {
                 snapshot.committed.is_some() || !before_candidates_empty
             });
         }
 
-        self.commit_default_on_limit_flag(identity, suffix, !before_candidates_empty)
+        self.commit_default(identity, suffix, !before_candidates_empty)
     }
 
     fn select_current_candidate(
@@ -532,9 +518,8 @@ impl Session {
             if self.mode.is_extension() {
                 return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
             }
-            return self
-                .commit_default_on_limit_flag(identity, "", false)
-                .map(|(decision, _)| decision);
+            let outcome = self.commit_default(identity, "", false);
+            return self.or_consume_on_limit(identity, outcome);
         };
 
         let result = self.select_candidate_deferred(candidate_id);

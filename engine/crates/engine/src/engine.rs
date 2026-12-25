@@ -230,13 +230,6 @@ impl Engine {
         self
     }
 
-    /// Changes extension options while retaining the engine's shared resources.
-    #[must_use]
-    pub fn with_extension_config(mut self, config: ExtensionConfig) -> Self {
-        self.extension_config = config;
-        self
-    }
-
     /// Attaches an immutable Octagram model used to rerank multi-word paths.
     #[must_use]
     pub fn with_octagram_model(mut self, model: Arc<OctagramModel>) -> Self {

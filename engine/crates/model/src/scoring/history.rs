@@ -10,7 +10,6 @@ use yivacy_types::{ContextScoreSnapshot, LearningToken};
 #[derive(Debug)]
 pub(crate) struct HistorySnapshot {
     pub(crate) tokens: Arc<[String]>,
-    full_hash: u64,
     window_cache: OnceLock<(Option<usize>, u64)>,
 }
 
@@ -34,11 +33,8 @@ impl HistorySnapshot {
     }
 
     pub(crate) fn new(tokens: Vec<String>) -> Self {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        tokens.hash(&mut hasher);
         Self {
             tokens: tokens.into(),
-            full_hash: hasher.finish(),
             window_cache: OnceLock::new(),
         }
     }
@@ -46,14 +42,9 @@ impl HistorySnapshot {
     fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (Option<usize>, u64) {
         *self.window_cache.get_or_init(|| {
             let window = model.context_history_window(&self.tokens);
-            let history_hash = if window.is_some() {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                history_suffix(&self.tokens, window).hash(&mut hasher);
-                hasher.finish()
-            } else {
-                self.full_hash
-            };
-            (window, history_hash)
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            history_suffix(&self.tokens, window).hash(&mut hasher);
+            (window, hasher.finish())
         })
     }
 
@@ -68,7 +59,7 @@ impl HistorySnapshot {
 }
 
 /// Shares the path history across buckets and compares the scored suffix on a hash match.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct HistoryRankKey {
     pub(crate) tokens: Arc<[String]>,
     pub(crate) window: Option<usize>,

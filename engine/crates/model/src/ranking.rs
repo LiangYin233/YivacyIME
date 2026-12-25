@@ -50,7 +50,7 @@ pub(crate) struct CandidateRanker<'a> {
     reranker: Option<RerankerBinding<'a>>,
     /// Root Octagram context: the two trailing committed words.
     /// Committed session history every recalled candidate is scored against.
-    root_history: HistorySnapshot,
+    root_history: Option<HistorySnapshot>,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<&'a str>,
     canonical_code: &'a str,
@@ -84,11 +84,13 @@ impl<'a> CandidateRanker<'a> {
             single_canonical_syllable || (!has_separator && input_code_len == 1);
         let root_octagram_history =
             OctagramHistory::from_initial(scoring.initial_context, scoring.octagram_context);
-        let root_history = HistorySnapshot::from_context(
-            scoring.user_context_word,
-            scoring.initial_context,
-            std::iter::empty(),
-        );
+        let root_history = scoring.user_context.map(|_| {
+            HistorySnapshot::from_context(
+                scoring.user_context_word,
+                scoring.initial_context,
+                std::iter::empty(),
+            )
+        });
         let root_octagram_context =
             scoring.prepared_octagram_context(0, root_octagram_history.as_slice(), None);
         Self {
@@ -176,8 +178,10 @@ impl<'a> CandidateRanker<'a> {
         if self.input_code_len <= 1 {
             return None;
         }
-        let user_upper = if let Some(snapshot) = self.scoring.user_context {
-            let history = &self.root_history.tokens;
+        let user_upper = if let (Some(snapshot), Some(root_history)) =
+            (self.scoring.user_context, self.root_history.as_ref())
+        {
+            let history = &root_history.tokens;
             snapshot.prefix_user_score_upper_bound_q16(
                 history,
                 prefix,
@@ -292,7 +296,7 @@ impl<'a> CandidateRanker<'a> {
             &candidate.text,
             ends_input,
             &self.scoring,
-            &self.root_history,
+            self.root_history.as_ref(),
             self.model_settings,
             self.root_octagram_context.as_ref(),
         );

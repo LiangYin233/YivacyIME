@@ -5,7 +5,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
-use yivacy_dict::importer::{DictionarySourceInput, dictionary_source_parts};
+#[cfg(feature = "dictionary-build")]
+use yivacy_dict::importer::DictionarySourceInput;
+use yivacy_dict::importer::dictionary_source_parts;
 
 pub use crate::package::{RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE};
 
@@ -15,13 +17,6 @@ pub struct DictionarySourceFile {
     pub stem: String,
     pub path: PathBuf,
     pub bytes: u64,
-    pub modified_unix_nanos: u64,
-}
-
-/// An in-memory `*.dict.yaml` source loaded from disk by the host.
-pub struct LoadedDictionarySource {
-    pub file: String,
-    pub bytes: Vec<u8>,
     pub modified_unix_nanos: u64,
 }
 
@@ -130,35 +125,6 @@ pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourc
     Ok(sources)
 }
 
-/// Reads all top-level `*.dict.yaml` sources under `dir`, sorted by file name.
-pub fn read_dictionary_sources(dir: &Path) -> io::Result<Vec<LoadedDictionarySource>> {
-    let discovered = discover_dictionary_sources(dir)?;
-    let mut loaded = Vec::with_capacity(discovered.len());
-    for source in discovered {
-        let bytes = std::fs::read(&source.path)?;
-        loaded.push(LoadedDictionarySource {
-            file: source.file,
-            bytes,
-            modified_unix_nanos: source.modified_unix_nanos,
-        });
-    }
-    Ok(loaded)
-}
-
-/// Borrows loaded dictionary sources as [`DictionarySourceInput`] slices for the compiler.
-pub fn dictionary_source_inputs(
-    sources: &[LoadedDictionarySource],
-) -> Vec<DictionarySourceInput<'_>> {
-    sources
-        .iter()
-        .map(|source| DictionarySourceInput {
-            file: &source.file,
-            bytes: &source.bytes,
-            modified_unix_nanos: source.modified_unix_nanos,
-        })
-        .collect()
-}
-
 /// Failure to compile the `*.dict.yaml` sources under one directory.
 #[cfg(feature = "dictionary-build")]
 #[derive(Debug)]
@@ -177,12 +143,22 @@ pub enum DictionaryBuildError {
 pub fn build_dictionary_directory(
     dir: &Path,
 ) -> Result<yivacy_dict::importer::BuildReport, DictionaryBuildError> {
-    let loaded = read_dictionary_sources(dir).map_err(DictionaryBuildError::Read)?;
-    yivacy_dict::importer::build_sources(
-        dictionary_source_inputs(&loaded),
-        yivacy_dict::importer::BuildOptions::default(),
-    )
-    .map_err(|error| DictionaryBuildError::Build(error.code().as_u32()))
+    let discovered = discover_dictionary_sources(dir).map_err(DictionaryBuildError::Read)?;
+    let mut loaded = Vec::with_capacity(discovered.len());
+    for source in discovered {
+        let bytes = std::fs::read(&source.path).map_err(DictionaryBuildError::Read)?;
+        loaded.push((source.file, bytes, source.modified_unix_nanos));
+    }
+    let inputs: Vec<_> = loaded
+        .iter()
+        .map(|(file, bytes, modified_unix_nanos)| DictionarySourceInput {
+            file,
+            bytes,
+            modified_unix_nanos: *modified_unix_nanos,
+        })
+        .collect();
+    yivacy_dict::importer::build_sources(inputs, yivacy_dict::importer::BuildOptions::default())
+        .map_err(|error| DictionaryBuildError::Build(error.code().as_u32()))
 }
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.

@@ -681,18 +681,6 @@ impl NeuralReranker {
     }
 }
 
-/// Binds `token` to cancellable ONNX Runtime calls executed on this thread during `f`.
-#[cfg(feature = "neural-reranker")]
-pub fn with_cancellation_token<R>(token: &Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
-    ort_backend::with_cancellation_token(token, f)
-}
-
-/// No-op token scope when compiled without `neural-reranker`.
-#[cfg(not(feature = "neural-reranker"))]
-pub fn with_cancellation_token<R>(_token: &std::sync::Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
-    f()
-}
-
 #[cfg(all(test, feature = "neural-reranker"))]
 mod tests {
     include!("reranker/tests.rs");

@@ -85,6 +85,34 @@ fn run(args: Args) -> Result<(), (i32, String)> {
     Ok(())
 }
 
+fn resolve_reranker_paths(
+    reranker: Option<&Path>,
+    ort_dylib: Option<&Path>,
+) -> Option<yivacy_host::files::RerankerFilePaths> {
+    reranker.map(|dir| {
+        let resolved_dylib = resolve_ort_dylib(dir, ort_dylib);
+        yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
+    })
+}
+
+fn emit_json_report<T: serde::Serialize>(
+    report: &T,
+    report_path: Option<&Path>,
+    label: &str,
+    print_summary: impl FnOnce(),
+) -> Result<(), (i32, String)> {
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|error| (10, format!("could not serialize {label}: {error}")))?;
+    if let Some(path) = report_path {
+        std::fs::write(path, &json)
+            .map_err(|error| (10, format!("could not write report: {error}")))?;
+        print_summary();
+    } else {
+        println!("{json}");
+    }
+    Ok(())
+}
+
 fn evaluate(args: Args) -> Result<(), (i32, String)> {
     let cases = args.evaluate.expect("evaluation mode has cases");
     let dictionary = args
@@ -96,10 +124,8 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         extensions.symbol_enabled = false;
         extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
     }
-    let reranker_paths = args.reranker.as_deref().map(|dir| {
-        let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
-        yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
-    });
+    let reranker_paths =
+        resolve_reranker_paths(args.reranker.as_deref(), args.ort_dylib.as_deref());
     #[cfg(feature = "evaluation-diagnostics")]
     yivacy_engine::diagnostics::enable(args.diagnose.is_some());
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
@@ -127,11 +153,7 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         std::fs::write(path, data)
             .map_err(|error| (10, format!("could not write diagnostics: {error}")))?;
     }
-    let json = serde_json::to_string_pretty(&report)
-        .map_err(|error| (10, format!("could not serialize evaluation: {error}")))?;
-    if let Some(path) = args.report {
-        std::fs::write(path, &json)
-            .map_err(|error| (10, format!("could not write report: {error}")))?;
+    emit_json_report(&report, args.report.as_deref(), "evaluation", || {
         println!(
             "cases={} top1={} top3={} top5={} recalled={} refresh_p95_ms={:.3} refresh_max_ms={:.3}",
             report.total,
@@ -199,10 +221,7 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                 stages.work["beam_expanded_paths"].total,
             );
         }
-    } else {
-        println!("{json}");
-    }
-    Ok(())
+    })
 }
 
 fn evaluate_prediction(args: Args) -> Result<(), (i32, String)> {
@@ -210,10 +229,8 @@ fn evaluate_prediction(args: Args) -> Result<(), (i32, String)> {
     let dictionary = args
         .dictionary
         .expect("clap requires --dictionary with --evaluate-prediction");
-    let reranker_paths = args.reranker.as_deref().map(|dir| {
-        let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
-        yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
-    });
+    let reranker_paths =
+        resolve_reranker_paths(args.reranker.as_deref(), args.ort_dylib.as_deref());
     let report = yivacy_harness::prediction::evaluate_prediction_file(
         &yivacy_harness::prediction::PredictionInputs {
             dictionary: &dictionary,
@@ -223,29 +240,23 @@ fn evaluate_prediction(args: Args) -> Result<(), (i32, String)> {
         },
     )
     .map_err(|error| (3, format!("prediction evaluation failed: {error}")))?;
-    let json = serde_json::to_string_pretty(&report).map_err(|error| {
-        (
-            10,
-            format!("could not serialize prediction evaluation: {error}"),
-        )
-    })?;
-    if let Some(path) = args.report {
-        std::fs::write(&path, &json)
-            .map_err(|error| (10, format!("could not write report: {error}")))?;
-        println!(
-            "prediction_cases={} top1={} top3={} top5={} recalled={} mrr={:.4} p95_ms={:.3}",
-            report.total,
-            report.top1,
-            report.top3,
-            report.top5,
-            report.recalled,
-            report.mrr,
-            report.predict_p95_ms,
-        );
-    } else {
-        println!("{json}");
-    }
-    Ok(())
+    emit_json_report(
+        &report,
+        args.report.as_deref(),
+        "prediction evaluation",
+        || {
+            println!(
+                "prediction_cases={} top1={} top3={} top5={} recalled={} mrr={:.4} p95_ms={:.3}",
+                report.total,
+                report.top1,
+                report.top3,
+                report.top5,
+                report.recalled,
+                report.mrr,
+                report.predict_p95_ms,
+            );
+        },
+    )
 }
 
 fn resolve_ort_dylib(reranker_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {

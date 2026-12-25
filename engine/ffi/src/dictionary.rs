@@ -3,7 +3,6 @@ use crate::ffi_guard;
 use crate::required_utf8_str;
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{CString, c_char};
-use std::sync::Arc;
 use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError};
 
 /// One in-memory `*.dict.yaml` source slice passed to [`yivacy_dictionary_compile_sources`].
@@ -36,24 +35,6 @@ pub struct YivacyDictCompileResult {
     view: YivacyDictCompileView,
 }
 
-struct BorrowedImageBytes {
-    ptr: *const u8,
-    len: usize,
-}
-
-// SAFETY: Only used synchronously within `yivacy_dictionary_validate` while the
-// caller guarantees `ptr[0..len]` remains valid and immutable.
-unsafe impl Send for BorrowedImageBytes {}
-// SAFETY: Shared read-only slice for the duration of `yivacy_dictionary_validate`.
-unsafe impl Sync for BorrowedImageBytes {}
-
-impl AsRef<[u8]> for BorrowedImageBytes {
-    fn as_ref(&self) -> &[u8] {
-        // SAFETY: Validated non-null and bounded by `len` at construction.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-}
-
 /// Performs a full structural and UTF-8 check of a compiled dictionary image buffer.
 ///
 /// # Safety
@@ -69,11 +50,9 @@ pub unsafe extern "C" fn yivacy_dictionary_validate(
         if image_bytes.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        let dict = MemoryDictionary::from_shared(Arc::new(BorrowedImageBytes {
-            ptr: image_bytes,
-            len: image_len,
-        }))?;
-        dict.validate()
+        // SAFETY: Caller guarantees `image_bytes[0..image_len]` is readable and immutable for this call.
+        let slice = unsafe { std::slice::from_raw_parts(image_bytes, image_len) };
+        MemoryDictionary::validate_bytes(slice)
     })
 }
 

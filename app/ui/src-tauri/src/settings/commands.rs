@@ -6,8 +6,10 @@ use crate::engine_client::{
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
-use crate::settings::{PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore};
-use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig, UiPreferences};
+use crate::settings::{
+    PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore, UiPreferencesCache,
+};
+use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig};
 use serde::Deserialize;
 use std::process::Command;
 use tauri::State;
@@ -60,7 +62,7 @@ pub(crate) async fn settings_restore_config(
         restore_config_with_actions(
             &settings,
             file,
-            |_| crate::application::notify_preferences_changed(),
+            crate::application::notify_preferences_changed,
             || restart_engine().is_ok(),
         )
     })
@@ -70,12 +72,12 @@ pub(crate) async fn settings_restore_config(
 fn restore_config_with_actions(
     settings: &SettingsStateStore,
     file: super::recovery::ConfigFile,
-    notify_ui_preferences: impl FnOnce(UiPreferences),
+    notify_ui_preferences: impl FnOnce(),
     restart_engine: impl FnOnce() -> bool,
 ) -> Result<RestoreResult, UiError> {
-    let backup_path = super::recovery::restore(settings, file)?;
+    let backup_path = super::recovery::restore(settings.root(), file)?;
     let engine_applied = if matches!(file, super::recovery::ConfigFile::Ui) {
-        notify_ui_preferences(settings.ui_preferences());
+        notify_ui_preferences();
         false
     } else {
         restart_engine()
@@ -173,14 +175,14 @@ pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
 
 #[tauri::command]
 pub(crate) fn candidate_get_ui_config(
-    settings: State<'_, SettingsStateStore>,
+    preferences: State<'_, UiPreferencesCache>,
 ) -> CandidateUiConfig {
-    settings.candidate_ui()
+    preferences.candidate_ui()
 }
 
 #[tauri::command]
-pub(crate) fn candidate_get_tags(settings: State<'_, SettingsStateStore>) -> CandidateTagConfig {
-    settings.candidate_tags()
+pub(crate) fn candidate_get_tags(preferences: State<'_, UiPreferencesCache>) -> CandidateTagConfig {
+    preferences.candidate_tags()
 }
 
 async fn send_user_request(

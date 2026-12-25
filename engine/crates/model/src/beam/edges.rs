@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::OctagramModel;
-use yivacy_types::{LearnedWord, is_cancelled};
+use yivacy_types::{ContextScoreSnapshot, LearnedWord, is_cancelled};
 
 /// Builds the per-position search edges from the analysis graphs.
 pub(super) fn build_beam_edges<'user>(
@@ -201,6 +201,7 @@ pub(super) fn prepare_learned_metadata(
     learned_prepared: &mut HashMap<usize, Arc<PreparedEntryMetadata>>,
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
+    user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> Vec<Arc<PreparedEntryMetadata>> {
     let Some(bucket) = learned_bucket else {
         return Vec::new();
@@ -212,7 +213,8 @@ pub(super) fn prepare_learned_metadata(
             if let Some(metadata) = learned_prepared.get(&key) {
                 return Arc::clone(metadata);
             }
-            let metadata = prepared_entries.prepare_learned_word(word, settings, octagram);
+            let metadata =
+                prepared_entries.prepare_learned_word(word, settings, octagram, user_context);
             learned_prepared.insert(key, Arc::clone(&metadata));
             metadata
         })

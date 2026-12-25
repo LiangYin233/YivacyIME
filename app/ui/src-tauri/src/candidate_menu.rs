@@ -14,7 +14,7 @@ use crate::candidate_geometry::{
     menu_size_within_candidate, work_area_for_rect,
 };
 use crate::error::UiError;
-use crate::settings::SettingsStateStore;
+use crate::settings::UiPreferencesCache;
 use crate::ui_preferences::CandidateLayout;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,7 +200,7 @@ pub(crate) fn candidate_menu_size(
     let scale_extent = |value: f64| ((value * scale).round() as u32).max(1);
     let rect = window_rect(&candidate)?;
     let vertical =
-        app.state::<SettingsStateStore>().candidate_layout() == CandidateLayout::Vertical;
+        app.state::<UiPreferencesCache>().candidate_layout() == CandidateLayout::Vertical;
     let size = menu_size_within_candidate(
         PhysicalSize::new(
             scale_extent(f64::from(width)),

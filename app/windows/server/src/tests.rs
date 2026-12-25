@@ -163,7 +163,12 @@ macro_rules! yivacy_tests {
                 let pipe_name = pipe_name.clone();
                 move || {
                     let mut core = ServerCore::new(
-                        yivacy_host::ServerParameters::DEFAULT, None, host, Logger::new(None, "warn"),
+                        Duration::from_millis(
+                            yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
+                        ),
+                        None,
+                        host,
+                        Logger::new(None, "warn"),
                     ).unwrap();
                     PipeReactor::run(
                         ReactorConfig {
@@ -229,7 +234,9 @@ macro_rules! yivacy_tests {
             let host = EngineHost::new(engine, None, "test-commit").with_key_mappings(mappings);
             let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvIocp.{}", std::process::id());
             let mut core = ServerCore::new(
-                yivacy_host::ServerParameters::DEFAULT,
+                Duration::from_millis(
+                    yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
+                ),
                 None,
                 host,
                 Logger::new(None, "warn"),
@@ -398,10 +405,10 @@ macro_rules! yivacy_tests {
                     query,
                 };
                 if let Some(prev) = last_work.replace(work) {
-                    assert!(unspawned.submit(prev));
+                    unspawned.submit(prev);
                 }
             }
-            assert!(unspawned.submit(last_work.take().unwrap()));
+            unspawned.submit(last_work.take().unwrap());
             for (i, tok) in tokens[..4].iter().enumerate() {
                 assert!(
                     tok.load(AtomicOrdering::Acquire),
@@ -420,11 +427,11 @@ macro_rules! yivacy_tests {
             let rejected_query = session
                 .prepare_candidate_query(Arc::clone(&rejected_tok))
                 .unwrap();
-            assert!(!unspawned.submit(HostWork {
+            unspawned.submit(HostWork {
                 owner: 1,
                 query_id: 6,
                 query: rejected_query,
-            }));
+            });
             assert!(rejected_tok.load(AtomicOrdering::Acquire));
 
             // Spawned worker executes submitted work and delivers the result.
@@ -433,11 +440,11 @@ macro_rules! yivacy_tests {
             let final_query = session
                 .prepare_candidate_query(Arc::clone(&final_tok))
                 .unwrap();
-            assert!(worker.submit(HostWork {
+            worker.submit(HostWork {
                 owner: 1,
                 query_id: 7,
                 query: final_query,
-            }));
+            });
             let deadline = Instant::now() + Duration::from_secs(2);
             let completed = loop {
                 if let Some(item) = worker.take_completed() {

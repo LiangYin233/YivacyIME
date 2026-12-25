@@ -95,10 +95,7 @@ impl CandidateQuery {
         if self.is_cancelled() {
             return Ok(None);
         }
-        let Some(computation) = yivacy_lm::with_cancellation_token(&self.cancellation, || {
-            self.engine.compute(&self.input, Some(&self.cancellation))
-        })?
-        else {
+        let Some(computation) = self.engine.compute(&self.input, Some(&self.cancellation))? else {
             return Ok(None);
         };
         if self.is_cancelled() {

@@ -10,18 +10,40 @@ const TYPES_LIB_RS: &str = "engine/crates/types/src/lib.rs";
 /// Verifies that `engine/ffi/include/yivacy_ffi.h` stays in sync with the Rust C ABI surface.
 pub(super) fn check(root: &Path) -> Result<(), String> {
     let header = read_text(&root.join(FFI_HEADER))?;
-    let lib_rs = read_text(&root.join(FFI_LIB_RS))?;
-    let types_rs = read_text(&root.join(TYPES_LIB_RS))?;
+    let types_rs = strip_comments(&read_text(&root.join(TYPES_LIB_RS))?);
     let ffi_sources = read_ffi_sources(&root.join(FFI_SRC_DIR))?;
-    let source_refs: Vec<(&str, &str)> = ffi_sources
+    let stripped_sources: Vec<(&str, String)> = ffi_sources
         .iter()
-        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .map(|(name, text)| (name.as_str(), strip_comments(text)))
+        .collect();
+    let lib_rs = stripped_sources
+        .iter()
+        .find(|(name, _)| *name == "lib.rs")
+        .map(|(_, text)| text.as_str())
+        .ok_or_else(|| format!("missing {FFI_LIB_RS} in {FFI_SRC_DIR}"))?;
+    let source_refs: Vec<(&str, &str)> = stripped_sources
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
         .collect();
 
-    check_constants(&lib_rs, &types_rs, &header)?;
-    check_functions(&source_refs, &header)?;
-    check_types(&source_refs, &header)?;
-    Ok(())
+    let c_header = parse_c_header(&header)?;
+    compare_maps(
+        "FFI constant",
+        &parse_rust_constants_clean(lib_rs, &types_rs)?,
+        &c_header.constants,
+    )?;
+    compare_maps(
+        "FFI function (arity)",
+        &parse_rust_functions_clean(&source_refs)?,
+        &c_header.functions,
+    )?;
+    let (rust_opaque, rust_structs) = parse_rust_types_clean(&source_refs)?;
+    compare_sets("FFI opaque handle", &rust_opaque, &c_header.opaque)?;
+    compare_maps(
+        "FFI #[repr(C)] struct fields",
+        &rust_structs,
+        &c_header.structs,
+    )
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
@@ -52,23 +74,36 @@ fn read_ffi_sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(entries)
 }
 
+#[cfg(test)]
 fn check_constants(lib_rs: &str, types_rs: &str, header: &str) -> Result<(), String> {
-    let rust = parse_rust_constants(lib_rs, types_rs)?;
-    let c = parse_c_constants(header)?;
-    compare_maps("FFI constant", &rust, &c)
+    let rust = parse_rust_constants_clean(&strip_comments(lib_rs), &strip_comments(types_rs))?;
+    let c = parse_c_header(header)?;
+    compare_maps("FFI constant", &rust, &c.constants)
 }
 
+#[cfg(test)]
 fn check_functions(sources: &[(&str, &str)], header: &str) -> Result<(), String> {
-    let rust = parse_rust_functions(sources)?;
-    let c = parse_c_functions(header)?;
-    compare_maps("FFI function (arity)", &rust, &c)
+    let stripped: Vec<(&str, String)> = sources
+        .iter()
+        .map(|&(name, text)| (name, strip_comments(text)))
+        .collect();
+    let refs: Vec<(&str, &str)> = stripped.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let rust = parse_rust_functions_clean(&refs)?;
+    let c = parse_c_header(header)?;
+    compare_maps("FFI function (arity)", &rust, &c.functions)
 }
 
+#[cfg(test)]
 fn check_types(sources: &[(&str, &str)], header: &str) -> Result<(), String> {
-    let (rust_opaque, rust_structs) = parse_rust_types(sources)?;
-    let (c_opaque, c_structs) = parse_c_types(header)?;
-    compare_sets("FFI opaque handle", &rust_opaque, &c_opaque)?;
-    compare_maps("FFI #[repr(C)] struct fields", &rust_structs, &c_structs)
+    let stripped: Vec<(&str, String)> = sources
+        .iter()
+        .map(|&(name, text)| (name, strip_comments(text)))
+        .collect();
+    let refs: Vec<(&str, &str)> = stripped.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let (rust_opaque, rust_structs) = parse_rust_types_clean(&refs)?;
+    let c = parse_c_header(header)?;
+    compare_sets("FFI opaque handle", &rust_opaque, &c.opaque)?;
+    compare_maps("FFI #[repr(C)] struct fields", &rust_structs, &c.structs)
 }
 
 fn compare_sets(label: &str, rust: &BTreeSet<String>, c: &BTreeSet<String>) -> Result<(), String> {
@@ -115,6 +150,23 @@ fn compare_maps<V: Eq + Debug>(
     }
 }
 
+/// Returns the byte index immediately past the closing quote of a string literal starting at `start`.
+fn skip_string_literal(source: &str, start: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let ch = source[i..].chars().next().expect("valid UTF-8");
+        i += ch.len_utf8();
+        if ch == '\\' && i < bytes.len() {
+            let escaped = source[i..].chars().next().expect("valid UTF-8");
+            i += escaped.len_utf8();
+        } else if ch == '"' {
+            break;
+        }
+    }
+    i
+}
+
 /// Strips `// ...` and `/* ... */` comments while preserving newlines and string literals.
 fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
@@ -122,20 +174,9 @@ fn strip_comments(source: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'"' {
-            out.push('"');
-            i += 1;
-            while i < bytes.len() {
-                let ch = source[i..].chars().next().expect("valid UTF-8");
-                out.push(ch);
-                i += ch.len_utf8();
-                if ch == '\\' && i < bytes.len() {
-                    let escaped = source[i..].chars().next().expect("valid UTF-8");
-                    out.push(escaped);
-                    i += escaped.len_utf8();
-                } else if ch == '"' {
-                    break;
-                }
-            }
+            let end = skip_string_literal(source, i);
+            out.push_str(&source[i..end]);
+            i = end;
             continue;
         }
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
@@ -251,11 +292,12 @@ fn insert_unique<V: Eq + Debug>(
     Ok(())
 }
 
-fn parse_rust_constants(lib_rs: &str, types_rs: &str) -> Result<BTreeMap<String, u32>, String> {
+fn parse_rust_constants_clean(
+    clean_lib: &str,
+    clean_types: &str,
+) -> Result<BTreeMap<String, u32>, String> {
     let mut constants = BTreeMap::new();
-
-    let clean_lib = strip_comments(lib_rs);
-    let mut rest = clean_lib.as_str();
+    let mut rest = clean_lib;
     while let Some(pos) = rest.find("pub const ") {
         let after_kw = &rest[pos + "pub const ".len()..];
         let Some(semi) = after_kw.find(';') else {
@@ -278,7 +320,6 @@ fn parse_rust_constants(lib_rs: &str, types_rs: &str) -> Result<BTreeMap<String,
         rest = &after_kw[semi + 1..];
     }
 
-    let clean_types = strip_comments(types_rs);
     let enum_pos = clean_types
         .find("pub enum ErrorCode")
         .ok_or_else(|| format!("could not find `pub enum ErrorCode` in {TYPES_LIB_RS}"))?;
@@ -286,7 +327,7 @@ fn parse_rust_constants(lib_rs: &str, types_rs: &str) -> Result<BTreeMap<String,
         .find('{')
         .ok_or_else(|| format!("could not find `ErrorCode` body in {TYPES_LIB_RS}"))?;
     let open = enum_pos + brace_rel;
-    let close = find_matching_delim(&clean_types, open, '{', '}')?;
+    let close = find_matching_delim(clean_types, open, '{', '}')?;
     let body = &clean_types[open + 1..close];
     for entry in body.split(',') {
         let entry = strip_leading_attrs(entry).trim();
@@ -306,50 +347,100 @@ fn parse_rust_constants(lib_rs: &str, types_rs: &str) -> Result<BTreeMap<String,
     Ok(constants)
 }
 
-fn parse_c_constants(header: &str) -> Result<BTreeMap<String, u32>, String> {
-    let clean = strip_preprocessor_lines(&strip_comments(header));
-    let mut constants = BTreeMap::new();
-    let bytes = clean.as_bytes();
-    let mut cursor = 0;
+#[derive(Default)]
+struct CHeader {
+    constants: BTreeMap<String, u32>,
+    functions: BTreeMap<String, usize>,
+    opaque: BTreeSet<String>,
+    structs: BTreeMap<String, Vec<String>>,
+}
 
-    while let Some(rel) = clean[cursor..].find("enum") {
-        let start = cursor + rel;
-        let after_kw = start + "enum".len();
-        if !is_word_boundary(bytes, start) || bytes.get(after_kw).is_some_and(|b| is_ident_char(*b))
-        {
-            cursor = after_kw;
+fn parse_c_header(header: &str) -> Result<CHeader, String> {
+    let clean = strip_preprocessor_lines(&strip_comments(header));
+    let bytes = clean.as_bytes();
+    let mut parsed = CHeader::default();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'}' {
+            i += 1;
             continue;
         }
-        let trimmed_after = clean[after_kw..].trim_start();
-        let ws = clean[after_kw..].len() - trimmed_after.len();
-        if !trimmed_after.starts_with('{') {
-            cursor = after_kw;
-            continue;
-        }
-        let open = after_kw + ws;
-        let close = find_matching_delim(&clean, open, '{', '}')?;
-        let body = &clean[open + 1..close];
-        for entry in body.split(',') {
-            let entry = entry.trim();
-            if entry.is_empty() {
+        let rest = &clean[i..];
+        if let Some(after_extern) = rest.strip_prefix("extern \"C\"") {
+            let trimmed = after_extern.trim_start();
+            if trimmed.starts_with('{') {
+                i += rest.len() - trimmed.len() + 1;
                 continue;
             }
-            let Some((name, value)) = entry.split_once('=') else {
-                return Err(format!(
-                    "enum entry '{entry}' in {FFI_HEADER} lacks explicit value"
-                ));
-            };
-            insert_unique(
-                &mut constants,
-                name.trim().to_owned(),
-                eval_u32_expr(value)?,
-                "constant",
-            )?;
         }
-        cursor = close + 1;
+        let stmt_end = skip_c_statement(&clean, i)?;
+        let stmt = clean[i..stmt_end].trim();
+        let stmt_body = stmt.strip_suffix(';').unwrap_or(stmt);
+
+        if let Some(after_enum) = stmt_body.strip_prefix("enum")
+            && after_enum
+                .as_bytes()
+                .first()
+                .is_none_or(|b| !is_ident_char(*b))
+        {
+            if let Some(open_rel) = after_enum.find('{') {
+                let close_rel = find_matching_delim(after_enum, open_rel, '{', '}')?;
+                for entry in after_enum[open_rel + 1..close_rel].split(',') {
+                    let entry = entry.trim();
+                    if entry.is_empty() {
+                        continue;
+                    }
+                    let Some((name, value)) = entry.split_once('=') else {
+                        return Err(format!(
+                            "enum entry '{entry}' in {FFI_HEADER} lacks explicit value"
+                        ));
+                    };
+                    insert_unique(
+                        &mut parsed.constants,
+                        name.trim().to_owned(),
+                        eval_u32_expr(value)?,
+                        "constant",
+                    )?;
+                }
+            }
+        } else if let Some(after_typedef) = stmt_body.strip_prefix("typedef struct ") {
+            let trimmed = after_typedef.trim_start();
+            let tag = read_ident(trimmed);
+            let after_tag = trimmed[tag.len()..].trim_start();
+            if after_tag.starts_with('{') {
+                let close_rel = find_matching_delim(after_tag, 0, '{', '}')?;
+                let alias = after_tag[close_rel + 1..].trim();
+                if alias.starts_with("Yivacy") {
+                    let fields = parse_c_struct_fields(&after_tag[1..close_rel]);
+                    insert_unique(&mut parsed.structs, alias.to_owned(), fields, "struct")?;
+                }
+            } else {
+                let alias = after_tag.trim();
+                if alias.starts_with("Yivacy") {
+                    parsed.opaque.insert(alias.to_owned());
+                }
+            }
+        } else if !stmt_body.starts_with("typedef")
+            && let Some(open_rel) = stmt_body.find('(')
+        {
+            let name = trailing_ident(&stmt_body[..open_rel]);
+            if name.starts_with("yivacy_") {
+                let close_rel = find_matching_delim(stmt_body, open_rel, '(', ')')?;
+                let arity = count_params(&stmt_body[open_rel + 1..close_rel], true);
+                insert_unique(&mut parsed.functions, name.to_owned(), arity, "function")?;
+            }
+        }
+        i = stmt_end;
     }
 
-    Ok(constants)
+    Ok(parsed)
 }
 
 fn strip_leading_attrs(mut text: &str) -> &str {
@@ -400,10 +491,9 @@ fn read_ident(text: &str) -> &str {
     &text[..end]
 }
 
-fn parse_rust_functions(sources: &[(&str, &str)]) -> Result<BTreeMap<String, usize>, String> {
+fn parse_rust_functions_clean(sources: &[(&str, &str)]) -> Result<BTreeMap<String, usize>, String> {
     let mut functions = BTreeMap::new();
-    for &(_file, source) in sources {
-        let clean = strip_comments(source);
+    for &(_file, clean) in sources {
         let bytes = clean.as_bytes();
 
         let mut cursor = 0;
@@ -438,7 +528,7 @@ fn parse_rust_functions(sources: &[(&str, &str)]) -> Result<BTreeMap<String, usi
                 + (clean[after_kw..].len() - after.len())
                 + name.len()
                 + (after[name.len()..].len() - rest.len());
-            let close = find_matching_delim(&clean, open_offset, '(', ')')?;
+            let close = find_matching_delim(clean, open_offset, '(', ')')?;
             let arity = count_params(&clean[open_offset + 1..close], false);
             insert_unique(&mut functions, name.to_owned(), arity, "function")?;
         }
@@ -454,7 +544,7 @@ fn parse_rust_functions(sources: &[(&str, &str)]) -> Result<BTreeMap<String, usi
                     continue;
                 }
                 let open = after + ws;
-                let close = find_matching_delim(&clean, open, '(', ')')?;
+                let close = find_matching_delim(clean, open, '(', ')')?;
                 let inner = strip_leading_attrs(&clean[open + 1..close]);
                 let name = read_ident(inner);
                 if name.starts_with("yivacy_") {
@@ -476,59 +566,6 @@ fn trailing_ident(text: &str) -> &str {
     &trimmed[start..]
 }
 
-fn parse_c_functions(header: &str) -> Result<BTreeMap<String, usize>, String> {
-    let clean = strip_preprocessor_lines(&strip_comments(header));
-    let bytes = clean.as_bytes();
-    let mut functions = BTreeMap::new();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b'}' {
-            i += 1;
-            continue;
-        }
-        let rest = &clean[i..];
-        if let Some(after_extern) = rest.strip_prefix("extern \"C\"") {
-            let trimmed = after_extern.trim_start();
-            if trimmed.starts_with('{') {
-                i += rest.len() - trimmed.len() + 1;
-                continue;
-            }
-        }
-        let is_skipped_decl = ["typedef", "enum"].into_iter().any(|kw| {
-            rest.starts_with(kw)
-                && rest
-                    .as_bytes()
-                    .get(kw.len())
-                    .is_some_and(|b| !is_ident_char(*b))
-        });
-        if is_skipped_decl {
-            i = skip_c_statement(&clean, i)?;
-            continue;
-        }
-        let stmt_end = skip_c_statement(&clean, i)?;
-        let stmt = clean[i..stmt_end].trim();
-        let stmt = stmt.strip_suffix(';').unwrap_or(stmt);
-        if let Some(open_rel) = stmt.find('(') {
-            let name = trailing_ident(&stmt[..open_rel]);
-            if name.starts_with("yivacy_") {
-                let close_rel = find_matching_delim(stmt, open_rel, '(', ')')?;
-                let arity = count_params(&stmt[open_rel + 1..close_rel], true);
-                insert_unique(&mut functions, name.to_owned(), arity, "function")?;
-            }
-        }
-        i = stmt_end;
-    }
-
-    Ok(functions)
-}
-
 fn skip_c_statement(source: &str, start: usize) -> Result<usize, String> {
     let bytes = source.as_bytes();
     let mut i = start;
@@ -545,12 +582,11 @@ fn skip_c_statement(source: &str, start: usize) -> Result<usize, String> {
     Ok(bytes.len())
 }
 
-fn parse_rust_types(sources: &[(&str, &str)]) -> Result<ParsedTypes, String> {
+fn parse_rust_types_clean(sources: &[(&str, &str)]) -> Result<ParsedTypes, String> {
     let mut opaque = BTreeSet::new();
     let mut structs = BTreeMap::new();
 
-    for &(_file, source) in sources {
-        let clean = strip_comments(source);
+    for &(_file, clean) in sources {
         let bytes = clean.as_bytes();
         let mut i = 0;
         let mut depth = 0usize;
@@ -564,21 +600,11 @@ fn parse_rust_types(sources: &[(&str, &str)]) -> Result<ParsedTypes, String> {
                 break;
             }
             if bytes[i] == b'"' {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                    } else if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
+                i = skip_string_literal(clean, i);
                 continue;
             }
             if depth == 0 && clean[i..].starts_with("#[") {
-                let close = find_matching_delim(&clean, i + 1, '[', ']')?;
+                let close = find_matching_delim(clean, i + 1, '[', ']')?;
                 let attr = &clean[i + 2..close];
                 let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
                 if compact == "repr(C)" {
@@ -596,7 +622,7 @@ fn parse_rust_types(sources: &[(&str, &str)]) -> Result<ParsedTypes, String> {
                         + "pub struct ".len()
                         + name.len()
                         + (after[name.len()..].len() - after_name.len());
-                    let close = find_matching_delim(&clean, open, '{', '}')?;
+                    let close = find_matching_delim(clean, open, '{', '}')?;
                     if repr_c {
                         let fields = parse_rust_struct_fields(&clean[open + 1..close]);
                         insert_unique(&mut structs, name.to_owned(), fields, "struct")?;
@@ -644,52 +670,6 @@ fn parse_rust_struct_fields(body: &str) -> Vec<String> {
         }
     }
     fields
-}
-
-fn parse_c_types(header: &str) -> Result<ParsedTypes, String> {
-    let clean = strip_preprocessor_lines(&strip_comments(header));
-    let mut opaque = BTreeSet::new();
-    let mut structs = BTreeMap::new();
-    let mut cursor = 0;
-
-    while let Some(rel) = clean[cursor..].find("typedef struct ") {
-        let after = cursor + rel + "typedef struct ".len();
-        let trimmed = clean[after..].trim_start();
-        let tag_offset = after + (clean[after..].len() - trimmed.len());
-        let tag = read_ident(trimmed);
-        let after_tag = &clean[tag_offset + tag.len()..];
-        let trimmed_after_tag = after_tag.trim_start();
-        let ws = after_tag.len() - trimmed_after_tag.len();
-        if trimmed_after_tag.starts_with('{') {
-            let open = tag_offset + tag.len() + ws;
-            let close = find_matching_delim(&clean, open, '{', '}')?;
-            let tail = &clean[close + 1..];
-            let Some(semi) = tail.find(';') else {
-                return Err(format!(
-                    "unterminated struct typedef for {tag} in {FFI_HEADER}"
-                ));
-            };
-            let alias = tail[..semi].trim();
-            if alias.starts_with("Yivacy") {
-                let fields = parse_c_struct_fields(&clean[open + 1..close]);
-                insert_unique(&mut structs, alias.to_owned(), fields, "struct")?;
-            }
-            cursor = close + 1 + semi + 1;
-        } else {
-            let Some(semi) = trimmed_after_tag.find(';') else {
-                return Err(format!(
-                    "unterminated opaque typedef for {tag} in {FFI_HEADER}"
-                ));
-            };
-            let alias = trimmed_after_tag[..semi].trim();
-            if alias.starts_with("Yivacy") {
-                opaque.insert(alias.to_owned());
-            }
-            cursor = tag_offset + tag.len() + ws + semi + 1;
-        }
-    }
-
-    Ok((opaque, structs))
 }
 
 fn parse_c_struct_fields(body: &str) -> Vec<String> {

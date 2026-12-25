@@ -545,18 +545,12 @@ macro_rules! yivacy_tests {
                     "女士旅行攻略",
                     default_fuzzy,
                 ),
-                (
-                    vec![
-                        "nv".to_owned(),
-                        "shi".to_owned(),
-                        "lv".to_owned(),
-                        "xing".to_owned(),
-                        "gong".to_owned(),
-                        "lve".to_owned(),
-                    ],
-                    1.0,
-                    1.0,
-                )
+                features::SyllableAlignment {
+                    syllable_count: 6,
+                    full_len: "nvshilvxinggonglve".len(),
+                    seg_match: 1.0,
+                    seg_full_ratio: 1.0,
+                }
             );
             let cand_bad = make_candidate(
                 1,
@@ -635,14 +629,20 @@ macro_rules! yivacy_tests {
             // Fuzzy pinyin alignment resolves typed fuzzy syllables when enabled.
             let mut fuzzy_zh_z = default_fuzzy;
             fuzzy_zh_z.zh_z = true;
-            let (fuzzy_syllables, fuzzy_seg, fuzzy_ratio) = features::resolve_syllables_for_code(
+            let alignment = features::resolve_syllables_for_code(
                 "woxihuanzongguo",
                 "我喜欢中国",
                 fuzzy_zh_z,
             );
-            assert_eq!(fuzzy_syllables, vec!["wo", "xi", "huan", "zong", "guo"]);
-            assert_close(fuzzy_seg as f32, 1.0, 1e-6, "fuzzy seg_match");
-            assert_close(fuzzy_ratio as f32, 1.0, 1e-6, "fuzzy seg_full_ratio");
+            assert_eq!(alignment.syllable_count, 5);
+            assert_eq!(alignment.full_len, "woxihuanzongguo".len());
+            assert_close(alignment.seg_match as f32, 1.0, 1e-6, "fuzzy seg_match");
+            assert_close(
+                alignment.seg_full_ratio as f32,
+                1.0,
+                1e-6,
+                "fuzzy seg_full_ratio",
+            );
         }
 
         #[test]

@@ -317,7 +317,26 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(previous, "喜欢");
             assert_eq!(last, "吃");
-            assert_eq!(ranker.root_history.tokens, ["吃".to_owned()].into());
+            assert!(ranker.root_history.is_none());
+
+            let user = crate::tests::TestUserContext::default();
+            let scoring_with_user = BeamScoringContext {
+                user_context: Some(&user),
+                ..scoring
+            };
+            let ranker_with_user = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring_with_user,
+                None,
+                "ch",
+                false,
+            );
+            assert_eq!(
+                ranker_with_user.root_history.as_ref().unwrap().tokens,
+                ["吃".to_owned()].into()
+            );
         }
 
         #[test]

@@ -829,10 +829,11 @@ impl EngineHost {
         role: ClientRole,
     ) -> HostStep {
         let mut step = self.disconnect(connection);
-        let is_app_container = !matches!(
-            yivacy_winpipe::is_process_app_container(process_id),
-            Ok(false)
-        );
+        let is_app_container = role == ClientRole::Control
+            && !matches!(
+                yivacy_winpipe::is_process_app_container(process_id),
+                Ok(false)
+            );
         self.clients.insert(
             connection,
             Client {

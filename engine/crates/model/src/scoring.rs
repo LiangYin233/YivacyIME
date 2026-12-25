@@ -3,8 +3,6 @@
 mod cache;
 mod history;
 
-#[cfg(test)]
-pub(crate) use cache::PreparedBeamEntry;
 pub(crate) use cache::{
     BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
     BeamEntry, BeamScoreCache, PreparedBeamBucket, PreparedEntryCache, PreparedEntryMetadata,
@@ -230,7 +228,7 @@ pub(crate) fn score_dictionary_text_with_context(
     text: &str,
     ends_input: bool,
     scoring: &BeamScoringContext<'_>,
-    history: &HistorySnapshot,
+    history: Option<&HistorySnapshot>,
     settings: &BeamModelSettings,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> (i32, Vec<CandidateAttribute>) {
@@ -243,8 +241,10 @@ pub(crate) fn score_dictionary_text_with_context(
             octagram_net_score_q16(raw_score)
         });
     let user_score = scoring.user_context.map_or(0, |model| {
+        let context_score =
+            history.map_or(0, |history| model.score_context_q16(&history.tokens, text));
         weighted_user_score_q16(
-            model.score_context_q16(&history.tokens, text),
+            context_score,
             model.phrase_bonus_q16(code, text),
             settings.user_context_weight_percent(),
         )

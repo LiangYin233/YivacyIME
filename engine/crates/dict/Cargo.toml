@@ -16,7 +16,6 @@ serde.workspace = true
 serde_yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 yivacy-pinyin.workspace = true
-yivacy-rules.workspace = true
 yivacy-types.workspace = true
 
 [dev-dependencies]
@@ -24,6 +23,7 @@ ferrous-opencc = { workspace = true, features = ["t2s-conversion"] }
 pinyin.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
+yivacy-rules.workspace = true
 
 [lints]
 workspace = true

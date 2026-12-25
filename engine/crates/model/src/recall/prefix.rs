@@ -196,7 +196,7 @@ struct PrefixRecall<'a, Rank> {
     alias_input: Option<&'a [u8]>,
     boundary_offsets: &'a [usize],
     excluded_texts: Option<&'a HashSet<&'a str>>,
-    selection: RecallSelection<'a>,
+    selection: RecallSelection,
     scratch: Candidate,
     rank: Rank,
     cancellation: Option<&'a AtomicBool>,

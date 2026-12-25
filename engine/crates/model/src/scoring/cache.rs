@@ -1,13 +1,13 @@
 //! Prepared dictionary buckets and per-query score caches for beam decoding.
 
 use super::{
-    BeamModelSettings, HistoryRankKey, HistorySnapshot, entry_shape_flags, function_word_bonus_q16,
+    BeamModelSettings, HistoryRankKey, entry_shape_flags, function_word_bonus_q16,
     weighted_user_score_q16,
 };
 use crate::analysis::SegmentEdge;
 use crate::defaults::{cache_defaults, decoder_defaults};
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_lm::{
     OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
@@ -52,7 +52,6 @@ impl<'a> BeamEntry<'a> {
 }
 
 pub(crate) struct PreparedBeamEntry {
-    pub(crate) key_id: u32,
     pub(crate) row_id: u32,
     pub(crate) metadata: PreparedEntryMetadata,
 }
@@ -63,8 +62,8 @@ pub(crate) const BUCKET_HAS_SINGLE_CHAR: u8 = 1 << 2;
 pub(crate) const BUCKET_HAS_MULTI_CHAR: u8 = 1 << 3;
 
 pub(crate) struct PreparedBeamBucketData {
+    pub(crate) key_id: u32,
     pub(crate) entries: Box<[PreparedBeamEntry]>,
-    pub(crate) sorted_by_static_score: bool,
     pub(crate) max_score_q16: i32,
     pub(crate) max_function_word_bonus_q16: i32,
     pub(crate) max_phrase_bonus_q16: i32,
@@ -76,7 +75,9 @@ pub(crate) type PreparedBeamBucket = Arc<PreparedBeamBucketData>;
 pub(crate) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
-    phrase_bonus_q16: OnceLock<i32>,
+    function_word_bonus_q16: i32,
+    shape_flags: u8,
+    phrase_bonus_q16: i32,
 }
 
 impl PreparedEntryMetadata {
@@ -84,15 +85,20 @@ impl PreparedEntryMetadata {
         entry: BeamEntry<'_>,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
+        phrase_bonus_q16: i32,
     ) -> Self {
         let score_q16 = match entry {
             BeamEntry::Image(_) => settings.weight_scale.score_q16(entry.weight()),
             BeamEntry::Learned(_) => settings.weight_scale.learned_score_q16(),
         };
+        let has_octagram = octagram.is_some();
+        let text = entry.text();
         Self {
             score_q16,
-            octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
-            phrase_bonus_q16: OnceLock::new(),
+            octagram_word: octagram.map(|model| model.prepare_word(text)),
+            function_word_bonus_q16: function_word_bonus_q16(text, entry.code(), has_octagram),
+            shape_flags: entry_shape_flags(text, has_octagram),
+            phrase_bonus_q16,
         }
     }
 
@@ -104,32 +110,27 @@ impl PreparedEntryMetadata {
         self.octagram_word.as_ref()
     }
 
-    pub(crate) fn phrase_bonus_q16_with(
-        &self,
-        model: Option<&dyn ContextScoreSnapshot>,
-        entry: BeamEntry<'_>,
-    ) -> i32 {
-        match model {
-            Some(model) => *self
-                .phrase_bonus_q16
-                .get_or_init(|| model.phrase_bonus_q16(entry.code(), entry.text())),
-            None => 0,
-        }
+    pub(crate) fn function_word_bonus_q16(&self) -> i32 {
+        self.function_word_bonus_q16
+    }
+
+    pub(crate) fn shape_flags(&self) -> u8 {
+        self.shape_flags
+    }
+
+    pub(crate) fn phrase_bonus_q16(&self) -> i32 {
+        self.phrase_bonus_q16
     }
 
     fn user_score_q16(
         &self,
         model: &dyn ContextScoreSnapshot,
-        history: &HistorySnapshot,
-        entry: BeamEntry<'_>,
+        history_tokens: &[String],
+        entry_text: &str,
         weight_percent: u8,
     ) -> i32 {
-        let text = entry.text();
-        let context_score = model.score_context_q16(&history.tokens, text);
-        let phrase_bonus = *self
-            .phrase_bonus_q16
-            .get_or_init(|| model.phrase_bonus_q16(entry.code(), text));
-        weighted_user_score_q16(context_score, phrase_bonus, weight_percent)
+        let context_score = model.score_context_q16(history_tokens, entry_text);
+        weighted_user_score_q16(context_score, self.phrase_bonus_q16, weight_percent)
     }
 }
 
@@ -174,13 +175,13 @@ impl<'data> BeamScoreCache<'data> {
     pub(crate) fn user_score_q16_prepared(
         &mut self,
         model: &dyn ContextScoreSnapshot,
-        history: &HistorySnapshot,
+        history_key: &HistoryRankKey,
         entry: BeamEntry<'data>,
         weight_percent: u8,
         prepared_entry: &PreparedEntryMetadata,
     ) -> i32 {
         let key = (
-            history.rank_key(model),
+            history_key.clone(),
             entry.code(),
             entry.text(),
             weight_percent,
@@ -188,7 +189,8 @@ impl<'data> BeamScoreCache<'data> {
         if let Some(&score_q16) = self.user_scores.get(&key) {
             return score_q16;
         }
-        let score_q16 = prepared_entry.user_score_q16(model, history, entry, weight_percent);
+        let score_q16 =
+            prepared_entry.user_score_q16(model, &history_key.tokens, entry.text(), weight_percent);
         if self.user_scores.len() < self.limit {
             self.user_scores.insert(key, score_q16);
         }
@@ -244,15 +246,19 @@ impl PreparedEntryCache {
         word: &LearnedWord,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
+        user_context: Option<&dyn ContextScoreSnapshot>,
     ) -> Arc<PreparedEntryMetadata> {
         #[cfg(feature = "benchmark-timings")]
         {
             self.prepared_rows += 1;
         }
+        let phrase_bonus_q16 =
+            user_context.map_or(0, |model| model.phrase_bonus_q16(&word.code, &word.text));
         Arc::new(PreparedEntryMetadata::new(
             BeamEntry::Learned(word),
             settings,
             octagram,
+            phrase_bonus_q16,
         ))
     }
 
@@ -271,8 +277,8 @@ impl PreparedEntryCache {
             static EMPTY: std::sync::LazyLock<PreparedBeamBucket> =
                 std::sync::LazyLock::new(|| {
                     Arc::new(PreparedBeamBucketData {
+                        key_id: 0,
                         entries: Box::default(),
-                        sorted_by_static_score: true,
                         max_score_q16: i32::MIN,
                         max_function_word_bonus_q16: 0,
                         max_phrase_bonus_q16: 0,
@@ -289,43 +295,26 @@ impl PreparedEntryCache {
             return Arc::clone(bucket);
         }
 
-        let (entries, sorted_by_static_score) =
+        let entries =
             prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
-        let has_octagram = octagram.is_some();
-        let code_phrase_zero = user_context.is_some_and(|snapshot| {
-            snapshot.code_phrase_bonus_bounds_q16(dictionary.key_code(key)) == Some((0, 0))
-        });
         let mut max_score_q16 = i32::MIN;
         let mut max_function_word_bonus_q16 = 0i32;
         let mut max_phrase_bonus_q16 = 0i32;
         let mut shape_flags = 0u8;
         for row in &entries {
-            let entry = dictionary.entry_view(row.key_id, row.row_id);
-            let text = entry.text();
             max_score_q16 = max_score_q16.max(row.metadata.score_q16());
-            max_function_word_bonus_q16 = max_function_word_bonus_q16.max(function_word_bonus_q16(
-                text,
-                entry.code(),
-                has_octagram,
-            ));
-            if let Some(snapshot) = user_context {
-                if code_phrase_zero {
-                    let _ = row.metadata.phrase_bonus_q16.set(0);
-                } else {
-                    let bonus = snapshot.phrase_bonus_q16(entry.code(), text);
-                    let _ = row.metadata.phrase_bonus_q16.set(bonus);
-                    max_phrase_bonus_q16 = max_phrase_bonus_q16.max(bonus);
-                }
-            }
-            shape_flags |= entry_shape_flags(text, has_octagram);
+            max_function_word_bonus_q16 =
+                max_function_word_bonus_q16.max(row.metadata.function_word_bonus_q16());
+            max_phrase_bonus_q16 = max_phrase_bonus_q16.max(row.metadata.phrase_bonus_q16());
+            shape_flags |= row.metadata.shape_flags();
         }
         #[cfg(feature = "benchmark-timings")]
         {
             self.prepared_rows += entries.len();
         }
         let bucket: PreparedBeamBucket = Arc::new(PreparedBeamBucketData {
+            key_id: key,
             entries: entries.into_boxed_slice(),
-            sorted_by_static_score,
             max_score_q16,
             max_function_word_bonus_q16,
             max_phrase_bonus_q16,
@@ -366,7 +355,7 @@ fn prepare_bucket_entries(
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     user_context: Option<&dyn ContextScoreSnapshot>,
-) -> (Vec<PreparedBeamEntry>, bool) {
+) -> Vec<PreparedBeamEntry> {
     let plain_bucket_limit = if settings.max_edge_entries == decoder_defaults::MAX_EDGE_ENTRIES {
         decoder_defaults::EXTENDED_EDGE_ENTRIES
     } else {
@@ -379,10 +368,25 @@ fn prepare_bucket_entries(
     } else {
         None
     };
-    let build_entry = |entry: DictionaryEntryView<'_>| PreparedBeamEntry {
-        key_id,
-        row_id: entry.row_id(),
-        metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
+    let code_phrase_zero = user_context.is_some_and(|snapshot| {
+        snapshot.code_phrase_bonus_bounds_q16(dictionary.key_code(key_id)) == Some((0, 0))
+    });
+    let build_entry = |entry: DictionaryEntryView<'_>| {
+        let phrase_bonus_q16 = match user_context {
+            Some(snapshot) if !code_phrase_zero => {
+                snapshot.phrase_bonus_q16(entry.code(), entry.text())
+            }
+            _ => 0,
+        };
+        PreparedBeamEntry {
+            row_id: entry.row_id(),
+            metadata: PreparedEntryMetadata::new(
+                BeamEntry::Image(entry),
+                settings,
+                octagram,
+                phrase_bonus_q16,
+            ),
+        }
     };
     let mut entries: Vec<_> = match (limit, octagram.is_some(), user_context) {
         (Some(limit), true, Some(snapshot)) => {
@@ -406,14 +410,14 @@ fn prepare_bucket_entries(
     entries.sort_by(|left, right| {
         static_entry_order(
             (
-                dictionary.entry_view(left.key_id, left.row_id),
+                dictionary.entry_view(key_id, left.row_id),
                 left.metadata.score_q16(),
             ),
             (
-                dictionary.entry_view(right.key_id, right.row_id),
+                dictionary.entry_view(key_id, right.row_id),
                 right.metadata.score_q16(),
             ),
         )
     });
-    (entries, true)
+    entries
 }

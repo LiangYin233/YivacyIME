@@ -462,8 +462,8 @@ pub(crate) fn install_candidate_wakeup(app: &AppHandle) -> Result<(), &'static s
 
 #[cfg(windows)]
 fn reload_preferences(app: &AppHandle) {
-    let store = app.state::<crate::settings::SettingsStateStore>();
-    let Some((previous, next)) = store.reload_ui_preferences() else {
+    let cache = app.state::<crate::settings::UiPreferencesCache>();
+    let Some((previous, next)) = cache.reload() else {
         return;
     };
     if previous.candidate_ui != next.candidate_ui {

@@ -287,6 +287,7 @@ impl BeamLattice {
                     learned_prepared,
                     env.settings,
                     env.scoring.octagram,
+                    env.scoring.user_context,
                 );
                 prepared_edges.push(Some(PreparedBeamEdgeData {
                     dictionary_entries,

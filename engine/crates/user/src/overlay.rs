@@ -96,6 +96,7 @@ impl PhraseState {
 pub(super) struct OutgoingContext {
     pub(super) transitions: BTreeMap<String, Counters>,
     pub(super) count: f64,
+    pub(super) max_transition: f64,
 }
 
 /// Persisted SQLite row mutations derived from a single accepted [`LearningEvent`].
@@ -275,11 +276,15 @@ impl UserOverlay {
 
         for out in self.outgoing.values_mut() {
             let mut count = 0.0;
+            let mut max_transition = 0.0f64;
             for counters in out.transitions.values_mut() {
                 *counters = counters.decayed(factor, min_eff);
-                count += counters.effective_frequency.max(0.0);
+                let effective = counters.effective_frequency.max(0.0);
+                count += effective;
+                max_transition = max_transition.max(effective);
             }
             out.count = count;
+            out.max_transition = max_transition;
         }
     }
 
@@ -363,11 +368,15 @@ impl UserOverlay {
                 if out.transitions.is_empty() {
                     self.outgoing.remove(&prev);
                 } else {
-                    out.count = out
-                        .transitions
-                        .values()
-                        .map(|c| c.effective_frequency.max(0.0))
-                        .sum();
+                    let mut count = 0.0;
+                    let mut max_transition = 0.0f64;
+                    for counters in out.transitions.values() {
+                        let effective = counters.effective_frequency.max(0.0);
+                        count += effective;
+                        max_transition = max_transition.max(effective);
+                    }
+                    out.count = count;
+                    out.max_transition = max_transition;
                 }
                 contexts.push(ContextMutation::DeleteBigram {
                     previous_word: prev,
@@ -449,6 +458,7 @@ impl UserOverlay {
             let new_effective = counters.effective_frequency.max(0.0);
             out.transitions.insert(next.to_owned(), counters);
             out.count += new_effective - old_effective;
+            out.max_transition = out.max_transition.max(new_effective);
             if !exists {
                 self.bigram_count += 1;
             }
@@ -500,6 +510,7 @@ impl UserOverlay {
             self.bigram_count += 1;
         }
         out.count += effective;
+        out.max_transition = out.max_transition.max(effective);
     }
 
     pub(super) fn insert_loaded_override(
@@ -590,6 +601,38 @@ impl ContextScoreSnapshot for UserOverlay {
 
     fn has_ranking_data(&self) -> bool {
         !self.outgoing.is_empty() || !self.phrases.is_empty() || !self.overrides.is_empty()
+    }
+
+    fn has_scoring_data(&self) -> bool {
+        !self.outgoing.is_empty() || !self.phrases.is_empty()
+    }
+
+    fn context_score_bounds_q16(&self, history: &[String]) -> Option<(i32, i32)> {
+        let Some(previous) = history.last().filter(|word| !word.is_empty()) else {
+            return Some((0, 0));
+        };
+        let Some(outgoing) = self.outgoing.get(previous) else {
+            return Some((0, 0));
+        };
+        let vocabulary = self.word_unigrams.len().max(1) as f64;
+        let upper = context_score_q16_from_counts(
+            outgoing.max_transition,
+            outgoing.count,
+            0.0,
+            vocabulary,
+            self.total_unigrams,
+        );
+        Some((i32::MIN, upper))
+    }
+
+    fn code_phrase_bonus_bounds_q16(&self, code: &str) -> Option<(i32, i32)> {
+        let upper = self
+            .phrases
+            .get(code)
+            .and_then(|entries| entries.values().map(|state| state.preference_q16).max())
+            .unwrap_or(0)
+            .max(0);
+        Some((0, upper))
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {

@@ -268,7 +268,10 @@ impl<'a> CandidateRanker<'a> {
         binding: RerankerBinding<'_>,
         ranked: &[RankedEntry],
     ) -> Option<(Vec<usize>, RerankScoring)> {
-        let first = ranked.first()?;
+        let (first_index, first) = ranked
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| !entry.candidate.has_attribute(CandidateAttribute::User))?;
         let char_count = first.candidate.text.chars().count();
         let (limit, scoring) =
             lexical_scoring(char_count, usize::from(binding.params.max_candidates))?;
@@ -285,7 +288,7 @@ impl<'a> CandidateRanker<'a> {
             return None;
         }
         let mut indices = Vec::with_capacity(limit);
-        indices.push(0);
+        indices.push(first_index);
         let mut composed_sentences = usize::from(first_role == CandidateRole::ComposedSentence);
         let mut shape_tracker = ShortSentenceShapeReserve::new(
             decoder_defaults::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES,
@@ -293,7 +296,7 @@ impl<'a> CandidateRanker<'a> {
         if first_role == CandidateRole::ComposedSentence {
             shape_tracker.record(token_shape_key(first));
         }
-        for (index, entry) in ranked.iter().enumerate().skip(1) {
+        for (index, entry) in ranked.iter().enumerate().skip(first_index + 1) {
             if indices.len() == limit {
                 break;
             }

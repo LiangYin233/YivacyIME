@@ -210,10 +210,12 @@ macro_rules! yivacy_tests {
                 pinned,
             );
             assert!(overlay.has_ranking_data());
+            assert!(!overlay.has_scoring_data());
             assert_eq!(overlay.candidate_override("nihao", "你好"), Some(pinned));
             assert_eq!(overlay.prefix_user_score_upper_bound_q16(&[], "nihao", 100).unwrap(), 0);
             overlay.clear();
             assert!(!overlay.has_ranking_data());
+            assert!(!overlay.has_scoring_data());
         }
 
         #[test]
@@ -362,6 +364,46 @@ macro_rules! yivacy_tests {
                     }
                 }
             }
+
+            // Context score bounds and per-code phrase bounds stay exact across mutations, decay, and eviction.
+            let check_bounds = |ov: &UserOverlay, label: &str| {
+                for hist in [vec![], vec!["无".to_owned()], vec!["中".to_owned()], vec!["甲".to_owned()]] {
+                    let (lo, hi) = ov
+                        .context_score_bounds_q16(&hist)
+                        .expect("UserOverlay always returns context bounds");
+                    for next in ["中", "国", "数", "字", "乙", "丙", "未见"] {
+                        let actual = ov.score_context_q16(&hist, next);
+                        assert!(
+                            (lo..=hi).contains(&actual),
+                            "{label}: score_context({hist:?}, {next})={actual} outside [{lo}, {hi}]"
+                        );
+                    }
+                }
+                for code in ["zhongguo", "zhong", "guo", "shuzi", "missing"] {
+                    let (lo, hi) = ov
+                        .code_phrase_bonus_bounds_q16(code)
+                        .expect("UserOverlay always returns phrase bounds");
+                    for text in ["中国", "中", "国", "数字", "未见"] {
+                        let actual = ov.phrase_bonus_q16(code, text);
+                        assert!(
+                            (lo..=hi).contains(&actual),
+                            "{label}: phrase_bonus({code}, {text})={actual} outside [{lo}, {hi}]"
+                        );
+                    }
+                }
+                assert_eq!(ov.code_phrase_bonus_bounds_q16("missing"), Some((0, 0)));
+            };
+            check_bounds(&phrase_overlay, "initial");
+            let mut decayed = phrase_overlay.clone();
+            decayed.limits.decay_interval_events = 1;
+            decayed.increment(&path_event("zhongguo", "中国", &[("zhong", "中", &[]), ("guo", "国", &[])]));
+            check_bounds(&decayed, "after_decay");
+            let mut evicted = overlay.clone();
+            evicted.limits.max_context_entries = 1;
+            let mut ctx_mutations = Vec::new();
+            evicted.evict_coldest_bigrams(&mut ctx_mutations);
+            assert!(!ctx_mutations.is_empty());
+            check_bounds(&evicted, "after_eviction");
         }
 
     };

@@ -444,6 +444,34 @@ pub trait ContextScoreSnapshot: Send + Sync {
         true
     }
 
+    /// Whether this snapshot contains learned phrases or context bigrams that can
+    /// affect beam scoring or add learned recall edges.
+    ///
+    /// Snapshots that only carry candidate overrides may return `false` so beam
+    /// decoding keeps its zero-user-score fast path while post-merge override
+    /// filtering still runs.
+    fn has_scoring_data(&self) -> bool {
+        self.has_ranking_data()
+    }
+
+    /// Bounds `score_context_q16(history, next_word)` to `[min, max]` across every
+    /// possible `next_word`, or `None` if unbounded.
+    ///
+    /// Returning `Some((0, 0))` certifies that `score_context_q16` is identically
+    /// zero for `history`, allowing callers to skip per-row context lookups.
+    fn context_score_bounds_q16(&self, _history: &[String]) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Bounds `phrase_bonus_q16(code, text)` to `[min, max]` across every `text`
+    /// with this exact `code`, or `None` if unbounded.
+    ///
+    /// Returning `Some((0, 0))` certifies that `phrase_bonus_q16` is identically
+    /// zero for `code`, allowing callers to skip per-row phrase lookups.
+    fn code_phrase_bonus_bounds_q16(&self, _code: &str) -> Option<(i32, i32)> {
+        None
+    }
+
     /// Number of trailing history words that determine this history's scores.
     ///
     /// When this and another history both return `Some(n)`, the two histories

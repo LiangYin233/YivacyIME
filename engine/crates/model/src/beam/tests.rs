@@ -2225,5 +2225,515 @@ macro_rules! yivacy_tests {
                 assert_eq!(back.timings.beam.expanded_positions, 0);
             }
         }
+
+        #[test]
+        fn octagram_weak_hit_never_scores_below_miss_on_non_ascii_or_ascii_boundary() {
+            // raw_score = stored / 10_000 - 12.0; net_q16 = (raw_score + 12.0) * 2560 = stored * 0.256.
+            // stored = 60_000 -> net_q16 = 15_360 (weak hit: below non-ASCII gap 28_672 and ASCII gap 24_576).
+            // stored = 140_000 -> net_q16 = 35_840 (strong hit: above both gaps).
+            let mut weak_cjk = encode_unicode("前");
+            weak_cjk.extend_from_slice(&encode_unicode("弱"));
+            let mut strong_cjk = encode_unicode("前");
+            strong_cjk.extend_from_slice(&encode_unicode("强"));
+            let mut weak_ascii = encode_unicode("ab");
+            weak_ascii.extend_from_slice(&encode_unicode("弱"));
+            let mut strong_ascii = encode_unicode("ab");
+            strong_ascii.extend_from_slice(&encode_unicode("强"));
+            let fixture = de_octagram_edge_fixture(
+                &[
+                    ("de", "无", 10_000, &["de"]),
+                    ("de", "弱", 10_000, &["de"]),
+                    ("de", "强", 10_000, &["de"]),
+                ],
+                &[
+                    (&weak_cjk, 60_000),
+                    (&strong_cjk, 140_000),
+                    (&weak_ascii, 60_000),
+                    (&strong_ascii, 140_000),
+                ],
+                3,
+                3,
+            );
+            let scoring = BeamScoringContext {
+                octagram: Some(&fixture.model),
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &fixture.dict,
+                settings: &fixture.settings,
+                scoring: &scoring,
+                cancellation: None,
+            };
+            let mut arena = PathArena::default();
+            for (prior_word, chars) in [("前", ['前', '\0']), ("ab", ['a', 'b'])] {
+                let slice_len = if prior_word == "前" { 1 } else { 2 };
+                let mut path = test_path(&mut arena, &[prior_word], "", prior_word, 100_000);
+                path.edge_count = 1;
+                let pctx = path_ctx(&arena, &path, None);
+                let prep_ctx = scoring.prepared_octagram_context(1, &chars[..slice_len], None);
+                let req = EdgeRankRequest {
+                    env,
+                    path: &pctx,
+                    edge: &fixture.beam_edge,
+                    prepared: &fixture.prepared_edge,
+                    ends_input: false,
+                    prepared_context: prep_ctx.as_ref(),
+                };
+                let mut pruned_oct = OctagramContextCache::with_default_limit();
+                let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+                let mut pruned_rc = BeamRankCache::default();
+                let mut pruned_scratch = RankEdgeScratch::new();
+                edge_ranking::rank_edge_entries_with_mode::<true>(
+                    &req,
+                    &mut pruned_sc,
+                    &mut pruned_rc,
+                    &mut pruned_scratch,
+                )
+                .unwrap();
+
+                let mut full_oct = OctagramContextCache::with_default_limit();
+                let mut full_sc = BeamScoreCache::new(&mut full_oct);
+                let mut full_rc = BeamRankCache::default();
+                let mut full_scratch = RankEdgeScratch::new();
+                edge_ranking::rank_edge_entries_with_mode::<false>(
+                    &req,
+                    &mut full_sc,
+                    &mut full_rc,
+                    &mut full_scratch,
+                )
+                .unwrap();
+
+                let score_of = |scratch: &RankEdgeScratch<'_>, text: &str| {
+                    scratch
+                        .ranked_entries()
+                        .iter()
+                        .find(|item| item.entry.text() == text)
+                        .unwrap()
+                        .scores
+                        .0
+                };
+                let miss = score_of(&pruned_scratch, "无");
+                let weak = score_of(&pruned_scratch, "弱");
+                let strong = score_of(&pruned_scratch, "强");
+                assert_eq!(weak, miss, "prior={prior_word}: weak hit must not fall below miss");
+                assert!(strong > weak, "prior={prior_word}: strong hit must beat weak hit");
+                assert_eq!(score_of(&full_scratch, "弱"), weak);
+                assert_eq!(score_of(&full_scratch, "强"), strong);
+            }
+        }
+
+        #[test]
+        fn user_context_pruning_matches_full_scan_and_prunes_rows() {
+            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            let de_reading: &[&str] = &["de"];
+            for i in 0..32 {
+                rows.push(("de", format!("字{i:02}"), 50_000 - i * 1_000, de_reading));
+            }
+            rows.push(("de", "boost".into(), 10_000, de_reading));
+            rows.push(("de", "phr".into(), 5_000, de_reading));
+            let row_refs: Vec<_> = rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+
+            let mut key_gram = encode_unicode("前");
+            key_gram.extend_from_slice(&encode_unicode("字00"));
+            let mut rear_key = encode_unicode("字01");
+            rear_key.push(b'$');
+            let fixture = de_octagram_edge_fixture(
+                &row_refs,
+                &[(&key_gram, 180_000), (&rear_key, 190_000)],
+                6,
+                40,
+            );
+            let mut user = TestUserContext {
+                active: true,
+                history_window: Some(1),
+                ..Default::default()
+            };
+            user.bigrams.insert(("前".into(), "boost".into()), 90_000);
+            user.bigrams.insert(("零".into(), "other".into()), 0);
+            user.phrase_bonuses.insert(("de".into(), "phr".into()), 60_000);
+            let mut prepared_cache = PreparedEntryCache::default();
+            let user_dict_bucket = prepared_cache.get_or_prepare_bucket(
+                &fixture.dict,
+                &fixture.beam_edge.edge,
+                &fixture.settings,
+                Some(&fixture.model),
+                Some(&user),
+            );
+            assert_eq!(user_dict_bucket.max_phrase_bonus_q16, 60_000);
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: user_dict_bucket,
+                learned_metadata: Vec::new(),
+            };
+            let mut arena = PathArena::default();
+
+            for use_gram in [false, true] {
+                let mut settings = BeamModelSettings::for_dictionary(
+                    &fixture.dict,
+                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    if use_gram {
+                        yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+                    } else {
+                        yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS
+                    },
+                );
+                settings.max_edge_entries = fixture.settings.max_edge_entries;
+                settings.max_octagram_single_syllable_entries =
+                    fixture.settings.max_octagram_single_syllable_entries;
+                settings.max_octagram_multi_syllable_entries =
+                    fixture.settings.max_octagram_multi_syllable_entries;
+                let scoring = BeamScoringContext {
+                    octagram: use_gram.then_some(&fixture.model),
+                    initial_context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    user_context: Some(&user),
+                };
+                let env = BeamDecodeEnv {
+                    dictionary: &fixture.dict,
+                    settings: &settings,
+                    scoring: &scoring,
+                    cancellation: None,
+                };
+                let mut total_pruned = 0usize;
+                for (last_word, is_correction) in [("无", false), ("前", false), ("前", true)] {
+                    let history = HistorySnapshot::new(vec![last_word.to_owned()]);
+                    let mut path = test_path(&mut arena, &[last_word], "", last_word, 10_000);
+                    path.edge_count = 1;
+                    let pctx = path_ctx(&arena, &path, Some(&history));
+                    let prep_ctx = scoring.prepared_octagram_context(
+                        1,
+                        path.octagram_history.as_slice(),
+                        None,
+                    );
+                    let mut corr_edge = fixture.beam_edge.edge.clone();
+                    if is_correction {
+                        corr_edge.correction_edits = 1;
+                    }
+                    let beam_edge = super::learned::BeamEdge {
+                        edge: corr_edge,
+                        learned_bucket: None,
+                        length_changing_correction: false,
+                    };
+                    let req = EdgeRankRequest {
+                        env,
+                        path: &pctx,
+                        edge: &beam_edge,
+                        prepared: &prepared_edge,
+                        ends_input: is_correction,
+                        prepared_context: prep_ctx.as_ref(),
+                    };
+                    let mut pruned_oct = OctagramContextCache::with_default_limit();
+                    let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+                    let mut pruned_rc = BeamRankCache::default();
+                    let mut pruned_scratch = RankEdgeScratch::new();
+                    let pruned_status = edge_ranking::rank_edge_entries_with_mode::<true>(
+                        &req,
+                        &mut pruned_sc,
+                        &mut pruned_rc,
+                        &mut pruned_scratch,
+                    )
+                    .unwrap();
+
+                    let mut full_oct = OctagramContextCache::with_default_limit();
+                    let mut full_sc = BeamScoreCache::new(&mut full_oct);
+                    let mut full_rc = BeamRankCache::default();
+                    let mut full_scratch = RankEdgeScratch::new();
+                    let full_status = edge_ranking::rank_edge_entries_with_mode::<false>(
+                        &req,
+                        &mut full_sc,
+                        &mut full_rc,
+                        &mut full_scratch,
+                    )
+                    .unwrap();
+
+                    let pruned_res: Vec<_> = pruned_scratch
+                        .ranked_entries()
+                        .iter()
+                        .map(|e| (e.entry.text(), e.scores))
+                        .collect();
+                    let full_res: Vec<_> = full_scratch
+                        .ranked_entries()
+                        .iter()
+                        .map(|e| (e.entry.text(), e.scores))
+                        .collect();
+                    assert_eq!(
+                        pruned_res, full_res,
+                        "use_gram={use_gram} last={last_word} corr={is_correction}"
+                    );
+                    assert_eq!(full_status.pruned_rows, 0);
+                    total_pruned += pruned_status.pruned_rows;
+                }
+                assert!(
+                    total_pruned > 0,
+                    "expected user_context pruning to skip rows when use_gram={use_gram}"
+                );
+            }
+
+            // End-to-end beam_candidates_with_analysis vs beam_candidates_full_scan with user_context.
+            let mut e2e_rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            for (code, base, reading) in [
+                ("wo", "我", &["wo"][..]),
+                ("men", "们", &["men"][..]),
+                ("de", "的", &["de"][..]),
+                ("shi", "是", &["shi"][..]),
+            ] {
+                for i in 0..22 {
+                    let text = if i == 0 {
+                        base.to_owned()
+                    } else {
+                        format!("{base}{i:02}")
+                    };
+                    e2e_rows.push((code, text, 50_000 - i * 1_000, reading));
+                }
+            }
+            e2e_rows.push(("women", "我们".into(), 90_000, &["wo", "men"]));
+            e2e_rows.push(("de", "低频".into(), 5_000, &["de"]));
+            e2e_rows.push(("shi", "偏词".into(), 6_000, &["shi"]));
+            let e2e_refs: Vec<_> = e2e_rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+            let e2e_dict = make_dict(&e2e_refs);
+            let mut e2e_gram = encode_unicode("我们");
+            e2e_gram.extend_from_slice(&encode_unicode("的"));
+            let mut e2e_rear = encode_unicode("是");
+            e2e_rear.push(b'$');
+            let e2e_model = OctagramModel::from_bytes(build_gram_bytes(&[
+                (&e2e_gram, 180_000),
+                (&e2e_rear, 160_000),
+            ]))
+            .unwrap();
+            let mut e2e_user = TestUserContext {
+                active: true,
+                history_window: Some(1),
+                ..Default::default()
+            };
+            e2e_user.bigrams.insert(("我们".into(), "低频".into()), 85_000);
+            e2e_user.phrase_bonuses.insert(("shi".into(), "偏词".into()), 70_000);
+            let analysis = SegmentationAnalysis::new(&e2e_dict, "womendeshi", 1);
+            let search = BeamSearchSettings::new(8, 8);
+            for octagram in [None, Some(&e2e_model)] {
+                let settings = BeamModelSettings::for_dictionary(
+                    &e2e_dict,
+                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    if octagram.is_some() {
+                        yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+                    } else {
+                        yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS
+                    },
+                );
+                let pruned = beam_candidates_with_analysis(
+                    &e2e_dict,
+                    &analysis,
+                    search,
+                    &settings,
+                    octagram,
+                    &[],
+                    Some(&e2e_user),
+                    None,
+                )
+                .unwrap();
+                let full = beam_candidates_full_scan(
+                    &e2e_dict,
+                    &analysis,
+                    search,
+                    &settings,
+                    octagram,
+                    &[],
+                    Some(&e2e_user),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    pruned,
+                    full,
+                    "e2e user_context beam decode mismatch has_gram={}",
+                    octagram.is_some()
+                );
+            }
+        }
+
+        #[test]
+        fn prune_paths_keeps_distinct_five_char_histories_for_two_plus_two_words() {
+            let mut arena = PathArena::default();
+            // 2+2 = 4 chars < 5: different 5th-from-end chars must NOT collide under recombination.
+            let p_a = test_path(&mut arena, &["甲", "我们", "今天"], "我们", "今天", 1_000);
+            let p_b = test_path(&mut arena, &["乙", "我们", "今天"], "我们", "今天", 999);
+            let mut paths = vec![p_a, p_b];
+            let mut scratch = PruneScratch::default();
+            scratch.octagram_history_diversity = true;
+            prune_paths(
+                &mut arena,
+                &mut paths,
+                8,
+                2,
+                BeamPathReserve::None,
+                true,
+                &mut scratch,
+            );
+            assert_eq!(paths.len(), 2, "2+2 words with distinct 5-char histories must stay distinct");
+
+            // 3+2 = 5 chars: identical trailing two words determine the full 5-char history and recombine.
+            let q_a = test_path(&mut arena, &["甲", "图书馆", "今天"], "图书馆", "今天", 1_000);
+            let q_b = test_path(&mut arena, &["乙", "图书馆", "今天"], "图书馆", "今天", 999);
+            let mut q_paths = vec![q_a, q_b];
+            prune_paths(
+                &mut arena,
+                &mut q_paths,
+                8,
+                2,
+                BeamPathReserve::None,
+                true,
+                &mut scratch,
+            );
+            assert_eq!(q_paths.len(), 1, "3+2 words share the full 5-char history and must recombine");
+        }
+
+        #[test]
+        fn negative_phrase_bounds_preserved_and_entry_upper_bound_dominates_weak_hit() {
+            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
+            let de_reading: &[&str] = &["de"];
+            for i in 0..20 {
+                rows.push(("de", format!("字{i:02}"), 50_000 - i * 1_000, de_reading));
+            }
+            rows.push(("de", "neg".into(), 49_500, de_reading));
+            let row_refs: Vec<_> = rows
+                .iter()
+                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
+                .collect();
+            let mut unused_gram = encode_unicode("闲");
+            unused_gram.extend_from_slice(&encode_unicode("词"));
+            let fixture = de_octagram_edge_fixture(&row_refs, &[(&unused_gram, 100_000)], 6, 40);
+            let mut user = TestUserContext {
+                active: true,
+                history_window: Some(1),
+                ..Default::default()
+            };
+            user.phrase_bonuses.insert(("de".into(), "neg".into()), -5_000);
+            assert_eq!(user.code_phrase_bonus_bounds_q16("de"), Some((-5_000, 0)));
+
+            let mut prepared_cache = PreparedEntryCache::default();
+            let user_dict_bucket = prepared_cache.get_or_prepare_bucket(
+                &fixture.dict,
+                &fixture.beam_edge.edge,
+                &fixture.settings,
+                None,
+                Some(&user),
+            );
+            let neg_row = user_dict_bucket
+                .entries
+                .iter()
+                .find(|entry| fixture.dict.entry_view(entry.key_id, entry.row_id).text() == "neg")
+                .expect("negative phrase row must be present");
+            let neg_entry = fixture.dict.entry_view(neg_row.key_id, neg_row.row_id);
+            assert_eq!(
+                neg_row
+                    .metadata
+                    .phrase_bonus_q16_with(
+                        Some(&user),
+                        crate::scoring::BeamEntry::Image(neg_entry),
+                    ),
+                -5_000,
+                "negative phrase bonus must not be overwritten with zero"
+            );
+
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: user_dict_bucket,
+                learned_metadata: Vec::new(),
+            };
+            let settings = BeamModelSettings::for_dictionary(
+                &fixture.dict,
+                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+            );
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: Some(&user),
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &fixture.dict,
+                settings: &settings,
+                scoring: &scoring,
+                cancellation: None,
+            };
+            let mut arena = PathArena::default();
+            let history = HistorySnapshot::new(vec!["无".to_owned()]);
+            let mut path = test_path(&mut arena, &["无"], "", "无", 10_000);
+            path.edge_count = 1;
+            let pctx = path_ctx(&arena, &path, Some(&history));
+            let req = EdgeRankRequest {
+                env,
+                path: &pctx,
+                edge: &fixture.beam_edge,
+                prepared: &prepared_edge,
+                ends_input: false,
+                prepared_context: None,
+            };
+            let mut pruned_oct = OctagramContextCache::with_default_limit();
+            let mut pruned_sc = BeamScoreCache::new(&mut pruned_oct);
+            let mut pruned_rc = BeamRankCache::default();
+            let mut pruned_scratch = RankEdgeScratch::new();
+            edge_ranking::rank_edge_entries_with_mode::<true>(
+                &req,
+                &mut pruned_sc,
+                &mut pruned_rc,
+                &mut pruned_scratch,
+            )
+            .unwrap();
+
+            let mut full_oct = OctagramContextCache::with_default_limit();
+            let mut full_sc = BeamScoreCache::new(&mut full_oct);
+            let mut full_rc = BeamRankCache::default();
+            let mut full_scratch = RankEdgeScratch::new();
+            edge_ranking::rank_edge_entries_with_mode::<false>(
+                &req,
+                &mut full_sc,
+                &mut full_rc,
+                &mut full_scratch,
+            )
+            .unwrap();
+            let pruned_res: Vec<_> = pruned_scratch
+                .ranked_entries()
+                .iter()
+                .map(|e| (e.entry.text(), e.scores))
+                .collect();
+            let full_res: Vec<_> = full_scratch
+                .ranked_entries()
+                .iter()
+                .map(|e| (e.entry.text(), e.scores))
+                .collect();
+            assert_eq!(pruned_res, full_res);
+            let neg_score = pruned_res
+                .iter()
+                .find(|(text, _)| *text == "neg")
+                .expect("neg stays in top candidates")
+                .1
+                .0;
+            let top_score = pruned_res[0].1.0;
+            assert!(
+                neg_score < top_score,
+                "negative phrase bonus must reduce neg score below top entry ({neg_score} vs {top_score})"
+            );
+
+            // When bonus_q16 > miss_boundary, weak hit relief still cannot exceed entry_upper_bound.
+            let upper = edge_ranking::entry_upper_bound(0, 20_000, 5_000, 0, true, 50_000, 10_000);
+            let raw_boundary = 50_000i32.min(10_000 + 5_000);
+            let relief = 20_000i32.min(raw_boundary);
+            let actual_delta = i64::from(5_000 - (raw_boundary - relief));
+            assert_eq!(actual_delta, 5_000);
+            assert!(
+                upper >= actual_delta,
+                "entry_upper_bound={upper} must dominate weak-hit actual_delta={actual_delta}"
+            );
+        }
     };
 }

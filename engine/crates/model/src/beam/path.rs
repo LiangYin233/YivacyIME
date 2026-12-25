@@ -1044,9 +1044,8 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
         })
 }
 
-fn context_key(arena: &PathArena, path: &PartialPath, history_diversity: bool) -> PruneContextKey {
-    let last_word_is_single_char = arena.word(path.last_word_id).chars().count() == 1;
-    let octagram_history_hash = if history_diversity && last_word_is_single_char {
+fn context_key(path: &PartialPath, history_diversity: bool) -> PruneContextKey {
+    let octagram_history_hash = if history_diversity {
         path.octagram_history.stable_hash()
     } else {
         0
@@ -1126,7 +1125,7 @@ fn try_recombine_into_existing(
     paths: &[PartialPath],
     scratch: &mut PruneScratch,
 ) -> bool {
-    let key = context_key(arena, path, scratch.octagram_history_diversity);
+    let key = context_key(path, scratch.octagram_history_diversity);
     let PruneScratch {
         context_counts,
         text_indices,
@@ -1162,7 +1161,7 @@ fn try_select_path(
     recombine: bool,
     scratch: &mut PruneScratch,
 ) -> bool {
-    let key = context_key(arena, path, scratch.octagram_history_diversity);
+    let key = context_key(path, scratch.octagram_history_diversity);
     let PruneScratch {
         context_counts,
         text_indices,

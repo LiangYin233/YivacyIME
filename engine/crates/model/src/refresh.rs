@@ -256,13 +256,19 @@ pub fn refresh(
     ranker.preserve_lookup_codes(&mut pool);
     let ranker = ranker.with_exact_matches(&pool, direct_texts);
 
+    let beam_scoring = BeamScoringContext {
+        user_context: scoring
+            .user_context
+            .filter(|snapshot| snapshot.has_scoring_data()),
+        ..scoring
+    };
     let mut beam_timings = BeamStageTimings::default();
     let decoded = yivacy_rules::measure_stage!(&mut timings, decode_beam_ns, {
         BeamLattice::decode(
             BeamDecodeEnv {
                 dictionary,
                 settings: &beam_model_settings,
-                scoring: &scoring,
+                scoring: &beam_scoring,
                 cancellation,
             },
             &analysis,

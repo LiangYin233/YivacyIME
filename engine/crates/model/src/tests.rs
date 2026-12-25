@@ -91,6 +91,48 @@ impl ContextScoreSnapshot for TestUserContext {
         self.active
     }
 
+    fn has_scoring_data(&self) -> bool {
+        self.active
+            && (!self.bigrams.is_empty()
+                || !self.history_scores.is_empty()
+                || !self.phrase_bonuses.is_empty()
+                || !self.permanent.is_empty()
+                || self.learned_words.is_some())
+    }
+
+    fn context_score_bounds_q16(&self, history: &[String]) -> Option<(i32, i32)> {
+        if !self.active {
+            return Some((0, 0));
+        }
+        if !self.history_scores.is_empty() {
+            return None;
+        }
+        let Some(prev) = history.last().filter(|word| !word.is_empty()) else {
+            return Some((0, 0));
+        };
+        let mut lo = 0i32;
+        let mut hi = 0i32;
+        for ((p, _), &score) in &self.bigrams {
+            if p == prev {
+                lo = lo.min(score);
+                hi = hi.max(score);
+            }
+        }
+        Some((lo, hi))
+    }
+
+    fn code_phrase_bonus_bounds_q16(&self, code: &str) -> Option<(i32, i32)> {
+        let mut lo = 0i32;
+        let mut hi = 0i32;
+        for ((c, _), &score) in &self.phrase_bonuses {
+            if c == code {
+                lo = lo.min(score);
+                hi = hi.max(score);
+            }
+        }
+        Some((lo, hi))
+    }
+
     fn context_history_window(&self, _history: &[String]) -> Option<usize> {
         self.history_window
     }
@@ -1364,17 +1406,31 @@ macro_rules! yivacy_tests {
                 .iter()
                 .any(|c| c.0.text == "我喜欢go"));
 
-            // 3. Octagram boundary penalty does not doubly penalize explicit Chinese->ASCII transition.
+            // 3. Octagram boundary penalty does not doubly penalize explicit Chinese->ASCII
+            // transition (ASCII miss pays 32 units, not 56), and weak non-ASCII hits do not invert.
             let mut key = encode_unicode("我");
             key.extend_from_slice(&encode_unicode("马科"));
             let gram = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 80_000)])).unwrap();
             let dict_gram = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("我", ["wo"], 800_000),
                 DictionaryEntry::from_syllables("马科", ["ma", "ke"], 100_000),
-                DictionaryEntry::from_literal_code("make", "make", 100_000),
+                DictionaryEntry::from_literal_code("make", "make", 250_000),
             ]);
             let wo_make = refresh_with(&dict_gram, Some(&gram), None, None, "wo'make", &params);
             assert_eq!(wo_make.candidates[0].0.text, "我make");
+            let make_score = wo_make.candidates[0].0.score_q16;
+            let make_zh_score = wo_make
+                .candidates
+                .iter()
+                .find(|c| c.0.text == "我马科")
+                .expect("weak-hit non-ASCII candidate should be recalled")
+                .0
+                .score_q16;
+            let gap = make_score.saturating_sub(make_zh_score);
+            assert!(
+                gap > 0 && gap < 4_096,
+                "expected 我make to beat weak-hit 我马科 by ~1,319 Q16, got gap={gap} ({make_score} vs {make_zh_score})"
+            );
 
             // 4. Mixed-sentence homophone flooding ("握喜欢rust" etc.) is capped.
             let rust_out = run("woxihuanrust", None);

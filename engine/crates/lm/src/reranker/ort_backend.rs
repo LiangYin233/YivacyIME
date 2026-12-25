@@ -1084,6 +1084,12 @@ impl OrtLmScorer {
             cancellation,
             |logits, out_vocab| {
                 let mut scores = Vec::with_capacity(batch_size);
+                let mut prefix_lse = (batch_size > 1).then(|| {
+                    HashMap::<(usize, &[i64]), (f64, usize)>::with_capacity_and_hasher(
+                        batch_size.saturating_mul(4),
+                        Default::default(),
+                    )
+                });
                 for (row_idx, row) in rows.iter().enumerate() {
                     if is_cancelled(cancellation) {
                         return None;
@@ -1108,9 +1114,28 @@ impl OrtLmScorer {
                         if target_id >= out_vocab {
                             return None;
                         }
-                        let row_start = (first_prediction + offset) * out_vocab;
-                        let slice = &logits[row_start..row_start + out_vocab];
-                        let loss = token_nll(slice, target_id)?;
+                        let loss = if let Some(cache) = prefix_lse.as_mut() {
+                            let key = (row.candidate_start, &cand_tokens[..offset]);
+                            let (lse, source_row_start) = match cache.get(&key).copied() {
+                                Some(cached) => cached,
+                                None => {
+                                    let row_start = (first_prediction + offset) * out_vocab;
+                                    let slice = &logits[row_start..row_start + out_vocab];
+                                    let lse = row_logsumexp(slice)?;
+                                    cache.insert(key, (lse, row_start));
+                                    (lse, row_start)
+                                }
+                            };
+                            let loss = lse - f64::from(logits[source_row_start + target_id]);
+                            if !loss.is_finite() {
+                                return None;
+                            }
+                            loss
+                        } else {
+                            let row_start = (first_prediction + offset) * out_vocab;
+                            let slice = &logits[row_start..row_start + out_vocab];
+                            token_nll(slice, target_id)?
+                        };
                         sum_nll += loss;
                         let is_eos = offset + 1 == target_count && target == self.tokenizer.eos_id;
                         if is_eos {
@@ -1281,28 +1306,71 @@ pub(super) fn select_top_k(
         .collect()
 }
 
+/// Approximates `exp(x)` for non-positive `x` (including `-inf`).
+///
+/// Clamping below `-86.0` returns `0.0` before entering `f32` subnormals
+/// (`2^-124`), and splitting `ln(2)` into `LN_2_HI + LN_2_LO` (Cody-Waite)
+/// keeps the range-reduced argument `r` accurate across `[-86.0, 0.0]`.
+#[inline]
+fn fast_exp_nonpositive_f32(x: f32) -> f32 {
+    if x < -86.0 {
+        return 0.0;
+    }
+    const LN_2_HI: f32 = f32::from_bits(0x3f31_7200);
+    const LN_2_LO: f32 = 1.428_606_8e-6;
+    let t = x * std::f32::consts::LOG2_E;
+    let k = (t - 0.5) as i32;
+    let kf = k as f32;
+    let r = (x - kf * LN_2_HI) - kf * LN_2_LO;
+    let poly = 1.0
+        + r * (1.0
+            + r * (0.5
+                + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
+    let scale = f32::from_bits(((k + 127) as u32) << 23);
+    poly * scale
+}
+
+pub(super) fn row_logsumexp(logits: &[f32]) -> Option<f64> {
+    if logits.is_empty() {
+        return None;
+    }
+    let mut peak = f32::NEG_INFINITY;
+    let mut non_finite = false;
+    for &value in logits {
+        non_finite |= !value.is_finite();
+        if value > peak {
+            peak = value;
+        }
+    }
+    if non_finite || !peak.is_finite() {
+        return None;
+    }
+    let mut exp_sum = 0.0f64;
+    let mut chunks = logits.chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut lane_sum = 0.0f32;
+        for &value in chunk {
+            lane_sum += fast_exp_nonpositive_f32(value - peak);
+        }
+        exp_sum += f64::from(lane_sum);
+    }
+    let mut rem_sum = 0.0f32;
+    for &value in chunks.remainder() {
+        rem_sum += fast_exp_nonpositive_f32(value - peak);
+    }
+    exp_sum += f64::from(rem_sum);
+    if !exp_sum.is_finite() || exp_sum <= 0.0 {
+        return None;
+    }
+    let lse = f64::from(peak) + exp_sum.ln();
+    lse.is_finite().then_some(lse)
+}
+
 pub(super) fn token_nll(logits: &[f32], target_id: usize) -> Option<f64> {
     if target_id >= logits.len() {
         return None;
     }
-    let mut peak = f64::NEG_INFINITY;
-    for &value in logits {
-        if !value.is_finite() {
-            return None;
-        }
-        let v = f64::from(value);
-        if v > peak {
-            peak = v;
-        }
-    }
-    let mut exp_sum = 0.0f64;
-    for &value in logits {
-        exp_sum += (f64::from(value) - peak).exp();
-    }
-    if !exp_sum.is_finite() {
-        return None;
-    }
-    let logsumexp = peak + exp_sum.ln();
-    let nll = logsumexp - f64::from(logits[target_id]);
+    let lse = row_logsumexp(logits)?;
+    let nll = lse - f64::from(logits[target_id]);
     nll.is_finite().then_some(nll)
 }

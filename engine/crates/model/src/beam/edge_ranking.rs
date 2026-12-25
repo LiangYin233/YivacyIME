@@ -18,7 +18,7 @@ use yivacy_lm::{
     CollocationUpperQ16, OctagramModel, OctagramScoringContextKey, PreparedOctagramContext,
 };
 use yivacy_rules::{cache_defaults, decoder_defaults, octagram_defaults, ranking_defaults};
-use yivacy_types::{is_cancelled, retain_top_sorted};
+use yivacy_types::{ContextScoreSnapshot, is_cancelled, retain_top_sorted};
 
 #[derive(Clone, Copy)]
 pub(super) struct RelativeScoredBeamEntry<'a> {
@@ -65,6 +65,7 @@ struct StaticRankEntry<'a> {
     entry: BeamEntry<'a>,
     base_q16: i32,
     function_word_bonus_q16: i32,
+    phrase_bonus_q16: i32,
     shape_flags: u8,
 }
 
@@ -89,15 +90,21 @@ struct StaticRankBucket<'a> {
     entries: Box<[StaticRankEntry<'a>]>,
     suffix_max_base_q16: Box<[i32]>,
     suffix_max_function_word_bonus_q16: Box<[i32]>,
+    suffix_max_phrase_bonus_q16: Box<[i32]>,
     suffix_shape_flags: Box<[u8]>,
     sorted_by_base_score: bool,
     max_function_word_bonus_q16: i32,
+    has_nonzero_phrase_bonus: bool,
     default_max_edge_entries: usize,
     text_groups: Option<PreparedTextGroups>,
     rear: Option<StaticRearScores>,
 }
 
 impl<'a> StaticRankBucket<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal static bucket builder takes borrowed decode inputs directly"
+    )]
     fn build<'dictionary, 'user>(
         dictionary: &'dictionary MemoryDictionary,
         edge: &BeamEdge<'user>,
@@ -105,6 +112,7 @@ impl<'a> StaticRankBucket<'a> {
         settings: &BeamModelSettings,
         penalize_embedded_ascii: bool,
         has_octagram: bool,
+        user_context: Option<&dyn ContextScoreSnapshot>,
         text_indices: &mut HashMap<&'a str, usize>,
     ) -> Self
     where
@@ -118,6 +126,7 @@ impl<'a> StaticRankBucket<'a> {
         };
         let row_count = prepared.row_count(edge);
         let mut entries = Vec::with_capacity(row_count);
+        let mut has_nonzero_phrase_bonus = false;
         for (entry, metadata) in prepared.prepared_entries(edge, dictionary) {
             let text = entry.text();
             let shape_flags = entry_shape_flags(text, has_octagram);
@@ -128,26 +137,33 @@ impl<'a> StaticRankBucket<'a> {
                     0
                 };
             let bonus = function_word_bonus_q16(text, entry.code(), has_octagram);
+            let phrase_bonus_q16 = metadata.phrase_bonus_q16_with(user_context, entry);
+            has_nonzero_phrase_bonus |= phrase_bonus_q16 != 0;
             entries.push(StaticRankEntry {
                 entry,
                 base_q16: metadata.score_q16().saturating_sub(ascii_penalty),
                 function_word_bonus_q16: bonus,
+                phrase_bonus_q16,
                 shape_flags,
             });
         }
         let mut suffix_max_base_q16 = vec![i32::MIN; entries.len()];
         let mut suffix_max_function_word_bonus_q16 = vec![0i32; entries.len()];
+        let mut suffix_max_phrase_bonus_q16 = vec![0i32; entries.len()];
         let mut suffix_shape_flags = vec![0u8; entries.len()];
         let mut running_base = i32::MIN;
         let mut running_bonus = 0i32;
+        let mut running_phrase_bonus = 0i32;
         let mut running_flags = 0u8;
         for index in (0..entries.len()).rev() {
             let entry = &entries[index];
             running_base = running_base.max(entry.base_q16);
             running_bonus = running_bonus.max(entry.function_word_bonus_q16);
+            running_phrase_bonus = running_phrase_bonus.max(entry.phrase_bonus_q16.max(0));
             running_flags |= entry.shape_flags;
             suffix_max_base_q16[index] = running_base;
             suffix_max_function_word_bonus_q16[index] = running_bonus;
+            suffix_max_phrase_bonus_q16[index] = running_phrase_bonus;
             suffix_shape_flags[index] = running_flags;
         }
         let max_function_word_bonus_q16 = suffix_max_function_word_bonus_q16
@@ -168,9 +184,11 @@ impl<'a> StaticRankBucket<'a> {
             suffix_max_base_q16: suffix_max_base_q16.into_boxed_slice(),
             suffix_max_function_word_bonus_q16: suffix_max_function_word_bonus_q16
                 .into_boxed_slice(),
+            suffix_max_phrase_bonus_q16: suffix_max_phrase_bonus_q16.into_boxed_slice(),
             suffix_shape_flags: suffix_shape_flags.into_boxed_slice(),
             sorted_by_base_score,
             max_function_word_bonus_q16,
+            has_nonzero_phrase_bonus,
             default_max_edge_entries,
             text_groups,
             rear: None,
@@ -267,8 +285,9 @@ impl BeamRankCache<'_> {
         bucket.rear.as_ref().map(|rear| rear.max_q16)
     }
 
-    pub(super) fn user_bucket_scores<'data, 'dictionary, 'user>(
-        &mut self,
+    fn user_bucket_scores<'data, 'dictionary, 'user>(
+        user_buckets: &mut HashMap<UserBucketCacheKey, Arc<[i32]>>,
+        user_bucket_rows: &mut usize,
         env: BeamDecodeEnv<'_, 'dictionary, 'user>,
         path: &PathScoringContext<'_>,
         edge: &BeamEdge<'user>,
@@ -290,11 +309,11 @@ impl BeamRankCache<'_> {
             history: history.rank_key(model),
             weight_percent,
         };
-        if let Some(scores) = self.user_buckets.get(&key) {
+        if let Some(scores) = user_buckets.get(&key) {
             return Some(Some(Arc::clone(scores)));
         }
         let row_count = prepared.row_count(edge);
-        if row_count > cache_defaults::MAX_USER_BUCKET_ROWS.saturating_sub(self.user_bucket_rows) {
+        if row_count > cache_defaults::MAX_USER_BUCKET_ROWS.saturating_sub(*user_bucket_rows) {
             return Some(None);
         }
         let mut scores = Vec::with_capacity(row_count);
@@ -311,8 +330,8 @@ impl BeamRankCache<'_> {
             ));
         }
         let scores: Arc<[i32]> = scores.into();
-        self.user_bucket_rows += row_count;
-        self.user_buckets.insert(key, Arc::clone(&scores));
+        *user_bucket_rows += row_count;
+        user_buckets.insert(key, Arc::clone(&scores));
         Some(Some(scores))
     }
 }
@@ -579,7 +598,7 @@ fn collocation_upper_for_flags(bounds: CollocationUpperQ16, flags: u8) -> i32 {
 }
 
 #[inline]
-fn entry_upper_bound(
+pub(super) fn entry_upper_bound(
     base_q16: i32,
     bonus_q16: i32,
     collocation_upper_q16: i32,
@@ -596,15 +615,17 @@ fn entry_upper_bound(
     if oct_upper <= 0 {
         return miss_upper;
     }
+    let weak_hit_upper =
+        miss_upper + i64::from(relief_cap.saturating_sub(miss_boundary).min(oct_upper));
     let hit_boundary_eff = hit_boundary.saturating_sub(relief_cap.min(hit_boundary));
     let hit_upper = base - i64::from(hit_boundary_eff) + i64::from(oct_upper);
-    miss_upper.max(hit_upper)
+    weak_hit_upper.max(hit_upper)
 }
 
 /// Checks whether any entry on `edge` can possibly reach `floor` when extending `path`.
 ///
-/// Returns `true` whenever a safe upper bound cannot be proven (e.g. user context,
-/// learned buckets, or uncached terminal rear scores).
+/// Returns `true` whenever a safe upper bound cannot be proven (e.g. unbounded user
+/// context, learned buckets, or uncached terminal rear scores).
 #[inline]
 pub(super) fn edge_can_reach_floor(
     request: &EdgeRankRequest<'_, '_, '_, '_>,
@@ -620,13 +641,30 @@ pub(super) fn edge_can_reach_floor(
         ends_input,
         prepared_context,
     } = *request;
-    if edge.learned_bucket.is_some() || env.scoring.user_context.is_some() {
+    if edge.learned_bucket.is_some() {
         return true;
     }
     let bucket = &prepared.dictionary_entries;
     if bucket.entries.is_empty() {
         return false;
     }
+    let user_upper_q16 = if edge.edge.correction_edits > 0 {
+        0
+    } else if let Some(model) = env.scoring.user_context {
+        let Some(history) = env.scoring.history_snapshot(path) else {
+            return true;
+        };
+        let Some((_, ctx_hi)) = model.context_score_bounds_q16(&history.tokens) else {
+            return true;
+        };
+        let weighted_ctx = ctx_hi
+            .max(0)
+            .saturating_mul(i32::from(env.settings.user_context_weight_percent()))
+            / 100;
+        weighted_ctx.saturating_add(bucket.max_phrase_bonus_q16.max(0))
+    } else {
+        0
+    };
     let has_octagram = env.scoring.octagram.is_some();
     let is_zero_octagram =
         env.scoring
@@ -673,7 +711,7 @@ pub(super) fn edge_can_reach_floor(
         has_prior_edge,
         boundaries.hit,
         min_miss,
-    );
+    ) + i64::from(user_upper_q16);
     let best_score =
         i128::from(path.score_q16) + i128::from(delta_upper) - i128::from(edge.edge.penalty_q16);
     best_score >= i128::from(floor)
@@ -694,11 +732,16 @@ fn insert_top_sorted<'a>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hot-path edge scorer passes borrowed decode state and precomputed bounds"
+)]
 fn score_edge_entries<'data, 'dictionary, 'user, const PRUNE: bool>(
     request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     static_bucket: &mut StaticRankBucket<'data>,
     max_entries: usize,
     prior_word_is_ascii: bool,
+    ctx_bounds: Option<(i32, i32)>,
     user_bucket_scores: Option<&[i32]>,
     score_cache: &mut BeamScoreCache<'data>,
     all_parts: &mut Vec<RelativeScoredBeamEntry<'data>>,
@@ -746,9 +789,18 @@ where
     let all_same_constant_boundary = !has_octagram
         || boundaries.miss_ascii == boundaries.miss_non_ascii
         || static_bucket.all_same_ascii();
+    let user_context = request.env.scoring.user_context;
+    let weight_percent = request.env.settings.user_context_weight_percent();
+    let ctx_identically_zero = ctx_bounds == Some((0, 0));
+    let weighted_ctx_upper =
+        ctx_bounds.map(|(_, hi)| hi.max(0).saturating_mul(i32::from(weight_percent)) / 100);
+    let user_zero_for_edge =
+        user_context.is_none() || (ctx_identically_zero && !static_bucket.has_nonzero_phrase_bonus);
+    let user_bounded_for_edge =
+        user_context.is_none() || is_correction_edge || weighted_ctx_upper.is_some();
     let early_stop_on_limit = PRUNE
         && is_zero_octagram
-        && request.env.scoring.user_context.is_none()
+        && user_zero_for_edge
         && static_bucket.sorted_by_base_score
         && (!has_prior_edge
             || (static_bucket.max_function_word_bonus_q16 == 0 && all_same_constant_boundary))
@@ -756,7 +808,7 @@ where
         && static_bucket.entries.len() > max_entries;
     let can_prune_by_upper_bound = PRUNE
         && !early_stop_on_limit
-        && request.env.scoring.user_context.is_none()
+        && user_bounded_for_edge
         && request.edge.learned_bucket.is_none()
         && max_entries > 0
         && static_bucket.entries.len() > max_entries;
@@ -768,7 +820,7 @@ where
     } else {
         CollocationUpperQ16::default()
     };
-    let mut user_scores = user_bucket_scores.map(|scores| scores.iter().copied());
+    let user_scores = user_bucket_scores;
     all_parts.clear();
     let reserve_rows = if early_stop_on_limit || can_prune_by_upper_bound {
         max_entries
@@ -780,8 +832,6 @@ where
     let mut dynamic_score_evals = 0usize;
     let mut top_k_sorted = false;
     let mut threshold = i64::MIN;
-    let user_context = request.env.scoring.user_context;
-    let weight_percent = request.env.settings.user_context_weight_percent();
     let dict_entries = &request.prepared.dictionary_entries.entries;
     let dict_only = request.edge.learned_bucket.is_none();
 
@@ -809,6 +859,16 @@ where
                     row_rear,
                 )
             };
+            let (suffix_user_upper, row_user_upper) =
+                if user_context.is_none() || is_correction_edge {
+                    (0, 0)
+                } else {
+                    let ctx_hi = weighted_ctx_upper.unwrap_or(0);
+                    (
+                        ctx_hi.saturating_add(static_bucket.suffix_max_phrase_bonus_q16[row_index]),
+                        ctx_hi.saturating_add(static_entry.phrase_bonus_q16.max(0)),
+                    )
+                };
             let suffix_upper = entry_upper_bound(
                 suffix_base,
                 suffix_bonus,
@@ -817,7 +877,7 @@ where
                 has_prior_edge,
                 boundaries.hit,
                 suffix_miss,
-            );
+            ) + i64::from(suffix_user_upper);
             let row_upper = entry_upper_bound(
                 static_entry.base_q16,
                 static_entry.function_word_bonus_q16,
@@ -826,7 +886,7 @@ where
                 has_prior_edge,
                 boundaries.hit,
                 row_miss,
-            );
+            ) + i64::from(row_user_upper);
             // Strict `<` is required because ties break by ascending text, then code.
             if suffix_upper < threshold {
                 break;
@@ -871,10 +931,12 @@ where
                 .expect("non-zero octagram without live context requires rear scores")
                 .q16[row_index]
         };
-        let raw_user_score = match user_scores.as_mut().and_then(Iterator::next) {
-            Some(score) => score,
-            None => match user_context {
-                Some(model) => {
+        let raw_user_score = match user_context {
+            None => 0,
+            Some(_) if ctx_identically_zero => static_entry.phrase_bonus_q16,
+            Some(model) => match user_scores.and_then(|scores| scores.get(row_index).copied()) {
+                Some(score) => score,
+                None => {
                     let history = request
                         .env
                         .scoring
@@ -888,7 +950,6 @@ where
                         metadata,
                     )
                 }
-                None => 0,
             },
         };
         let user_score = if is_correction_edge {
@@ -897,8 +958,13 @@ where
             raw_user_score
         };
         let is_ascii = static_entry.is_ascii();
-        let raw_boundary = if has_octagram && octagram_score <= 0 {
-            boundaries.miss_for(is_ascii)
+        let raw_boundary = if has_octagram {
+            let miss = boundaries.miss_for(is_ascii);
+            if octagram_score <= 0 {
+                miss
+            } else {
+                boundaries.hit.min(miss.saturating_add(octagram_score))
+            }
         } else {
             boundaries.hit
         };
@@ -985,13 +1051,6 @@ where
         );
         return Some(status);
     }
-    let user_bucket_scores = rank_cache.user_bucket_scores(
-        request.env,
-        request.path,
-        request.edge,
-        request.prepared,
-        score_cache,
-    )?;
     let static_key = StaticRankCacheKey::new(request.prepared, request.edge, has_octagram);
     status.static_cache_lookup = true;
     let can_insert_static = rank_cache.static_buckets.len() < cache_defaults::MAX_STATIC_BEAM_RANKS;
@@ -1009,6 +1068,7 @@ where
                 request.env.settings,
                 request.edge.edge.penalize_embedded_ascii,
                 has_octagram,
+                request.env.scoring.user_context,
                 &mut scratch.text_indices,
             );
             if can_insert_static {
@@ -1023,11 +1083,37 @@ where
         request.path.edge_count,
         request.env.settings,
     );
+    let ctx_bounds = request.env.scoring.user_context.and_then(|model| {
+        let history = request.env.scoring.history_snapshot(request.path)?;
+        model.context_score_bounds_q16(&history.tokens)
+    });
+    let ctx_identically_zero = ctx_bounds == Some((0, 0));
+    let is_correction_edge = request.edge.edge.correction_edits > 0;
+    let skip_user_bucket_precompute = request.env.scoring.user_context.is_none()
+        || ctx_identically_zero
+        || (PRUNE
+            && request.edge.learned_bucket.is_none()
+            && static_bucket.entries.len() > max_entries
+            && (is_correction_edge || ctx_bounds.is_some()));
+    let user_bucket_scores = if skip_user_bucket_precompute {
+        None
+    } else {
+        BeamRankCache::user_bucket_scores(
+            &mut rank_cache.user_buckets,
+            &mut rank_cache.user_bucket_rows,
+            request.env,
+            request.path,
+            request.edge,
+            request.prepared,
+            score_cache,
+        )?
+    };
     let outcome = score_edge_entries::<PRUNE>(
         request,
         static_bucket,
         max_entries,
         prior_word_is_ascii,
+        ctx_bounds,
         user_bucket_scores.as_deref(),
         score_cache,
         &mut scratch.all_parts,

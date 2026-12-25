@@ -2103,6 +2103,38 @@ macro_rules! yivacy_tests {
                 "expected at most 20 Onnx-reranked candidates, got {onnx_count}"
             );
         }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn lexical_batch_skips_user_incumbent_without_dropping_rest_of_batch() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("施氏", ["shi", "shi"], 120_000),
+                DictionaryEntry::from_syllables("试试", ["shi", "shi"], 115_000),
+                DictionaryEntry::from_syllables("事实", ["shi", "shi"], 100_000),
+            ]);
+            let user_ctx = TestUserContext {
+                active: true,
+                phrase_bonuses: [(("shishi".into(), "施氏".into()), 80_000)].into(),
+                permanent: [(("shishi".into(), "施氏".into()), true)].into(),
+                ..Default::default()
+            };
+            let sink = TestSnapshot(Arc::new(user_ctx));
+            let params = Arc::new(EngineParameters::default());
+            let out = refresh_with_context(
+                &dict,
+                Some(&reranker),
+                Some(sink.snapshot()),
+                "shishi",
+                "这是一个真实的",
+                &params,
+            );
+            assert_eq!(out.candidates[0].0.text, "施氏");
+            assert!(out.candidates[0].0.has_attribute(CandidateAttribute::User));
+            assert!(!out.candidates[0].0.has_attribute(CandidateAttribute::Onnx));
+            assert_eq!(out.candidates[1].0.text, "事实");
+            assert!(out.candidates[1].0.has_attribute(CandidateAttribute::Onnx));
+        }
     };
     (char_readings) => {
         use super::*;

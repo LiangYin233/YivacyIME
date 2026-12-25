@@ -67,6 +67,7 @@ pub(crate) struct PreparedBeamBucketData {
     pub(crate) sorted_by_static_score: bool,
     pub(crate) max_score_q16: i32,
     pub(crate) max_function_word_bonus_q16: i32,
+    pub(crate) max_phrase_bonus_q16: i32,
     pub(crate) shape_flags: u8,
 }
 
@@ -101,6 +102,19 @@ impl PreparedEntryMetadata {
 
     pub(crate) fn octagram_word(&self) -> Option<&PreparedOctagramWord> {
         self.octagram_word.as_ref()
+    }
+
+    pub(crate) fn phrase_bonus_q16_with(
+        &self,
+        model: Option<&dyn ContextScoreSnapshot>,
+        entry: BeamEntry<'_>,
+    ) -> i32 {
+        match model {
+            Some(model) => *self
+                .phrase_bonus_q16
+                .get_or_init(|| model.phrase_bonus_q16(entry.code(), entry.text())),
+            None => 0,
+        }
     }
 
     fn user_score_q16(
@@ -261,6 +275,7 @@ impl PreparedEntryCache {
                         sorted_by_static_score: true,
                         max_score_q16: i32::MIN,
                         max_function_word_bonus_q16: 0,
+                        max_phrase_bonus_q16: 0,
                         shape_flags: 0,
                     })
                 });
@@ -277,8 +292,12 @@ impl PreparedEntryCache {
         let (entries, sorted_by_static_score) =
             prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
         let has_octagram = octagram.is_some();
+        let code_phrase_zero = user_context.is_some_and(|snapshot| {
+            snapshot.code_phrase_bonus_bounds_q16(dictionary.key_code(key)) == Some((0, 0))
+        });
         let mut max_score_q16 = i32::MIN;
         let mut max_function_word_bonus_q16 = 0i32;
+        let mut max_phrase_bonus_q16 = 0i32;
         let mut shape_flags = 0u8;
         for row in &entries {
             let entry = dictionary.entry_view(row.key_id, row.row_id);
@@ -289,6 +308,15 @@ impl PreparedEntryCache {
                 entry.code(),
                 has_octagram,
             ));
+            if let Some(snapshot) = user_context {
+                if code_phrase_zero {
+                    let _ = row.metadata.phrase_bonus_q16.set(0);
+                } else {
+                    let bonus = snapshot.phrase_bonus_q16(entry.code(), text);
+                    let _ = row.metadata.phrase_bonus_q16.set(bonus);
+                    max_phrase_bonus_q16 = max_phrase_bonus_q16.max(bonus);
+                }
+            }
             shape_flags |= entry_shape_flags(text, has_octagram);
         }
         #[cfg(feature = "benchmark-timings")]
@@ -300,6 +328,7 @@ impl PreparedEntryCache {
             sorted_by_static_score,
             max_score_q16,
             max_function_word_bonus_q16,
+            max_phrase_bonus_q16,
             shape_flags,
         });
         if self.buckets.len() < cache_defaults::MAX_PREPARED_BUCKETS {
@@ -374,9 +403,6 @@ fn prepare_bucket_entries(
             .map(&build_entry)
             .collect(),
     };
-    if limit.is_none() {
-        return (entries, false);
-    }
     entries.sort_by(|left, right| {
         static_entry_order(
             (

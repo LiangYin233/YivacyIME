@@ -1340,6 +1340,97 @@ macro_rules! yivacy_tests {
             assert_eq!(plen, 3);
             assert_eq!(&pbuf[..plen], &[2, 12, 8]);
         }
+
+        #[test]
+        fn row_logsumexp_and_token_nll_match_f64_reference_across_ranges() {
+            let ref_nll = |logits: &[f32], target_id: usize| -> f64 {
+                let peak = logits
+                    .iter()
+                    .copied()
+                    .map(f64::from)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let exp_sum: f64 = logits.iter().map(|&v| (f64::from(v) - peak).exp()).sum();
+                peak + exp_sum.ln() - f64::from(logits[target_id])
+            };
+
+            let uniform = vec![0.25f32; 7_320];
+            let mut peaked = vec![-12.0f32; 7_320];
+            peaked[123] = 8.5;
+            peaked[4_567] = 6.2;
+            let mut wide = vec![-1_000.0f32; 7_320];
+            for (idx, value) in wide.iter_mut().enumerate() {
+                *value = -1_000.0 + (idx as f32 / 7_320.0) * 1_050.0;
+            }
+            let extreme = vec![-f32::MAX, -100.0, f32::MAX - 10.0, f32::MAX];
+            let ramp: Vec<f32> = (0..7_317).map(|i| ((i as f32) * 0.017).sin() * 9.0).collect();
+
+            for (label, row, target) in [
+                ("uniform", &uniform[..], 0usize),
+                ("peaked", &peaked[..], 123),
+                ("peaked_tail", &peaked[..], 999),
+                ("wide", &wide[..], 7_319),
+                ("extreme", &extreme[..], 3),
+                ("ramp", &ramp[..], 42),
+            ] {
+                let actual = ort_backend::token_nll(row, target).expect("finite logits succeed");
+                let expected = ref_nll(row, target);
+                assert!(
+                    (actual - expected).abs() < 1e-5,
+                    "{label}: actual={actual} expected={expected} diff={}",
+                    (actual - expected).abs()
+                );
+            }
+
+            assert!(ort_backend::row_logsumexp(&[]).is_none());
+            assert!(ort_backend::row_logsumexp(&[1.0, f32::NAN]).is_none());
+            assert!(ort_backend::row_logsumexp(&[1.0, f32::INFINITY]).is_none());
+            assert!(ort_backend::row_logsumexp(&[1.0, f32::NEG_INFINITY]).is_none());
+            assert!(ort_backend::token_nll(&[0.0], 1).is_none());
+        }
+
+        #[test]
+        fn score_uncached_batch_prefix_sharing_matches_single_row_runs() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let ctx = "我们昨天去了公园然后";
+            let cands = ["今天天气真好", "今天天气很好", "今天天气不错", "今天"];
+            let batched = scorer
+                .score_uncached_batch(
+                    ctx,
+                    &cands,
+                    None,
+                    #[cfg(feature = "evaluation-diagnostics")]
+                    &mut Vec::new(),
+                )
+                .expect("batched scoring succeeds");
+            assert_eq!(batched.len(), cands.len());
+            for (&cand, batch_score) in cands.iter().zip(&batched) {
+                let single = scorer
+                    .score_uncached_batch(
+                        ctx,
+                        &[cand],
+                        None,
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        &mut Vec::new(),
+                    )
+                    .expect("single-row scoring succeeds")[0];
+                assert_close(batch_score.mean_nll, single.mean_nll, 1e-4, "mean_nll");
+                assert_close(batch_score.sum_nll, single.sum_nll, 1e-4, "sum_nll");
+                assert_close(
+                    batch_score.mean_nll_no_eos,
+                    single.mean_nll_no_eos,
+                    1e-4,
+                    "mean_nll_no_eos",
+                );
+                assert_close(
+                    batch_score.sum_nll_no_eos,
+                    single.sum_nll_no_eos,
+                    1e-4,
+                    "sum_nll_no_eos",
+                );
+                assert_close(batch_score.eos_nll, single.eos_nll, 1e-4, "eos_nll");
+            }
+        }
     };
     (reranker_disabled) => {
         use super::*;

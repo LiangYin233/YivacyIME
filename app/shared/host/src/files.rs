@@ -161,16 +161,26 @@ pub fn build_dictionary_directory(
         .map_err(|error| DictionaryBuildError::Build(error.code().as_u32()))
 }
 
+/// Encodes raw bytes as a lowercase hex string.
+fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 fn sha256_hex(digest: sha2::Sha256) -> String {
     use sha2::Digest;
-    format!("{:x}", digest.finalize())
+    encode_hex(&digest.finalize())
 }
 
 /// Computes a lowercase hex SHA-256 digest for an in-memory buffer.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    encode_hex(&Sha256::digest(bytes))
 }
 
 /// Computes a file digest with a bounded read buffer.

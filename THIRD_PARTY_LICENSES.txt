@@ -99,71 +99,68 @@ license text, with their copyright lines.
 License text 1
 ========================================================================
 * adler2 2.0.1 [0BSD OR MIT OR Apache-2.0]
-* anstream 1.0.0 [MIT OR Apache-2.0]
+* annotate-snippets 0.12.18 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* anstyle 1.0.14 [MIT OR Apache-2.0]
+* anstream 1.0.1 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* anstyle-parse 1.0.0 [MIT OR Apache-2.0]
+* anstyle 1.0.15 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* anstyle-query 1.1.5 [MIT OR Apache-2.0]
+* anstyle-parse 1.0.1 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* anstyle-wincon 3.0.11 [MIT OR Apache-2.0]
+* anstyle-query 1.1.6 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* anyhow 1.0.104 [MIT OR Apache-2.0]
+* anstyle-wincon 3.0.12 [MIT OR Apache-2.0]
+    Copyright (c) Individual contributors
 * anyhow 1.0.105 [MIT OR Apache-2.0]
-* atk 0.18.2 [MIT]
-* atk-sys 0.18.2 [MIT]
+* async-channel 2.5.0 [Apache-2.0 OR MIT]
+* atk 0.19.0 [MIT]
+* atk-sys 0.19.0 [MIT]
 * atomic-waker 1.1.2 [Apache-2.0 OR MIT]
-* autocfg 1.5.1 [Apache-2.0 OR MIT]
+* autocfg 1.5.2 [Apache-2.0 OR MIT]
     Copyright (c) 2018 Josh Stone
-* bit-set 0.8.0 [Apache-2.0 OR MIT]
+* bit-set 0.11.1 [Apache-2.0 OR MIT]
     Copyright (c) 2023 The Rust Project Developers
-* bit-vec 0.8.0 [Apache-2.0 OR MIT]
+* bit-vec 0.10.2 [Apache-2.0 OR MIT]
     Copyright (c) 2023 The Rust Project Developers
-* bitflags 1.3.2 [MIT/Apache-2.0]
-    Copyright (c) 2014 The Rust Project Developers
 * bitflags 2.13.2 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
-* block-buffer 0.10.4 [MIT OR Apache-2.0]
-    Copyright (c) 2018-2019 The RustCrypto Project Developers
-* brotli 9.0.0 [BSD-3-Clause AND MIT]
+* block-buffer 0.12.3 [MIT OR Apache-2.0]
+    Copyright (c) 2018-2025 The RustCrypto Project Developers
+* brotli 9.1.6 [BSD-3-Clause AND MIT]
     Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
-* bumpalo 3.20.2 [MIT OR Apache-2.0]
-    Copyright (c) 2019 Nick Fitzgerald
-* bumpalo 3.20.3 [MIT OR Apache-2.0]
+* bumpalo 3.20.4 [MIT OR Apache-2.0]
     Copyright (c) 2019 Nick Fitzgerald
 * bytecheck 0.8.3 [MIT]
     Copyright 2023 David Koloski
 * bytecheck_derive 0.8.3 [MIT]
     Copyright 2020 David Koloski
-* bytes 1.12.1 [MIT]
-    Copyright (c) 2018 Carl Lerche
 * bytes 1.12.2 [MIT]
     Copyright (c) 2018 Carl Lerche
-* cairo-rs 0.18.5 [MIT]
-* cairo-sys-rs 0.18.2 [MIT]
+* cairo-rs 0.22.11 [MIT]
+* cairo-sys-rs 0.22.9 [MIT]
 * camino 1.2.6 [MIT OR Apache-2.0]
-* cargo-platform 0.1.9 [MIT OR Apache-2.0]
-* cargo_metadata 0.19.2 [MIT]
-* cc 1.6.0 [MIT OR Apache-2.0]
+* cargo-platform 0.3.3 [MIT OR Apache-2.0]
+* cargo_metadata 0.23.1 [MIT]
+* cc 1.16.0 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* cfg-expr 0.15.8 [MIT OR Apache-2.0]
+* cfg-expr 0.20.11 [MIT OR Apache-2.0]
     Copyright (c) 2019 Embark Studios
-* cfg-if 1.0.4 [MIT OR Apache-2.0]
-    Copyright (c) 2014 Alex Crichton
 * cfg-if 1.0.5 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* clap 4.6.7 [MIT OR Apache-2.0]
+* clap 4.6.10 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* clap_builder 4.6.7 [MIT OR Apache-2.0]
+* clap_builder 4.6.10 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* clap_derive 4.6.7 [MIT OR Apache-2.0]
+* clap_derive 4.6.9 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
 * clap_lex 1.1.2 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* colorchoice 1.0.5 [MIT OR Apache-2.0]
+* colorchoice 1.0.6 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* cookie 0.18.2 [MIT OR Apache-2.0]
+* concurrent-queue 2.5.0 [Apache-2.0 OR MIT]
+* const-oid 0.10.3 [Apache-2.0 OR MIT]
+    Copyright (c) 2020-2026 The RustCrypto Project Developers
+* cookie 0.18.4 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
     Copyright (c) 2017 Sergio Benitez
 * core-foundation 0.10.1 [MIT OR Apache-2.0]
@@ -174,21 +171,20 @@ License text 1
     Copyright (c) 2012-2013 Mozilla Foundation
 * core-graphics-types 0.2.0 [MIT OR Apache-2.0]
     Copyright (c) 2012-2013 Mozilla Foundation
-* cpufeatures 0.2.17 [MIT OR Apache-2.0]
-    Copyright (c) 2020-2025 The RustCrypto Project Developers
-* crypto-common 0.1.7 [MIT OR Apache-2.0]
-    Copyright (c) 2021 RustCrypto Developers
-* ctor 1.0.13 [Apache-2.0 OR MIT]
+* core_detect 1.0.0 [MIT/Apache-2.0]
+    Copyright (c) 2017-2020 The Rust Project Developers
+* cpufeatures 0.3.2 [MIT OR Apache-2.0]
+    Copyright (c) 2020-2026 The RustCrypto Project Developers
+* crypto-common 0.2.2 [MIT OR Apache-2.0]
+    Copyright (c) 2021-2026 RustCrypto Developers
+* ctor 1.0.15 [Apache-2.0 OR MIT]
 * dbus 0.9.12 [Apache-2.0/MIT]
     Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
-* defmt 1.1.1 [MIT OR Apache-2.0]
-    Copyright (c) Ferrous Systems
-* defmt-macros 1.1.1 [MIT OR Apache-2.0]
-    Copyright (c) Ferrous Systems
-* deranged 0.5.8 [MIT OR Apache-2.0]
+* deranged 0.5.9 [MIT OR Apache-2.0]
     Copyright (c) 2024 Jacob Pratt et al.
-* digest 0.10.7 [MIT OR Apache-2.0]
+* digest 0.11.3 [MIT OR Apache-2.0]
     Copyright (c) 2017 Artyom Pavlov
+    Copyright (c) 2017-2025 RustCrypto Developers
 * dirs 7.0.0 [MIT OR Apache-2.0]
     Copyright (c) 2018-2019 dirs-rs contributors
 * dirs-sys 0.5.0 [MIT OR Apache-2.0]
@@ -196,23 +192,23 @@ License text 1
 * displaydoc 0.2.7 [MIT OR Apache-2.0]
 * dtoa 1.0.11 [MIT OR Apache-2.0]
 * dyn-clone 1.0.20 [MIT OR Apache-2.0]
-* equivalent 1.0.2 [Apache-2.0 OR MIT]
-    Copyright (c) 2016--2023
+* encoding_rs 0.8.44 [(Apache-2.0 OR MIT) AND BSD-3-Clause]
+    Copyright Mozilla Foundation
 * equivalent 1.0.3 [Apache-2.0 OR MIT]
     Copyright (c) 2016--2023
-* erased-serde 0.4.10 [MIT OR Apache-2.0]
-* errno 0.3.14 [MIT OR Apache-2.0]
-    Copyright (c) 2014 Chris Wong
+* erased-serde 0.4.12 [MIT OR Apache-2.0]
 * errno 0.3.15 [MIT OR Apache-2.0]
     Copyright (c) 2014 Chris Wong
+* event-listener 5.4.2 [Apache-2.0 OR MIT]
+* event-listener-strategy 0.5.4 [Apache-2.0 OR MIT]
 * fallible-iterator 0.3.0 [MIT/Apache-2.0]
     Copyright (c) 2015 The rust-openssl-verify Developers
 * fallible-streaming-iterator 0.1.9 [MIT/Apache-2.0]
     Copyright (c) 2016 The fallible-streaming-iterator Developers
 * fastrand 2.5.0 [Apache-2.0 OR MIT]
-* find-msvc-tools 0.1.14 [MIT OR Apache-2.0]
+* find-msvc-tools 0.1.18 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* flate2 1.1.10 [MIT OR Apache-2.0]
+* flate2 1.1.11 [MIT OR Apache-2.0]
     Copyright (c) 2014-2026 Alex Crichton
 * fnv 1.0.7 [Apache-2.0 / MIT]
     Copyright (c) 2017 Contributors
@@ -222,7 +218,7 @@ License text 1
     Copyright (c) 2017 The foreign-types Developers
 * foreign-types-shared 0.3.1 [MIT/Apache-2.0]
     Copyright (c) 2017 The foreign-types Developers
-* form_urlencoded 1.2.2 [MIT OR Apache-2.0]
+* form_urlencoded 1.2.3 [MIT OR Apache-2.0]
     Copyright (c) 2013-2016 The rust-url developers
 * futures-channel 0.3.34 [MIT OR Apache-2.0]
     Copyright (c) 2016 Alex Crichton
@@ -248,46 +244,39 @@ License text 1
 * futures-util 0.3.34 [MIT OR Apache-2.0]
     Copyright (c) 2016 Alex Crichton
     Copyright (c) 2017 The Tokio Authors
-* gdk 0.18.2 [MIT]
-* gdk-pixbuf 0.18.5 [MIT]
-* gdk-pixbuf-sys 0.18.0 [MIT]
-* gdk-sys 0.18.2 [MIT]
-* gdkwayland-sys 0.18.2 [MIT]
-* gdkx11 0.18.2 [MIT]
-* gdkx11-sys 0.18.2 [MIT]
+* gdk 0.19.0 [MIT]
+* gdk-pixbuf 0.22.11 [MIT]
+* gdk-pixbuf-sys 0.22.9 [MIT]
+* gdk-sys 0.19.0 [MIT]
+* gdkwayland-sys 0.19.0 [MIT]
+* gdkx11 0.19.0 [MIT]
+* gdkx11-sys 0.19.0 [MIT]
 * getrandom 0.3.4 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
     Copyright (c) 2018-2025 The rust-random Project Developers
-* getrandom 0.4.3 [MIT OR Apache-2.0]
+* getrandom 0.4.4 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
     Copyright (c) 2018-2026 The rust-random Project Developers
-* gio 0.18.4 [MIT]
-* gio-sys 0.18.1 [MIT]
-* glib 0.18.5 [MIT]
-* glib-macros 0.18.5 [MIT]
-* glib-sys 0.18.1 [MIT]
+* gio 0.22.11 [MIT]
+* gio-sys 0.22.11 [MIT]
+* glib 0.22.11 [MIT]
+* glib-macros 0.22.11 [MIT]
+* glib-sys 0.22.11 [MIT]
 * glob 0.3.4 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
-* gobject-sys 0.18.0 [MIT]
-* gtk 0.18.2 [MIT]
-* gtk-sys 0.18.2 [MIT]
-* gtk3-macros 0.18.2 [MIT]
+* gobject-sys 0.22.9 [MIT]
+* gtk 0.19.0 [MIT]
+* gtk-sys 0.19.0 [MIT]
+* gtk3-macros 0.19.0 [MIT]
 * hashbrown 0.12.3 [MIT OR Apache-2.0]
     Copyright (c) 2016 Amanieu d'Antras
-* hashbrown 0.16.1 [MIT OR Apache-2.0]
+* hashbrown 0.17.2 [MIT OR Apache-2.0]
     Copyright (c) 2016 Amanieu d'Antras
-* hashbrown 0.17.1 [MIT OR Apache-2.0]
-    Copyright (c) 2016 Amanieu d'Antras
-* heck 0.4.1 [MIT OR Apache-2.0]
-    Copyright (c) 2015 The Rust Project Developers
 * heck 0.5.0 [MIT OR Apache-2.0]
     Copyright (c) 2015 The Rust Project Developers
-* hex 0.4.3 [MIT OR Apache-2.0]
-    Copyright (c) 2013-2014 The Rust Project Developers.
-    Copyright (c) 2015-2020 The rust-hex Developers
-* html5ever 0.39.0 [MIT OR Apache-2.0]
+* html5ever 0.40.1 [MIT OR Apache-2.0]
     Copyright (c) 2014 The html5ever Project Developers
-* http 1.5.0 [MIT OR Apache-2.0]
+* http 1.6.0 [MIT OR Apache-2.0]
     Copyright (c) 2017 http-rs authors
 * http-body 1.1.0 [MIT]
     Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
@@ -295,9 +284,11 @@ License text 1
     Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
 * httparse 1.10.1 [MIT OR Apache-2.0]
     Copyright (c) 2015-2025 Sean McArthur
-* hyper 1.12.0 [MIT]
+* hybrid-array 0.4.16 [MIT OR Apache-2.0]
+    Copyright (c) 2022-2026 The RustCrypto Project Developers
+* hyper 1.13.1 [MIT]
     Copyright (c) 2014-2026 Sean McArthur
-* hyper-util 0.1.21 [MIT]
+* hyper-util 0.1.22 [MIT]
     Copyright (c) 2023-2025 Sean McArthur
 * iana-time-zone 0.1.65 [MIT OR Apache-2.0]
     Copyright (c) 2020 Andrew D. Straw
@@ -309,53 +300,54 @@ License text 1
     Copyright (c) The rust-url developers
 * indexmap 1.9.3 [Apache-2.0 OR MIT]
     Copyright (c) 2016--2017
-* indexmap 2.14.0 [Apache-2.0 OR MIT]
+* indexmap 2.15.0 [Apache-2.0 OR MIT]
     Copyright (c) 2016--2017
-* indexmap 2.14.2 [Apache-2.0 OR MIT]
-    Copyright (c) 2016--2017
-* ipnet 2.12.2 [MIT OR Apache-2.0]
+* ipnet 2.12.3 [MIT OR Apache-2.0]
     Copyright 2017 Juniper Networks, Inc.
 * is_terminal_polyfill 1.70.2 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* itoa 1.0.18 [MIT OR Apache-2.0]
+* itoa 1.0.19 [MIT OR Apache-2.0]
 * jni-sys 0.3.1 [MIT OR Apache-2.0]
     Copyright (c) 2015 The rust-jni-sys Developers
 * jni-sys 0.4.1 [MIT OR Apache-2.0]
     Copyright (c) 2015 The rust-jni-sys Developers
-* js-sys 0.3.106 [MIT OR Apache-2.0]
+* js-sys 0.3.108 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
 * keyboard-types 0.8.3 [MIT OR Apache-2.0]
     Copyright (c) 2017 Pyfisch
-* libc 0.2.186 [MIT OR Apache-2.0]
-    Copyright (c) The Rust Project Developers
-* libc 0.2.190 [MIT OR Apache-2.0]
+* libc 0.2.192 [MIT OR Apache-2.0]
     Copyright (c) The Rust Project Developers
 * libdbus-sys 0.2.7 [Apache-2.0/MIT]
     Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
-* libsqlite3-sys 0.38.2 [MIT]
+* libsqlite3-sys 0.41.0 [MIT]
     Copyright (c) 2014 The rusqlite developers
+* link-section 0.19.5 [Apache-2.0 OR MIT]
 * linux-raw-sys 0.12.1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
 * lock_api 0.4.14 [MIT OR Apache-2.0]
     Copyright (c) 2016 The Rust Project Developers
-* log 0.4.34 [MIT OR Apache-2.0]
+* log 0.4.35 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
-* markup5ever 0.39.0 [MIT OR Apache-2.0]
+* markup5ever 0.40.0 [MIT OR Apache-2.0]
     Copyright (c) 2014 The html5ever Project Developers
-* memmap2 0.9.11 [MIT OR Apache-2.0]
+* memmap2 0.9.12 [MIT OR Apache-2.0]
     Copyright (c) 2015 Dan Burkert
     Copyright (c) 2020 Yevhenii Reizner
 * memoffset 0.9.1 [MIT]
     Copyright (c) 2017 Gilad Naaman
-* mime 0.3.17 [MIT OR Apache-2.0]
+* mime 0.3.18 [MIT OR Apache-2.0]
     Copyright (c) 2014 Sean McArthur
-* mio 1.2.4 [MIT]
+* mio 1.2.6 [MIT]
     Copyright (c) 2014 Carl Lerche and other MIO contributors
+* multiversion_no_op 1.0.0 [Apache-2.0 OR MIT]
+    Copyright Mozilla Foundation
 * munge 0.4.7 [MIT]
     Copyright 2024 David Koloski
 * munge_macro 0.4.7 [MIT]
     Copyright 2024 David Koloski
 * new_debug_unreachable 1.0.6 [MIT]
     Copyright (c) 2015 Jonathan Reem
+* nohash-hasher 0.2.0 [Apache-2.0 OR MIT]
+    Copyright 2018 Parity Technologies (UK) Ltd.
 * num-complex 0.4.6 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
 * num-conv 0.2.2 [MIT OR Apache-2.0]
@@ -369,50 +361,42 @@ License text 1
 * once_cell 1.21.4 [MIT OR Apache-2.0]
 * once_cell_polyfill 1.70.2 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* pango 0.18.3 [MIT]
-* pango-sys 0.18.0 [MIT]
+* pango 0.22.9 [MIT]
+* pango-sys 0.22.11 [MIT]
+* parking 2.2.1 [Apache-2.0 OR MIT]
 * parking_lot 0.12.5 [MIT OR Apache-2.0]
     Copyright (c) 2016 The Rust Project Developers
 * parking_lot_core 0.9.12 [MIT OR Apache-2.0]
     Copyright (c) 2016 The Rust Project Developers
 * percent-encoding 2.3.2 [MIT OR Apache-2.0]
     Copyright (c) 2013-2025 The rust-url developers
-* pin-project-lite 0.2.17 [Apache-2.0 OR MIT]
-* pin-project-lite 0.2.18 [Apache-2.0 OR MIT]
+* pin-project-lite 0.2.19 [Apache-2.0 OR MIT]
 * pkg-config 0.3.34 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* plist 1.10.1 [MIT]
+* plist 1.11.0 [MIT]
     Copyright (c) 2015 Edward Barnard
-* png 0.17.16 [MIT OR Apache-2.0]
-    Copyright (c) 2015 nwin
 * png 0.18.1 [MIT OR Apache-2.0]
     Copyright (c) 2015 nwin
 * portable-atomic 1.15.0 [Apache-2.0 OR MIT]
 * portable-atomic-util 0.2.8 [Apache-2.0 OR MIT]
 * powerfmt 0.2.1 [MIT OR Apache-2.0]
     Copyright (c) 2023 Jacob Pratt et al.
-* proc-macro-crate 1.3.1 [MIT OR Apache-2.0]
-* proc-macro-crate 2.0.2 [MIT OR Apache-2.0]
 * proc-macro-crate 3.5.0 [MIT OR Apache-2.0]
-* proc-macro2 1.0.106 [MIT OR Apache-2.0]
 * proc-macro2 1.0.107 [MIT OR Apache-2.0]
 * ptr_meta 0.3.2 [MIT]
     Copyright 2021 David Koloski
 * ptr_meta_derive 0.3.2 [MIT]
     Copyright 2021 David Koloski
-* quote 1.0.45 [MIT OR Apache-2.0]
 * quote 1.0.47 [MIT OR Apache-2.0]
 * rancor 0.1.3 [MIT]
     Copyright 2023 David Koloski
 * rawpointer 0.2.1 [MIT/Apache-2.0]
     Copyright (c) 2015
-* ref-cast 1.0.27 [MIT OR Apache-2.0]
-* ref-cast-impl 1.0.27 [MIT OR Apache-2.0]
-* regex 1.13.1 [MIT OR Apache-2.0]
+* regex 1.13.2 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
-* regex-automata 0.4.18 [MIT OR Apache-2.0]
+* regex-automata 0.4.19 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
-* regex-syntax 0.8.11 [MIT OR Apache-2.0]
+* regex-syntax 0.8.12 [MIT OR Apache-2.0]
     Copyright (c) 2014 The Rust Project Developers
 * rend 0.5.4 [MIT]
     Copyright 2021 David Koloski
@@ -422,71 +406,66 @@ License text 1
     Copyright 2021 David Koloski
 * rkyv_derive 0.8.18 [MIT]
     Copyright 2021 David Koloski
-* rusqlite 0.40.2 [MIT]
+* rusqlite 0.44.0 [MIT]
     Copyright (c) 2014 The rusqlite developers
-* rustc-hash 2.1.1 [Apache-2.0 OR MIT]
+* rustc-hash 2.1.5 [Apache-2.0 OR MIT]
 * rustc_version 0.4.1 [MIT OR Apache-2.0]
     Copyright (c) 2016 The Rust Project Developers
-* rustix 1.1.6 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
+* rustix 1.1.7 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
 * rustversion 1.0.23 [MIT OR Apache-2.0]
 * scopeguard 1.2.0 [MIT OR Apache-2.0]
     Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 * semver 1.0.28 [MIT OR Apache-2.0]
-* serde 1.0.228 [MIT OR Apache-2.0]
+* serde 1.0.230 [MIT OR Apache-2.0]
+* serde-saphyr 3.1.0 [MIT OR Apache-2.0]
 * serde-untagged 0.1.9 [MIT OR Apache-2.0]
-* serde_core 1.0.228 [MIT OR Apache-2.0]
-* serde_derive 1.0.228 [MIT OR Apache-2.0]
+* serde_core 1.0.230 [MIT OR Apache-2.0]
+* serde_derive 1.0.230 [MIT OR Apache-2.0]
 * serde_derive_internals 0.29.1 [MIT OR Apache-2.0]
-* serde_json 1.0.149 [MIT OR Apache-2.0]
+* serde_json 1.0.157 [MIT OR Apache-2.0]
 * serde_path_to_error 0.1.20 [MIT OR Apache-2.0]
 * serde_repr 0.1.21 [MIT OR Apache-2.0]
-* serde_spanned 0.6.9 [MIT OR Apache-2.0]
+* serde_spanned 1.1.3 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* serde_spanned 1.1.2 [MIT OR Apache-2.0]
-    Copyright (c) Individual contributors
-* serde_with 3.22.0 [MIT OR Apache-2.0]
+* serde_with 3.25.0 [MIT OR Apache-2.0]
     Copyright (c) 2015
-* serde_with_macros 3.22.0 [MIT OR Apache-2.0]
+* serde_with_macros 3.25.0 [MIT OR Apache-2.0]
     Copyright (c) 2015
-* serde_yaml 0.9.34+deprecated [MIT OR Apache-2.0]
-* servo_arc 0.4.3 [MIT OR Apache-2.0]
-* sha2 0.10.9 [MIT OR Apache-2.0]
+* servo_arc 0.5.0 [MIT OR Apache-2.0]
+* sha2 0.11.3 [MIT OR Apache-2.0]
     Copyright (c) 2006-2009 Graydon Hoare
     Copyright (c) 2009-2013 Mozilla Foundation
     Copyright (c) 2016 Artyom Pavlov
-* siphasher 1.0.4 [MIT OR Apache-2.0]
-* siphasher 1.0.5 [MIT OR Apache-2.0]
+    Copyright (c) 2016-2026 The RustCrypto Project Developers
+* siphasher 1.0.6 [MIT OR Apache-2.0]
 * slab 0.4.12 [MIT]
     Copyright (c) 2019 Carl Lerche
-* smallvec 1.16.2 [MIT OR Apache-2.0]
+* smallvec 1.16.7 [MIT OR Apache-2.0]
     Copyright (c) 2018 The Servo Project Developers
-* socket2 0.6.5 [MIT OR Apache-2.0]
+* socket2 0.6.7 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* softbuffer 0.4.8 [MIT OR Apache-2.0]
-    Copyright 2022 Kirill Chibisov
 * stable_deref_trait 1.2.1 [MIT OR Apache-2.0]
     Copyright (c) 2017 Robert Grosse
-* string_cache 0.9.0 [MIT OR Apache-2.0]
+* string_cache 0.11.0 [MIT OR Apache-2.0]
     Copyright (c) 2012-2013 Mozilla Foundation
-* string_cache_codegen 0.6.1 [MIT OR Apache-2.0]
+* string_cache_codegen 0.11.2 [MIT OR Apache-2.0]
     Copyright (c) 2012-2013 Mozilla Foundation
-* swift-rs 1.0.8 [MIT OR Apache-2.0]
+* swift-rs 1.0.9 [MIT OR Apache-2.0]
     Copyright (c) 2023 The swift-rs Developers
-* syn 1.0.109 [MIT OR Apache-2.0]
-* syn 2.0.117 [MIT OR Apache-2.0]
 * syn 2.0.119 [MIT OR Apache-2.0]
-* syn 3.0.6 [MIT OR Apache-2.0]
+* syn 3.0.10 [MIT OR Apache-2.0]
 * synstructure 0.14.0 [MIT]
     Copyright 2016 Nika Layzell
-* system-deps 6.2.2 [MIT OR Apache-2.0]
+* system-deps 7.0.8 [MIT OR Apache-2.0]
+* system-deps 9.0.1 [MIT OR Apache-2.0]
 * tempfile 3.27.0 [MIT OR Apache-2.0]
     Copyright (c) 2015 Steven Allen
 * tendril 0.5.1 [MIT OR Apache-2.0]
     Copyright (c) 2015 Keegan McAllister
 * thiserror 1.0.69 [MIT OR Apache-2.0]
-* thiserror 2.0.21 [MIT OR Apache-2.0]
+* thiserror 2.0.24 [MIT OR Apache-2.0]
 * thiserror-impl 1.0.69 [MIT OR Apache-2.0]
-* thiserror-impl 2.0.21 [MIT OR Apache-2.0]
+* thiserror-impl 2.0.24 [MIT OR Apache-2.0]
 * time 0.3.55 [MIT OR Apache-2.0]
     Copyright (c) Jacob Pratt et al.
 * time-core 0.1.9 [MIT OR Apache-2.0]
@@ -494,25 +473,15 @@ License text 1
 * time-macros 0.2.32 [MIT OR Apache-2.0]
     Copyright (c) Jacob Pratt et al.
 * tinyvec 1.13.3 [Zlib OR Apache-2.0 OR MIT]
-* toml 0.8.2 [MIT OR Apache-2.0]
+* toml 1.2.3+spec-1.1.0 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* toml 1.1.7+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_datetime 1.1.3+spec-1.1.0 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* toml_datetime 0.6.11 [MIT OR Apache-2.0]
+* toml_edit 0.25.22+spec-1.1.0 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* toml_datetime 0.6.3 [MIT OR Apache-2.0]
-    Copyright (c) 2014 Alex Crichton
-* toml_datetime 1.1.2+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_parser 1.1.7+spec-1.1.0 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
-* toml_edit 0.19.15 [MIT OR Apache-2.0]
-    Copyright (c) Individual contributors
-* toml_edit 0.20.2 [MIT OR Apache-2.0]
-    Copyright (c) Individual contributors
-* toml_edit 0.25.16+spec-1.1.0 [MIT OR Apache-2.0]
-    Copyright (c) Individual contributors
-* toml_parser 1.1.4+spec-1.1.0 [MIT OR Apache-2.0]
-    Copyright (c) Individual contributors
-* toml_writer 1.1.3+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_writer 1.2.0+spec-1.1.0 [MIT OR Apache-2.0]
     Copyright (c) Individual contributors
 * tower 0.5.3 [MIT]
     Copyright (c) 2019 Tower Contributors
@@ -522,70 +491,67 @@ License text 1
     Copyright (c) 2019 Tower Contributors
 * tower-service 0.3.3 [MIT]
     Copyright (c) 2019 Tower Contributors
-* tracing 0.1.44 [MIT]
+* tracing 0.1.45 [MIT]
     Copyright (c) 2019 Tokio Contributors
-* tracing-core 0.1.36 [MIT]
+* tracing-core 0.1.37 [MIT]
     Copyright (c) 2019 Tokio Contributors
 * try-lock 0.2.5 [MIT]
     Copyright (c) 2016 Alex Crichton
     Copyright (c) 2018-2023 Sean McArthur
 * typeid 1.0.3 [MIT OR Apache-2.0]
-* unicode-ident 1.0.24 [(MIT OR Apache-2.0) AND Unicode-3.0]
 * unicode-ident 1.0.27 [(MIT OR Apache-2.0) AND Unicode-3.0]
-* unicode-segmentation 1.13.3 [MIT OR Apache-2.0]
+* unicode-segmentation 1.14.0 [MIT OR Apache-2.0]
     Copyright (c) 2015 The Rust Project Developers
-* unsafe-libyaml 0.2.11 [MIT]
-* url 2.5.8 [MIT OR Apache-2.0]
+* unicode-width 0.2.3 [MIT OR Apache-2.0]
+    Copyright (c) 2015 The Rust Project Developers
+* url 2.5.9 [MIT OR Apache-2.0]
     Copyright (c) 2013-2025 The rust-url developers
-* utf8_iter 1.0.4 [Apache-2.0 OR MIT]
+* utf8_iter 1.1.0 [Apache-2.0 OR MIT]
     Copyright Mozilla Foundation
 * utf8parse 0.2.2 [Apache-2.0 OR MIT]
     Copyright (c) 2016 Joe Wilm
-* uuid 1.27.0 [Apache-2.0 OR MIT]
-    Copyright (c) 2014 The Rust Project Developers
-    Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
-* uuid 1.29.3 [Apache-2.0 OR MIT]
+* utf_types 1.0.0 [Apache-2.0 OR MIT]
+    Copyright Mozilla Foundation
+* uuid 1.30.0 [Apache-2.0 OR MIT]
     Copyright (c) 2014 The Rust Project Developers
     Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 * vcpkg 0.2.15 [MIT/Apache-2.0]
     Copyright (c) 2017 Jim McGrath
-* version-compare 0.2.1 [MIT]
+* version-compare 0.2.2 [MIT]
     Copyright (c) 2017 Tim Visée
 * want 0.3.2 [MIT]
     Copyright (c) 2018-2019 Sean McArthur
 * wasi 0.11.1+wasi-snapshot-preview1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
 * wasip2 1.0.4+wasi-0.2.12 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
-* wasm-bindgen 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen 0.2.131 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* wasm-bindgen-futures 0.4.79 [MIT OR Apache-2.0]
+* wasm-bindgen-futures 0.4.81 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* wasm-bindgen-macro 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-macro 0.2.131 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* wasm-bindgen-macro-support 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-macro-support 0.2.131 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* wasm-bindgen-shared 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-shared 0.2.131 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
 * wasm-streams 0.5.0 [MIT OR Apache-2.0]
-* web-sys 0.3.106 [MIT OR Apache-2.0]
+* web-sys 0.3.108 [MIT OR Apache-2.0]
     Copyright (c) 2014 Alex Crichton
-* web_atoms 0.2.6 [MIT OR Apache-2.0]
+* web_atoms 0.3.0 [MIT OR Apache-2.0]
     Copyright (c) 2014 The html5ever Project Developers
-* webkit2gtk 2.0.2 [MIT]
+* webkit2gtk 3.1.0 [MIT]
     Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
     Copyright (c) 2017-2021, The Gtk-rs Project Developers.
     Copyright (c) 2021, Tauri Programme within The Commons Conservancy
-* webkit2gtk-sys 2.0.2 [MIT]
+* webkit2gtk-sys 3.1.0 [MIT]
     Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
 * winapi 0.3.9 [MIT/Apache-2.0]
     Copyright (c) 2015-2018 The winapi-rs Developers
-* winnow 0.5.40 [MIT]
-* winnow 1.0.4 [MIT]
+* winnow 1.0.5 [MIT]
 * winreg 0.56.0 [MIT]
     Copyright (c) 2015 Igor Shaula
 * wit-bindgen 0.57.1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
 * x11 2.21.0 [MIT]
 * x11-dl 2.21.0 [MIT]
-* zmij 1.0.21 [MIT]
 * zmij 1.0.23 [MIT]
 
 Permission is hereby granted, free of charge, to any
@@ -615,61 +581,55 @@ DEALINGS IN THE SOFTWARE.
 ========================================================================
 License text 2
 ========================================================================
+* async-channel 2.5.0 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
 * atomic-waker 1.1.2 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* autocfg 1.5.1 [Apache-2.0 OR MIT]
+* autocfg 1.5.2 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * base64 0.21.7 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* base64 0.22.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
 * base64 0.23.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* bit-set 0.8.0 [Apache-2.0 OR MIT]
+* bit-set 0.11.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* bit-vec 0.8.0 [Apache-2.0 OR MIT]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* bitflags 1.3.2 [MIT/Apache-2.0]
+* bit-vec 0.10.2 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * bitflags 2.13.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* block-buffer 0.10.4 [MIT OR Apache-2.0]
+* block-buffer 0.12.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* bs58 0.5.1 [MIT/Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* bumpalo 3.20.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* bumpalo 3.20.3 [MIT OR Apache-2.0]
+* bumpalo 3.20.4 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * camino 1.2.6 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* cc 1.6.0 [MIT OR Apache-2.0]
+* cc 1.16.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* cfg-expr 0.15.8 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* cfg-if 1.0.4 [MIT OR Apache-2.0]
+* cfg-expr 0.20.11 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * cfg-if 1.0.5 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* cookie 0.18.2 [MIT OR Apache-2.0]
+* concurrent-queue 2.5.0 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* const-oid 0.10.3 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* cookie 0.18.4 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2014 Alex Chricton
     Copyright 2017 Sergio Benitez
@@ -685,7 +645,10 @@ License text 2
 * core-graphics-types 0.2.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* cpufeatures 0.2.17 [MIT OR Apache-2.0]
+* core_detect 1.0.0 [MIT/Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* cpufeatures 0.3.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * crossbeam-channel 0.5.17 [MIT OR Apache-2.0]
@@ -694,19 +657,13 @@ License text 2
 * crossbeam-utils 0.8.23 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* crypto-common 0.1.7 [MIT OR Apache-2.0]
+* crypto-common 0.2.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* defmt 1.1.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* defmt-macros 1.1.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* deranged 0.5.8 [MIT OR Apache-2.0]
+* deranged 0.5.9 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2024 Jacob Pratt et al.
-* digest 0.10.7 [MIT OR Apache-2.0]
+* digest 0.11.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * displaydoc 0.2.7 [MIT OR Apache-2.0]
@@ -715,31 +672,37 @@ License text 2
 * embed_plist 1.2.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* equivalent 1.0.2 [Apache-2.0 OR MIT]
+* encoding_rs 0.8.44 [(Apache-2.0 OR MIT) AND BSD-3-Clause]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* encoding_rs_io 0.1.8 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * equivalent 1.0.3 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* errno 0.3.14 [MIT OR Apache-2.0]
+* errno 0.3.15 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* errno 0.3.15 [MIT OR Apache-2.0]
+* event-listener 5.4.2 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* event-listener-strategy 0.5.4 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * fastrand 2.5.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* find-msvc-tools 0.1.14 [MIT OR Apache-2.0]
+* find-msvc-tools 0.1.18 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* flate2 1.1.10 [MIT OR Apache-2.0]
+* flate2 1.1.11 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * fnv 1.0.7 [Apache-2.0 / MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* form_urlencoded 1.2.2 [MIT OR Apache-2.0]
+* form_urlencoded 1.2.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * futures-channel 0.3.34 [MIT OR Apache-2.0]
@@ -780,28 +743,25 @@ License text 2
 * hashbrown 0.12.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* hashbrown 0.16.1 [MIT OR Apache-2.0]
+* hashbrown 0.17.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* hashbrown 0.17.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* hashlink 0.12.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* heck 0.4.1 [MIT OR Apache-2.0]
+* hashlink 0.12.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * heck 0.5.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* html5ever 0.39.0 [MIT OR Apache-2.0]
+* html5ever 0.40.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* http 1.5.0 [MIT OR Apache-2.0]
+* http 1.6.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2017 http-rs authors
 * httparse 1.10.1 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* hybrid-array 0.4.16 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * iana-time-zone 0.1.65 [MIT OR Apache-2.0]
@@ -819,25 +779,22 @@ License text 2
 * indexmap 1.9.3 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* indexmap 2.14.0 [Apache-2.0 OR MIT]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* indexmap 2.14.2 [Apache-2.0 OR MIT]
+* indexmap 2.15.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * jni 0.21.1 [MIT/Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* js-sys 0.3.106 [MIT OR Apache-2.0]
+* js-sys 0.3.108 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* jsonptr 0.7.1 [MIT OR Apache-2.0]
+* jsonptr 0.8.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2024 Chance Dinkins
 * keyboard-types 0.8.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* libappindicator 0.9.0 [Apache-2.0 OR MIT]
+* libappindicator 0.10.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * linux-raw-sys 0.12.1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
@@ -846,25 +803,31 @@ License text 2
 * lock_api 0.4.14 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* log 0.4.34 [MIT OR Apache-2.0]
+* log 0.4.35 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* markup5ever 0.39.0 [MIT OR Apache-2.0]
+* markup5ever 0.40.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * matrixmultiply 0.3.11 [MIT/Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* memmap2 0.9.11 [MIT OR Apache-2.0]
+* memmap2 0.9.12 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [2015] [Dan Burkert]
-* mime 0.3.17 [MIT OR Apache-2.0]
+* mime 0.3.18 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* muda 0.20.0 [Apache-2.0 OR MIT]
+* muda 0.22.3 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* multiversion_no_op 1.0.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * ndarray 0.17.2 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* nohash-hasher 0.2.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * num-complex 0.4.6 [MIT OR Apache-2.0]
@@ -885,6 +848,9 @@ License text 2
 * ort-sys 2.0.0-rc.15 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
+* parking 2.2.1 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
 * parking_lot 0.12.5 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
@@ -897,31 +863,22 @@ License text 2
 * pkg-config 0.3.34 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* png 0.17.16 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
 * png 0.18.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * powerfmt 0.2.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2023 Jacob Pratt et al.
-* proc-macro-error 1.0.4 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright 2019-2020 CreepySkeleton <creepy-skeleton@yandex.ru>
-* proc-macro-error-attr 1.0.4 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright 2019-2020 CreepySkeleton <creepy-skeleton@yandex.ru>
 * rawpointer 0.2.1 [MIT/Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* regex 1.13.1 [MIT OR Apache-2.0]
+* regex 1.13.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* regex-automata 0.4.18 [MIT OR Apache-2.0]
+* regex-automata 0.4.19 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* regex-syntax 0.8.11 [MIT OR Apache-2.0]
+* regex-syntax 0.8.12 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * reqwest 0.13.5 [MIT OR Apache-2.0]
@@ -930,16 +887,16 @@ License text 2
 * rustc_version 0.4.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* rustix 1.1.6 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
+* rustix 1.1.7 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * scopeguard 1.2.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* serde_with 3.22.0 [MIT OR Apache-2.0]
+* serde_with 3.25.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* serde_with_macros 3.22.0 [MIT OR Apache-2.0]
+* serde_with_macros 3.25.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * serialize-to-javascript 0.1.2 [MIT OR Apache-2.0]
@@ -948,22 +905,19 @@ License text 2
 * serialize-to-javascript-impl 0.1.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* servo_arc 0.4.3 [MIT OR Apache-2.0]
+* servo_arc 0.5.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* sha2 0.10.9 [MIT OR Apache-2.0]
+* sha2 0.11.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* siphasher 1.0.4 [MIT OR Apache-2.0]
+* siphasher 1.0.6 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* siphasher 1.0.5 [MIT OR Apache-2.0]
+* smallvec 1.16.7 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* smallvec 1.16.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* socket2 0.6.5 [MIT OR Apache-2.0]
+* socket2 0.6.7 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * stable_deref_trait 1.2.1 [MIT OR Apache-2.0]
@@ -972,16 +926,16 @@ License text 2
 * static_assertions 1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* string_cache 0.9.0 [MIT OR Apache-2.0]
+* string_cache 0.11.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* string_cache_codegen 0.6.1 [MIT OR Apache-2.0]
+* string_cache_codegen 0.11.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* syn 1.0.109 [MIT OR Apache-2.0]
+* system-deps 7.0.8 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* system-deps 6.2.2 [MIT OR Apache-2.0]
+* system-deps 9.0.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * tao-macros 0.1.4 [MIT OR Apache-2.0]
@@ -996,28 +950,28 @@ License text 2
 * tinyvec 1.13.3 [Zlib OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* toml_datetime 0.6.3 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* tray-icon 0.25.1 [MIT OR Apache-2.0]
+* tray-icon 0.27.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * typenum 1.20.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2014 Paho Lurie-Gregg
-* unicode-segmentation 1.13.3 [MIT OR Apache-2.0]
+* unicode-segmentation 1.14.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* url 2.5.8 [MIT OR Apache-2.0]
+* unicode-width 0.2.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* utf8_iter 1.0.4 [Apache-2.0 OR MIT]
+* url 2.5.9 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* uuid 1.27.0 [Apache-2.0 OR MIT]
+* utf8_iter 1.1.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* uuid 1.29.3 [Apache-2.0 OR MIT]
+* utf_types 1.0.0 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright [yyyy] [name of copyright owner]
+* uuid 1.30.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * vcpkg 0.2.15 [MIT/Apache-2.0]
@@ -1032,28 +986,28 @@ License text 2
 * wasip2 1.0.4+wasi-0.2.12 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wasm-bindgen 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen 0.2.131 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wasm-bindgen-futures 0.4.79 [MIT OR Apache-2.0]
+* wasm-bindgen-futures 0.4.81 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wasm-bindgen-macro 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-macro 0.2.131 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wasm-bindgen-macro-support 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-macro-support 0.2.131 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wasm-bindgen-shared 0.2.129 [MIT OR Apache-2.0]
+* wasm-bindgen-shared 0.2.131 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* web-sys 0.3.106 [MIT OR Apache-2.0]
+* web-sys 0.3.108 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * web-time 1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2023 dAxpeDDa
-* web_atoms 0.2.6 [MIT OR Apache-2.0]
+* web_atoms 0.3.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * window-vibrancy 0.8.1 [Apache-2.0 OR MIT]
@@ -1077,6 +1031,9 @@ License text 2
 * windows-interface 0.59.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
+* windows-link 0.101.0 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright (c) Microsoft Corporation.
 * windows-link 0.2.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
@@ -1089,19 +1046,16 @@ License text 2
 * windows-strings 0.5.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows-sys 0.45.0 [MIT OR Apache-2.0]
+* windows-sys 0.101.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows-sys 0.60.2 [MIT OR Apache-2.0]
+* windows-sys 0.45.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows-sys 0.61.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows-targets 0.42.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
-* windows-targets 0.53.5 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows-threading 0.2.1 [MIT OR Apache-2.0]
@@ -1113,52 +1067,28 @@ License text 2
 * windows_aarch64_gnullvm 0.42.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows_aarch64_gnullvm 0.53.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
 * windows_aarch64_msvc 0.42.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
-* windows_aarch64_msvc 0.53.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows_i686_gnu 0.42.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows_i686_gnu 0.53.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
-* windows_i686_gnullvm 0.53.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
 * windows_i686_msvc 0.42.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
-* windows_i686_msvc 0.53.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows_x86_64_gnu 0.42.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows_x86_64_gnu 0.53.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
 * windows_x86_64_gnullvm 0.42.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
-* windows_x86_64_gnullvm 0.53.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
 * windows_x86_64_msvc 0.42.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) Microsoft Corporation.
-* windows_x86_64_msvc 0.53.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright (c) Microsoft Corporation.
 * wit-bindgen 0.57.1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* wry 0.57.0 [Apache-2.0 OR MIT]
+* wry 0.58.2 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 
@@ -1367,25 +1297,21 @@ limitations under the License.
 ========================================================================
 License text 3
 ========================================================================
-* anyhow 1.0.104 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
 * anyhow 1.0.105 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * dtoa 1.0.11 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * dyn-clone 1.0.20 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* erased-serde 0.4.10 [MIT OR Apache-2.0]
+* erased-serde 0.4.12 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * fdeflate 0.3.7 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* field-offset 0.3.6 [MIT OR Apache-2.0]
+* field-offset 0.3.7 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* itoa 1.0.18 [MIT OR Apache-2.0]
+* itoa 1.0.19 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* libc 0.2.186 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* libc 0.2.190 [MIT OR Apache-2.0]
+* libc 0.2.192 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * miniz_oxide 0.8.9 [MIT OR Zlib OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
@@ -1397,29 +1323,19 @@ License text 3
     (c) You must retain, in the Source form of any Derivative Works
 * num_enum_derive 0.7.6 [BSD-3-Clause OR MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* pin-project-lite 0.2.17 [Apache-2.0 OR MIT]
-    (c) You must retain, in the Source form of any Derivative Works
-* pin-project-lite 0.2.18 [Apache-2.0 OR MIT]
+* pin-project-lite 0.2.19 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
 * portable-atomic 1.15.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
 * portable-atomic-util 0.2.8 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* proc-macro2 1.0.106 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
 * proc-macro2 1.0.107 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* quote 1.0.45 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * quote 1.0.47 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * raw-window-handle 0.6.2 [MIT OR Apache-2.0 OR Zlib]
     (c) You must retain, in the Source form of any Derivative Works
-* ref-cast 1.0.27 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* ref-cast-impl 1.0.27 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* rustc-hash 2.1.1 [Apache-2.0 OR MIT]
+* rustc-hash 2.1.5 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
 * rustversion 1.0.23 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
@@ -1427,59 +1343,57 @@ License text 3
     (c) You must retain, in the Source form of any Derivative Works
 * semver 1.0.28 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* serde 1.0.228 [MIT OR Apache-2.0]
+* serde 1.0.230 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+* serde-saphyr 3.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * serde-untagged 0.1.9 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* serde_core 1.0.228 [MIT OR Apache-2.0]
+* serde_core 1.0.230 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* serde_derive 1.0.228 [MIT OR Apache-2.0]
+* serde_derive 1.0.230 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * serde_derive_internals 0.29.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* serde_json 1.0.149 [MIT OR Apache-2.0]
+* serde_json 1.0.157 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * serde_path_to_error 0.1.20 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * serde_repr 0.1.21 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* serde_yaml 0.9.34+deprecated [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
 * simdutf8 0.1.5 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* syn 2.0.117 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * syn 2.0.119 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* syn 3.0.6 [MIT OR Apache-2.0]
+* syn 3.0.10 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* sync_wrapper 1.0.2 [Apache-2.0]
+* sync_wrapper 1.0.3 [Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri 2.12.1 [Apache-2.0 OR MIT]
+* tauri 2.13.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-build 2.7.1 [Apache-2.0 OR MIT]
+* tauri-build 2.8.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-codegen 2.7.1 [Apache-2.0 OR MIT]
+* tauri-codegen 2.8.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-macros 2.7.1 [Apache-2.0 OR MIT]
+* tauri-macros 2.8.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-plugin-dialog 2.7.3 [Apache-2.0 OR MIT]
+* tauri-plugin-dialog 2.9.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-plugin-fs 2.7.0 [Apache-2.0 OR MIT]
+* tauri-plugin-fs 2.8.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-runtime 2.12.1 [Apache-2.0 OR MIT]
+* tauri-runtime 2.13.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-runtime-wry 2.12.1 [Apache-2.0 OR MIT]
+* tauri-runtime-wry 2.14.0 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
-* tauri-utils 2.10.1 [Apache-2.0 OR MIT]
+* tauri-utils 2.11.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
 * thiserror 1.0.69 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* thiserror 2.0.21 [MIT OR Apache-2.0]
+* thiserror 2.0.24 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * thiserror-impl 1.0.69 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
-* thiserror-impl 2.0.21 [MIT OR Apache-2.0]
+* thiserror-impl 2.0.24 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * time 0.3.55 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
@@ -1488,8 +1402,6 @@ License text 3
 * time-macros 0.2.32 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
 * typeid 1.0.3 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-* unicode-ident 1.0.24 [(MIT OR Apache-2.0) AND Unicode-3.0]
     (c) You must retain, in the Source form of any Derivative Works
 * unicode-ident 1.0.27 [(MIT OR Apache-2.0) AND Unicode-3.0]
     (c) You must retain, in the Source form of any Derivative Works
@@ -1678,37 +1590,35 @@ END OF TERMS AND CONDITIONS
 ========================================================================
 License text 4
 ========================================================================
-* bs58 0.5.1 [MIT/Apache-2.0]
-    Copyright (c) 2016 The roaring-rs developers.
 * castaway 0.2.4 [MIT]
     Copyright (c) 2021 Stephen M. Coakley
 * cfb 0.14.0 [MIT]
     Copyright (c) 2017 Matthew D. Steele
 * compact_str 0.9.1 [MIT]
     Copyright (c) 2021 Parker Timmerman
-* crc32fast 1.5.0 [MIT OR Apache-2.0]
+* crc32fast 1.5.6 [MIT OR Apache-2.0]
     Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
-* darling 0.23.0 [MIT]
+* darling 0.24.1 [MIT]
     Copyright (c) 2017 Ted Driggs
-* darling_core 0.23.0 [MIT]
+* darling_core 0.24.1 [MIT]
     Copyright (c) 2017 Ted Driggs
-* darling_macro 0.23.0 [MIT]
+* darling_macro 0.24.1 [MIT]
     Copyright (c) 2017 Ted Driggs
 * embed_plist 1.2.2 [MIT OR Apache-2.0]
     Copyright (c) 2020 Nikolai Vazquez
 * fdeflate 0.3.7 [MIT OR Apache-2.0]
-* field-offset 0.3.6 [MIT OR Apache-2.0]
+* field-offset 0.3.7 [MIT OR Apache-2.0]
     Copyright (c) 2016-2021 Diggory Blake, and other contributors.
-* ico 0.5.0 [MIT]
+* ico 0.6.0 [MIT]
     Copyright (c) 2018 Matthew D. Steele
 * ident_case 1.0.1 [MIT/Apache-2.0]
 * infer 0.22.0 [MIT]
     Copyright (c) 2019 Bojan
-* json-patch 4.2.0 [MIT/Apache-2.0]
+* json-patch 5.0.0 [MIT/Apache-2.0]
     Copyright (c) 2017 Ivan Dubrov
-* jsonptr 0.7.1 [MIT OR Apache-2.0]
+* jsonptr 0.8.2 [MIT OR Apache-2.0]
     Copyright (c) 2022 Chance Dinkins
-* libappindicator 0.9.0 [Apache-2.0 OR MIT]
+* libappindicator 0.10.0 [Apache-2.0 OR MIT]
     Copyright (c) 2017-2021 qDot
     Copyright (c) 2021 Tauri Apps Contributors
 * libredox 0.1.25 [MIT]
@@ -1723,7 +1633,7 @@ License text 4
     Copyright (c) 2017-2024 oyvindln
     Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
     Copyright 2013-2014 RAD Game Tools and Valve Software
-* muda 0.20.0 [Apache-2.0 OR MIT]
+* muda 0.22.3 [Apache-2.0 OR MIT]
     Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
 * ort 2.0.0-rc.15 [MIT OR Apache-2.0]
     Copyright (c) 2020 Nicolas Bigaouette
@@ -1733,25 +1643,17 @@ License text 4
     Copyright (c) 2023-2026 pyke.io
 * precomputed-hash 0.1.1 [MIT]
     Copyright (c) 2017 Emilio Cobos Álvarez
-* proc-macro-error 1.0.4 [MIT OR Apache-2.0]
-    Copyright (c) 2019-2020 CreepySkeleton
-* proc-macro-error-attr 1.0.4 [MIT OR Apache-2.0]
-    Copyright (c) 2019-2020 CreepySkeleton
 * raw-window-handle 0.6.2 [MIT OR Apache-2.0 OR Zlib]
     Copyright (c) 2019 Osspial
 * redox_syscall 0.5.18 [MIT]
     Copyright (c) 2017 Redox OS Developers
-* rfd 0.16.0 [MIT]
+* rfd 0.18.0 [MIT]
     Copyright (c) 2022 Bartłomiej Maryńczak
 * rmp 0.8.15 [MIT]
     Copyright (c) 2017 Evgeny Safronov
 * rmp-serde 1.3.1 [MIT]
     Copyright (c) 2017 Evgeny Safronov
 * schemars 0.8.22 [MIT]
-    Copyright (c) 2019 Graham Esau
-* schemars 0.9.0 [MIT]
-    Copyright (c) 2019 Graham Esau
-* schemars 1.2.2 [MIT]
     Copyright (c) 2019 Graham Esau
 * schemars_derive 0.8.22 [MIT]
     Copyright (c) 2019 Graham Esau
@@ -1762,35 +1664,35 @@ License text 4
 * simd-adler32 0.3.10 [MIT]
     Copyright (c) [2021] [Marvin Countryman]
 * simdutf8 0.1.5 [MIT OR Apache-2.0]
-* sqlite-wasm-rs 0.5.5 [MIT]
+* sqlite-wasm-rs 0.7.1 [MIT]
     Copyright (c) 2024 Spxg
 * static_assertions 1.1.0 [MIT OR Apache-2.0]
     Copyright (c) 2017 Nikolai Vazquez
 * tao-macros 0.1.4 [MIT OR Apache-2.0]
     Copyright (c) 2022 - Present Tauri Apps Contributors
-* tauri 2.12.1 [Apache-2.0 OR MIT]
+* tauri 2.13.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-build 2.7.1 [Apache-2.0 OR MIT]
+* tauri-build 2.8.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-codegen 2.7.1 [Apache-2.0 OR MIT]
+* tauri-codegen 2.8.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-macros 2.7.1 [Apache-2.0 OR MIT]
+* tauri-macros 2.8.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-plugin-dialog 2.7.3 [Apache-2.0 OR MIT]
+* tauri-plugin-dialog 2.9.0 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-plugin-fs 2.7.0 [Apache-2.0 OR MIT]
+* tauri-plugin-fs 2.8.0 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-runtime 2.12.1 [Apache-2.0 OR MIT]
+* tauri-runtime 2.13.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-runtime-wry 2.12.1 [Apache-2.0 OR MIT]
+* tauri-runtime-wry 2.14.0 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tauri-utils 2.10.1 [Apache-2.0 OR MIT]
+* tauri-utils 2.11.1 [Apache-2.0 OR MIT]
     Copyright (c) 2017 - Present Tauri Apps Contributors
-* tokio 1.53.2 [MIT]
+* tokio 1.55.0 [MIT]
     Copyright (c) Tokio Contributors
-* tokio-util 0.7.19 [MIT]
+* tokio-util 0.7.20 [MIT]
     Copyright (c) Tokio Contributors
-* tray-icon 0.25.1 [MIT OR Apache-2.0]
+* tray-icon 0.27.0 [MIT OR Apache-2.0]
     Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
 * urlpattern 0.6.0 [MIT]
     Copyright (c) 2021 the Deno authors
@@ -1798,18 +1700,19 @@ License text 4
     Copyright (c) 2023 dAxpeDDa
 * window-vibrancy 0.8.1 [Apache-2.0 OR MIT]
     Copyright (c) 2020-2022 Tauri Programme within The Commons Conservancy
-* wry 0.57.0 [Apache-2.0 OR MIT]
+* wry 0.58.2 [Apache-2.0 OR MIT]
     Copyright (c) 2020-2023 Ngo Iok Ui & Tauri Programme within The Commons Conservancy
 
 MIT License
-Copyright (c) 2016 The roaring-rs developers.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so, subject to the following conditions:
+Copyright (c) 2021 Stephen M. Coakley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
@@ -1827,17 +1730,15 @@ License text 5
 ========================================================================
 * aho-corasick 1.1.5 [Unlicense OR MIT]
     Copyright (c) 2015 Andrew Gallant
-* android_system_properties 0.1.6 [MIT OR Apache-2.0]
+* android_system_properties 0.1.7 [MIT OR Apache-2.0]
     Copyright (c) 2013 Nicolas Silva
 * base64 0.21.7 [MIT OR Apache-2.0]
     Copyright (c) 2015 Alice Maz
-* base64 0.22.1 [MIT OR Apache-2.0]
-    Copyright (c) 2015 Alice Maz
 * base64 0.23.1 [MIT OR Apache-2.0]
     Copyright (c) 2025 Alice Maz, Marshall Pierce
-* byteorder 1.5.0 [Unlicense OR MIT]
+* byteorder 1.5.1 [Unlicense OR MIT]
     Copyright (c) 2015 Andrew Gallant
-* combine 4.6.8 [MIT]
+* combine 4.6.10 [MIT]
     Copyright (c) 2015 Markus Westerlind
 * crossbeam-channel 0.5.17 [MIT OR Apache-2.0]
     Copyright (c) 2019 The Crossbeam Project Developers
@@ -1849,40 +1750,38 @@ License text 5
     Copyright (c) 2016 Jelte Fennema
 * embed-resource 3.0.12 [MIT]
     Copyright (c) 2017 nabijaczleweli
+* encoding_rs_io 0.1.8 [MIT OR Apache-2.0]
+    Copyright (c) 2015 Andrew Gallant
 * fst 0.4.7 [Unlicense/MIT]
     Copyright (c) 2015 Andrew Gallant
-* generic-array 0.14.7 [MIT]
-    Copyright (c) 2015 Bartłomiej Kamiński
-* javascriptcore-rs 1.1.2 [MIT]
+* javascriptcore-rs 2.1.0 [MIT]
     Copyright (c) 2013-2021, The Gtk-rs Project Developers.
     Copyright (c) 2021, Tauri Programme within The Commons Conservancy.
-* javascriptcore-rs-sys 1.1.1 [MIT]
+* javascriptcore-rs-sys 2.1.0 [MIT]
     Copyright (c) 2013-2017, The Gtk-rs Project Developers.
-* jiff 0.2.38 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
-* jiff-core 0.1.1 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
-* jiff-static 0.2.38 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
-* jiff-tzdb 0.1.9 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
-* jiff-tzdb-platform 0.1.3 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
 * jni 0.21.1 [MIT/Apache-2.0]
     Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors
-* memchr 2.8.1 [Unlicense OR MIT]
-    Copyright (c) 2015 Andrew Gallant
-* memchr 2.8.3 [Unlicense OR MIT]
+* memchr 2.8.4 [Unlicense OR MIT]
     Copyright (c) 2015 Andrew Gallant
 * phf 0.13.1 [MIT]
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+* phf 0.14.0 [MIT]
+    Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 * phf_codegen 0.13.1 [MIT]
+    Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+* phf_codegen 0.14.0 [MIT]
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 * phf_generator 0.13.1 [MIT]
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+* phf_generator 0.14.0 [MIT]
+    Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 * phf_macros 0.13.1 [MIT]
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+* phf_macros 0.14.0 [MIT]
+    Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 * phf_shared 0.13.1 [MIT]
+    Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+* phf_shared 0.14.0 [MIT]
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 * pinyin 0.11.0 [MIT]
     Copyright (c) 2016 mozillazg
@@ -1894,15 +1793,15 @@ License text 5
     Copyright (c) 2017 Andrew Gallant
 * shlex 2.0.1 [MIT OR Apache-2.0]
     Copyright (c) 2015 Nicholas Allegra (comex).
-* soup3 0.5.0 [MIT]
+* soup3 0.9.0 [MIT]
     Copyright (c) 2013-2017, The Gtk-rs Project Developers.
-* soup3-sys 0.5.0 [MIT]
+* soup3-sys 0.9.0 [MIT]
     Copyright (c) 2013-2017, The Gtk-rs Project Developers.
 * strsim 0.11.1 [MIT]
     Copyright (c) 2015 Danny Guo
     Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
     Copyright (c) 2018 Akash Kurdekar
-* tauri-winres 0.3.6 [MIT]
+* tauri-winres 0.3.7 [MIT]
     Copyright (c) 2016 Max Resch
     Copyright (c) 2023 - Present Tauri Apps Contributors
 * typenum 1.20.1 [MIT OR Apache-2.0]
@@ -1913,7 +1812,7 @@ License text 5
     Copyright (c) 2019 nabijaczleweli
 * vswhom-sys 0.1.3 [MIT]
     Copyright (c) 2019 nabijaczleweli
-* walkdir 2.5.0 [Unlicense/MIT]
+* walkdir 2.5.1 [Unlicense/MIT]
     Copyright (c) 2015 Andrew Gallant
 * winapi-util 0.1.11 [Unlicense OR MIT]
     Copyright (c) 2017 Andrew Gallant
@@ -1943,40 +1842,43 @@ THE SOFTWARE.
 ========================================================================
 License text 6
 ========================================================================
-* anstream 1.0.0 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* anstyle 1.0.14 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* anstyle-parse 1.0.0 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* anstyle-query 1.1.5 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* anstyle-wincon 3.0.11 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* clap 4.6.7 [MIT OR Apache-2.0]
+* annotate-snippets 0.12.18 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* clap_builder 4.6.7 [MIT OR Apache-2.0]
+* anstream 1.0.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* clap_derive 4.6.7 [MIT OR Apache-2.0]
+* anstyle 1.0.15 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright {yyyy} {name of copyright owner}
+* anstyle-parse 1.0.1 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright {yyyy} {name of copyright owner}
+* anstyle-query 1.1.6 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright {yyyy} {name of copyright owner}
+* anstyle-wincon 3.0.12 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright {yyyy} {name of copyright owner}
+* clap 4.6.10 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright Individual contributors
+* clap_builder 4.6.10 [MIT OR Apache-2.0]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright Individual contributors
+* clap_derive 4.6.9 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
 * clap_lex 1.1.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* colorchoice 1.0.5 [MIT OR Apache-2.0]
+* colorchoice 1.0.6 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* crc32fast 1.5.0 [MIT OR Apache-2.0]
+* crc32fast 1.5.6 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* ctor 1.0.13 [Apache-2.0 OR MIT]
+* ctor 1.0.15 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
 * dbus 0.9.12 [Apache-2.0/MIT]
@@ -2000,10 +1902,7 @@ License text 6
 * foreign-types-shared 0.3.1 [MIT/Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* hex 0.4.3 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* ipnet 2.12.2 [MIT OR Apache-2.0]
+* ipnet 2.12.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2017 Juniper Networks, Inc.
 * is_terminal_polyfill 1.70.2 [MIT OR Apache-2.0]
@@ -2015,55 +1914,40 @@ License text 6
 * jni-sys 0.4.1 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* json-patch 4.2.0 [MIT/Apache-2.0]
+* json-patch 5.0.0 [MIT/Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
 * libdbus-sys 0.2.7 [Apache-2.0/MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
+* link-section 0.19.5 [Apache-2.0 OR MIT]
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright {yyyy} {name of copyright owner}
 * once_cell_polyfill 1.70.2 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* serde_spanned 0.6.9 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* serde_spanned 1.1.2 [MIT OR Apache-2.0]
+* serde_spanned 1.1.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* softbuffer 0.4.8 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright 2022 Kirill Chibisov
-* swift-rs 1.0.8 [MIT OR Apache-2.0]
+* swift-rs 1.0.9 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2023 The swift-rs developers
-* tao 0.37.1 [Apache-2.0]
+* tao 0.38.0 [Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright {yyyy} {name of copyright owner}
-* toml 0.8.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* toml 1.1.7+spec-1.1.0 [MIT OR Apache-2.0]
+* toml 1.2.3+spec-1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* toml_datetime 0.6.11 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* toml_datetime 1.1.2+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_datetime 1.1.3+spec-1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* toml_edit 0.19.15 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* toml_edit 0.20.2 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
-* toml_edit 0.25.16+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_edit 0.25.22+spec-1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* toml_parser 1.1.4+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_parser 1.1.7+spec-1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
-* toml_writer 1.1.3+spec-1.1.0 [MIT OR Apache-2.0]
+* toml_writer 1.2.0+spec-1.1.0 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright Individual contributors
 * winapi 0.3.9 [MIT/Apache-2.0]
@@ -2258,7 +2142,7 @@ Apache License
       same "printed page" as the copyright notice for easier
       identification within third-party archives.
 
-   Copyright {yyyy} {name of copyright owner}
+   Copyright Individual contributors
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -2287,6 +2171,8 @@ License text 7
     Copyright (c) Microsoft Corporation.
 * windows-interface 0.59.3 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
+* windows-link 0.101.0 [MIT OR Apache-2.0]
+    Copyright (c) Microsoft Corporation.
 * windows-link 0.2.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows-numerics 0.3.1 [MIT OR Apache-2.0]
@@ -2295,15 +2181,13 @@ License text 7
     Copyright (c) Microsoft Corporation.
 * windows-strings 0.5.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows-sys 0.45.0 [MIT OR Apache-2.0]
+* windows-sys 0.101.0 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows-sys 0.60.2 [MIT OR Apache-2.0]
+* windows-sys 0.45.0 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows-sys 0.61.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows-targets 0.42.2 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-* windows-targets 0.53.5 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows-threading 0.2.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
@@ -2311,33 +2195,17 @@ License text 7
     Copyright (c) Microsoft Corporation.
 * windows_aarch64_gnullvm 0.42.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows_aarch64_gnullvm 0.53.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 * windows_aarch64_msvc 0.42.2 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-* windows_aarch64_msvc 0.53.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows_i686_gnu 0.42.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows_i686_gnu 0.53.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-* windows_i686_gnullvm 0.53.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 * windows_i686_msvc 0.42.2 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-* windows_i686_msvc 0.53.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 * windows_x86_64_gnu 0.42.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows_x86_64_gnu 0.53.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 * windows_x86_64_gnullvm 0.42.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-* windows_x86_64_gnullvm 0.53.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 * windows_x86_64_msvc 0.42.2 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-* windows_x86_64_msvc 0.53.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 
 MIT License
@@ -2365,29 +2233,29 @@ MIT License
 ========================================================================
 License text 8
 ========================================================================
-* icu_collections 2.3.0 [Unicode-3.0]
+* icu_collections 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_locale_core 2.3.0 [Unicode-3.0]
+* icu_locale_core 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_normalizer 2.3.0 [Unicode-3.0]
+* icu_normalizer 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_normalizer_data 2.3.0 [Unicode-3.0]
+* icu_normalizer_data 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_properties 2.3.0 [Unicode-3.0]
+* icu_properties 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_properties_data 2.3.0 [Unicode-3.0]
+* icu_properties_data 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* icu_provider 2.3.1 [Unicode-3.0]
+* icu_provider 2.4.0 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
 * litemap 0.8.3 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
 * potential_utf 0.1.6 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* tinystr 0.8.4 [Unicode-3.0]
+* tinystr 0.8.5 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
 * writeable 0.6.4 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* yoke 0.8.3 [Unicode-3.0]
+* yoke 0.8.4 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
 * yoke-derive 0.8.4 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
@@ -2397,9 +2265,9 @@ License text 8
     Copyright © 2020-2024 Unicode, Inc.
 * zerotrie 0.2.5 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* zerovec 0.11.8 [Unicode-3.0]
+* zerovec 0.11.9 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
-* zerovec-derive 0.11.6 [Unicode-3.0]
+* zerovec-derive 0.11.7 [Unicode-3.0]
     Copyright © 2020-2024 Unicode, Inc.
 
 UNICODE LICENSE V3
@@ -2453,17 +2321,11 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 License text 9
 ========================================================================
 * aho-corasick 1.1.5 [Unlicense OR MIT]
-* byteorder 1.5.0 [Unlicense OR MIT]
+* byteorder 1.5.1 [Unlicense OR MIT]
 * fst 0.4.7 [Unlicense/MIT]
-* jiff 0.2.38 [Unlicense OR MIT]
-* jiff-core 0.1.1 [Unlicense OR MIT]
-* jiff-static 0.2.38 [Unlicense OR MIT]
-* jiff-tzdb 0.1.9 [Unlicense OR MIT]
-* jiff-tzdb-platform 0.1.3 [Unlicense OR MIT]
-* memchr 2.8.1 [Unlicense OR MIT]
-* memchr 2.8.3 [Unlicense OR MIT]
+* memchr 2.8.4 [Unlicense OR MIT]
 * same-file 1.0.6 [Unlicense/MIT]
-* walkdir 2.5.0 [Unlicense/MIT]
+* walkdir 2.5.1 [Unlicense/MIT]
 * winapi-util 0.1.11 [Unlicense OR MIT]
 
 This is free and unencumbered software released into the public domain.
@@ -2495,17 +2357,11 @@ For more information, please refer to <http://unlicense.org/>
 License text 10
 ========================================================================
 * aho-corasick 1.1.5 [Unlicense OR MIT]
-* byteorder 1.5.0 [Unlicense OR MIT]
+* byteorder 1.5.1 [Unlicense OR MIT]
 * fst 0.4.7 [Unlicense/MIT]
-* jiff 0.2.38 [Unlicense OR MIT]
-* jiff-core 0.1.1 [Unlicense OR MIT]
-* jiff-static 0.2.38 [Unlicense OR MIT]
-* jiff-tzdb 0.1.9 [Unlicense OR MIT]
-* jiff-tzdb-platform 0.1.3 [Unlicense OR MIT]
-* memchr 2.8.1 [Unlicense OR MIT]
-* memchr 2.8.3 [Unlicense OR MIT]
+* memchr 2.8.4 [Unlicense OR MIT]
 * same-file 1.0.6 [Unlicense/MIT]
-* walkdir 2.5.0 [Unlicense/MIT]
+* walkdir 2.5.1 [Unlicense/MIT]
 * winapi-util 0.1.11 [Unlicense OR MIT]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -2518,10 +2374,10 @@ License text 11
 * linux-raw-sys 0.12.1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* rustix 1.1.6 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
+* rustix 1.1.7 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* target-lexicon 0.12.16 [Apache-2.0 WITH LLVM-exception]
+* target-lexicon 0.13.5 [Apache-2.0 WITH LLVM-exception]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * wasi 0.11.1+wasi-snapshot-preview1 [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]
@@ -2756,8 +2612,6 @@ Software.
 ========================================================================
 License text 12
 ========================================================================
-* bytemuck 1.25.2 [Zlib OR Apache-2.0 OR MIT]
-    Copyright (c) 2019 Daniel "Lokathor" Gee.
 * foldhash 0.2.0 [Zlib]
     Copyright (c) 2024 Orson Peters
 * miniz_oxide 0.8.9 [MIT OR Zlib OR Apache-2.0]
@@ -2772,34 +2626,61 @@ License text 12
     Copyright 2013-2014 RAD Game Tools and Valve Software
 * raw-window-handle 0.6.2 [MIT OR Apache-2.0 OR Zlib]
     Copyright (c) 2020 Osspial
+* static_vcruntime 3.0.0 [MIT OR Apache-2.0 OR Zlib]
+    Copyright (c) 2021 Chris Denton.
 * tinyvec 1.13.3 [Zlib OR Apache-2.0 OR MIT]
     Copyright (c) 2019 Daniel "Lokathor" Gee.
 
-Copyright (c) 2019 Daniel "Lokathor" Gee.
+Copyright (c) 2024 Orson Peters
 
-This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for any damages arising from the use of this software.
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
 
-Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it freely, subject to the following restrictions:
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
 
-1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not required.
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
 
-2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
 License text 13
 ========================================================================
+* alloc-no-stdlib 3.0.0 [BSD-3-Clause]
+    Copyright (c) 2016 Dropbox, Inc.
+* brotli 9.1.6 [BSD-3-Clause AND MIT]
+    Copyright (c) 2016 Dropbox, Inc.
+* brotli-decompressor 6.4.2 [BSD-3-Clause/MIT]
+    Copyright (c) 2016 Dropbox, Inc.
+
+Copyright (c) 2016 Dropbox, Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+========================================================================
+License text 14
+========================================================================
 * adler2 2.0.1 [0BSD OR MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* cargo-platform 0.1.9 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* proc-macro-crate 1.3.1 [MIT OR Apache-2.0]
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
-* proc-macro-crate 2.0.2 [MIT OR Apache-2.0]
+* cargo-platform 0.3.3 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 * proc-macro-crate 3.5.0 [MIT OR Apache-2.0]
@@ -3009,32 +2890,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-License text 14
-========================================================================
-* alloc-no-stdlib 3.0.0 [BSD-3-Clause]
-    Copyright (c) 2016 Dropbox, Inc.
-* brotli 9.0.0 [BSD-3-Clause AND MIT]
-    Copyright (c) 2016 Dropbox, Inc.
-* brotli-decompressor 6.0.1 [BSD-3-Clause/MIT]
-    Copyright (c) 2016 Dropbox, Inc.
-
-Copyright (c) 2016 Dropbox, Inc.
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-========================================================================
 License text 15
 ========================================================================
-* cssparser 0.37.0 [MPL-2.0]
+* cssparser 0.38.0 [MPL-2.0]
     (c) under Patent Claims infringed by Covered Software in the absence of
 * cssparser-macros 0.7.1 [MPL-2.0]
     (c) under Patent Claims infringed by Covered Software in the absence of
@@ -3640,7 +3498,7 @@ License text 18
 * getrandom 0.3.4 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
-* getrandom 0.4.3 [MIT OR Apache-2.0]
+* getrandom 0.4.4 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright [yyyy] [name of copyright owner]
 
@@ -3849,7 +3707,7 @@ limitations under the License.
 ========================================================================
 License text 19
 ========================================================================
-* android_system_properties 0.1.6 [MIT OR Apache-2.0]
+* android_system_properties 0.1.7 [MIT OR Apache-2.0]
     Copyright 2016 Nicolas Silva
 * shlex 2.0.1 [MIT OR Apache-2.0]
     Copyright 2015 Nicholas Allegra (comex).
@@ -3871,47 +3729,8 @@ limitations under the License.
 ========================================================================
 License text 20
 ========================================================================
-* siphasher 1.0.4 [MIT OR Apache-2.0]
-    Copyright 2012-2016 The Rust Project Developers.
-    Copyright 2016-2026 Frank Denis.
-* siphasher 1.0.5 [MIT OR Apache-2.0]
-    Copyright 2012-2016 The Rust Project Developers.
-    Copyright 2016-2026 Frank Denis.
-
-Copyright 2012-2016 The Rust Project Developers.
-Copyright 2016-2026 Frank Denis.
-
-Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
-http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
-option.
-
-========================================================================
-License text 21
-========================================================================
-* libloading 0.7.4 [ISC]
-    Copyright © 2015, Simonas Kazlauskas
-* libloading 0.9.1 [ISC]
-    Copyright © 2015, Simonas Kazlauskas
-
-Copyright © 2015, Simonas Kazlauskas
-
-Permission to use, copy, modify, and/or distribute this software for any purpose with or without
-fee is hereby granted, provided that the above copyright notice and this permission notice appear
-in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
-SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
-AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
-NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-
-========================================================================
-License text 22
-========================================================================
-* tauri-plugin-dialog 2.7.3 [Apache-2.0 OR MIT]
-* tauri-plugin-fs 2.7.0 [Apache-2.0 OR MIT]
+* tauri-plugin-dialog 2.9.0 [Apache-2.0 OR MIT]
+* tauri-plugin-fs 2.8.0 [Apache-2.0 OR MIT]
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -3935,57 +3754,9 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 23
+License text 21
 ========================================================================
-* unicode-ident 1.0.24 [(MIT OR Apache-2.0) AND Unicode-3.0]
-    Copyright © 1991-2023 Unicode, Inc.
-* unicode-ident 1.0.27 [(MIT OR Apache-2.0) AND Unicode-3.0]
-    Copyright © 1991-2023 Unicode, Inc.
-
-UNICODE LICENSE V3
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 1991-2023 Unicode, Inc.
-
-NOTICE TO USER: Carefully read the following legal agreement. BY
-DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
-SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
-DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
-Data Files or Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, and/or sell
-copies of the Data Files or Software, and to permit persons to whom the
-Data Files or Software are furnished to do so, provided that either (a)
-this copyright and permission notice appear with all copies of the Data
-Files or Software, or (b) this copyright and permission notice appear in
-associated Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
-KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
-THIRD PARTY RIGHTS.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
-BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
-OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
-FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall
-not be used in advertising or otherwise to promote the sale, use or other
-dealings in these Data Files or Software without prior written
-authorization of the copyright holder.
-
-========================================================================
-License text 24
-========================================================================
-* zlib-rs 0.6.8 [Zlib]
+* zlib-rs 0.6.10 [Zlib]
 
 (C) 2024 Trifecta Tech Foundation 
 
@@ -4008,7 +3779,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-License text 25
+License text 22
 ========================================================================
 * atomic-waker 1.1.2 [Apache-2.0 OR MIT]
     Copyright (c) 2016 Alex Crichton
@@ -4061,7 +3832,23 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-License text 26
+License text 23
+========================================================================
+* parking 2.2.1 [Apache-2.0 OR MIT]
+    Copyright 2014-2020 The Rust Project Developers
+
+===============================================================================
+
+Copyright 2014-2020 The Rust Project Developers
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. All files in the project carrying such notice may not be
+copied, modified, or distributed except according to those terms.
+
+========================================================================
+License text 24
 ========================================================================
 * crossbeam-channel 0.5.17 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
@@ -4663,9 +4450,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-License text 27
+License text 25
 ========================================================================
-* bytemuck 1.25.2 [Zlib OR Apache-2.0 OR MIT]
+* static_vcruntime 3.0.0 [MIT OR Apache-2.0 OR Zlib]
     (c) You must retain, in the Source form of any Derivative Works that You distribute, all copyright, patent, trademark, and attribution notices from the Source form of the Work, excluding those notices that do not pertain to any part of the Derivative Works; and
     Copyright [yyyy] [name of copyright owner]
 
@@ -4732,7 +4519,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-License text 28
+License text 26
 ========================================================================
 * cargo_toml 1.0.1 [Apache-2.0 OR MIT]
     (c) You must retain, in the Source form of any Derivative Works
@@ -4942,7 +4729,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-License text 29
+License text 27
 ========================================================================
 * ryu 1.0.23 [Apache-2.0 OR BSL-1.0]
 
@@ -4971,7 +4758,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-License text 30
+License text 28
 ========================================================================
 * matrixmultiply 0.3.11 [MIT/Apache-2.0]
     Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss"
@@ -5006,7 +4793,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-License text 31
+License text 29
 ========================================================================
 * dunce 1.0.5 [CC0-1.0 OR MIT-0 OR Apache-2.0]
 
@@ -5133,7 +4920,28 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 
 ========================================================================
-License text 32
+License text 30
+========================================================================
+* granit-parser 3.1.1 [MIT OR Apache-2.0]
+
+Inherited license notices:
+
+Code up to and including commit `da52a68615f2ecdd6b7e4567019f280c433c1521` is licensed by Chen Yuheng under either of:
+  - [Apache License, Version 2.0](.licenses/ChenYuheng-Apache) (http://www.apache.org/licenses/LICENSE-2.0)
+  - [MIT License](.licenses/ChenYuheng-MIT) (http://opensource.org/licenses/MIT)
+
+Code modifications starting with commit `1d71a23b151dcc12b289d0f06d8207dd9c764216` (included) are licensed by Ethiraric under either of:
+  - [Apache License, Version 2.0](.licenses/Ethiraric-Apache) (http://www.apache.org/licenses/LICENSE-2.0)
+  - [MIT License](.licenses/Ethiraric-MIT) (http://opensource.org/licenses/MIT)
+
+granit-parser modification notice:
+
+Modifications after commit `825edf857426d034954523fed19599635cbb5043` are Copyright (c) 2026 Bourumir Wyngs and licensed under MIT OR Apache-2.0.
+
+Redistributions of this Work must include all inherited and new license notices, including the notices for Chen Yuheng, Ethiraric, and Bourumir Wyngs.
+
+========================================================================
+License text 31
 ========================================================================
 * ndarray 0.17.2 [MIT OR Apache-2.0]
     Copyright (c) 2015 - 2021 Ulrik Sverdrup "bluss",
@@ -5167,14 +4975,29 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
+License text 32
+========================================================================
+* siphasher 1.0.6 [MIT OR Apache-2.0]
+    Copyright 2012-2016 The Rust Project Developers.
+    Copyright 2016-2026 Frank Denis.
+
+Copyright 2012-2016 The Rust Project Developers.
+Copyright 2016-2026 Frank Denis.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option.
+
+========================================================================
 License text 33
 ========================================================================
-* bytemuck 1.25.2 [Zlib OR Apache-2.0 OR MIT]
-    Copyright (c) 2019 Daniel "Lokathor" Gee.
+* static_vcruntime 3.0.0 [MIT OR Apache-2.0 OR Zlib]
+    Copyright (c) 2021 Chris Denton.
 
 MIT License
 
-Copyright (c) 2019 Daniel "Lokathor" Gee.
+Copyright (c) 2021 Chris Denton.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -5185,7 +5008,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ========================================================================
 License text 34
 ========================================================================
-* dom_query 0.28.0 [MIT]
+* dom_query 0.30.1 [MIT]
     Copyright (c) 2023 Mykola Humanov
 
 MIT License
@@ -5225,6 +5048,13 @@ MIT OR Apache-2.0
 
 ========================================================================
 License text 36
+========================================================================
+* static_vcruntime 3.0.0 [MIT OR Apache-2.0 OR Zlib]
+
+MIT OR Apache-2.0 OR Zlib
+
+========================================================================
+License text 37
 ========================================================================
 * option-ext 0.2.0 [MPL-2.0]
     (c) under Patent Claims infringed by Covered Software in the absence of
@@ -5604,7 +5434,26 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ========================================================================
-License text 37
+License text 38
+========================================================================
+* libloading 0.9.1 [ISC]
+    Copyright © 2015, Simonas Kazlauskas
+
+Copyright © 2015, Simonas Kazlauskas
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without
+fee is hereby granted, provided that the above copyright notice and this permission notice appear
+in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+========================================================================
+License text 39
 ========================================================================
 * adler2 2.0.1 [0BSD OR MIT OR Apache-2.0]
     Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
@@ -5623,9 +5472,42 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ========================================================================
-License text 38
+License text 40
 ========================================================================
-* chrono 0.4.45 [MIT OR Apache-2.0]
+* encoding_rs 0.8.44 [(Apache-2.0 OR MIT) AND BSD-3-Clause]
+    Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+========================================================================
+License text 41
+========================================================================
+* chrono 0.4.46 [MIT OR Apache-2.0]
     (c) You must retain, in the Source form of any Derivative Works
     Copyright (c) 2014, Kang Seonghoon.
     Copyright [yyyy] [name of copyright owner]
@@ -5871,9 +5753,9 @@ limitations under the License.
 ~~~~
 
 ========================================================================
-License text 39
+License text 42
 ========================================================================
-* muda 0.20.0 [Apache-2.0 OR MIT]
+* muda 0.22.3 [Apache-2.0 OR MIT]
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -5896,9 +5778,9 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 40
+License text 43
 ========================================================================
-* tao 0.37.1 [Apache-2.0]
+* tao 0.38.0 [Apache-2.0]
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -5920,7 +5802,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 41
+License text 44
 ========================================================================
 * tao-macros 0.1.4 [MIT OR Apache-2.0]
 
@@ -5945,9 +5827,9 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 42
+License text 45
 ========================================================================
-* tray-icon 0.25.1 [MIT OR Apache-2.0]
+* tray-icon 0.27.0 [MIT OR Apache-2.0]
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -5970,7 +5852,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 43
+License text 46
 ========================================================================
 * window-vibrancy 0.8.1 [Apache-2.0 OR MIT]
 
@@ -5995,9 +5877,9 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 44
+License text 47
 ========================================================================
-* wry 0.57.0 [Apache-2.0 OR MIT]
+* wry 0.58.2 [Apache-2.0 OR MIT]
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -6021,9 +5903,23 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ========================================================================
-License text 45
+License text 48
 ========================================================================
-* hashlink 0.12.2 [MIT OR Apache-2.0]
+* encoding_rs_io 0.1.8 [MIT OR Apache-2.0]
+
+This project is licensed under either of
+
+ * Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
+   http://www.apache.org/licenses/LICENSE-2.0)
+ * MIT license ([LICENSE-MIT](LICENSE-MIT) or
+   http://opensource.org/licenses/MIT)
+
+at your option.
+
+========================================================================
+License text 49
+========================================================================
+* hashlink 0.12.3 [MIT OR Apache-2.0]
 
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
 2015 The Rust Project Developers
@@ -6053,7 +5949,53 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-License text 46
+License text 50
+========================================================================
+* unicode-ident 1.0.27 [(MIT OR Apache-2.0) AND Unicode-3.0]
+    Copyright © 1991-2023 Unicode, Inc.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+========================================================================
+License text 51
 ========================================================================
 * dpi 0.1.2 [Apache-2.0 AND MIT]
     Copyright (c) 2018 Jorge Aparicio
@@ -6123,7 +6065,6 @@ Crates without a bundled license file (license per Cargo metadata)
 * alloc-stdlib 0.3.0 (BSD-3-Clause)
 * block2 0.6.2 (MIT)
 * cesu8 1.1.0 (Apache-2.0/MIT)
-* defmt-parser 1.0.0 (MIT OR Apache-2.0)
 * dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT)
 * dlopen2 0.8.2 (MIT)
 * dlopen2_derive 0.4.3 (MIT)
@@ -6132,7 +6073,7 @@ Crates without a bundled license file (license per Cargo metadata)
 * garde 0.23.0 (MIT OR Apache-2.0)
 * garde_derive 0.23.0 (MIT OR Apache-2.0)
 * jni-sys-macros 0.4.1 (MIT OR Apache-2.0)
-* libappindicator-sys 0.9.0 (Apache-2.0 OR MIT)
+* libappindicator-sys 0.10.0 (Apache-2.0 OR MIT)
 * ndk 0.9.0 (MIT OR Apache-2.0)
 * ndk-context 0.1.1 (MIT OR Apache-2.0)
 * ndk-sys 0.6.0+11769913 (MIT OR Apache-2.0)
@@ -6151,13 +6092,14 @@ Crates without a bundled license file (license per Cargo metadata)
 * objc2-io-surface 0.3.2 (Zlib OR Apache-2.0 OR MIT)
 * objc2-quartz-core 0.3.2 (Zlib OR Apache-2.0 OR MIT)
 * objc2-ui-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT)
+* objc2-uniform-type-identifiers 0.3.2 (Zlib OR Apache-2.0 OR MIT)
 * objc2-user-notifications 0.3.2 (Zlib OR Apache-2.0 OR MIT)
 * objc2-web-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT)
 * r-efi 5.3.0 (MIT OR Apache-2.0 OR LGPL-2.1-or-later)
-* r-efi 6.0.0 (MIT OR Apache-2.0 OR LGPL-2.1-or-later)
-* rsqlite-vfs 0.1.1 (MIT)
-* selectors 0.38.0 (MPL-2.0)
-* tauri-plugin 2.7.1 (Apache-2.0 OR MIT)
+* r-efi 7.2.0 (MIT OR Apache-2.0 OR LGPL-2.1-or-later)
+* rsqlite-vfs 0.2.0 (MIT)
+* selectors 0.41.0 (MPL-2.0)
+* tauri-plugin 2.8.1 (Apache-2.0 OR MIT)
 * webview2-com 0.39.1 (MIT)
 * webview2-com-macros 0.8.1 (MIT)
 * webview2-com-sys 0.39.1 (MIT)

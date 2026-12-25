@@ -3,7 +3,7 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use toml_edit::{Document, Item, value};
+use toml_edit::{DocumentMut, Item, value};
 
 const APP_SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 const BUILD_VERSION_ENV: &str = "YIVACY_BUILD_VERSION";
@@ -11,7 +11,7 @@ const BUILD_VERSION_ENV: &str = "YIVACY_BUILD_VERSION";
 struct Workspace {
     root: PathBuf,
     manifest: PathBuf,
-    document: Document,
+    document: DocumentMut,
     members: Vec<Member>,
 }
 
@@ -126,7 +126,7 @@ fn load_workspace(
 
 fn validate_member_owner(
     manifest: &Path,
-    document: &Document,
+    document: &DocumentMut,
     workspace_root: &Path,
     label: &str,
 ) -> Result<(), String> {
@@ -350,13 +350,13 @@ fn read_text(path: &Path) -> Result<String, String> {
         .map_err(|error| format!("could not read {}: {error}", path.display()))
 }
 
-fn read_toml(path: &Path) -> Result<Document, String> {
+fn read_toml(path: &Path) -> Result<DocumentMut, String> {
     read_text(path)?
         .parse()
         .map_err(|error| format!("could not parse {}: {error}", path.display()))
 }
 
-fn write_toml(path: &Path, document: &Document) -> Result<(), String> {
+fn write_toml(path: &Path, document: &DocumentMut) -> Result<(), String> {
     std::fs::write(path, document.to_string())
         .map_err(|error| format!("could not write {}: {error}", path.display()))
 }

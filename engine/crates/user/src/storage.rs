@@ -937,7 +937,7 @@ pub(super) fn decode_reading(raw: &str) -> Vec<String> {
 
 fn sqlite_extended_code(error: &rusqlite::Error) -> i32 {
     match error {
-        rusqlite::Error::SqliteFailure(ffi_err, _) => ffi_err.extended_code,
+        rusqlite::Error::SqliteFailure(ffi_err, _) => ffi_err.extended_code.get(),
         _ => 0,
     }
 }

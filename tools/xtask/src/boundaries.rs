@@ -2,7 +2,7 @@ use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST}
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
-use toml_edit::{Document, Item, Table, Value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// Windows engine server manifest: engine, IPC, and shared host services.
 const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
@@ -40,7 +40,13 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 ];
 
 /// Bridge crates that must never enter the engine server.
-const SERVER_FORBIDDEN: &[&str] = &["serde_yaml", "yivacy-ffi", "yivacy-tsf", "yivacy-harness"];
+const SERVER_FORBIDDEN: &[&str] = &[
+    "serde_yaml",
+    "serde-saphyr",
+    "yivacy-ffi",
+    "yivacy-tsf",
+    "yivacy-harness",
+];
 
 /// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[
@@ -70,7 +76,7 @@ const ENGINE_COMPONENTS: &[&str] = &[
 ];
 
 const DICT_MANIFEST: &str = "engine/crates/dict/Cargo.toml";
-const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde_yaml", "sha2"];
+const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde-saphyr", "sha2"];
 
 /// Declarative dependency allowlists: `(manifest, allowed_deps, subject)`.
 const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
@@ -127,7 +133,7 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "pinyin",
             "rustc-hash",
             "serde",
-            "serde_yaml",
+            "serde-saphyr",
             "sha2",
             "yivacy-pinyin",
             "yivacy-types",
@@ -330,7 +336,10 @@ fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_engine_manifest_neutral(manifest: &Document, relative_path: &Path) -> Result<(), String> {
+fn check_engine_manifest_neutral(
+    manifest: &DocumentMut,
+    relative_path: &Path,
+) -> Result<(), String> {
     if let Some(target_section) = manifest
         .get("target")
         .and_then(|item| item.as_table())
@@ -392,7 +401,7 @@ fn check_tree_platform_neutral(
                 ));
             }
             if is_manifest {
-                let manifest: Document = source
+                let manifest: DocumentMut = source
                     .parse()
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 check_engine_manifest_neutral(&manifest, relative)?;
@@ -425,7 +434,7 @@ fn engine_platform_marker(source: &str) -> Option<&'static str> {
 /// Test-only sections are skipped: a `[dev-dependencies]` entry never reaches
 /// the packaged artifact.
 fn check_manifest_dependencies(
-    manifest: &Document,
+    manifest: &DocumentMut,
     allowed: &[&str],
     build_allowed: &[&str],
     subject: &str,
@@ -448,7 +457,7 @@ fn check_manifest_dependencies(
     Ok(())
 }
 
-fn read_manifest(root: &Path, manifest: &str) -> Result<Document, String> {
+fn read_manifest(root: &Path, manifest: &str) -> Result<DocumentMut, String> {
     std::fs::read_to_string(root.join(manifest))
         .map_err(|error| format!("could not read {manifest}: {error}"))?
         .parse()
@@ -461,7 +470,7 @@ fn push_table_dependencies(section: &str, table: &Table, out: &mut Vec<(String, 
     }
 }
 
-fn manifest_dependencies(manifest: &Document) -> Vec<(String, String)> {
+fn manifest_dependencies(manifest: &DocumentMut) -> Vec<(String, String)> {
     const DEP_KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
     let mut deps = Vec::new();
     let root = manifest.as_table();
@@ -537,7 +546,7 @@ fn require_dependency_state(
 
 /// Requires every named dependency in `[dependencies]` to remain `optional = true`.
 fn check_optional_dependencies(
-    manifest: &Document,
+    manifest: &DocumentMut,
     required_optional: &[&str],
     subject: &str,
 ) -> Result<(), String> {
@@ -607,7 +616,10 @@ fn canonical_toml_item(item: &Item) -> Result<String, String> {
     ))
 }
 
-fn canonical_workspace_lints(manifest: &Document, label: &str) -> Result<CanonicalLints, String> {
+fn canonical_workspace_lints(
+    manifest: &DocumentMut,
+    label: &str,
+) -> Result<CanonicalLints, String> {
     let lints = manifest
         .get("workspace")
         .and_then(|item| item.as_table_like())
@@ -628,7 +640,7 @@ fn canonical_workspace_lints(manifest: &Document, label: &str) -> Result<Canonic
     Ok(out)
 }
 
-fn check_member_inherits_lints(manifest: &Document, label: &str) -> Result<(), String> {
+fn check_member_inherits_lints(manifest: &DocumentMut, label: &str) -> Result<(), String> {
     let inherits = manifest
         .get("lints")
         .and_then(|item| item.as_table_like())
@@ -643,7 +655,7 @@ fn check_member_inherits_lints(manifest: &Document, label: &str) -> Result<(), S
     Ok(())
 }
 
-fn check_workspace_resolver(manifest: &Document, label: &str) -> Result<(), String> {
+fn check_workspace_resolver(manifest: &DocumentMut, label: &str) -> Result<(), String> {
     let resolver = manifest
         .get("workspace")
         .and_then(|item| item.as_table_like())
@@ -658,7 +670,7 @@ fn check_workspace_resolver(manifest: &Document, label: &str) -> Result<(), Stri
 }
 
 fn check_member_inherits_workspace_metadata(
-    manifest: &Document,
+    manifest: &DocumentMut,
     label: &str,
 ) -> Result<(), String> {
     let package = manifest
@@ -682,7 +694,7 @@ fn check_member_inherits_workspace_metadata(
 }
 
 fn read_toolchain_metadata(
-    manifest: &Document,
+    manifest: &DocumentMut,
     table_kind: &str,
     label: &str,
 ) -> Result<(String, String, String), String> {
@@ -715,9 +727,9 @@ fn read_toolchain_metadata(
 }
 
 fn check_toolchain_metadata_sync(
-    app: &Document,
-    engine: &Document,
-    frontend: &Document,
+    app: &DocumentMut,
+    engine: &DocumentMut,
+    frontend: &DocumentMut,
 ) -> Result<(), String> {
     let expected = read_toolchain_metadata(app, "workspace.package", APP_MANIFEST)?;
     for (manifest, table_kind, label) in [
@@ -762,7 +774,7 @@ fn collect_explicit_dep_versions_from_table(
 }
 
 fn collect_manifest_explicit_dep_versions(
-    manifest: &Document,
+    manifest: &DocumentMut,
     label: &str,
     include_workspace_deps: bool,
     out: &mut BTreeMap<String, Vec<(String, String)>>,
@@ -828,7 +840,7 @@ fn parse_lockfile_packages(
     lock_text: &str,
     label: &str,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let doc: Document = lock_text
+    let doc: DocumentMut = lock_text
         .parse()
         .map_err(|error| format!("could not parse {label}: {error}"))?;
     let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

@@ -11,9 +11,11 @@ use super::source::{
 use crate::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use pinyin::{Pinyin, ToPinyinMulti};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fmt;
 use yivacy_pinyin::{
     MAX_CODE_LENGTH, canonicalize_syllable, flatten_code, is_erased_spelling, is_pinyin_syllable,
     normalize_code_char, split_pinyin_paths,
@@ -85,6 +87,138 @@ pub fn build_source(file: &str, bytes: &[u8]) -> Result<BuildReport, YivacyError
     )
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+enum YamlHeaderValue {
+    String(String),
+    Sequence(Vec<YamlHeaderValue>),
+    Mapping(Vec<(Option<String>, YamlHeaderValue)>),
+    Other,
+}
+
+impl YamlHeaderValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_sequence(&self) -> Option<&[Self]> {
+        match self {
+            Self::Sequence(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn as_mapping(&self) -> Option<&[(Option<String>, Self)]> {
+        match self {
+            Self::Mapping(entries) => Some(entries.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for YamlHeaderValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeaderVisitor;
+
+        impl<'de> Visitor<'de> for HeaderVisitor {
+            type Value = YamlHeaderValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a YAML header value")
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value))
+            }
+
+            fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::Other)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(YamlHeaderValue::Sequence(items))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some((key, value)) =
+                    map.next_entry::<YamlHeaderValue, YamlHeaderValue>()?
+                {
+                    let key = match key {
+                        YamlHeaderValue::String(text) => Some(text),
+                        _ => None,
+                    };
+                    entries.push((key, value));
+                }
+                Ok(YamlHeaderValue::Mapping(entries))
+            }
+        }
+
+        deserializer.deserialize_any(HeaderVisitor)
+    }
+}
+
 /// Computes the digest of an in-memory source set so callers can detect staleness.
 pub fn sources_digest<'a>(sources: impl IntoIterator<Item = DictionarySourceInput<'a>>) -> String {
     let mut sorted: Vec<_> = sources.into_iter().collect();
@@ -94,7 +228,7 @@ pub fn sources_digest<'a>(sources: impl IntoIterator<Item = DictionarySourceInpu
         hash_source_prefix(source.file, source.bytes.len() as u64, &mut digest);
         digest.update(source.bytes);
     }
-    format!("{:x}", digest.finalize())
+    encode_hex(&digest.finalize())
 }
 
 fn parse_sources<'a>(
@@ -211,7 +345,7 @@ impl BuildState {
             std::str::from_utf8(raw_bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         let (header, body, header_lines) = split_yaml_header(text);
         let mut name = None;
-        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(header) {
+        let parsed = match serde_saphyr::from_str::<YamlHeaderValue>(header) {
             Ok(value) => self.parse_header(&value, file, &mut name),
             Err(_) => {
                 self.error(file, 1, "invalid_yaml_header");
@@ -248,7 +382,7 @@ impl BuildState {
 
     fn parse_header(
         &mut self,
-        value: &serde_yaml::Value,
+        value: &YamlHeaderValue,
         file: &str,
         name: &mut Option<String>,
     ) -> Option<RimeHeader> {
@@ -259,7 +393,7 @@ impl BuildState {
         let mut columns_value = None;
         let mut code_kind_value = None;
         for (key, value) in mapping {
-            let Some(key) = key.as_str() else {
+            let Some(key) = key.as_deref() else {
                 continue;
             };
             match key {
@@ -643,7 +777,7 @@ impl BuildState {
             .cloned()
             .collect();
         let manifest = BuildManifest {
-            source_digest: format!("{:x}", self.digest.finalize()),
+            source_digest: encode_hex(&self.digest.finalize()),
             total_rows,
             files: self.files,
             warnings,

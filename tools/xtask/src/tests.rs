@@ -122,7 +122,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert!(check_source_module_paths(&crate_root).is_err());
 
-            let build_dep_doc: toml_edit::Document =
+            let build_dep_doc: toml_edit::DocumentMut =
                 "[dependencies]\nserde = \"1\"\n[build-dependencies]\nyivacy-winres = \"0.1\"\n"
                     .parse()
                     .unwrap();
@@ -133,17 +133,17 @@ macro_rules! yivacy_tests {
             assert!(check_manifest_dependencies(&build_dep_doc, &["serde"], &[], "test").is_err());
 
             // Optional compiler-only dependencies must stay optional.
-            let optional_ok: toml_edit::Document =
+            let optional_ok: toml_edit::DocumentMut =
                 "[dependencies]\nserde_yaml = { version = \"0.9\", optional = true }\n"
                     .parse()
                     .unwrap();
-            let optional_bad: toml_edit::Document =
+            let optional_bad: toml_edit::DocumentMut =
                 "[dependencies]\nserde_yaml = \"0.9\"\n".parse().unwrap();
             assert!(check_optional_dependencies(&optional_ok, &["serde_yaml"], "dict").is_ok());
             assert!(check_optional_dependencies(&optional_bad, &["serde_yaml"], "dict").is_err());
 
             // Canonical `[workspace.lints]` ignores ordering and comments, but catches drift.
-            let lints_a: toml_edit::Document = r#"
+            let lints_a: toml_edit::DocumentMut = r#"
 [workspace.lints.rust]
 # comment
 unsafe_op_in_unsafe_fn = "deny"
@@ -153,7 +153,7 @@ result_large_err = "allow"
 "#
             .parse()
             .unwrap();
-            let lints_b: toml_edit::Document = r#"
+            let lints_b: toml_edit::DocumentMut = r#"
 [workspace.lints.clippy]
 result_large_err = "allow"
 large_futures = "deny"
@@ -162,7 +162,7 @@ unsafe_op_in_unsafe_fn = "deny"
 "#
             .parse()
             .unwrap();
-            let lints_diff_level: toml_edit::Document = r#"
+            let lints_diff_level: toml_edit::DocumentMut = r#"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 [workspace.lints.clippy]
@@ -171,7 +171,7 @@ result_large_err = "allow"
 "#
             .parse()
             .unwrap();
-            let lints_extra: toml_edit::Document = r#"
+            let lints_extra: toml_edit::DocumentMut = r#"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
@@ -193,37 +193,37 @@ result_large_err = "allow"
             );
 
             // Member lint inheritance check.
-            let inherits_ok: toml_edit::Document = "[lints]\nworkspace = true\n".parse().unwrap();
-            let inherits_false: toml_edit::Document =
+            let inherits_ok: toml_edit::DocumentMut = "[lints]\nworkspace = true\n".parse().unwrap();
+            let inherits_false: toml_edit::DocumentMut =
                 "[lints]\nworkspace = false\n".parse().unwrap();
-            let inherits_missing: toml_edit::Document =
+            let inherits_missing: toml_edit::DocumentMut =
                 "[package]\nname = \"demo\"\n".parse().unwrap();
             assert!(check_member_inherits_lints(&inherits_ok, "ok").is_ok());
             assert!(check_member_inherits_lints(&inherits_false, "false").is_err());
             assert!(check_member_inherits_lints(&inherits_missing, "missing").is_err());
 
             // Workspace resolver check.
-            let resolver_3: toml_edit::Document = "[workspace]\nresolver = \"3\"\n".parse().unwrap();
-            let resolver_2: toml_edit::Document = "[workspace]\nresolver = \"2\"\n".parse().unwrap();
-            let resolver_missing: toml_edit::Document = "[workspace]\n".parse().unwrap();
+            let resolver_3: toml_edit::DocumentMut = "[workspace]\nresolver = \"3\"\n".parse().unwrap();
+            let resolver_2: toml_edit::DocumentMut = "[workspace]\nresolver = \"2\"\n".parse().unwrap();
+            let resolver_missing: toml_edit::DocumentMut = "[workspace]\n".parse().unwrap();
             assert!(check_workspace_resolver(&resolver_3, "r3").is_ok());
             assert!(check_workspace_resolver(&resolver_2, "r2").is_err());
             assert!(check_workspace_resolver(&resolver_missing, "missing").is_err());
 
             // Toolchain metadata sync and member inheritance.
-            let ws_meta_ok: toml_edit::Document =
+            let ws_meta_ok: toml_edit::DocumentMut =
                 "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
-            let ui_meta_ok: toml_edit::Document =
+            let ui_meta_ok: toml_edit::DocumentMut =
                 "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
-            let ui_meta_drift: toml_edit::Document =
+            let ui_meta_drift: toml_edit::DocumentMut =
                 "[package]\nedition = \"2024\"\nrust-version = \"1.95\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
-            let ui_license_drift: toml_edit::Document =
+            let ui_license_drift: toml_edit::DocumentMut =
                 "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT OR Apache-2.0\"\n"
                     .parse()
                     .unwrap();
@@ -233,15 +233,15 @@ result_large_err = "allow"
                 check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_license_drift).is_err()
             );
 
-            let member_meta_ok: toml_edit::Document =
+            let member_meta_ok: toml_edit::DocumentMut =
                 "[package]\nedition.workspace = true\nrust-version.workspace = true\nlicense.workspace = true\n"
                     .parse()
                     .unwrap();
-            let member_meta_bad: toml_edit::Document =
+            let member_meta_bad: toml_edit::DocumentMut =
                 "[package]\nedition = \"2024\"\nrust-version.workspace = true\nlicense.workspace = true\n"
                     .parse()
                     .unwrap();
-            let member_license_bad: toml_edit::Document =
+            let member_license_bad: toml_edit::DocumentMut =
                 "[package]\nedition.workspace = true\nrust-version.workspace = true\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
@@ -254,11 +254,11 @@ result_large_err = "allow"
 
             // Direct external dependency version sync allows differing features but catches drift.
             let mut dep_decls = BTreeMap::new();
-            let m_a: toml_edit::Document =
+            let m_a: toml_edit::DocumentMut =
                 "[dependencies]\nwindows = { version = \"0.62.2\", features = [\"Win32_Foundation\"] }\n"
                     .parse()
                     .unwrap();
-            let m_b: toml_edit::Document =
+            let m_b: toml_edit::DocumentMut =
                 "[dependencies]\nwindows = { version = \"0.62.2\", features = [\"Win32_Storage_FileSystem\"] }\n"
                     .parse()
                     .unwrap();
@@ -266,7 +266,7 @@ result_large_err = "allow"
             collect_manifest_explicit_dep_versions(&m_b, "b", false, &mut dep_decls);
             assert!(check_explicit_dep_versions_sync(&dep_decls).is_ok());
 
-            let m_drift: toml_edit::Document =
+            let m_drift: toml_edit::DocumentMut =
                 "[dependencies]\nwindows = { version = \"0.61.0\" }\n".parse().unwrap();
             collect_manifest_explicit_dep_versions(&m_drift, "drift", false, &mut dep_decls);
             assert!(check_explicit_dep_versions_sync(&dep_decls).is_err());

@@ -34,10 +34,10 @@ pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
 yivacy-engine = { path = "crates/engine", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149" }
-serde_yaml = "0.9.34"
-sha2 = "0.10.9"
+serde-saphyr = "3.1.0"
+sha2 = "0.11.3"
 rustc-hash = "2.1"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

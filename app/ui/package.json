@@ -17,24 +17,24 @@
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.2.0",
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "esbuild": "0.25.12",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
     "sass": "^1.105.2",
-    "typescript": "^5.7.2",
-    "vite": "^6.1.0"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.5.0",
     "@mui/material": "^9.5.0",
-    "@tauri-apps/api": "^2.2.0",
-    "@tauri-apps/plugin-dialog": "2.7.3",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

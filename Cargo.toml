@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "app/shared/ipc",
     "app/shared/host",
@@ -29,17 +29,17 @@ yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
 yivacy-registration = { path = "app/windows/registration" }
 yivacy-winres = { path = "app/windows/winres" }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-clap = { version = "=4.6.7", features = ["derive"] }
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = { version = "=1.0.149" }
-tempfile = "=3.27.0"
-sha2 = { version = "=0.10.9" }
-memmap2 = "=0.9.11"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.7", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149" }
+tempfile = "3.27.0"
+sha2 = { version = "0.10.9" }
+memmap2 = "0.9.11"
 rmp-serde = "1"
-semver = "=1.0.28"
-toml_edit = "=0.20.2"
-windows = { version = "=0.62.2", features = [
+semver = "1.0.28"
+toml_edit = "0.20.2"
+windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
@@ -51,7 +51,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",
 ] }
-windows-core = { version = "=0.62.2" }
+windows-core = { version = "0.62.2" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

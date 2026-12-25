@@ -1,6 +1,7 @@
 mod benchmark;
 mod boundaries;
 mod dictionary;
+mod ffi_contracts;
 mod licenses;
 mod package;
 mod release;
@@ -79,6 +80,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
 fn preflight_checks(root: &Path) -> Result<semver::Version, String> {
     let version = versions::check(root)?;
     ui_contracts::run(root, true)?;
+    ffi_contracts::check(root)?;
     licenses::run(root, true)?;
     check_boundaries_inner(root)?;
     Ok(version)

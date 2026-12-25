@@ -225,8 +225,9 @@ impl ContextScoreSnapshot for TestUserContext {
     }
 }
 
-#[path = "../../../../tests/fixtures/octagram_darts.rs"]
-mod octagram_darts;
+mod octagram_darts {
+    include!("../../../../tests/fixtures/octagram_darts.rs");
+}
 pub(crate) use octagram_darts::build_gram_bytes;
 
 pub(crate) fn candidate_input<'a>(

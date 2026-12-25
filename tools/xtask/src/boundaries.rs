@@ -1,7 +1,8 @@
-use super::{APP_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
+use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use toml_edit::{Document, Table};
+use toml_edit::{Document, Item, Table, Value};
 
 /// Portable engine facade crate manifest.
 const ENGINE_FACADE_MANIFEST: &str = "engine/crates/engine/Cargo.toml";
@@ -72,6 +73,69 @@ const SERVER_ALLOWED: &[&str] = &[
 
 /// Build-script-only crates allowed for the engine server.
 const SERVER_BUILD_ALLOWED: &[&str] = &["yivacy-winres"];
+
+/// Portable engine crates whose source modules must stay inside their owning crates.
+const ENGINE_COMPONENTS: &[&str] = &[
+    "engine/crates/rules",
+    "engine/crates/types",
+    "engine/crates/pinyin",
+    "engine/crates/dict",
+    "engine/crates/extensions",
+    "engine/crates/lm",
+    "engine/crates/user",
+    "engine/crates/model",
+    "engine/crates/engine",
+    "engine/ffi",
+];
+
+/// Rules crate manifest and its allowed dependencies.
+const RULES_MANIFEST: &str = "engine/crates/rules/Cargo.toml";
+const RULES_ALLOWED: &[&str] = &["serde"];
+
+/// Core types crate manifest and its allowed dependencies.
+const TYPES_MANIFEST: &str = "engine/crates/types/Cargo.toml";
+const TYPES_ALLOWED: &[&str] = &["serde", "yivacy-rules"];
+
+/// Pinyin crate manifest and its allowed dependencies.
+const PINYIN_MANIFEST: &str = "engine/crates/pinyin/Cargo.toml";
+const PINYIN_ALLOWED: &[&str] = &["pinyin", "yivacy-rules", "yivacy-types"];
+
+/// Dictionary crate manifest, allowed dependencies, and compiler-only optional dependencies.
+const DICT_MANIFEST: &str = "engine/crates/dict/Cargo.toml";
+const DICT_ALLOWED: &[&str] = &[
+    "ferrous-opencc",
+    "pinyin",
+    "rustc-hash",
+    "serde",
+    "serde_yaml",
+    "sha2",
+    "yivacy-pinyin",
+    "yivacy-rules",
+    "yivacy-types",
+];
+const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde_yaml", "sha2"];
+
+/// User-learning crate manifest and its allowed dependencies.
+const USER_MANIFEST: &str = "engine/crates/user/Cargo.toml";
+const USER_ALLOWED: &[&str] = &[
+    "rusqlite",
+    "serde",
+    "serde_json",
+    "yivacy-pinyin",
+    "yivacy-rules",
+    "yivacy-types",
+];
+
+/// Decoder/ranking model crate manifest and its allowed dependencies.
+const MODEL_MANIFEST: &str = "engine/crates/model/Cargo.toml";
+const MODEL_ALLOWED: &[&str] = &[
+    "rustc-hash",
+    "yivacy-dict",
+    "yivacy-lm",
+    "yivacy-pinyin",
+    "yivacy-rules",
+    "yivacy-types",
+];
 
 /// Portable crates the engine orchestration facade links directly.
 const CORE_ALLOWED: &[&str] = &[
@@ -167,7 +231,48 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // The engine facade is the library, so it carries no platform-specific part.
     let library_manifest = read_manifest(root, ENGINE_FACADE_MANIFEST)?;
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
-    check_source_module_paths(&root.join("engine/crates/engine"))?;
+    let rules_manifest = read_manifest(root, RULES_MANIFEST)?;
+    check_manifest_dependencies(
+        &rules_manifest,
+        RULES_ALLOWED,
+        &[],
+        "the engine rules crate",
+    )?;
+    let types_manifest = read_manifest(root, TYPES_MANIFEST)?;
+    check_manifest_dependencies(
+        &types_manifest,
+        TYPES_ALLOWED,
+        &[],
+        "the engine types crate",
+    )?;
+    let pinyin_manifest = read_manifest(root, PINYIN_MANIFEST)?;
+    check_manifest_dependencies(
+        &pinyin_manifest,
+        PINYIN_ALLOWED,
+        &[],
+        "the engine pinyin crate",
+    )?;
+    let dict_manifest = read_manifest(root, DICT_MANIFEST)?;
+    check_manifest_dependencies(
+        &dict_manifest,
+        DICT_ALLOWED,
+        &[],
+        "the engine dictionary crate",
+    )?;
+    check_optional_dependencies(
+        &dict_manifest,
+        DICT_COMPILER_ONLY,
+        "the engine dictionary crate",
+    )?;
+    let user_manifest = read_manifest(root, USER_MANIFEST)?;
+    check_manifest_dependencies(&user_manifest, USER_ALLOWED, &[], "the engine user crate")?;
+    let model_manifest = read_manifest(root, MODEL_MANIFEST)?;
+    check_manifest_dependencies(
+        &model_manifest,
+        MODEL_ALLOWED,
+        &[],
+        "the engine model crate",
+    )?;
     let lm_manifest = read_manifest(root, LM_MANIFEST)?;
     check_manifest_dependencies(
         &lm_manifest,
@@ -182,6 +287,9 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         &[],
         "the engine extensions crate",
     )?;
+    for component in ENGINE_COMPONENTS {
+        check_source_module_paths(&root.join(component))?;
+    }
     check_tree_platform_neutral(
         root,
         &root.join("engine"),
@@ -191,7 +299,6 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // The C FFI crate bridges the portable engine and must stay platform-neutral too.
     let ffi_manifest = read_manifest(root, FFI_MANIFEST)?;
     check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
-    check_source_module_paths(&root.join("engine/ffi"))?;
 
     // The UI compiles dictionaries via host and verifies Windows registration.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
@@ -214,6 +321,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             ));
         }
     }
+    check_workspace_config(root)?;
     Ok(())
 }
 
@@ -472,6 +580,188 @@ fn require_dependency_state(
         }
     }
     Ok(())
+}
+
+/// Requires every named dependency in `[dependencies]` to remain `optional = true`.
+fn check_optional_dependencies(
+    manifest: &Document,
+    required_optional: &[&str],
+    subject: &str,
+) -> Result<(), String> {
+    let dependencies = manifest
+        .get("dependencies")
+        .and_then(|item| item.as_table())
+        .ok_or_else(|| format!("{subject} is missing [dependencies]"))?;
+    for name in required_optional {
+        let is_optional = dependencies
+            .get(name)
+            .and_then(|item| item.get("optional"))
+            .and_then(Item::as_bool)
+            == Some(true);
+        if !is_optional {
+            return Err(format!(
+                "{subject} must keep {name} marked optional = true in [dependencies]"
+            ));
+        }
+    }
+    Ok(())
+}
+
+type CanonicalLints = BTreeMap<String, BTreeMap<String, String>>;
+
+fn canonical_toml_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("{:?}", s.value()),
+        Value::Integer(i) => i.value().to_string(),
+        Value::Float(f) => f.value().to_string(),
+        Value::Boolean(b) => b.value().to_string(),
+        Value::Array(arr) => {
+            let items: Vec<String> = arr.iter().map(canonical_toml_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::InlineTable(table) => {
+            let entries: BTreeMap<&str, String> = table
+                .iter()
+                .map(|(key, val)| (key, canonical_toml_value(val)))
+                .collect();
+            let pairs: Vec<String> = entries
+                .into_iter()
+                .map(|(key, val)| format!("{key} = {val}"))
+                .collect();
+            format!("{{{}}}", pairs.join(", "))
+        }
+        other => other.to_string().trim().to_owned(),
+    }
+}
+
+fn canonical_toml_item(item: &Item) -> Result<String, String> {
+    if let Some(value) = item.as_value() {
+        return Ok(canonical_toml_value(value));
+    }
+    if let Some(table) = item.as_table_like() {
+        let mut entries = BTreeMap::new();
+        for (key, child) in table.iter() {
+            entries.insert(key.to_owned(), canonical_toml_item(child)?);
+        }
+        let pairs: Vec<String> = entries
+            .into_iter()
+            .map(|(key, val)| format!("{key} = {val}"))
+            .collect();
+        return Ok(format!("{{{}}}", pairs.join(", ")));
+    }
+    Err(format!(
+        "unsupported TOML entry in [workspace.lints]: {item}"
+    ))
+}
+
+fn canonical_workspace_lints(manifest: &Document, label: &str) -> Result<CanonicalLints, String> {
+    let lints = manifest
+        .get("workspace")
+        .and_then(|item| item.as_table_like())
+        .and_then(|ws| ws.get("lints"))
+        .and_then(|item| item.as_table_like())
+        .ok_or_else(|| format!("{label} is missing [workspace.lints]"))?;
+    let mut out = BTreeMap::new();
+    for (group, group_item) in lints.iter() {
+        let table = group_item
+            .as_table_like()
+            .ok_or_else(|| format!("{label} [workspace.lints.{group}] must be a table"))?;
+        let mut entries = BTreeMap::new();
+        for (name, value) in table.iter() {
+            entries.insert(name.to_owned(), canonical_toml_item(value)?);
+        }
+        out.insert(group.to_owned(), entries);
+    }
+    Ok(out)
+}
+
+fn check_member_inherits_lints(manifest: &Document, label: &str) -> Result<(), String> {
+    let inherits = manifest
+        .get("lints")
+        .and_then(|item| item.as_table_like())
+        .and_then(|table| table.get("workspace"))
+        .and_then(Item::as_bool)
+        == Some(true);
+    if !inherits {
+        return Err(format!(
+            "{label} must inherit workspace lints with `[lints] workspace = true`"
+        ));
+    }
+    Ok(())
+}
+
+fn check_workspace_resolver(manifest: &Document, label: &str) -> Result<(), String> {
+    let resolver = manifest
+        .get("workspace")
+        .and_then(|item| item.as_table_like())
+        .and_then(|ws| ws.get("resolver"))
+        .and_then(Item::as_str);
+    if resolver != Some("3") {
+        return Err(format!(
+            "{label} must set [workspace].resolver = \"3\", found {resolver:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_workspace_resolvers(manifests: &[(&Document, &str)]) -> Result<(), String> {
+    for (manifest, label) in manifests {
+        check_workspace_resolver(manifest, label)?;
+    }
+    Ok(())
+}
+
+fn check_workspace_config(root: &Path) -> Result<(), String> {
+    let app = read_manifest(root, APP_MANIFEST)?;
+    let engine = read_manifest(root, ENGINE_MANIFEST)?;
+    let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
+
+    check_workspace_resolvers(&[
+        (&app, APP_MANIFEST),
+        (&engine, ENGINE_MANIFEST),
+        (&frontend, FRONTEND_MANIFEST),
+    ])?;
+
+    let expected = canonical_workspace_lints(&app, APP_MANIFEST)?;
+    for (manifest, label) in [(&engine, ENGINE_MANIFEST), (&frontend, FRONTEND_MANIFEST)] {
+        let actual = canonical_workspace_lints(manifest, label)?;
+        if actual != expected {
+            return Err(format!(
+                "[workspace.lints] in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
+            ));
+        }
+    }
+
+    for (manifest, manifest_path) in [(&app, APP_MANIFEST), (&engine, ENGINE_MANIFEST)] {
+        let workspace_dir = root
+            .join(manifest_path)
+            .parent()
+            .ok_or_else(|| format!("{manifest_path} has no parent directory"))?
+            .to_path_buf();
+        let members = manifest
+            .get("workspace")
+            .and_then(|item| item.as_table_like())
+            .and_then(|ws| ws.get("members"))
+            .and_then(Item::as_array)
+            .ok_or_else(|| format!("{manifest_path} is missing [workspace].members"))?;
+        for member in members.iter() {
+            let rel = member
+                .as_str()
+                .ok_or_else(|| format!("{manifest_path} has non-string workspace member"))?;
+            let member_manifest_path = workspace_dir.join(rel).join("Cargo.toml");
+            let label = member_manifest_path
+                .strip_prefix(root)
+                .unwrap_or(&member_manifest_path)
+                .display()
+                .to_string();
+            let member_manifest: Document = std::fs::read_to_string(&member_manifest_path)
+                .map_err(|error| format!("could not read {label}: {error}"))?
+                .parse()
+                .map_err(|error| format!("could not parse {label}: {error}"))?;
+            check_member_inherits_lints(&member_manifest, &label)?;
+        }
+    }
+    check_member_inherits_lints(&frontend, FRONTEND_MANIFEST)
 }
 
 #[cfg(test)]

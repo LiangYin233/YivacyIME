@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/types",
     "crates/rules",
@@ -28,16 +28,16 @@ yivacy-extensions = { path = "crates/extensions" }
 yivacy-lm = { path = "crates/lm", default-features = false }
 yivacy-model = { path = "crates/model", default-features = false }
 yivacy-user = { path = "crates/user" }
-ferrous-opencc = { version = "=0.4.0", default-features = false }
+ferrous-opencc = { version = "0.4.0", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
 yivacy-engine = { path = "crates/engine", default-features = false }
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = { version = "=1.0.149" }
-serde_yaml = "=0.9.34"
-sha2 = "=0.10.9"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149" }
+serde_yaml = "0.9.34"
+sha2 = "0.10.9"
 rustc-hash = "2.1"
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

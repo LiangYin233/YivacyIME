@@ -126,14 +126,146 @@ macro_rules! yivacy_tests {
                 "[dependencies]\nserde = \"1\"\n[build-dependencies]\nyivacy-winres = \"0.1\"\n"
                     .parse()
                     .unwrap();
-            assert!(check_manifest_dependencies(
-                &build_dep_doc,
-                &["serde"],
-                &["yivacy-winres"],
-                "test",
-            )
-            .is_ok());
+            assert!(
+                check_manifest_dependencies(&build_dep_doc, &["serde"], &["yivacy-winres"], "test")
+                    .is_ok()
+            );
             assert!(check_manifest_dependencies(&build_dep_doc, &["serde"], &[], "test").is_err());
+
+            // Optional compiler-only dependencies must stay optional.
+            let optional_ok: toml_edit::Document =
+                "[dependencies]\nserde_yaml = { version = \"0.9\", optional = true }\n"
+                    .parse()
+                    .unwrap();
+            let optional_bad: toml_edit::Document =
+                "[dependencies]\nserde_yaml = \"0.9\"\n".parse().unwrap();
+            assert!(check_optional_dependencies(&optional_ok, &["serde_yaml"], "dict").is_ok());
+            assert!(check_optional_dependencies(&optional_bad, &["serde_yaml"], "dict").is_err());
+
+            // Canonical `[workspace.lints]` ignores ordering and comments, but catches drift.
+            let lints_a: toml_edit::Document = r#"
+[workspace.lints.rust]
+# comment
+unsafe_op_in_unsafe_fn = "deny"
+[workspace.lints.clippy]
+large_futures = "deny"
+result_large_err = "allow"
+"#
+            .parse()
+            .unwrap();
+            let lints_b: toml_edit::Document = r#"
+[workspace.lints.clippy]
+result_large_err = "allow"
+large_futures = "deny"
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+"#
+            .parse()
+            .unwrap();
+            let lints_diff_level: toml_edit::Document = r#"
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+[workspace.lints.clippy]
+large_futures = "deny"
+result_large_err = "allow"
+"#
+            .parse()
+            .unwrap();
+            let lints_extra: toml_edit::Document = r#"
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+[workspace.lints.clippy]
+large_futures = "deny"
+result_large_err = "allow"
+"#
+            .parse()
+            .unwrap();
+            let expected = canonical_workspace_lints(&lints_a, "a").unwrap();
+            assert_eq!(canonical_workspace_lints(&lints_b, "b").unwrap(), expected);
+            assert_ne!(
+                canonical_workspace_lints(&lints_diff_level, "diff").unwrap(),
+                expected
+            );
+            assert_ne!(
+                canonical_workspace_lints(&lints_extra, "extra").unwrap(),
+                expected
+            );
+
+            // Member lint inheritance check.
+            let inherits_ok: toml_edit::Document = "[lints]\nworkspace = true\n".parse().unwrap();
+            let inherits_false: toml_edit::Document =
+                "[lints]\nworkspace = false\n".parse().unwrap();
+            let inherits_missing: toml_edit::Document =
+                "[package]\nname = \"demo\"\n".parse().unwrap();
+            assert!(check_member_inherits_lints(&inherits_ok, "ok").is_ok());
+            assert!(check_member_inherits_lints(&inherits_false, "false").is_err());
+            assert!(check_member_inherits_lints(&inherits_missing, "missing").is_err());
+
+            // Workspace resolver check.
+            let resolver_3: toml_edit::Document = "[workspace]\nresolver = \"3\"\n".parse().unwrap();
+            let resolver_2: toml_edit::Document = "[workspace]\nresolver = \"2\"\n".parse().unwrap();
+            let resolver_missing: toml_edit::Document = "[workspace]\n".parse().unwrap();
+            assert!(check_workspace_resolver(&resolver_3, "r3").is_ok());
+            assert!(check_workspace_resolver(&resolver_2, "r2").is_err());
+            assert!(check_workspace_resolver(&resolver_missing, "missing").is_err());
+        }
+    };
+
+    (ffi_contracts) => {
+        use super::*;
+
+        #[test]
+        fn ffi_header_matches_rust_abi_and_detects_drift() {
+            let root = crate::tests::repo_root();
+            check(&root).expect("yivacy_ffi.h must stay synchronized with engine/ffi");
+
+            let header = read_text(&root.join(FFI_HEADER)).unwrap();
+            let lib_rs = read_text(&root.join(FFI_LIB_RS)).unwrap();
+            let types_rs = read_text(&root.join(TYPES_LIB_RS)).unwrap();
+            let sources = read_ffi_sources(&root.join(FFI_SRC_DIR)).unwrap();
+            let source_refs: Vec<(&str, &str)> = sources
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str()))
+                .collect();
+
+            // Constant mismatch.
+            let bad_const = header.replace("YIVACY_ERR_INVALID_INPUT = 1001u", "YIVACY_ERR_INVALID_INPUT = 1999u");
+            assert_ne!(bad_const, header);
+            assert!(check_constants(&lib_rs, &types_rs, &bad_const).is_err());
+
+            // Missing function.
+            let missing_fn = header.replace("size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);", "");
+            assert_ne!(missing_fn, header);
+            assert!(check_functions(&source_refs, &missing_fn).is_err());
+
+            // Extra function.
+            let extra_fn = format!("{header}\nvoid yivacy_extra_unexported(void);\n");
+            assert!(check_functions(&source_refs, &extra_fn).is_err());
+
+            // Mismatched parameter arity.
+            let bad_arity = header.replace(
+                "uint32_t yivacy_dictionary_validate(const uint8_t *image_bytes, size_t image_len);",
+                "uint32_t yivacy_dictionary_validate(const uint8_t *image_bytes);",
+            );
+            assert_ne!(bad_arity, header);
+            assert!(check_functions(&source_refs, &bad_arity).is_err());
+
+            // Reordered #[repr(C)] struct fields.
+            let reordered_field = header.replace(
+                "typedef struct YivacyBufferView {\r\n    const uint8_t *data;\r\n    size_t len;\r\n} YivacyBufferView;",
+                "typedef struct YivacyBufferView {\r\n    size_t len;\r\n    const uint8_t *data;\r\n} YivacyBufferView;",
+            ).replace(
+                "typedef struct YivacyBufferView {\n    const uint8_t *data;\n    size_t len;\n} YivacyBufferView;",
+                "typedef struct YivacyBufferView {\n    size_t len;\n    const uint8_t *data;\n} YivacyBufferView;",
+            );
+            assert_ne!(reordered_field, header);
+            assert!(check_types(&source_refs, &reordered_field).is_err());
+
+            // Missing opaque handle typedef.
+            let missing_handle = header.replace("typedef struct YivacyPrediction YivacyPrediction;", "");
+            assert_ne!(missing_handle, header);
+            assert!(check_types(&source_refs, &missing_handle).is_err());
         }
     };
 

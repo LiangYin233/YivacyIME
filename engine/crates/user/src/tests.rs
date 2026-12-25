@@ -619,8 +619,12 @@ use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
                 [],
             )
             .unwrap();
-            assert_eq!(load_overlay(&conn, limits).unwrap_err().code(), ErrorCode::Io);
-            assert_eq!(export_json(&conn, &limits).unwrap_err().code(), ErrorCode::Io);
+            let err = load_overlay(&conn, limits).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::Io);
+            assert!(matches!(err.detail(), yivacy_types::ErrorDetail::UserStore(yivacy_types::UserStoreError::Sqlite { .. })), "{err}");
+            let err = export_json(&conn, &limits).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::Io);
+            assert!(matches!(err.detail(), yivacy_types::ErrorDetail::UserStore(yivacy_types::UserStoreError::Sqlite { .. })), "{err}");
         }
 
         #[test]
@@ -1118,7 +1122,12 @@ use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
 
             // Malformed merge JSON (unknown field) fails cleanly without mutating state.
             let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_bigrams":[],"overrides":[]}"#.as_bytes();
-            assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
+            let err = store.merge_json(bad_json).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::Parse);
+            assert_eq!(
+                err.detail(),
+                yivacy_types::ErrorDetail::UserStore(yivacy_types::UserStoreError::ExportJson)
+            );
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
             assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 1);

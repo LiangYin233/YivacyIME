@@ -29,13 +29,14 @@ pub use session::{EditResult, LeftContext, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
     CandidateNav as ConfigCandidateNav, CandidateOverride, CandidateOverrideKind, CandidateSource,
-    CommitResult, ContextScoreSnapshot, ErrorCode, InputMode as ConfigInputMode,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
-    KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, PhraseLearningMode,
-    Snapshot, SnapshotStatus, YivacyError,
+    CommitResult, ContextScoreSnapshot, DictImageError, ErrorCode, ErrorDetail,
+    InputMode as ConfigInputMode, IoErrorKind, KeyCandidateViewport, KeyDisposition, KeyEffect,
+    KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
+    KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers as ConfigKeyModifiers,
+    KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext,
+    KeyRoutingDecision, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
+    LearningToken, OctagramError, PhraseLearningMode, RerankerError, ResourceKind, Snapshot,
+    SnapshotStatus, UserStoreError, YivacyError,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

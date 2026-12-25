@@ -3,7 +3,7 @@
 use pinyin::{ToPinyin, ToPinyinMulti};
 use serde::Deserialize;
 use yivacy_rules::{FuzzyPinyinConfig, fuzzy_syllable_equivalents};
-use yivacy_types::{CandidateAttribute, ErrorCode, YivacyError};
+use yivacy_types::{CandidateAttribute, ErrorCode, ErrorDetail, RerankerError, YivacyError};
 
 use super::LinearEosPolicy;
 use super::ort_backend::LmTextScore;
@@ -85,10 +85,17 @@ pub(crate) struct LinearRerankerWeights {
 
 impl LinearRerankerWeights {
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, YivacyError> {
-        let raw: RawLinearWeights =
-            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        let raw: RawLinearWeights = serde_json::from_slice(bytes).map_err(|_| {
+            YivacyError::with_detail(
+                ErrorCode::Parse,
+                ErrorDetail::Reranker(RerankerError::WeightsJson),
+            )
+        })?;
         if raw.version != 1 || raw.arch != "linear" {
-            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+            return Err(YivacyError::with_detail(
+                ErrorCode::UnsupportedPack,
+                ErrorDetail::Reranker(RerankerError::WeightsUnsupportedVersion),
+            ));
         }
         if raw.feature_names.len() != FEATURE_COUNT
             || raw
@@ -97,7 +104,10 @@ impl LinearRerankerWeights {
                 .zip(EXPECTED_FEATURE_NAMES)
                 .any(|(actual, expected)| actual != expected)
         {
-            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+            return Err(YivacyError::with_detail(
+                ErrorCode::UnsupportedPack,
+                ErrorDetail::Reranker(RerankerError::WeightsUnsupportedFeatures),
+            ));
         }
         let weights = to_fixed_array(&raw.weights)?;
         let mean = to_fixed_array(&raw.mean)?;
@@ -113,7 +123,10 @@ impl LinearRerankerWeights {
             || !raw.bias.is_finite()
             || std.iter().any(|value| *value <= 0.0)
         {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(YivacyError::with_detail(
+                ErrorCode::CorruptPack,
+                ErrorDetail::Reranker(RerankerError::WeightsInvalidValues),
+            ));
         }
         Ok(Self {
             contextual: raw.contextual,
@@ -151,7 +164,10 @@ impl LinearRerankerWeights {
 
 fn to_fixed_array(values: &[f32]) -> Result<[f32; FEATURE_COUNT], YivacyError> {
     if values.len() != FEATURE_COUNT || values.iter().any(|v| !v.is_finite()) {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(YivacyError::with_detail(
+            ErrorCode::CorruptPack,
+            ErrorDetail::Reranker(RerankerError::WeightsInvalidValues),
+        ));
     }
     let mut array = [0.0f32; FEATURE_COUNT];
     array.copy_from_slice(values);

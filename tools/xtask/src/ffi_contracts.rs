@@ -5,12 +5,12 @@ use std::path::Path;
 const FFI_HEADER: &str = "engine/ffi/include/yivacy_ffi.h";
 const FFI_SRC_DIR: &str = "engine/ffi/src";
 const FFI_LIB_RS: &str = "engine/ffi/src/lib.rs";
-const TYPES_LIB_RS: &str = "engine/crates/types/src/lib.rs";
+const ERROR_CODE_RS: &str = "engine/crates/rules/src/error.rs";
 
 /// Verifies that `engine/ffi/include/yivacy_ffi.h` stays in sync with the Rust C ABI surface.
 pub(super) fn check(root: &Path) -> Result<(), String> {
     let header = read_text(&root.join(FFI_HEADER))?;
-    let types_rs = strip_comments(&read_text(&root.join(TYPES_LIB_RS))?);
+    let error_code_rs = strip_comments(&read_text(&root.join(ERROR_CODE_RS))?);
     let ffi_sources = read_ffi_sources(&root.join(FFI_SRC_DIR))?;
     let stripped_sources: Vec<(&str, String)> = ffi_sources
         .iter()
@@ -29,7 +29,7 @@ pub(super) fn check(root: &Path) -> Result<(), String> {
     let c_header = parse_c_header(&header)?;
     compare_maps(
         "FFI constant",
-        &parse_rust_constants_clean(lib_rs, &types_rs)?,
+        &parse_rust_constants_clean(lib_rs, &error_code_rs)?,
         &c_header.constants,
     )?;
     compare_maps(
@@ -75,8 +75,9 @@ fn read_ffi_sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 #[cfg(test)]
-fn check_constants(lib_rs: &str, types_rs: &str, header: &str) -> Result<(), String> {
-    let rust = parse_rust_constants_clean(&strip_comments(lib_rs), &strip_comments(types_rs))?;
+fn check_constants(lib_rs: &str, error_codes_rs: &str, header: &str) -> Result<(), String> {
+    let rust =
+        parse_rust_constants_clean(&strip_comments(lib_rs), &strip_comments(error_codes_rs))?;
     let c = parse_c_header(header)?;
     compare_maps("FFI constant", &rust, &c.constants)
 }
@@ -168,7 +169,7 @@ fn skip_string_literal(source: &str, start: usize) -> usize {
 }
 
 /// Strips `// ...` and `/* ... */` comments while preserving newlines and string literals.
-fn strip_comments(source: &str) -> String {
+pub(super) fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
     let mut i = 0;
@@ -294,7 +295,7 @@ fn insert_unique<V: Eq + Debug>(
 
 fn parse_rust_constants_clean(
     clean_lib: &str,
-    clean_types: &str,
+    clean_error_codes: &str,
 ) -> Result<BTreeMap<String, u32>, String> {
     let mut constants = BTreeMap::new();
     let mut rest = clean_lib;
@@ -320,15 +321,15 @@ fn parse_rust_constants_clean(
         rest = &after_kw[semi + 1..];
     }
 
-    let enum_pos = clean_types
+    let enum_pos = clean_error_codes
         .find("pub enum ErrorCode")
-        .ok_or_else(|| format!("could not find `pub enum ErrorCode` in {TYPES_LIB_RS}"))?;
-    let brace_rel = clean_types[enum_pos..]
+        .ok_or_else(|| format!("could not find `pub enum ErrorCode` in {ERROR_CODE_RS}"))?;
+    let brace_rel = clean_error_codes[enum_pos..]
         .find('{')
-        .ok_or_else(|| format!("could not find `ErrorCode` body in {TYPES_LIB_RS}"))?;
+        .ok_or_else(|| format!("could not find `ErrorCode` body in {ERROR_CODE_RS}"))?;
     let open = enum_pos + brace_rel;
-    let close = find_matching_delim(clean_types, open, '{', '}')?;
-    let body = &clean_types[open + 1..close];
+    let close = find_matching_delim(clean_error_codes, open, '{', '}')?;
+    let body = &clean_error_codes[open + 1..close];
     for entry in body.split(',') {
         let entry = strip_leading_attrs(entry).trim();
         if entry.is_empty() {
@@ -336,7 +337,7 @@ fn parse_rust_constants_clean(
         }
         let Some((variant, value)) = entry.split_once('=') else {
             return Err(format!(
-                "ErrorCode variant '{entry}' in {TYPES_LIB_RS} lacks explicit discriminant"
+                "ErrorCode variant '{entry}' in {ERROR_CODE_RS} lacks explicit discriminant"
             ));
         };
         let variant = variant.trim();

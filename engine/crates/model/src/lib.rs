@@ -1,5 +1,13 @@
 //! Candidate refresh for the portable engine: segmentation, recall, decoding,
 //! scoring and final ranking behind one entry point.
+//!
+//! Internal module layering (enforced by `cargo xtask check`):
+//! - Base primitives: `defaults`, `entry`, `unigram`, `timings` (no upward deps;
+//!   `timings` may embed `BeamStageTimings`)
+//! - `analysis` depends only on base primitives
+//! - `scoring` depends on `analysis` and base primitives
+//! - `beam`, `recall`, and `ranking` are strictly independent siblings
+//! - `refresh` orchestrates all stages
 
 mod analysis;
 mod beam;

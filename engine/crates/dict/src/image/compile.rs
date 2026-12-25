@@ -12,7 +12,11 @@ use std::io::{self, Write};
 use yivacy_pinyin::{
     canonicalize_syllable, is_erased_spelling, is_pinyin_syllable, strip_code_separators,
 };
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::{DictImageError, ErrorCode, YivacyError};
+
+fn invalid_counts() -> YivacyError {
+    corrupt(DictImageError::InvalidCounts)
+}
 
 /// Outcome of feeding one [`DictionaryEntry`] into [`DictionaryBuilder::push`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,7 +147,7 @@ impl DictionaryBuilder {
     pub fn write_image(self, mut writer: impl Write) -> Result<usize, YivacyError> {
         let key_count = self.readings.len() + self.literals.len();
         if key_count > U24_MAX {
-            return Err(corrupt());
+            return Err(invalid_counts());
         }
 
         let mut sorted_pairs: Vec<(String, u16)> = self
@@ -224,12 +228,12 @@ impl DictionaryBuilder {
                 spelling_builder.insert(&key.syllables, key_id, key_max_weight)?;
             }
             key_syllable_offsets
-                .push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
+                .push(u32::try_from(key_syllable_ids.len()).map_err(|_| invalid_counts())?);
 
             append_pool_bytes(&mut code_pool, &mut key_code_offsets, key.code.as_bytes())?;
             let code_len = key.code.chars().count();
             if code_len > u16::MAX as usize {
-                return Err(corrupt());
+                return Err(invalid_counts());
             }
 
             let mut first_unit_len = None;
@@ -241,7 +245,8 @@ impl DictionaryBuilder {
                     if annotation_offsets.is_empty() {
                         annotation_offsets.push(0u32);
                     }
-                    annotation_row_ids.push(u32::try_from(row_count).map_err(|_| corrupt())?);
+                    annotation_row_ids
+                        .push(u32::try_from(row_count).map_err(|_| invalid_counts())?);
                     append_pool_bytes(
                         &mut annotation_pool,
                         &mut annotation_offsets,
@@ -287,7 +292,7 @@ impl DictionaryBuilder {
             if uniform_len {
                 key_uniform_unit_len[key_index >> 3] |= 1u8 << (key_index & 7);
             }
-            key_row_offsets.push(u32::try_from(row_count).map_err(|_| corrupt())?);
+            key_row_offsets.push(u32::try_from(row_count).map_err(|_| invalid_counts())?);
         }
         drop(keys);
 
@@ -334,13 +339,13 @@ impl DictionaryBuilder {
         ];
         let mut total_size = DATA_START;
         for (index, &len) in section_lengths.iter().enumerate() {
-            total_size = total_size.checked_add(len).ok_or_else(corrupt)?;
+            total_size = total_size.checked_add(len).ok_or_else(invalid_counts)?;
             if index + 1 < SECTION_COUNT {
                 total_size = align_to_eight(total_size);
             }
         }
         if total_size > u32::MAX as usize {
-            return Err(corrupt());
+            return Err(invalid_counts());
         }
 
         let mut header = [0; DATA_START];
@@ -349,7 +354,8 @@ impl DictionaryBuilder {
             .copy_from_slice(&weight_stats.total().to_le_bytes());
         header[HEADER_MIN_POS_WEIGHT_OFFSET..HEADER_MIN_POS_WEIGHT_OFFSET + 4]
             .copy_from_slice(&weight_stats.minimum_positive().to_le_bytes());
-        let zero_count_u32 = u32::try_from(weight_stats.zero_count()).map_err(|_| corrupt())?;
+        let zero_count_u32 =
+            u32::try_from(weight_stats.zero_count()).map_err(|_| invalid_counts())?;
         header[HEADER_ZERO_COUNT_OFFSET..HEADER_ZERO_COUNT_OFFSET + 4]
             .copy_from_slice(&zero_count_u32.to_le_bytes());
 
@@ -397,7 +403,7 @@ impl DictionaryBuilder {
         if let Some(&id) = self.syllable_to_id.get(syllable.as_str()) {
             return Ok(id);
         }
-        let id = u16::try_from(self.syllables.len()).map_err(|_| corrupt())?;
+        let id = u16::try_from(self.syllables.len()).map_err(|_| invalid_counts())?;
         self.syllable_to_id.insert(syllable.clone(), id);
         self.syllables.push(syllable);
         Ok(id)
@@ -459,9 +465,12 @@ fn append_pool_bytes(
     offsets: &mut Vec<u32>,
     bytes: &[u8],
 ) -> Result<(), YivacyError> {
-    let end = pool.len().checked_add(bytes.len()).ok_or_else(corrupt)?;
+    let end = pool
+        .len()
+        .checked_add(bytes.len())
+        .ok_or_else(invalid_counts)?;
     pool.extend_from_slice(bytes);
-    offsets.push(u32::try_from(end).map_err(|_| corrupt())?);
+    offsets.push(u32::try_from(end).map_err(|_| invalid_counts())?);
     Ok(())
 }
 
@@ -556,7 +565,7 @@ impl SyllableTrieBuilder {
             {
                 child
             } else {
-                let child = u32::try_from(self.nodes.len()).map_err(|_| corrupt())?;
+                let child = u32::try_from(self.nodes.len()).map_err(|_| invalid_counts())?;
                 self.nodes[node_id as usize].child_count += 1;
                 self.nodes.push(RawNode {
                     child_count: 0,
@@ -573,7 +582,7 @@ impl SyllableTrieBuilder {
                 self.nodes[node_id as usize].max_weight.max(key_max_weight);
         }
         if self.nodes[node_id as usize].terminal_id.is_some() {
-            return Err(corrupt());
+            return Err(invalid_counts());
         }
         self.nodes[node_id as usize].terminal_id = Some(key_id);
         Ok(())
@@ -598,17 +607,20 @@ fn compress_trie(
             .copied()
             .unwrap_or(0)
             .checked_add(node.child_count)
-            .ok_or_else(corrupt)?;
+            .ok_or_else(invalid_counts)?;
         child_offsets.push(next);
     }
     if child_offsets.last().copied() != Some(raw_count.saturating_sub(1)) {
-        return Err(corrupt());
+        return Err(invalid_counts());
     }
     let mut child_cursors = child_offsets[..raw_count].to_vec();
     let mut children = vec![(0u16, 0u32); raw_count.saturating_sub(1)];
     for (index, &(parent, symbol)) in parent_symbols.iter().enumerate() {
         let slot = child_cursors[parent as usize];
-        children[slot] = (symbol, u32::try_from(index + 1).map_err(|_| corrupt())?);
+        children[slot] = (
+            symbol,
+            u32::try_from(index + 1).map_err(|_| invalid_counts())?,
+        );
         child_cursors[parent as usize] += 1;
     }
     for parent in 0..raw_count {
@@ -645,7 +657,7 @@ fn compress_trie(
         let parent_node = &mut compact_nodes[parent_cursor];
         let children_count = direct.len();
         if children_start > U24_MAX || children_count > u16::MAX as usize {
-            return Err(corrupt());
+            return Err(invalid_counts());
         }
         write_u24(parent_node, NODE_CHILD_START_OFFSET, children_start as u32);
         parent_node[NODE_CHILD_COUNT_OFFSET..NODE_LABEL_OFFSET]
@@ -657,12 +669,12 @@ fn compress_trie(
             let label_len = label.len();
             labels.extend(label);
             if label_start > U24_MAX || label_len > u8::MAX as usize {
-                return Err(corrupt());
+                return Err(invalid_counts());
             }
             let raw_node = &raw_nodes[endpoint];
             let terminal = raw_node.terminal_id.unwrap_or(EMPTY_ID);
             if terminal != EMPTY_ID && terminal as usize > U24_MAX {
-                return Err(corrupt());
+                return Err(invalid_counts());
             }
             let mut node = [0u8; NODE_SIZE];
             write_u24(&mut node, NODE_LABEL_OFFSET, label_start as u32);
@@ -714,7 +726,7 @@ fn write_padding(output: &mut impl Write, len: usize) -> io::Result<()> {
 }
 fn checked_u24(value: usize) -> Result<u32, YivacyError> {
     if value >= U24_MAX {
-        return Err(corrupt());
+        return Err(invalid_counts());
     }
     Ok(value as u32)
 }

@@ -22,7 +22,12 @@ macro_rules! yivacy_tests {
 
             let mut bad_magic = minimal.clone();
             bad_magic[0] = b'X';
-            assert_eq!(OctagramModel::from_bytes(bad_magic).unwrap_err().code(), ErrorCode::UnsupportedPack);
+            let err = OctagramModel::from_bytes(bad_magic).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::UnsupportedPack);
+            assert_eq!(
+                err.detail(),
+                yivacy_types::ErrorDetail::Octagram(yivacy_types::OctagramError::UnsupportedFormat)
+            );
 
             for mutate in [
                 |b: &mut Vec<u8>| b.truncate(40),
@@ -35,7 +40,9 @@ macro_rules! yivacy_tests {
             ] {
                 let mut corrupted = minimal.clone();
                 mutate(&mut corrupted);
-                assert_eq!(validate_octagram_bytes(&corrupted).unwrap_err().code(), ErrorCode::CorruptPack);
+                let err = validate_octagram_bytes(&corrupted).unwrap_err();
+                assert_eq!(err.code(), ErrorCode::CorruptPack);
+                assert!(matches!(err.detail(), yivacy_types::ErrorDetail::Octagram(_)), "{err}");
             }
 
             // Distinct model instances keep distinct monotonic identities; clones share one.

@@ -2,7 +2,9 @@
 
 use crate::reranker::{CharPrediction, NeuralReranker};
 use std::collections::HashMap;
-use yivacy_types::{ErrorCode, LearningSink, Q16_SCORE_UNIT, YivacyError};
+use yivacy_types::{
+    ErrorCode, ErrorDetail, LearningSink, Q16_SCORE_UNIT, RerankerError, YivacyError,
+};
 
 const PREDICTION_USER_BIGRAM_ALPHA: f32 = 0.35;
 
@@ -62,7 +64,12 @@ impl NextPredictionSources<'_> {
         };
         let predictions = model
             .predict_next(left_context, pool, None)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+            .ok_or_else(|| {
+                YivacyError::with_detail(
+                    ErrorCode::Internal,
+                    ErrorDetail::Reranker(RerankerError::OrtInference),
+                )
+            })?;
         if bigrams.is_empty() {
             return Ok(char_predictions(predictions, max_candidates));
         }

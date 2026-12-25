@@ -1,4 +1,26 @@
 macro_rules! yivacy_tests {
+    (error) => {
+        use super::*;
+
+        #[test]
+        fn error_codes_keep_abi_values() {
+            for (code, expected) in [
+                (ErrorCode::InvalidInput, 1001),
+                (ErrorCode::InputTooLong, 1004),
+                (ErrorCode::CandidateOutOfRange, 1005),
+                (ErrorCode::NoComposition, 2002),
+                (ErrorCode::InvalidHandle, 3002),
+                (ErrorCode::ResourceLimit, 4001),
+                (ErrorCode::CorruptPack, 4002),
+                (ErrorCode::UnsupportedPack, 4003),
+                (ErrorCode::Io, 4004),
+                (ErrorCode::Parse, 4005),
+                (ErrorCode::Internal, 5001),
+            ] {
+                assert_eq!(code.as_u32(), expected, "{code:?}");
+            }
+        }
+    };
     (extensions) => {
         use super::*;
         use std::collections::BTreeSet;

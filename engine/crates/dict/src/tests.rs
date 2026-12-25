@@ -270,10 +270,11 @@ macro_rules! yivacy_tests {
             header_mutations.push(disconnected);
 
             for (i, mutated) in header_mutations.into_iter().enumerate() {
-                assert_eq!(
-                    MemoryDictionary::from_bytes(mutated).err().map(|e| e.code()),
-                    Some(ErrorCode::CorruptPack),
-                    "header corruption case {i}"
+                let err = MemoryDictionary::from_bytes(mutated).err().unwrap();
+                assert_eq!(err.code(), ErrorCode::CorruptPack, "header corruption case {i}");
+                assert!(
+                    matches!(err.detail(), yivacy_types::ErrorDetail::DictImage(_)),
+                    "header corruption case {i} missing DictImage detail: {err}"
                 );
             }
 
@@ -296,7 +297,12 @@ macro_rules! yivacy_tests {
 
             for (i, mutated) in interior_mutations.into_iter().enumerate() {
                 let corrupted = MemoryDictionary::from_bytes(mutated).unwrap();
-                assert_eq!(corrupted.validate().err().map(|e| e.code()), Some(ErrorCode::CorruptPack), "interior corruption case {i}");
+                let err = corrupted.validate().err().unwrap();
+                assert_eq!(err.code(), ErrorCode::CorruptPack, "interior corruption case {i}");
+                assert!(
+                    matches!(err.detail(), yivacy_types::ErrorDetail::DictImage(_)),
+                    "interior corruption case {i} missing DictImage detail: {err}"
+                );
             }
         }
 

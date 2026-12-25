@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "neural-reranker")]
 use tokenizer::BpeTokenizer;
 use yivacy_rules::FuzzyPinyinConfig;
-#[cfg(not(feature = "neural-reranker"))]
-use yivacy_types::ErrorCode;
 #[cfg(feature = "neural-reranker")]
 use yivacy_types::Q16_SCORE_UNIT;
 use yivacy_types::{Candidate, YivacyError};
+#[cfg(not(feature = "neural-reranker"))]
+use yivacy_types::{ErrorCode, ErrorDetail, RerankerError};
 
 pub const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
 
@@ -619,7 +619,10 @@ impl NeuralReranker {
         _weights_bytes: &[u8],
         _dylib_path: Option<&Path>,
     ) -> Result<Self, YivacyError> {
-        Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        Err(YivacyError::with_detail(
+            ErrorCode::UnsupportedPack,
+            ErrorDetail::Reranker(RerankerError::FeatureDisabled),
+        ))
     }
 
     /// Returns identity ordering when compiled without `neural-reranker`.

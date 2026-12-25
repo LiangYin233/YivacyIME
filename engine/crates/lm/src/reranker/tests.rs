@@ -1437,7 +1437,12 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn disabled_reranker_returns_unsupported_pack() {
-            assert_eq!(NeuralReranker::open_from_bytes(&[], &[], &[], None).unwrap_err(), YivacyError::new(ErrorCode::UnsupportedPack));
+            let error = NeuralReranker::open_from_bytes(&[], &[], &[], None).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::UnsupportedPack);
+            assert_eq!(
+                error.detail(),
+                yivacy_types::ErrorDetail::Reranker(yivacy_types::RerankerError::FeatureDisabled)
+            );
             assert!(NeuralReranker.predict_next("今天天气", 4, None).is_none());
         }
     };

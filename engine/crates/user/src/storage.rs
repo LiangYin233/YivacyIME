@@ -15,10 +15,15 @@ use yivacy_rules::{
     CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow, Page,
     UserContextBigramPage, UserContextBigramRow, UserDictionarySort,
 };
-use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{CandidateSource, ErrorCode, ErrorDetail, UserStoreError, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
-    serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
+    serde_json::from_slice(bytes).map_err(|_| {
+        YivacyError::with_detail(
+            ErrorCode::Parse,
+            ErrorDetail::UserStore(UserStoreError::ExportJson),
+        )
+    })
 }
 
 pub(super) fn open_connection(
@@ -29,16 +34,28 @@ pub(super) fn open_connection(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent).map_err(map_io)?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            log_write_failure(&error);
+            YivacyError::with_detail(
+                ErrorCode::Io,
+                ErrorDetail::UserStore(UserStoreError::CreateDir),
+            )
+        })?;
     }
-    let connection = Connection::open(path).map_err(map_io)?;
+    let connection = Connection::open(path).map_err(map_sqlite_stage(|sqlite_code| {
+        UserStoreError::OpenDb { sqlite_code }
+    }))?;
     connection
         .busy_timeout(Duration::from_millis(limits.sqlite_busy_timeout_ms))
-        .map_err(map_io)?;
+        .map_err(map_sqlite_stage(|sqlite_code| {
+            UserStoreError::BusyTimeout { sqlite_code }
+        }))?;
     create_user_tables(&connection)?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
-        .map_err(map_io)?;
+        .map_err(map_sqlite_stage(|sqlite_code| UserStoreError::PragmaWal {
+            sqlite_code,
+        }))?;
     Ok(connection)
 }
 
@@ -68,7 +85,9 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
                PRIMARY KEY(code, text)\
              );",
         )
-        .map_err(map_io)
+        .map_err(map_sqlite_stage(|sqlite_code| UserStoreError::SchemaInit {
+            sqlite_code,
+        }))
 }
 
 /// One persisted phrase row with counters already clamped to `limits`.
@@ -313,7 +332,12 @@ pub(super) fn export_json(
     limits: &StoreLimits,
 ) -> Result<Vec<u8>, YivacyError> {
     let export = read_export_data(connection, limits)?;
-    serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
+    serde_json::to_vec_pretty(&export).map_err(|_| {
+        YivacyError::with_detail(
+            ErrorCode::Internal,
+            ErrorDetail::UserStore(UserStoreError::ExportEncode),
+        )
+    })
 }
 
 pub(super) const UPSERT_PERMANENT_OVERWRITE_SQL: &str = "\
@@ -911,12 +935,34 @@ pub(super) fn decode_reading(raw: &str) -> Vec<String> {
     }
 }
 
-pub(super) fn map_io(error: impl std::fmt::Display) -> YivacyError {
+fn sqlite_extended_code(error: &rusqlite::Error) -> i32 {
+    match error {
+        rusqlite::Error::SqliteFailure(ffi_err, _) => ffi_err.extended_code,
+        _ => 0,
+    }
+}
+
+fn log_write_failure(error: &impl std::fmt::Display) {
     #[cfg(test)]
     eprintln!("learning write failed: {error}");
     #[cfg(not(test))]
     let _ = error;
-    YivacyError::new(ErrorCode::Io)
+}
+
+fn map_sqlite_stage(
+    detail: impl FnOnce(i32) -> UserStoreError,
+) -> impl FnOnce(rusqlite::Error) -> YivacyError {
+    move |error| {
+        log_write_failure(&error);
+        YivacyError::with_detail(
+            ErrorCode::Io,
+            ErrorDetail::UserStore(detail(sqlite_extended_code(&error))),
+        )
+    }
+}
+
+pub(super) fn map_io(error: rusqlite::Error) -> YivacyError {
+    map_sqlite_stage(|sqlite_code| UserStoreError::Sqlite { sqlite_code })(error)
 }
 
 #[cfg(test)]

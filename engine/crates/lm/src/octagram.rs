@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use yivacy_types::{ErrorCode, SharedResourceBytes, YivacyError};
+use yivacy_types::{ErrorCode, ErrorDetail, OctagramError, SharedResourceBytes, YivacyError};
 
 /// Internal Octagram collocation scaling constants.
 pub mod octagram_defaults {
@@ -623,56 +623,64 @@ pub fn validate_octagram_bytes(bytes: &[u8]) -> Result<(), YivacyError> {
     parse_metadata(bytes).map(|_| ())
 }
 
-fn corrupt() -> YivacyError {
-    YivacyError::new(ErrorCode::CorruptPack)
+fn corrupt(detail: OctagramError) -> YivacyError {
+    YivacyError::with_detail(ErrorCode::CorruptPack, ErrorDetail::Octagram(detail))
 }
 
 fn parse_metadata(bytes: &[u8]) -> Result<(usize, usize), YivacyError> {
     if bytes.len() < METADATA_SIZE {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::Truncated));
     }
 
-    let format_field = bytes.get(..FORMAT_FIELD_SIZE).ok_or_else(corrupt)?;
+    let format_field = bytes
+        .get(..FORMAT_FIELD_SIZE)
+        .ok_or_else(|| corrupt(OctagramError::BadFormatField))?;
     let nul = format_field
         .iter()
         .position(|byte| *byte == 0)
-        .ok_or_else(corrupt)?;
+        .ok_or_else(|| corrupt(OctagramError::BadFormatField))?;
     let format = &format_field[..nul];
     if format != FORMAT {
-        return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+        return Err(YivacyError::with_detail(
+            ErrorCode::UnsupportedPack,
+            ErrorDetail::Octagram(OctagramError::UnsupportedFormat),
+        ));
     }
     if format_field[nul + 1..].iter().any(|byte| *byte != 0) {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::NonZeroPadding));
     }
 
     let array_units = read_u32(bytes, ARRAY_SIZE_OFFSET)? as usize;
     if array_units == 0 {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidArrayLayout));
     }
     let relative_offset = i32::from_le_bytes(
         bytes
             .get(ARRAY_POINTER_OFFSET..ARRAY_POINTER_OFFSET + 4)
-            .ok_or_else(corrupt)?
+            .ok_or_else(|| corrupt(OctagramError::Truncated))?
             .try_into()
-            .map_err(|_| corrupt())?,
+            .map_err(|_| corrupt(OctagramError::InvalidArrayLayout))?,
     );
     if relative_offset == 0 {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidArrayLayout));
     }
     let target = i64::try_from(ARRAY_POINTER_OFFSET)
-        .map_err(|_| corrupt())?
+        .map_err(|_| corrupt(OctagramError::InvalidArrayLayout))?
         .checked_add(i64::from(relative_offset))
-        .ok_or_else(corrupt)?;
-    let array_offset = usize::try_from(target).map_err(|_| corrupt())?;
+        .ok_or_else(|| corrupt(OctagramError::InvalidArrayLayout))?;
+    let array_offset =
+        usize::try_from(target).map_err(|_| corrupt(OctagramError::InvalidArrayLayout))?;
     let array_bytes = array_units
         .checked_mul(DARTS_UNIT_SIZE)
-        .ok_or_else(corrupt)?;
-    let array_end = array_offset.checked_add(array_bytes).ok_or_else(corrupt)?;
+        .ok_or_else(|| corrupt(OctagramError::InvalidArrayLayout))?;
+    let array_end = array_offset
+        .checked_add(array_bytes)
+        .ok_or_else(|| corrupt(OctagramError::InvalidArrayLayout))?;
     if array_offset < METADATA_SIZE
         || array_offset % DARTS_UNIT_SIZE != 0
         || array_end > bytes.len()
     {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidArrayLayout));
     }
     validate_darts_root(bytes, array_offset, array_units)?;
     Ok((array_offset, array_units))
@@ -685,7 +693,7 @@ fn validate_darts_root(
 ) -> Result<(), YivacyError> {
     let root = read_array_unit(bytes, array_offset, 0, array_units)?;
     if darts_label(root) != 0 || darts_has_leaf(root) {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidRootNode));
     }
 
     let offset = darts_offset(root);
@@ -698,7 +706,7 @@ fn validate_darts_root(
             .is_ok_and(|unit| darts_label(unit) == label)
     });
     if !has_child {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidRootNode));
     }
     Ok(())
 }
@@ -710,20 +718,29 @@ fn read_array_unit(
     array_units: usize,
 ) -> Result<u32, YivacyError> {
     if index >= array_units {
-        return Err(corrupt());
+        return Err(corrupt(OctagramError::InvalidArrayLayout));
     }
     let start = array_offset
-        .checked_add(index.checked_mul(DARTS_UNIT_SIZE).ok_or_else(corrupt)?)
-        .ok_or_else(corrupt)?;
+        .checked_add(
+            index
+                .checked_mul(DARTS_UNIT_SIZE)
+                .ok_or_else(|| corrupt(OctagramError::InvalidArrayLayout))?,
+        )
+        .ok_or_else(|| corrupt(OctagramError::InvalidArrayLayout))?;
     read_u32(bytes, start)
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> {
     let value: [u8; 4] = bytes
-        .get(offset..offset.checked_add(4).ok_or_else(corrupt)?)
-        .ok_or_else(corrupt)?
+        .get(
+            offset
+                ..offset
+                    .checked_add(4)
+                    .ok_or_else(|| corrupt(OctagramError::Truncated))?,
+        )
+        .ok_or_else(|| corrupt(OctagramError::Truncated))?
         .try_into()
-        .map_err(|_| corrupt())?;
+        .map_err(|_| corrupt(OctagramError::Truncated))?;
     Ok(u32::from_le_bytes(value))
 }
 

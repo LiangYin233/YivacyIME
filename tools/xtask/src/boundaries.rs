@@ -1,5 +1,5 @@
 use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use toml_edit::{Document, Item, Table, Value};
@@ -246,6 +246,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     for component in HOST_COMPONENTS.iter().chain(ENGINE_COMPONENTS) {
         check_source_module_paths(&root.join(component))?;
     }
+    check_model_internal_layers(root)?;
     check_tree_platform_neutral(
         root,
         &root.join("engine"),
@@ -656,6 +657,228 @@ fn check_workspace_resolver(manifest: &Document, label: &str) -> Result<(), Stri
     Ok(())
 }
 
+fn check_member_inherits_workspace_metadata(
+    manifest: &Document,
+    label: &str,
+) -> Result<(), String> {
+    let package = manifest
+        .get("package")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| format!("{label} is missing [package]"))?;
+    for key in ["edition", "rust-version"] {
+        let inherits = package
+            .get(key)
+            .and_then(Item::as_table_like)
+            .and_then(|table| table.get("workspace"))
+            .and_then(Item::as_bool)
+            == Some(true);
+        if !inherits {
+            return Err(format!(
+                "{label} must inherit {key} with `{key}.workspace = true`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_toolchain_metadata(
+    manifest: &Document,
+    table_kind: &str,
+    label: &str,
+) -> Result<(String, String), String> {
+    let table = if table_kind == "workspace.package" {
+        manifest
+            .get("workspace")
+            .and_then(Item::as_table_like)
+            .and_then(|ws| ws.get("package"))
+            .and_then(Item::as_table_like)
+    } else {
+        manifest.get("package").and_then(Item::as_table_like)
+    }
+    .ok_or_else(|| format!("{label} is missing [{table_kind}]"))?;
+    let edition = table
+        .get("edition")
+        .and_then(Item::as_str)
+        .ok_or_else(|| format!("{label} [{table_kind}] is missing edition"))?
+        .to_owned();
+    let rust_version = table
+        .get("rust-version")
+        .and_then(Item::as_str)
+        .ok_or_else(|| format!("{label} [{table_kind}] is missing rust-version"))?
+        .to_owned();
+    Ok((edition, rust_version))
+}
+
+fn check_toolchain_metadata_sync(
+    app: &Document,
+    engine: &Document,
+    frontend: &Document,
+) -> Result<(), String> {
+    let expected = read_toolchain_metadata(app, "workspace.package", APP_MANIFEST)?;
+    for (manifest, table_kind, label) in [
+        (engine, "workspace.package", ENGINE_MANIFEST),
+        (frontend, "package", FRONTEND_MANIFEST),
+    ] {
+        let actual = read_toolchain_metadata(manifest, table_kind, label)?;
+        if actual != expected {
+            return Err(format!(
+                "toolchain metadata ({table_kind}: edition/rust-version) in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_explicit_dep_versions_from_table(
+    table: &Table,
+    source_label: &str,
+    out: &mut BTreeMap<String, Vec<(String, String)>>,
+) {
+    for (alias, item) in table.iter() {
+        if item.get("workspace").and_then(Item::as_bool) == Some(true) || item.get("path").is_some()
+        {
+            continue;
+        }
+        let version = item
+            .as_str()
+            .or_else(|| item.get("version").and_then(Item::as_str));
+        let Some(version) = version else {
+            continue;
+        };
+        let real_name = item
+            .get("package")
+            .and_then(Item::as_str)
+            .unwrap_or(alias)
+            .to_owned();
+        out.entry(real_name)
+            .or_default()
+            .push((source_label.to_owned(), version.to_owned()));
+    }
+}
+
+fn collect_manifest_explicit_dep_versions(
+    manifest: &Document,
+    label: &str,
+    include_workspace_deps: bool,
+    out: &mut BTreeMap<String, Vec<(String, String)>>,
+) {
+    const DEP_KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let root = manifest.as_table();
+    if include_workspace_deps
+        && let Some(table) = root
+            .get("workspace")
+            .and_then(Item::as_table)
+            .and_then(|ws| ws.get("dependencies"))
+            .and_then(Item::as_table)
+    {
+        collect_explicit_dep_versions_from_table(
+            table,
+            &format!("{label} [workspace.dependencies]"),
+            out,
+        );
+    }
+    for section in DEP_KINDS {
+        if let Some(table) = root.get(section).and_then(Item::as_table) {
+            collect_explicit_dep_versions_from_table(table, &format!("{label} [{section}]"), out);
+        }
+    }
+    if let Some(targets) = root.get("target").and_then(Item::as_table) {
+        for (target, item) in targets.iter() {
+            let Some(target_table) = item.as_table() else {
+                continue;
+            };
+            for kind in DEP_KINDS {
+                if let Some(table) = target_table.get(kind).and_then(Item::as_table) {
+                    collect_explicit_dep_versions_from_table(
+                        table,
+                        &format!("{label} [target.{target}.{kind}]"),
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_explicit_dep_versions_sync(
+    decls: &BTreeMap<String, Vec<(String, String)>>,
+) -> Result<(), String> {
+    for (crate_name, entries) in decls {
+        let Some((_, expected)) = entries.first() else {
+            continue;
+        };
+        for (location, version) in &entries[1..] {
+            if version != expected {
+                return Err(format!(
+                    "dependency version drift for '{crate_name}': {} declares \"{expected}\" while {location} declares \"{version}\"",
+                    entries[0].0
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_lockfile_packages(
+    lock_text: &str,
+    label: &str,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let doc: Document = lock_text
+        .parse()
+        .map_err(|error| format!("could not parse {label}: {error}"))?;
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let Some(packages) = doc.get("package").and_then(Item::as_array_of_tables) else {
+        return Ok(map);
+    };
+    for pkg in packages.iter() {
+        let (Some(name), Some(version)) = (
+            pkg.get("name").and_then(Item::as_str),
+            pkg.get("version").and_then(Item::as_str),
+        ) else {
+            continue;
+        };
+        map.entry(name.to_owned())
+            .or_default()
+            .insert(version.to_owned());
+    }
+    Ok(map)
+}
+
+struct WorkspaceLock<'a> {
+    label: &'a str,
+    direct_crates: BTreeSet<String>,
+    packages: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn check_lockfile_direct_deps_sync(locks: &[WorkspaceLock<'_>]) -> Result<(), String> {
+    let mut all_direct = BTreeSet::new();
+    for lock in locks {
+        all_direct.extend(lock.direct_crates.iter().cloned());
+    }
+    for crate_name in &all_direct {
+        let mut seen: Option<(&str, &BTreeSet<String>)> = None;
+        for lock in locks {
+            if !lock.direct_crates.contains(crate_name) {
+                continue;
+            }
+            let Some(versions) = lock.packages.get(crate_name) else {
+                continue;
+            };
+            if let Some((first_label, first_versions)) = seen {
+                if versions != first_versions {
+                    return Err(format!(
+                        "lockfile version drift for shared direct dependency '{crate_name}': {first_label} resolves {first_versions:?}, {} resolves {versions:?}",
+                        lock.label
+                    ));
+                }
+            } else {
+                seen = Some((lock.label, versions));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_workspace_config(root: &Path) -> Result<(), String> {
     let app = read_manifest(root, APP_MANIFEST)?;
     let engine = read_manifest(root, ENGINE_MANIFEST)?;
@@ -668,6 +891,7 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
     ] {
         check_workspace_resolver(manifest, label)?;
     }
+    check_toolchain_metadata_sync(&app, &engine, &frontend)?;
 
     let expected = canonical_workspace_lints(&app, APP_MANIFEST)?;
     for (manifest, label) in [(&engine, ENGINE_MANIFEST), (&frontend, FRONTEND_MANIFEST)] {
@@ -679,7 +903,23 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
         }
     }
 
-    for (manifest, manifest_path) in [(&app, APP_MANIFEST), (&engine, ENGINE_MANIFEST)] {
+    let mut dep_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut app_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut engine_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut frontend_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    collect_manifest_explicit_dep_versions(&app, APP_MANIFEST, true, &mut app_decls);
+    collect_manifest_explicit_dep_versions(&engine, ENGINE_MANIFEST, true, &mut engine_decls);
+    collect_manifest_explicit_dep_versions(
+        &frontend,
+        FRONTEND_MANIFEST,
+        false,
+        &mut frontend_decls,
+    );
+
+    for (manifest, manifest_path, is_app) in [
+        (&app, APP_MANIFEST, true),
+        (&engine, ENGINE_MANIFEST, false),
+    ] {
         let workspace_dir = root
             .join(manifest_path)
             .parent()
@@ -691,6 +931,11 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
             .and_then(|ws| ws.get("members"))
             .and_then(Item::as_array)
             .ok_or_else(|| format!("{manifest_path} is missing [workspace].members"))?;
+        let target_decls = if is_app {
+            &mut app_decls
+        } else {
+            &mut engine_decls
+        };
         for member in members.iter() {
             let rel = member
                 .as_str()
@@ -703,9 +948,156 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
                 .to_string();
             let member_manifest = read_manifest(root, &relative)?;
             check_member_inherits_lints(&member_manifest, &relative)?;
+            check_member_inherits_workspace_metadata(&member_manifest, &relative)?;
+            collect_manifest_explicit_dep_versions(
+                &member_manifest,
+                &relative,
+                false,
+                target_decls,
+            );
         }
     }
-    check_member_inherits_lints(&frontend, FRONTEND_MANIFEST)
+    check_member_inherits_lints(&frontend, FRONTEND_MANIFEST)?;
+
+    for ws_decls in [&app_decls, &engine_decls, &frontend_decls] {
+        for (name, entries) in ws_decls {
+            dep_decls
+                .entry(name.clone())
+                .or_default()
+                .extend(entries.iter().cloned());
+        }
+    }
+    check_explicit_dep_versions_sync(&dep_decls)?;
+
+    let mut locks = Vec::with_capacity(3);
+    for (lock_path, ws_decls) in [
+        ("Cargo.lock", &app_decls),
+        ("engine/Cargo.lock", &engine_decls),
+        ("app/ui/src-tauri/Cargo.lock", &frontend_decls),
+    ] {
+        let text = std::fs::read_to_string(root.join(lock_path))
+            .map_err(|error| format!("could not read {lock_path}: {error}"))?;
+        locks.push(WorkspaceLock {
+            label: lock_path,
+            direct_crates: ws_decls.keys().cloned().collect(),
+            packages: parse_lockfile_packages(&text, lock_path)?,
+        });
+    }
+    check_lockfile_direct_deps_sync(&locks)
+}
+
+const MODEL_SRC_DIR: &str = "engine/crates/model/src";
+
+fn model_layer_forbidden(layer: &str) -> Option<&'static [&'static str]> {
+    match layer {
+        "defaults" | "entry" | "unigram" => Some(&[
+            "analysis",
+            "scoring",
+            "beam",
+            "recall",
+            "ranking",
+            "refresh",
+            "DictionaryReranker",
+            "BeamStageTimings",
+        ]),
+        "timings" => Some(&[
+            "analysis",
+            "scoring",
+            "recall",
+            "ranking",
+            "refresh",
+            "DictionaryReranker",
+        ]),
+        "analysis" => Some(&[
+            "scoring",
+            "beam",
+            "recall",
+            "ranking",
+            "refresh",
+            "DictionaryReranker",
+        ]),
+        "scoring" => Some(&["beam", "recall", "ranking", "refresh", "DictionaryReranker"]),
+        "beam" => Some(&["recall", "ranking", "refresh", "DictionaryReranker"]),
+        "recall" => Some(&["beam", "ranking", "refresh", "DictionaryReranker"]),
+        "ranking" => Some(&["beam", "recall", "refresh"]),
+        _ => None,
+    }
+}
+
+fn strip_cfg_test_tail(source: &str) -> &str {
+    // Strip trailing `#[cfg(test)] mod tests` blocks while leaving non-test code intact.
+    for marker in ["#[cfg(test)]\nmod tests", "#[cfg(test)]\r\nmod tests"] {
+        if let Some(pos) = source.find(marker) {
+            return &source[..pos];
+        }
+    }
+    source
+}
+
+fn check_model_file_layer(layer: &str, source: &str, label: &str) -> Result<(), String> {
+    let Some(forbidden) = model_layer_forbidden(layer) else {
+        return Ok(());
+    };
+    let clean = crate::ffi_contracts::strip_comments(strip_cfg_test_tail(source));
+    let mut search = clean.as_str();
+    while let Some(pos) = search.find("crate::") {
+        let prev_is_ident = pos > 0
+            && (search.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                || search.as_bytes()[pos - 1] == b'_');
+        let after = &search[pos + "crate::".len()..];
+        if !prev_is_ident {
+            let ident_len = after
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            let ident = &after[..ident_len];
+            if ident != "tests" && ident != "measure_stage" && forbidden.contains(&ident) {
+                return Err(format!(
+                    "yivacy-model layer violation in {label}: layer '{layer}' must not reference crate::{ident}"
+                ));
+            }
+        }
+        search = after;
+    }
+    Ok(())
+}
+
+fn check_model_internal_layers(root: &Path) -> Result<(), String> {
+    let model_src = root.join(MODEL_SRC_DIR);
+    let mut pending = vec![model_src.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .map_err(|error| format!("could not read {}: {error}", dir.display()))?
+        {
+            let path = entry
+                .map_err(|error| format!("could not read model entry: {error}"))?
+                .path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs")
+                || path.file_name().is_some_and(|name| name == "tests.rs")
+            {
+                continue;
+            }
+            let relative = path.strip_prefix(&model_src).unwrap_or(&path);
+            let Some(first) = relative.components().next() else {
+                continue;
+            };
+            let first = first.as_os_str().to_string_lossy();
+            let layer = first.strip_suffix(".rs").unwrap_or(&first);
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            let label = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            check_model_file_layer(layer, &source, &label)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

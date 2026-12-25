@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, ErrorDetail, RerankerError, YivacyError};
 
 const PAD_TOKEN: &str = "<pad>";
 const UNK_TOKEN: &str = "<unk>";
@@ -116,28 +116,28 @@ pub(crate) struct BpeTokenizer {
 
 impl BpeTokenizer {
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, YivacyError> {
-        let raw: RawTokenizer =
-            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        let pad_id = *raw
-            .model
-            .vocab
-            .get(PAD_TOKEN)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-        let unk_id = *raw
-            .model
-            .vocab
-            .get(UNK_TOKEN)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-        let bos_id = *raw
-            .model
-            .vocab
-            .get(BOS_TOKEN)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-        let eos_id = *raw
-            .model
-            .vocab
-            .get(EOS_TOKEN)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        let raw: RawTokenizer = serde_json::from_slice(bytes).map_err(|_| {
+            YivacyError::with_detail(
+                ErrorCode::Parse,
+                ErrorDetail::Reranker(RerankerError::TokenizerJson),
+            )
+        })?;
+        let missing_special = || {
+            YivacyError::with_detail(
+                ErrorCode::CorruptPack,
+                ErrorDetail::Reranker(RerankerError::TokenizerMissingSpecialToken),
+            )
+        };
+        let invalid_vocab = || {
+            YivacyError::with_detail(
+                ErrorCode::CorruptPack,
+                ErrorDetail::Reranker(RerankerError::TokenizerInvalidVocab),
+            )
+        };
+        let pad_id = *raw.model.vocab.get(PAD_TOKEN).ok_or_else(missing_special)?;
+        let unk_id = *raw.model.vocab.get(UNK_TOKEN).ok_or_else(missing_special)?;
+        let bos_id = *raw.model.vocab.get(BOS_TOKEN).ok_or_else(missing_special)?;
+        let eos_id = *raw.model.vocab.get(EOS_TOKEN).ok_or_else(missing_special)?;
 
         let mut token_ids =
             HashSet::with_capacity_and_hasher(raw.model.vocab.len(), Default::default());
@@ -147,10 +147,9 @@ impl BpeTokenizer {
         let mut max_token_id = 0usize;
         let mut cjk_char_ids = Vec::new();
         for (token, &raw_id) in &raw.model.vocab {
-            let token_id =
-                usize::try_from(raw_id).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+            let token_id = usize::try_from(raw_id).map_err(|_| invalid_vocab())?;
             if !token_ids.insert(token_id) {
-                return Err(YivacyError::new(ErrorCode::CorruptPack));
+                return Err(invalid_vocab());
             }
             max_token_id = max_token_id.max(token_id);
             let mut chars = token.chars();
@@ -166,11 +165,9 @@ impl BpeTokenizer {
             }
         }
         cjk_char_ids.sort_unstable_by_key(|&(token_id, _)| token_id);
-        let min_vocab_size = max_token_id
-            .checked_add(1)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        let min_vocab_size = max_token_id.checked_add(1).ok_or_else(invalid_vocab)?;
         if i64::try_from(min_vocab_size).is_err() {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(invalid_vocab());
         }
 
         let (merge_token_ids, merges) = if raw.model.merges.is_empty() {
@@ -180,8 +177,12 @@ impl BpeTokenizer {
             for [left, right] in &raw.model.merges {
                 for piece in [left.as_str(), right.as_str()] {
                     if !interned.contains_key(piece) {
-                        let next_id = u32::try_from(interned.len())
-                            .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+                        let next_id = u32::try_from(interned.len()).map_err(|_| {
+                            YivacyError::with_detail(
+                                ErrorCode::CorruptPack,
+                                ErrorDetail::Reranker(RerankerError::TokenizerInvalidMerges),
+                            )
+                        })?;
                         interned.insert(piece.into(), next_id);
                     }
                 }

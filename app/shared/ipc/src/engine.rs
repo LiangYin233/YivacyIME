@@ -20,17 +20,17 @@ pub const MAX_HOST_LEFT_CONTEXT_UTF16: usize = 48;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
-/// The values match `yivacy_types::ErrorCode::as_u32()` for the codes forwarded
-/// from the engine backend.
+/// Reuses `yivacy_rules::ErrorCode::as_u32()` for the codes forwarded from the
+/// engine backend.
 pub mod error_code {
     /// This connection does not own the active engine session.
-    pub const NO_ACTIVE_SESSION: u32 = 3002;
+    pub const NO_ACTIVE_SESSION: u32 = yivacy_rules::ErrorCode::InvalidHandle.as_u32();
     /// This connection must greet the current engine before issuing requests.
     pub const HELLO_REQUIRED: u32 = 3003;
     /// A bounded backend limit was exceeded.
-    pub const RESOURCE_LIMIT: u32 = 4001;
+    pub const RESOURCE_LIMIT: u32 = yivacy_rules::ErrorCode::ResourceLimit.as_u32();
     /// An unexpected backend failure occurred.
-    pub const INTERNAL: u32 = 5001;
+    pub const INTERNAL: u32 = yivacy_rules::ErrorCode::Internal.as_u32();
 }
 
 pub use yivacy_rules::{

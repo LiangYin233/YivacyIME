@@ -20,7 +20,14 @@ use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::thread::JoinHandle;
 use yivacy_rules::{CandidateOverride, CandidateOverridePage, UserDictionarySort};
-use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
+use yivacy_types::{
+    ContextScoreSnapshot, ErrorCode, ErrorDetail, LearningEvent, LearningSink, UserStoreError,
+    YivacyError,
+};
+
+fn user_store_error(code: ErrorCode, detail: UserStoreError) -> YivacyError {
+    YivacyError::with_detail(code, ErrorDetail::UserStore(detail))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueStats {
@@ -132,7 +139,7 @@ impl LearningStore {
                     writer_available,
                 )
             })
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            .map_err(|_| user_store_error(ErrorCode::Internal, UserStoreError::ThreadSpawn))?;
         match ready_receiver.recv() {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -141,7 +148,10 @@ impl LearningStore {
             }
             Err(_) => {
                 let _ = writer.join();
-                return Err(YivacyError::new(ErrorCode::Internal));
+                return Err(user_store_error(
+                    ErrorCode::Internal,
+                    UserStoreError::QueueDisconnected,
+                ));
             }
         }
         Ok(Self {
@@ -340,10 +350,12 @@ impl LearningStore {
             .send(WriterMessage::Sync(Box::new(move |ready| {
                 let _ = ack_sender.send(ready.and_then(op));
             })))
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            .map_err(|_| {
+                user_store_error(ErrorCode::Internal, UserStoreError::QueueDisconnected)
+            })?;
         ack_receiver
             .recv()
-            .map_err(|_| YivacyError::new(disconnected_code))?
+            .map_err(|_| user_store_error(disconnected_code, UserStoreError::QueueDisconnected))?
     }
 }
 

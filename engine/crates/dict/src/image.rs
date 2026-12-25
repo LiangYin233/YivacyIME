@@ -18,7 +18,7 @@ use crate::prefix_index::{
     PREFIX_BLOCK_ROWS, PREFIX_NODE_SIZE, PrefixIndexSummary, PrefixNodeRecord,
 };
 use std::ops::Range;
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::{DictImageError, ErrorCode, ErrorDetail, YivacyError};
 
 pub(crate) const MAGIC: &[u8; 4] = b"YVDI";
 pub(crate) const HEADER_TOTAL_WEIGHT_OFFSET: usize = 4;
@@ -147,8 +147,11 @@ impl ImageLayout {
     /// Parses the fixed header, section directory, boundary sentinels, and the
     /// `SYLLABLES` pool without paging in bulk candidate or key sections.
     pub(crate) fn parse_header(bytes: &[u8]) -> Result<Self, YivacyError> {
-        if bytes.len() < DATA_START || bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
-            return Err(corrupt());
+        if bytes.len() < DATA_START {
+            return Err(corrupt(DictImageError::Truncated));
+        }
+        if bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
+            return Err(corrupt(DictImageError::BadMagic));
         }
         let total_weight = u64::from_le_bytes(read_bytes(bytes, HEADER_TOTAL_WEIGHT_OFFSET)?);
         let minimum_positive_weight =
@@ -156,24 +159,31 @@ impl ImageLayout {
         let zero_weight_count =
             u32::from_le_bytes(read_bytes(bytes, HEADER_ZERO_COUNT_OFFSET)?) as usize;
         if minimum_positive_weight < 0 || (total_weight == 0) != (minimum_positive_weight == 0) {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidWeights));
         }
 
         let directory_end = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
         if bytes[directory_end..DATA_START].iter().any(|&b| b != 0) {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::NonZeroPadding));
         }
 
         let mut sections = [Section::default(); SECTION_COUNT];
         let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
+            let section_id = index as u8;
             let length =
                 u32::from_le_bytes(read_bytes(bytes, HEADER_SIZE + index * SECTION_ENTRY_SIZE)?)
                     as usize;
             let offset = expected_offset;
-            let end = offset.checked_add(length).ok_or_else(corrupt)?;
+            let end = offset.checked_add(length).ok_or_else(|| {
+                corrupt(DictImageError::SectionOutOfBounds {
+                    section: section_id,
+                })
+            })?;
             if end > bytes.len() {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::SectionOutOfBounds {
+                    section: section_id,
+                }));
             }
             *section = Section { offset, length };
             expected_offset = if index + 1 == SECTION_COUNT {
@@ -185,11 +195,11 @@ impl ImageLayout {
                 .get(end..expected_offset)
                 .is_none_or(|padding| padding.iter().any(|&b| b != 0))
             {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::NonZeroPadding));
             }
         }
         if expected_offset != bytes.len() {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::Truncated));
         }
 
         let layout = Self::from_sections(
@@ -222,17 +232,27 @@ impl ImageLayout {
         let items = |index: usize, width: usize| -> Result<usize, YivacyError> {
             let length = sections[index].length;
             if !length.is_multiple_of(width) {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidSectionLength {
+                    section: index as u8,
+                }));
             }
             Ok(length / width)
         };
         let candidate_count = items(section::ROW_WEIGHTS, 4)?;
         let key_count = items(section::KEY_ROW_OFFSETS, 4)?
             .checked_sub(1)
-            .ok_or_else(corrupt)?;
+            .ok_or_else(|| {
+                corrupt(DictImageError::InvalidSectionLength {
+                    section: section::KEY_ROW_OFFSETS as u8,
+                })
+            })?;
         let syllable_count = items(section::SYLLABLE_OFFSETS, 4)?
             .checked_sub(1)
-            .ok_or_else(corrupt)?;
+            .ok_or_else(|| {
+                corrupt(DictImageError::InvalidSectionLength {
+                    section: section::SYLLABLE_OFFSETS as u8,
+                })
+            })?;
         let spelling_node_count = items(section::SPELLING_NODES, NODE_SIZE)?;
         let annotation_count = items(section::ANNOTATION_ROW_IDS, 4)?;
         let prefix_node_count = items(section::PREFIX_INDEX_NODES, PREFIX_NODE_SIZE)?;
@@ -245,7 +265,7 @@ impl ImageLayout {
                 .div_ceil(PREFIX_BLOCK_ROWS)
                 .checked_mul(2)
                 .and_then(|n| n.checked_sub(1))
-                .ok_or_else(corrupt)?
+                .ok_or_else(|| corrupt(DictImageError::InvalidCounts))?
         };
         if candidate_count > u32::MAX as usize
             || (candidate_count == 0) != (key_count == 0)
@@ -257,14 +277,19 @@ impl ImageLayout {
             || annotation_count > candidate_count
             || prefix_node_count != expected_prefix_nodes
         {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidCounts));
         }
 
         let check_len = |index: usize, count: usize, width: usize| -> Result<(), YivacyError> {
-            let expected = count.checked_mul(width).ok_or_else(corrupt)?;
+            let err = || {
+                corrupt(DictImageError::InvalidSectionLength {
+                    section: index as u8,
+                })
+            };
+            let expected = count.checked_mul(width).ok_or_else(err)?;
             (sections[index].length == expected)
                 .then_some(())
-                .ok_or_else(corrupt)
+                .ok_or_else(err)
         };
         check_len(section::KEY_SYLLABLE_OFFSETS, key_count + 1, 4)?;
         check_len(section::KEY_CODE_OFFSETS, key_count + 1, 4)?;
@@ -277,7 +302,9 @@ impl ImageLayout {
             check_len(section::ANNOTATION_OFFSETS, annotation_count + 1, 4)?;
         }
         if !sections[section::KEY_SYLLABLE_IDS].length.is_multiple_of(2) {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidSectionLength {
+                section: section::KEY_SYLLABLE_IDS as u8,
+            }));
         }
 
         Ok(Self {
@@ -317,7 +344,9 @@ impl ImageLayout {
             || self.u32_at(bytes, table.offsets, 0) != 0
             || self.u32_at(bytes, table.offsets, entries - 1) as usize != limit
         {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidSentinel {
+                section: table.offsets as u8,
+            }));
         }
         Ok(())
     }
@@ -331,18 +360,18 @@ impl ImageLayout {
             || self.u32_at(bytes, section::SYLLABLE_OFFSETS, 0) != 0
             || !pool.iter().all(u8::is_ascii_lowercase)
         {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidSyllableTable));
         }
         let mut previous = 0usize;
         for item in 1..entries {
             let current = self.u32_at(bytes, section::SYLLABLE_OFFSETS, item) as usize;
             if current <= previous || current > pool.len() {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidSyllableTable));
             }
             previous = current;
         }
         if previous != pool.len() {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidSyllableTable));
         }
         Ok(())
     }
@@ -352,7 +381,7 @@ impl ImageLayout {
         let child_end = root
             .child_start
             .checked_add(root.child_count)
-            .ok_or_else(corrupt)?;
+            .ok_or_else(|| corrupt(DictImageError::InvalidTrie))?;
         if root.child_start != 1
             || child_end > self.spelling_node_count
             || (self.spelling_node_count > 1 && root.child_count == 0)
@@ -362,23 +391,23 @@ impl ImageLayout {
                 .is_none_or(|end| end > self.label_count)
             || (root.terminal_id != EMPTY_ID && (root.terminal_id as usize) >= self.key_count)
         {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidTrie));
         }
         if let Some(root_idx) = self.prefix_node_count.checked_sub(1) {
             let prefix_root = self.prefix_node_unchecked(bytes, root_idx);
             if prefix_root.key_start != 0 || prefix_root.key_end as usize != self.key_count {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidPrefixIndex));
             }
             if prefix_root.is_branch {
                 if prefix_root.payload_a as usize >= root_idx
                     || prefix_root.payload_b as usize >= root_idx
                 {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidPrefixIndex));
                 }
             } else if prefix_root.payload_a != 0
                 || prefix_root.payload_b as usize != self.candidate_count
             {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidPrefixIndex));
             }
         }
         Ok(())
@@ -404,12 +433,17 @@ impl ImageLayout {
         let entries = self.item_count(table.offsets, 4);
         let limit = self.item_count(table.items, table.item_width);
         if entries == 0 || self.u32_at(bytes, table.offsets, 0) != 0 {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidOffsets {
+                section: table.offsets as u8,
+            }));
         }
         let pool_text = if table.is_text {
             Some(
-                std::str::from_utf8(self.section_bytes(bytes, table.items))
-                    .map_err(|_| corrupt())?,
+                std::str::from_utf8(self.section_bytes(bytes, table.items)).map_err(|_| {
+                    corrupt(DictImageError::InvalidUtf8 {
+                        section: table.items as u8,
+                    })
+                })?,
             )
         } else {
             None
@@ -418,17 +452,23 @@ impl ImageLayout {
         for item in 1..entries {
             let current = self.u32_at(bytes, table.offsets, item) as usize;
             if current < previous || current > limit {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidOffsets {
+                    section: table.offsets as u8,
+                }));
             }
             if let Some(pool) = pool_text
                 && !pool.is_char_boundary(current)
             {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidUtf8 {
+                    section: table.items as u8,
+                }));
             }
             previous = current;
         }
         if previous != limit {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidOffsets {
+                section: table.offsets as u8,
+            }));
         }
         Ok(())
     }
@@ -441,7 +481,7 @@ impl ImageLayout {
             let rows = self.table_range(bytes, table::KEY_ROWS, key);
             let code = self.table_str(bytes, table::KEY_CODES, key);
             if rows.is_empty() || code.is_empty() || code.chars().count() > u16::MAX as usize {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidRows));
             }
             let syl_range = self.table_range(bytes, table::KEY_SYLLABLES, key);
             if !syl_range.is_empty() {
@@ -449,16 +489,16 @@ impl ImageLayout {
                 for pos in syl_range.clone() {
                     let syl_id = usize::from(self.u16_at(bytes, section::KEY_SYLLABLE_IDS, pos));
                     if syl_id >= self.syllable_count {
-                        return Err(corrupt());
+                        return Err(corrupt(DictImageError::InvalidRows));
                     }
                     let syl = self.table_bytes(bytes, table::SYLLABLES, syl_id);
                     let Some(tail) = rest.strip_prefix(syl) else {
-                        return Err(corrupt());
+                        return Err(corrupt(DictImageError::InvalidRows));
                     };
                     rest = tail;
                 }
                 if !rest.is_empty() {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidRows));
                 }
             }
             if let Some((prev_code, prev_syl)) = prev_key {
@@ -472,7 +512,7 @@ impl ImageLayout {
                     left.cmp(right)
                 });
                 if order != std::cmp::Ordering::Less {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidRows));
                 }
             }
             prev_key = Some((code, syl_range));
@@ -484,31 +524,33 @@ impl ImageLayout {
             for row in rows {
                 let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
                 if weight < 0 {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidWeights));
                 }
                 let text = self.table_str(bytes, table::ROW_TEXTS, row);
                 let text_len = text.chars().count();
                 if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidRows));
                 }
                 weights.add(weight);
                 expected_uniform &= yivacy_types::text_unit_len(text) == first_len;
                 if let Some(prev) = prev_row
                     && row_order(prev, (weight, text.as_bytes())) != std::cmp::Ordering::Less
                 {
-                    return Err(corrupt());
+                    return Err(corrupt(DictImageError::InvalidRows));
                 }
                 prev_row = Some((weight, text.as_bytes()));
             }
             if self.key_has_uniform_unit_len(bytes, key) != expected_uniform {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidRows));
             }
         }
         let unused_bits = self.key_count % 8;
         if unused_bits != 0 {
-            let last = *uniform_bytes.last().ok_or_else(corrupt)?;
+            let last = *uniform_bytes
+                .last()
+                .ok_or_else(|| corrupt(DictImageError::InvalidRows))?;
             if (last >> unused_bits) != 0 {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::NonZeroPadding));
             }
         }
 
@@ -516,7 +558,7 @@ impl ImageLayout {
             || weights.minimum_positive() != self.minimum_positive_weight
             || weights.zero_count() != self.zero_weight_count
         {
-            return Err(corrupt());
+            return Err(corrupt(DictImageError::InvalidWeights));
         }
 
         let mut prev_row_id: Option<u32> = None;
@@ -525,7 +567,7 @@ impl ImageLayout {
             if row_id as usize >= self.candidate_count
                 || prev_row_id.is_some_and(|prev| row_id <= prev)
             {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidAnnotations));
             }
             prev_row_id = Some(row_id);
             let annotation = self.table_str(bytes, table::ANNOTATIONS, ann_idx);
@@ -535,17 +577,18 @@ impl ImageLayout {
                     .nth(yivacy_types::MAX_ENTRY_CHARS)
                     .is_some()
             {
-                return Err(corrupt());
+                return Err(corrupt(DictImageError::InvalidAnnotations));
             }
         }
         Ok(())
     }
 
     fn validate_trie(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let invalid = || corrupt(DictImageError::InvalidTrie);
         for pos in 0..self.label_count {
             if usize::from(self.u16_at(bytes, section::SPELLING_LABELS, pos)) >= self.syllable_count
             {
-                return Err(corrupt());
+                return Err(invalid());
             }
         }
 
@@ -555,12 +598,12 @@ impl ImageLayout {
             let child_end = node
                 .child_start
                 .checked_add(node.child_count)
-                .ok_or_else(corrupt)?;
+                .ok_or_else(invalid)?;
             if node_index >= next_child
                 || node.child_start != next_child
                 || child_end > self.spelling_node_count
             {
-                return Err(corrupt());
+                return Err(invalid());
             }
             next_child = child_end;
             if node
@@ -568,10 +611,10 @@ impl ImageLayout {
                 .checked_add(node.label_len)
                 .is_none_or(|end| end > self.label_count)
             {
-                return Err(corrupt());
+                return Err(invalid());
             }
             if node_index > 0 && node.label_len == 0 {
-                return Err(corrupt());
+                return Err(invalid());
             }
             if node.terminal_id != EMPTY_ID {
                 let key = node.terminal_id as usize;
@@ -580,29 +623,30 @@ impl ImageLayout {
                         .table_range(bytes, table::KEY_SYLLABLES, key)
                         .is_empty()
                 {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
             }
             let mut prev_child_symbol: Option<u16> = None;
             for child_idx in node.child_start..child_end {
                 let child = self.node_unchecked(bytes, child_idx);
                 if child.label_len == 0 || child.label_start >= self.label_count {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
                 let first_symbol = self.u16_at(bytes, section::SPELLING_LABELS, child.label_start);
                 if prev_child_symbol.is_some_and(|prev| prev >= first_symbol) {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
                 prev_child_symbol = Some(first_symbol);
             }
         }
         if next_child != self.spelling_node_count {
-            return Err(corrupt());
+            return Err(invalid());
         }
         Ok(())
     }
 
     fn validate_prefix_index(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let invalid = || corrupt(DictImageError::InvalidPrefixIndex);
         if self.prefix_node_count == 0 {
             return Ok(());
         }
@@ -611,13 +655,13 @@ impl ImageLayout {
         for index in 0..self.prefix_node_count {
             let node = self.prefix_node_unchecked(bytes, index);
             if node.key_start > node.key_end || node.key_end as usize > self.key_count {
-                return Err(corrupt());
+                return Err(invalid());
             }
             if node.is_branch {
                 let left = node.payload_a as usize;
                 let right = node.payload_b as usize;
                 if left >= index || right >= index {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
                 let left_node = self.prefix_node_unchecked(bytes, left);
                 let right_node = self.prefix_node_unchecked(bytes, right);
@@ -627,7 +671,7 @@ impl ImageLayout {
                     || left_node.key_end > right_node.key_start + 1
                     || left_node.summary.merge(right_node.summary) != node.summary
                 {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
             } else {
                 let first_row = node.payload_a as usize;
@@ -639,7 +683,7 @@ impl ImageLayout {
                     || (node.key_start as usize) < expected_key_min
                     || node.key_start == node.key_end
                 {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
                 let mut summary = PrefixIndexSummary::default();
                 for key_id in node.key_start as usize..node.key_end as usize {
@@ -655,7 +699,7 @@ impl ImageLayout {
                         key_rows.end
                     };
                     if start < key_rows.start || end > key_rows.end || start >= end {
-                        return Err(corrupt());
+                        return Err(invalid());
                     }
                     let code_len = self
                         .table_str(bytes, table::KEY_CODES, key_id)
@@ -672,7 +716,7 @@ impl ImageLayout {
                     }
                 }
                 if summary != node.summary {
-                    return Err(corrupt());
+                    return Err(invalid());
                 }
                 expected_row = last_row_end;
                 let last_key_rows =
@@ -685,7 +729,7 @@ impl ImageLayout {
             }
         }
         if expected_row != self.candidate_count {
-            return Err(corrupt());
+            return Err(invalid());
         }
         Ok(())
     }
@@ -889,17 +933,19 @@ pub(crate) fn row_order(left: (i32, &[u8]), right: (i32, &[u8])) -> std::cmp::Or
     right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1))
 }
 
-pub(crate) fn corrupt() -> YivacyError {
-    YivacyError::new(ErrorCode::CorruptPack)
+pub(crate) fn corrupt(detail: DictImageError) -> YivacyError {
+    YivacyError::with_detail(ErrorCode::CorruptPack, ErrorDetail::DictImage(detail))
 }
 
 fn read_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], YivacyError> {
-    let end = offset.checked_add(N).ok_or_else(corrupt)?;
+    let end = offset
+        .checked_add(N)
+        .ok_or_else(|| corrupt(DictImageError::Truncated))?;
     bytes
         .get(offset..end)
-        .ok_or_else(corrupt)?
+        .ok_or_else(|| corrupt(DictImageError::Truncated))?
         .try_into()
-        .map_err(|_| corrupt())
+        .map_err(|_| corrupt(DictImageError::Truncated))
 }
 
 pub(crate) fn le_u24(bytes: &[u8], offset: usize) -> u32 {

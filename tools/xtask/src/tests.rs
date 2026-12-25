@@ -209,6 +209,110 @@ result_large_err = "allow"
             assert!(check_workspace_resolver(&resolver_3, "r3").is_ok());
             assert!(check_workspace_resolver(&resolver_2, "r2").is_err());
             assert!(check_workspace_resolver(&resolver_missing, "missing").is_err());
+
+            // Toolchain metadata sync and member inheritance.
+            let ws_meta_ok: toml_edit::Document =
+                "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\n"
+                    .parse()
+                    .unwrap();
+            let ui_meta_ok: toml_edit::Document =
+                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\n"
+                    .parse()
+                    .unwrap();
+            let ui_meta_drift: toml_edit::Document =
+                "[package]\nedition = \"2024\"\nrust-version = \"1.95\"\n"
+                    .parse()
+                    .unwrap();
+            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_ok).is_ok());
+            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_drift).is_err());
+
+            let member_meta_ok: toml_edit::Document =
+                "[package]\nedition.workspace = true\nrust-version.workspace = true\n"
+                    .parse()
+                    .unwrap();
+            let member_meta_bad: toml_edit::Document =
+                "[package]\nedition = \"2024\"\nrust-version.workspace = true\n"
+                    .parse()
+                    .unwrap();
+            assert!(check_member_inherits_workspace_metadata(&member_meta_ok, "ok").is_ok());
+            assert!(check_member_inherits_workspace_metadata(&member_meta_bad, "bad").is_err());
+
+            // Direct external dependency version sync allows differing features but catches drift.
+            let mut dep_decls = BTreeMap::new();
+            let m_a: toml_edit::Document =
+                "[dependencies]\nwindows = { version = \"0.62.2\", features = [\"Win32_Foundation\"] }\n"
+                    .parse()
+                    .unwrap();
+            let m_b: toml_edit::Document =
+                "[dependencies]\nwindows = { version = \"0.62.2\", features = [\"Win32_Storage_FileSystem\"] }\n"
+                    .parse()
+                    .unwrap();
+            collect_manifest_explicit_dep_versions(&m_a, "a", false, &mut dep_decls);
+            collect_manifest_explicit_dep_versions(&m_b, "b", false, &mut dep_decls);
+            assert!(check_explicit_dep_versions_sync(&dep_decls).is_ok());
+
+            let m_drift: toml_edit::Document =
+                "[dependencies]\nwindows = { version = \"0.61.0\" }\n".parse().unwrap();
+            collect_manifest_explicit_dep_versions(&m_drift, "drift", false, &mut dep_decls);
+            assert!(check_explicit_dep_versions_sync(&dep_decls).is_err());
+
+            // Lockfile sync checks mutually direct deps only and ignores transitive occurrences.
+            let lock_a = parse_lockfile_packages(
+                "[[package]]\nname = \"serde\"\nversion = \"1.0.228\"\n[[package]]\nname = \"toml_edit\"\nversion = \"0.20.2\"\n[[package]]\nname = \"syn\"\nversion = \"2.0.117\"\n",
+                "lock_a",
+            )
+            .unwrap();
+            let lock_b_ok = parse_lockfile_packages(
+                "[[package]]\nname = \"serde\"\nversion = \"1.0.228\"\n[[package]]\nname = \"toml_edit\"\nversion = \"0.19.15\"\n[[package]]\nname = \"syn\"\nversion = \"2.0.119\"\n",
+                "lock_b_ok",
+            )
+            .unwrap();
+            let lock_b_drift = parse_lockfile_packages(
+                "[[package]]\nname = \"serde\"\nversion = \"1.0.227\"\n",
+                "lock_b_drift",
+            )
+            .unwrap();
+            let direct_a: BTreeSet<String> = ["serde".to_owned(), "toml_edit".to_owned()].into_iter().collect();
+            let direct_b: BTreeSet<String> = ["serde".to_owned()].into_iter().collect();
+            assert!(
+                check_lockfile_direct_deps_sync(&[
+                    WorkspaceLock {
+                        label: "a",
+                        direct_crates: direct_a.clone(),
+                        packages: lock_a.clone(),
+                    },
+                    WorkspaceLock {
+                        label: "b",
+                        direct_crates: direct_b.clone(),
+                        packages: lock_b_ok,
+                    },
+                ])
+                .is_ok()
+            );
+            assert!(
+                check_lockfile_direct_deps_sync(&[
+                    WorkspaceLock {
+                        label: "a",
+                        direct_crates: direct_a,
+                        packages: lock_a,
+                    },
+                    WorkspaceLock {
+                        label: "b",
+                        direct_crates: direct_b,
+                        packages: lock_b_drift,
+                    },
+                ])
+                .is_err()
+            );
+
+            // yivacy-model internal layering guard.
+            assert!(check_model_file_layer("beam", "use crate::analysis::SegmentationAnalysis;\nlet _ = crate::measure_stage!(&mut t, x, { 1 });\n", "beam.rs").is_ok());
+            assert!(check_model_file_layer("beam", "use crate::ranking::CandidateRanker;\n", "beam.rs").is_err());
+            assert!(check_model_file_layer("ranking", "use crate::beam::BeamLattice;\n", "ranking.rs").is_err());
+            assert!(check_model_file_layer("analysis", "use crate::scoring::BeamScoreCache;\n", "analysis.rs").is_err());
+            assert!(check_model_file_layer("timings", "pub beam: crate::BeamStageTimings;\n", "timings.rs").is_ok());
+            assert!(check_model_file_layer("refresh", "use crate::beam::BeamLattice;\nuse crate::ranking::CandidateRanker;\n", "refresh.rs").is_ok());
+            assert!(check_model_file_layer("analysis", "fn ok() {}\n#[cfg(test)]\nmod tests {\n    use crate::beam::BeamLattice;\n}\n", "analysis.rs").is_ok());
         }
     };
 
@@ -222,7 +326,7 @@ result_large_err = "allow"
 
             let header = read_text(&root.join(FFI_HEADER)).unwrap();
             let lib_rs = read_text(&root.join(FFI_LIB_RS)).unwrap();
-            let types_rs = read_text(&root.join(TYPES_LIB_RS)).unwrap();
+            let error_code_rs = read_text(&root.join(ERROR_CODE_RS)).unwrap();
             let sources = read_ffi_sources(&root.join(FFI_SRC_DIR)).unwrap();
             let source_refs: Vec<(&str, &str)> = sources
                 .iter()
@@ -232,7 +336,7 @@ result_large_err = "allow"
             // Constant mismatch.
             let bad_const = header.replace("YIVACY_ERR_INVALID_INPUT = 1001u", "YIVACY_ERR_INVALID_INPUT = 1999u");
             assert_ne!(bad_const, header);
-            assert!(check_constants(&lib_rs, &types_rs, &bad_const).is_err());
+            assert!(check_constants(&lib_rs, &error_code_rs, &bad_const).is_err());
 
             // Missing function.
             let missing_fn = header.replace("size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);", "");

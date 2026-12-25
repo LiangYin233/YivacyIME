@@ -8,9 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
-    EngineOpenOptions, EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent,
-    KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs, Session, Snapshot,
-    YivacyError,
+    EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail, ExtensionResources, IoErrorKind,
+    KeyInputEvent, KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs,
+    ResourceKind, Session, Snapshot, YivacyError,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
@@ -410,10 +410,9 @@ impl EngineHost {
                 let path = transaction
                     .octagram_model(model_id)
                     .map_err(|_| open_error(EngineOpenStage::Octagram, ErrorCode::InvalidInput))?;
-                Some(
-                    mmap_file(&path)
-                        .map_err(|_| open_error(EngineOpenStage::Octagram, ErrorCode::Io))?,
-                )
+                Some(mmap_file(&path).map_err(|error| {
+                    open_io_error(EngineOpenStage::Octagram, ResourceKind::Octagram, &error)
+                })?)
             }
             None => None,
         };
@@ -434,21 +433,42 @@ impl EngineHost {
             {
                 None
             }
-            Err(_) => return Err(open_error(EngineOpenStage::Dictionary, ErrorCode::Io)),
+            Err(error) => {
+                return Err(open_io_error(
+                    EngineOpenStage::Dictionary,
+                    ResourceKind::Dictionary,
+                    &error,
+                ));
+            }
         };
         let reranker_inputs = if options.parameters.reranker.enabled {
             match options.reranker_paths {
                 Some(paths) => Some(NeuralRerankerInputs {
-                    onnx_bytes: mmap_file(&paths.onnx_path)
-                        .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
-                    tokenizer_bytes: Arc::new(
-                        std::fs::read(&paths.tokenizer_path)
-                            .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
-                    ),
-                    weights_bytes: Arc::new(
-                        std::fs::read(&paths.weights_path)
-                            .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
-                    ),
+                    onnx_bytes: mmap_file(&paths.onnx_path).map_err(|error| {
+                        open_io_error(
+                            EngineOpenStage::Reranker,
+                            ResourceKind::RerankerOnnx,
+                            &error,
+                        )
+                    })?,
+                    tokenizer_bytes: Arc::new(std::fs::read(&paths.tokenizer_path).map_err(
+                        |error| {
+                            open_io_error(
+                                EngineOpenStage::Reranker,
+                                ResourceKind::RerankerTokenizer,
+                                &error,
+                            )
+                        },
+                    )?),
+                    weights_bytes: Arc::new(std::fs::read(&paths.weights_path).map_err(
+                        |error| {
+                            open_io_error(
+                                EngineOpenStage::Reranker,
+                                ResourceKind::RerankerWeights,
+                                &error,
+                            )
+                        },
+                    )?),
                     dylib_path: paths.dylib_path,
                 }),
                 None => None,
@@ -1392,6 +1412,23 @@ fn open_error(stage: EngineOpenStage, code: ErrorCode) -> EngineOpenError {
     EngineOpenError {
         stage,
         error: YivacyError::new(code),
+    }
+}
+
+fn open_io_error(
+    stage: EngineOpenStage,
+    resource: ResourceKind,
+    error: &std::io::Error,
+) -> EngineOpenError {
+    EngineOpenError {
+        stage,
+        error: YivacyError::with_detail(
+            ErrorCode::Io,
+            ErrorDetail::Io {
+                resource,
+                kind: IoErrorKind::from_io_error_kind(error.kind()),
+            },
+        ),
     }
 }
 

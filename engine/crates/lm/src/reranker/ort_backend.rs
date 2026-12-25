@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use yivacy_types::{ErrorCode, YivacyError, is_cancelled};
+use yivacy_types::{ErrorCode, ErrorDetail, RerankerError, YivacyError, is_cancelled};
 
 use super::RERANKER_MAX_SEQUENCE_LENGTH;
 
@@ -29,17 +29,24 @@ use math::{row_logsumexp, select_top_k, token_nll};
 
 static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
 
-static ORT_ENV: OnceLock<Result<Environment, ErrorCode>> = OnceLock::new();
+static ORT_ENV: OnceLock<Result<Environment, YivacyError>> = OnceLock::new();
+
+fn reranker_error(code: ErrorCode, detail: RerankerError) -> YivacyError {
+    YivacyError::with_detail(code, ErrorDetail::Reranker(detail))
+}
 
 fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, YivacyError> {
     let result = ORT_ENV.get_or_init(|| {
         let builder = match dylib_path {
-            Some(path) => ort::init_from(path).map_err(|_| ErrorCode::Io)?,
+            Some(path) => ort::init_from(path)
+                .map_err(|_| reranker_error(ErrorCode::Io, RerankerError::OrtDylibLoad))?,
             None => ort::init(),
         };
-        builder.build().map_err(|_| ErrorCode::Internal)
+        builder
+            .build()
+            .map_err(|_| reranker_error(ErrorCode::Internal, RerankerError::OrtEnvInit))
     });
-    result.as_ref().map_err(|&code| YivacyError::new(code))
+    result.as_ref().map_err(|error| *error)
 }
 
 /// Above this unique-candidate count, batch deduplication switches from linear scan to a hash map.
@@ -182,7 +189,10 @@ impl OrtLmScorer {
         preoptimized: bool,
     ) -> Result<Session, YivacyError> {
         if onnx_bytes.is_empty() {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(reranker_error(
+                ErrorCode::CorruptPack,
+                RerankerError::EmptyModel,
+            ));
         }
         let env = ort_environment(dylib_path)?;
         let intra_threads = intra_threads.map_or_else(
@@ -198,32 +208,35 @@ impl OrtLmScorer {
         } else {
             GraphOptimizationLevel::Level3
         };
+        fn session_create_err<T>(_: T) -> YivacyError {
+            reranker_error(ErrorCode::Internal, RerankerError::OrtSessionCreate)
+        }
         let mut builder = Session::builder(env)
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .map_err(session_create_err)?
             .with_optimization_level(opt_level)
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .map_err(session_create_err)?
             .with_intra_threads(intra_threads)
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .map_err(session_create_err)?
             .with_inter_threads(1)
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .map_err(session_create_err)?
             // Input batch and sequence dimensions vary on every refresh.
             .with_memory_pattern(false)
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            .map_err(session_create_err)?;
         if let Some(path) = save_optimized_to {
             builder = builder
                 .with_log_level(ort::logging::LogLevel::Error)
-                .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+                .map_err(session_create_err)?
                 .with_optimized_model_path(path)
-                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+                .map_err(session_create_err)?;
         }
         if let Some(prepacked) = prepacked_weights {
             builder = builder
                 .with_prepacked_weights(prepacked)
-                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+                .map_err(session_create_err)?;
         }
         let session = builder
             .commit_from_memory(onnx_bytes)
-            .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+            .map_err(|_| reranker_error(ErrorCode::CorruptPack, RerankerError::OrtSessionCreate))?;
         validate_input_shape(&session)?;
         Ok(session)
     }
@@ -257,7 +270,10 @@ impl OrtLmScorer {
         intra_threads: Option<usize>,
     ) -> Result<Self, YivacyError> {
         if onnx_bytes.is_empty() {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(reranker_error(
+                ErrorCode::CorruptPack,
+                RerankerError::EmptyModel,
+            ));
         }
         // Initialize the configured ORT dylib before creating any ORT object.
         let _ = ort_environment(dylib_path)?;
@@ -836,13 +852,22 @@ impl OrtLmScorer {
 fn validate_input_shape(session: &Session) -> Result<(), YivacyError> {
     let inputs = session.inputs();
     let Some(first) = inputs.first() else {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(reranker_error(
+            ErrorCode::CorruptPack,
+            RerankerError::InvalidModelInput,
+        ));
     };
     let Some(shape) = first.dtype().tensor_shape() else {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(reranker_error(
+            ErrorCode::CorruptPack,
+            RerankerError::InvalidModelInput,
+        ));
     };
     if shape.len() != 2 || shape[1] > 0 {
-        return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+        return Err(reranker_error(
+            ErrorCode::UnsupportedPack,
+            RerankerError::UnsupportedModelInput,
+        ));
     }
     Ok(())
 }

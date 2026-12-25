@@ -5,13 +5,13 @@ use super::{
     weighted_user_score_q16,
 };
 use crate::analysis::SegmentEdge;
+use crate::defaults::{cache_defaults, decoder_defaults};
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_lm::{
     OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
 };
-use yivacy_rules::{cache_defaults, decoder_defaults};
 use yivacy_types::{ContextScoreSnapshot, LearnedWord};
 
 /// Internal decoder view over a mapped dictionary row or a learned word.

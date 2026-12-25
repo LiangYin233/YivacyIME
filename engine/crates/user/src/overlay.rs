@@ -6,10 +6,11 @@ use super::policy::{
     Counters, EventPlan, StoreLimits, context_score_q16_from_counts, is_admissible_event,
     is_mature_permanent, preference_q16,
 };
+use crate::learning_defaults;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use yivacy_rules::{CandidateOverride, learning_defaults};
+use yivacy_rules::CandidateOverride;
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
     PhraseLearningMode, authoritative_reading, learning_phrase_code,

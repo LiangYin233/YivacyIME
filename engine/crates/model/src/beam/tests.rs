@@ -327,8 +327,8 @@ macro_rules! yivacy_tests {
                 BeamSearchSettings::new(4, 16),
                 &BeamModelSettings::for_dictionary(
                     &dict,
-                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                    yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                    crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
                 ),
                 None,
                 &[],
@@ -400,8 +400,8 @@ macro_rules! yivacy_tests {
             ]);
             let mut settings = BeamModelSettings::for_dictionary(
                 &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = 2;
             settings.max_octagram_single_syllable_entries = 4;
@@ -533,8 +533,8 @@ macro_rules! yivacy_tests {
             ]);
             let mut settings = BeamModelSettings::for_dictionary(
                 &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = 3;
             settings.max_octagram_single_syllable_entries = 6;
@@ -932,8 +932,8 @@ macro_rules! yivacy_tests {
                 BeamSearchSettings::new(4, 4),
                 &BeamModelSettings::for_dictionary(
                     &dict_b,
-                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                    yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                    crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
                 ),
                 None,
                 &[],
@@ -960,8 +960,8 @@ macro_rules! yivacy_tests {
             let settings = BeamSearchSettings::new(8, 16);
             let model_settings = BeamModelSettings::for_dictionary(
                 &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             let run = |code: &str| {
                 beam_candidates_with_analysis(
@@ -1489,8 +1489,8 @@ macro_rules! yivacy_tests {
             // A miss uses a milder boundary baseline than a collocation hit.
             let settings = BeamModelSettings::for_dictionary(
                 &make_dict(&[("ta", "他", 1_000, &["ta"])]),
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
             );
             let hit = crate::scoring::raw_boundary_penalty_q16(true, 1, false, &settings);
             let miss = crate::scoring::octagram_miss_boundary_penalty_q16(1, false);
@@ -1576,8 +1576,8 @@ macro_rules! yivacy_tests {
             let model = OctagramModel::from_bytes(build_gram_bytes(grams)).unwrap();
             let mut settings = BeamModelSettings::for_dictionary(
                 &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = max_edge_entries;
             settings.max_octagram_single_syllable_entries = octagram_entry_limit;
@@ -1942,8 +1942,8 @@ macro_rules! yivacy_tests {
 
             let settings = BeamModelSettings::for_dictionary(
                 &dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
             );
             let inputs = [
                 "womenjintianxiawuqutushuguankanshu",
@@ -2201,12 +2201,12 @@ macro_rules! yivacy_tests {
                     let out = run_step(&dict_a, &long[..i], &base_params, &[], None, None, prev.as_ref());
                     assert!(
                         out.timings.beam.snapshot_count
-                            <= yivacy_rules::cache_defaults::MAX_PREFIX_SNAPSHOTS as u64,
+                            <= crate::defaults::cache_defaults::MAX_PREFIX_SNAPSHOTS as u64,
                         "snapshot count exceeded cap at len {i}"
                     );
                     assert!(
                         out.timings.beam.snapshot_bytes
-                            <= yivacy_rules::cache_defaults::MAX_PREFIX_SNAPSHOT_BYTES as u64
+                            <= crate::defaults::cache_defaults::MAX_PREFIX_SNAPSHOT_BYTES as u64
                             || out.timings.beam.snapshot_count == 1,
                         "snapshot bytes exceeded cap at len {i}"
                     );
@@ -2375,11 +2375,11 @@ macro_rules! yivacy_tests {
             for use_gram in [false, true] {
                 let mut settings = BeamModelSettings::for_dictionary(
                     &fixture.dict,
-                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
                     if use_gram {
-                        yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+                        crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
                     } else {
-                        yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS
+                        crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS
                     },
                 );
                 settings.max_edge_entries = fixture.settings.max_edge_entries;
@@ -2521,11 +2521,11 @@ macro_rules! yivacy_tests {
             for octagram in [None, Some(&e2e_model)] {
                 let settings = BeamModelSettings::for_dictionary(
                     &e2e_dict,
-                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
                     if octagram.is_some() {
-                        yivacy_rules::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+                        crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
                     } else {
-                        yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS
+                        crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS
                     },
                 );
                 let pruned = beam_candidates_with_analysis(
@@ -2649,8 +2649,8 @@ macro_rules! yivacy_tests {
             };
             let settings = BeamModelSettings::for_dictionary(
                 &fixture.dict,
-                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             let scoring = BeamScoringContext {
                 octagram: None,

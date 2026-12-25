@@ -69,20 +69,20 @@ macro_rules! yivacy_tests {
             let strong_ctx = model.prepare_context_history(&['一', '二']);
             let strong_word = model.prepare_word("三四");
             let strong_score = model.score_prepared_word(&strong_ctx, &strong_word, false);
-            assert!((strong_score - (2.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY)).abs() < 1e-9);
+            assert!((strong_score - (2.0 + crate::octagram_defaults::COLLOCATION_PENALTY)).abs() < 1e-9);
 
             let weak_ctx = model.prepare_context_history(&['甲']);
             let weak_word = model.prepare_word("乙丙");
             let weak_score = model.score_prepared_word(&weak_ctx, &weak_word, false);
-            assert!((weak_score - (15.0 + yivacy_rules::octagram_defaults::WEAK_COLLOCATION_PENALTY)).abs() < 1e-9);
+            assert!((weak_score - (15.0 + crate::octagram_defaults::WEAK_COLLOCATION_PENALTY)).abs() < 1e-9);
 
             let rear_ctx = model.prepare_context_history(&['无', '关']);
             let rear_word = model.prepare_word("尾词");
             let rear_score = model.score_prepared_word(&rear_ctx, &rear_word, true);
-            assert!((rear_score - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY)).abs() < 1e-9);
+            assert!((rear_score - (10.0 + crate::octagram_defaults::REAR_PENALTY)).abs() < 1e-9);
             assert!(
                 (model.score_prepared_word(&rear_ctx, &rear_word, false)
-                    - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
+                    - crate::octagram_defaults::NON_COLLOCATION_PENALTY)
                     .abs()
                     < 1e-9
             );
@@ -93,7 +93,7 @@ macro_rules! yivacy_tests {
             assert!(!empty_ctx.has_live_context());
             assert!(
                 (model.score_prepared_word(&empty_ctx, &rear_word, true)
-                    - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY))
+                    - (10.0 + crate::octagram_defaults::REAR_PENALTY))
                     .abs()
                     < 1e-9
             );
@@ -109,14 +109,14 @@ macro_rules! yivacy_tests {
             let long_word = long_model.prepare_word("六");
             assert!(
                 (long_model.score_prepared_word(&long_ctx, &long_word, false)
-                    - (4.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    - (4.0 + crate::octagram_defaults::COLLOCATION_PENALTY))
                     .abs()
                     < 1e-9
             );
             let idiom_word = long_model.prepare_word("四字成语");
             assert!(
                 (long_model.score_prepared_word(&empty_ctx, &idiom_word, true)
-                    - (12.0 + yivacy_rules::octagram_defaults::REAR_PENALTY))
+                    - (12.0 + crate::octagram_defaults::REAR_PENALTY))
                     .abs()
                     < 1e-9
             );
@@ -193,14 +193,14 @@ macro_rules! yivacy_tests {
             let women_ctx = model.prepare_context_history(&['我', '们']);
             let xiao_yinger = model.prepare_word("小婴儿");
             let women_score = model.score_prepared_word(&women_ctx, &xiao_yinger, false);
-            assert!((women_score - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY).abs() < 1e-9, "got={women_score}");
+            assert!((women_score - crate::octagram_defaults::NON_COLLOCATION_PENALTY).abs() < 1e-9, "got={women_score}");
 
             // 2-char context + 1-char whole word still scores full collocation.
             let quchi_ctx = model.prepare_context_history(&['去', '吃']);
             let fan_word = model.prepare_word("饭");
             assert!(
                 (model.score_prepared_word(&quchi_ctx, &fan_word, false)
-                    - (15.864 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    - (15.864 + crate::octagram_defaults::COLLOCATION_PENALTY))
                     .abs()
                     < 1e-9
             );
@@ -210,7 +210,7 @@ macro_rules! yivacy_tests {
             let wenwuzhan = model.prepare_word("文物展");
             assert!(
                 (model.score_prepared_word(&changcheng_ctx, &wenwuzhan, false)
-                    - (15.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    - (15.0 + crate::octagram_defaults::COLLOCATION_PENALTY))
                     .abs()
                     < 1e-9
             );
@@ -220,7 +220,7 @@ macro_rules! yivacy_tests {
             let xiaoye = model.prepare_word("宵夜");
             assert!(
                 (model.score_prepared_word(&chi_ctx, &xiaoye, false)
-                    - (13.674 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    - (13.674 + crate::octagram_defaults::COLLOCATION_PENALTY))
                     .abs()
                     < 1e-9
             );
@@ -261,7 +261,7 @@ macro_rules! yivacy_tests {
                 };
                 assert_eq!(combined, split_model.score_prepared_word(ctx, word, true));
                 assert_eq!(ctx_only, split_model.score_prepared_word(ctx, word, false));
-                let net_ctx = ((ctx_only - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
+                let net_ctx = ((ctx_only - crate::octagram_defaults::NON_COLLOCATION_PENALTY)
                     * 2_560.0)
                     .round() as i32;
                 assert!(net_ctx <= coll_upper);
@@ -279,7 +279,7 @@ macro_rules! yivacy_tests {
                 (&key_rear, 250_000),
             ]))
             .unwrap();
-            let q16 = yivacy_rules::octagram_defaults::Q16_PER_SCORE_POINT;
+            let q16 = crate::octagram_defaults::Q16_PER_SCORE_POINT;
 
             // Empty / dead context has zero collocation bound.
             let empty_ctx = model.prepare_context_history(&[]);
@@ -316,7 +316,7 @@ macro_rules! yivacy_tests {
                 &partial_live,
                 &yi,
             );
-            let yi_q16 = ((yi_raw - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY)
+            let yi_q16 = ((yi_raw - crate::octagram_defaults::NON_COLLOCATION_PENALTY)
                 * q16)
                 .round() as i32;
             assert!(yi_q16 <= partial_bounds.single_char);
@@ -326,7 +326,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
+        use yivacy_types::Q16_SCORE_UNIT;
         use yivacy_types::{ContextScoreSnapshot, LearningEvent, LearningSink};
 
         struct FakeSnapshot {

@@ -3,6 +3,7 @@
 
 mod analysis;
 mod beam;
+mod defaults;
 mod entry;
 mod ranking;
 mod recall;
@@ -15,6 +16,9 @@ mod unigram;
 pub(crate) mod tests;
 
 pub use beam::BeamStageTimings;
+#[doc(hidden)]
+pub const MAX_SHORT_SENTENCE_CANDIDATES: usize =
+    defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES;
 pub use ranking::DictionaryReranker;
 pub use refresh::{CandidateInput, CandidateOutput, RefreshCache, refresh};
 pub use timings::CandidateStageTimings;

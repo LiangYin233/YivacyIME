@@ -1,7 +1,7 @@
 //! Static corpus-relative word weights shared by analysis, recall, and scoring.
 
+use crate::defaults::ranking_defaults;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::ranking_defaults;
 
 /// Dictionary frequency normalization: a corpus-relative unigram prior.
 ///

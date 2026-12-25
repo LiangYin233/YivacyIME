@@ -3,9 +3,10 @@ use super::{
     SyllableTrie, TrieSearchScratch, canonicalize_code, canonicalize_syllable, flatten_code,
     is_erased_spelling, is_pinyin_syllable, is_single_vowel_syllable, split_pinyin_paths,
 };
+use crate::scoring_penalties;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use yivacy_rules::{AbbreviationConfig, EngineParameters, ranking_defaults};
+use yivacy_rules::{AbbreviationConfig, EngineParameters};
 
 fn match_single_reading(
     graph: &PinyinGraph,
@@ -172,7 +173,7 @@ fn abbreviations_and_terminal_partials_score_according_to_rules() {
     assert_eq!(collect(&SpellingRules::default(), "shi"), vec![1, 2]);
     assert!(collect(&SpellingRules::default(), "a").is_empty());
 
-    let abbr_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
+    let abbr_penalty = scoring_penalties::SPELLING_ABBREVIATION_PENALTY_Q16;
     let zhi_1 = match_single_reading(&PinyinGraph::new("z", 0), &["zhi"], 0, 0, 128);
     assert!(
         zhi_1
@@ -198,8 +199,8 @@ fn abbreviations_and_terminal_partials_score_according_to_rules() {
     assert!(partial_last.iter().any(|m| {
         m.is_partial
             && m.match_penalty
-                == 3 * ranking_defaults::SPELLING_OMISSION_PENALTY_Q16
-                    + ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16
+                == 3 * scoring_penalties::SPELLING_OMISSION_PENALTY_Q16
+                    + scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16
     }));
 }
 
@@ -467,7 +468,7 @@ fn ambiguous_seams_and_correction_matches_score_without_abbreviation_marks() {
     assert!(an_edge.is_ambiguous_seam);
     assert_eq!(
         an_edge.match_penalty,
-        ranking_defaults::AMBIGUOUS_SEAM_PENALTY_Q16
+        scoring_penalties::AMBIGUOUS_SEAM_PENALTY_Q16
     );
     let whole_edge = xian
         .edges_from(0)

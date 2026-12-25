@@ -208,7 +208,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .filter(|c| c.is_correction() && !yivacy_types::is_single_candidate_char(&c.text))
                     .count(),
-                yivacy_rules::decoder_defaults::MAX_CORRECTION_CANDIDATES
+                crate::defaults::decoder_defaults::MAX_CORRECTION_CANDIDATES
             );
             assert!(ranked.iter().any(|c| c.text == "泥好"));
             assert!(!ranked.iter().any(|c| c.text == "腻好"));
@@ -1152,7 +1152,7 @@ macro_rules! yivacy_tests {
             .collect();
             ranker.trim_final_sentences(
                 &mut short,
-                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
                 &[],
             );
             assert_eq!(
@@ -1168,7 +1168,7 @@ macro_rules! yivacy_tests {
             use crate::ranking::CandidateRanker;
             use crate::scoring::{BeamModelSettings, BeamScoringContext};
             use crate::tests::{make_dict, TestUserContext};
-            use yivacy_rules::decoder_defaults::{
+            use crate::defaults::decoder_defaults::{
                 MAX_CORRECTION_CANDIDATES, MAX_LONG_SENTENCE_CANDIDATES,
                 MAX_SHORT_SENTENCE_CANDIDATES,
             };
@@ -1727,7 +1727,7 @@ macro_rules! yivacy_tests {
                     .collect();
                 assert!(
                     sentences.len()
-                        <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                        <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
                     "sentence limit exceeded: {sentences:?}"
                 );
                 assert_eq!(
@@ -1930,9 +1930,9 @@ macro_rules! yivacy_tests {
                 })
                 .collect();
             assert!(
-                composed_sentences.len() <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                composed_sentences.len() <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
                 "expected at most {} final composed sentences, got {composed_sentences:?}",
-                yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+                crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.

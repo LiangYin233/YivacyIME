@@ -54,7 +54,8 @@ macro_rules! yivacy_tests {
         yivacy_tests!(support);
         use super::*;
         use crate::policy::{preference_q16, Counters};
-        use yivacy_rules::{learning_defaults, CandidateOverride, CandidateOverrideKind};
+        use crate::learning_defaults;
+use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
         #[test]
@@ -732,7 +733,7 @@ macro_rules! yivacy_tests {
         use crate::policy::StoreLimits;
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, Instant};
-        use yivacy_rules::learning_defaults;
+        use crate::learning_defaults;
         use yivacy_types::{ErrorCode, LearningSink};
 
         yivacy_tests!(temp_db);

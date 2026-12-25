@@ -222,6 +222,9 @@ pub enum Action {
     Reset,
 }
 
+/// Fixed-point unit corresponding to `1.0` in candidate Q16 scores.
+pub const Q16_SCORE_UNIT: i32 = 4_096;
+
 /// Source of one displayed candidate.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -330,6 +333,9 @@ pub struct CommitResult {
     /// Snapshot-local identifier selected for the commit.
     pub candidate_id: u32,
 }
+
+/// Maximum character length considered a short phrase for auto-promotion.
+pub const SHORT_PHRASE_PROMOTION_MAX_CHARS: usize = 4;
 
 /// How a committed [`LearningEvent`] updates the phrase and context layers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

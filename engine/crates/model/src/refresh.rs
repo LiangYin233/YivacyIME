@@ -12,6 +12,7 @@ use crate::analysis::SegmentationAnalysis;
 use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
+use crate::defaults::{cache_defaults, decoder_defaults, ranking_defaults};
 use crate::ranking::CandidateRanker;
 #[cfg(feature = "evaluation-diagnostics")]
 use crate::ranking::diagnostics;
@@ -26,9 +27,7 @@ use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
 use yivacy_pinyin::{canonicalize_query_code, is_single_vowel_syllable};
-use yivacy_rules::{
-    EngineParameters, PinyinParameters, cache_defaults, decoder_defaults, ranking_defaults,
-};
+use yivacy_rules::{EngineParameters, PinyinParameters};
 use yivacy_types::{
     Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError, is_cancelled,
 };
@@ -169,7 +168,7 @@ pub fn refresh(
         per_syllable_edits
     };
     let mut timings = CandidateStageTimings::default();
-    let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
+    let Some(analysis) = crate::measure_stage!(&mut timings, analysis_ns, {
         if let Some(exact) = input.previous_cache.and_then(|cache| {
             cache.find_exact_analysis(dictionary, code, correction_edits, input.parameters)
         }) {
@@ -238,7 +237,7 @@ pub fn refresh(
 
     // Exact texts and the presence of a complete match guide supplemental recall.
     let Some((mut pool, direct_texts)) =
-        yivacy_rules::measure_stage!(&mut timings, exact_candidates_ns, {
+        crate::measure_stage!(&mut timings, exact_candidates_ns, {
             exact_candidates_and_texts_with_analysis(
                 dictionary,
                 &analysis,
@@ -263,7 +262,7 @@ pub fn refresh(
         ..scoring
     };
     let mut beam_timings = BeamStageTimings::default();
-    let decoded = yivacy_rules::measure_stage!(&mut timings, decode_beam_ns, {
+    let decoded = crate::measure_stage!(&mut timings, decode_beam_ns, {
         BeamLattice::decode(
             BeamDecodeEnv {
                 dictionary,
@@ -306,23 +305,21 @@ pub fn refresh(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(mut abbreviations) =
-            yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
-                abbreviation_candidates(
-                    dictionary,
-                    code,
-                    analysis.spelling_rules(),
-                    recall_options(),
-                    |candidate| {
-                        #[cfg(feature = "benchmark-timings")]
-                        {
-                            timings.abbreviation_rows_scored += 1;
-                        }
-                        ranker.score_dictionary_candidate(candidate, cancellation);
-                    },
-                )
-            })
-        else {
+        let Some(mut abbreviations) = crate::measure_stage!(&mut timings, abbreviation_ns, {
+            abbreviation_candidates(
+                dictionary,
+                code,
+                analysis.spelling_rules(),
+                recall_options(),
+                |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.abbreviation_rows_scored += 1;
+                    }
+                    ranker.score_dictionary_candidate(candidate, cancellation);
+                },
+            )
+        }) else {
             return Ok(None);
         };
         #[cfg(feature = "evaluation-diagnostics")]
@@ -335,7 +332,7 @@ pub fn refresh(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(mut prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
+        let Some(mut prefixes) = crate::measure_stage!(&mut timings, prefix_recall_ns, {
             prefix_candidates(
                 dictionary,
                 analysis.code(),
@@ -365,20 +362,18 @@ pub fn refresh(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(candidates) =
-            yivacy_rules::measure_stage!(&mut timings, prefix_unit_candidates_ns, {
-                prefix_unit_candidates_with_ranking(
-                    dictionary,
-                    &analysis,
-                    decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
-                    has_ranking_context,
-                    |candidate| {
-                        ranker.score_dictionary_candidate(candidate, cancellation);
-                    },
-                    cancellation,
-                )
-            })
-        else {
+        let Some(candidates) = crate::measure_stage!(&mut timings, prefix_unit_candidates_ns, {
+            prefix_unit_candidates_with_ranking(
+                dictionary,
+                &analysis,
+                decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
+                has_ranking_context,
+                |candidate| {
+                    ranker.score_dictionary_candidate(candidate, cancellation);
+                },
+                cancellation,
+            )
+        }) else {
             return Ok(None);
         };
         pool.extend(candidates);

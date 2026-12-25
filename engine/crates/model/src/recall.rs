@@ -7,6 +7,7 @@ pub(crate) use prefix::prefix_candidates;
 use selection::{RecallSelection, recall_order};
 
 use crate::analysis::{SegmentationAnalysis, lookup_edge_entries};
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -14,7 +15,6 @@ use std::collections::hash_map::Entry;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::SpellingRules;
-use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, SegmentKind, is_cancelled,
     single_candidate_char,

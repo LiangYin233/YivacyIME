@@ -199,19 +199,3 @@ pub fn default_engine_parameters() -> &'static std::sync::Arc<EngineParameters> 
         std::sync::LazyLock::new(|| std::sync::Arc::new(EngineParameters::default()));
     &DEFAULT
 }
-
-#[macro_export]
-macro_rules! measure_stage {
-    ($timings:expr, $field:ident, $value:expr) => {{
-        #[cfg(feature = "benchmark-timings")]
-        let started = std::time::Instant::now();
-        let value = $value;
-        #[cfg(feature = "benchmark-timings")]
-        {
-            $timings.$field = $timings
-                .$field
-                .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-        }
-        value
-    }};
-}

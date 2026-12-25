@@ -6,8 +6,8 @@
 
 use super::CandidateRanker;
 use super::merge::gather_entries;
+use crate::defaults::decoder_defaults;
 use crate::entry::RankedEntry;
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
 
 const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;

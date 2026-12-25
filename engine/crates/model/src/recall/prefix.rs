@@ -1,5 +1,6 @@
 use super::selection::RecallSelection;
 use super::{RecallOptions, empty_candidate, fill_candidate};
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::PrefixScoreBounds;
 use crate::unigram::DictionaryWeightScale;
@@ -10,7 +11,6 @@ use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
-use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{Candidate, is_cancelled, single_candidate_char};
 
 struct PrefixBaseScore {

@@ -1,8 +1,32 @@
 //! Shared learning counter rules, limits, and scoring math.
 
 use super::data::valid_entry;
-use yivacy_rules::learning_defaults;
 use yivacy_types::{LearningEvent, LearningToken, PhraseLearningMode, is_valid_entry_text};
+
+/// Internal user learning storage and scoring constants.
+pub mod learning_defaults {
+    pub use yivacy_types::SHORT_PHRASE_PROMOTION_MAX_CHARS;
+
+    pub const COUNT_LIMIT: i64 = 1_000_000;
+    pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
+    pub const DECAY_INTERVAL_EVENTS: u64 = 512;
+    pub const DECAY_FACTOR: f64 = 0.95;
+    pub const MIN_EFFECTIVE_FREQUENCY: f64 = 1e-3;
+    pub const CONTEXT_EVICTION_BATCH_PERCENT: usize = 5;
+    pub const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4096.0;
+    pub const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
+    pub const CHANGED_DEFAULT_SELECTION_WEIGHT: f64 = 2.0;
+    pub const PERMANENT_PREFERENCE_Q16: i32 = 4096;
+    pub const SHORT_PHRASE_PROMOTION_THRESHOLD: i64 = 2;
+    pub const LONG_PHRASE_PROMOTION_THRESHOLD: i64 = 3;
+    pub const CONTEXT_SMOOTHING: f64 = 1.0;
+    pub const MAX_PENDING_EVENTS: usize = 8192;
+    pub const EVENT_PUBLICATION_BATCH: usize = 128;
+    pub const SQLITE_BUSY_TIMEOUT_MS: u64 = 100;
+    pub const RETRY_INITIAL_MS: u64 = 20;
+    pub const RETRY_MAX_MS: u64 = 1000;
+    pub const RETRY_MULTIPLIER: u32 = 2;
+}
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "neural-reranker")]
 use tokenizer::BpeTokenizer;
 use yivacy_rules::FuzzyPinyinConfig;
-#[cfg(feature = "neural-reranker")]
-use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
 #[cfg(not(feature = "neural-reranker"))]
 use yivacy_types::ErrorCode;
+#[cfg(feature = "neural-reranker")]
+use yivacy_types::Q16_SCORE_UNIT;
 use yivacy_types::{Candidate, YivacyError};
 
 pub const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;

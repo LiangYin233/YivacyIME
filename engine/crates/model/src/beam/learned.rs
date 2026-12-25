@@ -1,6 +1,7 @@
 //! User-learned word edges merged into the decoding graph.
 
 use crate::analysis::{EdgePayload, OwnedEdgePayload, SegmentEdge, SegmentationAnalysis};
+use crate::defaults::decoder_defaults;
 use crate::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeMap;
@@ -8,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
 
 /// True for an exact single-syllable edge without correction edits.

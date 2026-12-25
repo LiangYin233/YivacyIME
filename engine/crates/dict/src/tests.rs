@@ -337,11 +337,10 @@ macro_rules! yivacy_tests {
         }
     };
     (search) => {
-        use super::*;
         use crate::DictionaryEntry;
         use std::sync::Arc;
-        use yivacy_pinyin::{PinyinGraph, SpellingRules};
-        use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters};
+        use yivacy_pinyin::{PinyinGraph, SpellingRules, scoring_penalties};
+        use yivacy_rules::{AbbreviationConfig, EngineParameters};
 
         #[test]
         fn spelling_search_supports_mixed_abbreviations_budgets_and_ambiguous_splits() {
@@ -361,7 +360,7 @@ macro_rules! yivacy_tests {
                 .find(|m| dict.key_code(m.key_id) == "jintianchishenme")
                 .unwrap();
             assert_eq!(jt.omitted_letters, 5);
-            assert_eq!(jt.match_penalty, 2 * ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16);
+            assert_eq!(jt.match_penalty, 2 * scoring_penalties::SPELLING_ABBREVIATION_PENALTY_Q16);
 
             // Retroflex digraphs match both single-letter and digraph initials without cross-bleeding.
             let digraph = dict.codes_matching_spelling("zhh", &rules, 4_096, 64, None).unwrap();

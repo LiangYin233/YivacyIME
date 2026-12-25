@@ -24,7 +24,7 @@ yivacy-rules = { path = "engine/crates/rules" }
 yivacy-host = { path = "app/shared/host" }
 yivacy-dict = { path = "engine/crates/dict" }
 yivacy-user = { path = "engine/crates/user" }
-yivacy-engine = { path = "engine" }
+yivacy-engine = { path = "engine/crates/engine" }
 yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
 yivacy-registration = { path = "app/windows/registration" }

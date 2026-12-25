@@ -2,12 +2,12 @@ use super::CandidateRanker;
 use super::policy::CandidateRole;
 use super::rerank::{RerankChannel, RerankScoring, RerankerBinding};
 use crate::analysis::SegmentationAnalysis;
+use crate::defaults::decoder_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::diagnostics::{Value, candidate_row, json, update};
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
 struct Index {

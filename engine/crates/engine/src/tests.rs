@@ -26,7 +26,7 @@ macro_rules! yivacy_tests {
     (test_reranker) => {
         #[cfg(feature = "neural-reranker")]
         fn open_test_reranker() -> yivacy_lm::NeuralReranker {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
                 .map(std::path::PathBuf::from)
                 .filter(|path| path.is_file())
@@ -594,7 +594,7 @@ macro_rules! yivacy_tests {
             assert_eq!(perm.entries[0].text, "泥嚎汉语");
             assert_eq!(
                 perm.entries[0].frequency,
-                Some(yivacy_rules::learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD as u64)
+                Some(yivacy_user::learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD as u64)
             );
             assert!(!perm.entries[0].probation);
             let active = store_short.context_score_snapshot().unwrap();
@@ -2532,7 +2532,7 @@ macro_rules! yivacy_tests {
             let before = sentences(&baseline);
             assert_eq!(
                 before.len(),
-                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                yivacy_model::MAX_SHORT_SENTENCE_CANDIDATES,
                 "the sentence bucket must be full before the block: {before:?}"
             );
             let blocked = before[0].clone();

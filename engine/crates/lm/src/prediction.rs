@@ -2,8 +2,9 @@
 
 use crate::reranker::{CharPrediction, NeuralReranker};
 use std::collections::HashMap;
-use yivacy_rules::ranking_defaults::{PREDICTION_USER_BIGRAM_ALPHA, Q16_SCORE_UNIT};
-use yivacy_types::{ErrorCode, LearningSink, YivacyError};
+use yivacy_types::{ErrorCode, LearningSink, Q16_SCORE_UNIT, YivacyError};
+
+const PREDICTION_USER_BIGRAM_ALPHA: f32 = 0.35;
 
 /// Neural character and learned-word sources available to one prediction request.
 pub struct NextPredictionSources<'a> {

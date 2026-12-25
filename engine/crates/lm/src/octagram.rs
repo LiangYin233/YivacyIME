@@ -6,8 +6,19 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use yivacy_rules::{cache_defaults, octagram_defaults};
 use yivacy_types::{ErrorCode, SharedResourceBytes, YivacyError};
+
+/// Internal Octagram collocation scaling constants.
+pub mod octagram_defaults {
+    pub const Q16_PER_SCORE_POINT: f64 = 2_560.0;
+    pub const COLLOCATION_PENALTY: f64 = -12.0;
+    pub const NON_COLLOCATION_PENALTY: f64 = -12.0;
+    pub const WEAK_COLLOCATION_PENALTY: f64 = -24.0;
+    pub const REAR_PENALTY: f64 = -18.0;
+    pub const COLLOCATION_MIN_LENGTH: usize = 3;
+}
+
+const MAX_OCTAGRAM_CONTEXTS: usize = 8192;
 
 const FORMAT: &[u8] = b"Rime::Grammar/1.0";
 const FORMAT_FIELD_SIZE: usize = 32;
@@ -241,7 +252,7 @@ impl OctagramContextCache {
     }
 
     pub fn with_default_limit() -> Self {
-        Self::new(cache_defaults::MAX_OCTAGRAM_CONTEXTS)
+        Self::new(MAX_OCTAGRAM_CONTEXTS)
     }
 
     pub fn trim_between_refreshes(&mut self) {

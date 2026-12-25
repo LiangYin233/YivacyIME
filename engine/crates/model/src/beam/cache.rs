@@ -9,12 +9,12 @@ use super::learned::BeamEdge;
 use super::path::{BeamPathReserve, PartialPath, PathArena};
 use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification, beam_path_reserve};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
+use crate::defaults::{cache_defaults, decoder_defaults};
 use crate::entry::RankedEntry;
 use crate::scoring::{BeamModelSettings, PreparedEntryCache};
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 use yivacy_lm::{OctagramContextCache, OctagramModel};
-use yivacy_rules::{cache_defaults, decoder_defaults};
 use yivacy_types::{LearnedWord, LearningToken};
 
 /// Immutable scoring/budget settings signature that governs beam decoding results.

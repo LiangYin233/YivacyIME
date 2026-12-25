@@ -2,11 +2,11 @@
 
 use super::CandidateRanker;
 use super::policy::{CandidateRole, is_full_ascii_sentence};
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::entry::RankedEntry;
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
 use std::ops::Range;
-use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::CandidateAttribute;
 
 const MAX_EXTRA_MIXED_SENTENCE_CANDIDATES: usize = 2;

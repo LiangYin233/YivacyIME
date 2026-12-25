@@ -14,6 +14,15 @@ pub use graph::{PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratc
 pub use rules::{SpellingRules, default_spelling_rules};
 pub use trie::{ReadingTrie, SyllableTrie};
 
+/// Shared Q16 spelling penalties used across pinyin graph matching, dictionary search, and decoding.
+pub mod scoring_penalties {
+    pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;
+    pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
+    pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
+    pub const SPELLING_ABBREVIATION_PENALTY_Q16: i32 = 2_048;
+    pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
+}
+
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = PINYIN_RULES.max_syllable_length;
 

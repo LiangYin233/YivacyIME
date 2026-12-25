@@ -467,9 +467,9 @@ macro_rules! yivacy_tests {
 
             assert_eq!(
                 sentence_count,
-                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+                crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
             );
-            assert_eq!(partial_count, yivacy_rules::decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
+            assert_eq!(partial_count, crate::defaults::decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
             assert_eq!(single_count, 7);
             let multi_count = sentence_count + partial_count;
             // Non-single words and sentences come first; single characters are placed last.
@@ -557,7 +557,7 @@ macro_rules! yivacy_tests {
                 .count();
             assert_eq!(
                 long_sentence_count,
-                yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+                crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
             );
         }
 
@@ -874,13 +874,13 @@ macro_rules! yivacy_tests {
                 &dict,
                 run(Some(&model), &defaults).cache.analysis(),
                 BeamSearchSettings::new(
-                    yivacy_rules::decoder_defaults::BEAM_WIDTH,
-                    yivacy_rules::decoder_defaults::MAX_BEAM_CANDIDATES,
+                    crate::defaults::decoder_defaults::BEAM_WIDTH,
+                    crate::defaults::decoder_defaults::MAX_BEAM_CANDIDATES,
                 ),
                 &crate::scoring::BeamModelSettings::for_dictionary(
                     &dict,
-                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                    yivacy_rules::ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS,
+                    crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    crate::defaults::ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS,
                 ),
                 Some(&model),
                 &[],
@@ -1524,7 +1524,7 @@ macro_rules! yivacy_tests {
                 })
                 .count();
             assert!(
-                explicit_sentences <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                explicit_sentences <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
                 "explicit mixed sentence input must obey the hard long-sentence cap, got {explicit_sentences}"
             );
             assert!(explicit
@@ -1547,7 +1547,7 @@ macro_rules! yivacy_tests {
                 })
                 .count();
             assert!(
-                bug_sentences <= yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                bug_sentences <= crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
                 "mixed sentence input must obey the hard short-sentence cap, got {bug_sentences}"
             );
 

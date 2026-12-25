@@ -19,6 +19,7 @@ mod rerank;
 pub use char_readings::DictionaryReranker;
 
 use crate::analysis::SegmentationAnalysis;
+use crate::defaults::decoder_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{
     BeamModelSettings, BeamScoringContext, HistorySnapshot, OctagramHistory, PrefixScoreBounds,
@@ -33,7 +34,6 @@ use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, is_cancelled,
 };
@@ -156,7 +156,7 @@ impl<'a> CandidateRanker<'a> {
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) {
-        yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
+        crate::measure_stage!(timings, decoded_merge_ns, {
             for mut entry in decoded_sentences {
                 if !entry.candidate.is_correction()
                     && let [token] = entry.token_path.as_slice()
@@ -397,10 +397,9 @@ impl<'a> CandidateRanker<'a> {
             return None;
         }
         let rerank_channel = self.rerank_channel();
-        let (mut ranked, sentence_limit) =
-            yivacy_rules::measure_stage!(timings, final_merge_ns, {
-                self.select_candidates(candidates, rerank_channel, cancellation)
-            })?;
+        let (mut ranked, sentence_limit) = crate::measure_stage!(timings, final_merge_ns, {
+            self.select_candidates(candidates, rerank_channel, cancellation)
+        })?;
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("arranged", ranked.iter());
         let protected_sentences =
@@ -416,7 +415,7 @@ impl<'a> CandidateRanker<'a> {
         self.insert_composed_prefix_partial(&mut ranked);
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_compose", ranked.iter());
-        let ranked = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
+        let ranked = crate::measure_stage!(timings, learning_paths_ns, {
             self.resolve_final_candidates(
                 ranked,
                 projection,
@@ -425,7 +424,7 @@ impl<'a> CandidateRanker<'a> {
                 cancellation,
             )
         })?;
-        yivacy_rules::measure_stage!(timings, cleanup_ns, {
+        crate::measure_stage!(timings, cleanup_ns, {
             drop(self);
         });
         Some(ranked)

@@ -1,30 +1,3 @@
-[package]
-name = "yivacy-engine"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-
-[features]
-evaluation-diagnostics = ["yivacy-model/evaluation-diagnostics"]
-default = ["neural-reranker"]
-neural-reranker = ["yivacy-lm/neural-reranker", "yivacy-model/neural-reranker"]
-benchmark-timings = ["yivacy-model/benchmark-timings"]
-
-[dependencies]
-yivacy-dict.workspace = true
-yivacy-extensions.workspace = true
-yivacy-lm.workspace = true
-yivacy-model.workspace = true
-yivacy-rules.workspace = true
-yivacy-types.workspace = true
-
-[dev-dependencies]
-yivacy-user.workspace = true
-
-[lints]
-workspace = true
-
 [workspace]
 resolver = "2"
 members = [
@@ -36,6 +9,7 @@ members = [
     "crates/extensions",
     "crates/lm",
     "crates/model",
+    "crates/engine",
     "ffi",
 ]
 
@@ -57,7 +31,7 @@ yivacy-user = { path = "crates/user" }
 ferrous-opencc = { version = "=0.4.0", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
-yivacy-engine = { path = ".", default-features = false }
+yivacy-engine = { path = "crates/engine", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 serde_yaml = "=0.9.34"

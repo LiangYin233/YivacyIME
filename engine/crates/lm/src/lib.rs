@@ -12,7 +12,7 @@ mod reranker;
 pub use octagram::{
     CollocationUpperQ16, OCTAGRAM_CONTEXT_CHARS, OctagramContextCache, OctagramModel,
     OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord, encode_unicode,
-    validate_octagram_bytes,
+    octagram_defaults, validate_octagram_bytes,
 };
 pub use prediction::{NextPrediction, NextPredictionSources};
 pub use reranker::{

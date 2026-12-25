@@ -4,6 +4,7 @@
 //! display policy; the merged list goes back to [`super::CandidateRanker`].
 
 use super::{append_attribute, code_len_without_separators};
+use crate::defaults::decoder_defaults;
 #[cfg(test)]
 use crate::entry::CandidateMatchKind;
 use crate::entry::{RankedEntry, candidate_order};
@@ -12,7 +13,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, LearningToken};
 
 struct MergeContext<'a> {
@@ -435,9 +435,9 @@ pub(super) fn rank_final_candidates(
         .map(|candidate| candidate.score_q16)
         .max();
     let penalty_q16 = if full_spelling_best.is_some() {
-        yivacy_rules::ranking_defaults::FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16
+        crate::defaults::ranking_defaults::FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16
     } else {
-        yivacy_rules::ranking_defaults::CORRECTION_EDIT_PENALTY_Q16
+        crate::defaults::ranking_defaults::CORRECTION_EDIT_PENALTY_Q16
     };
     let entries = candidates
         .into_iter()

@@ -1,10 +1,11 @@
 //! Blocked-candidate pruning, final projection, and learning-path resolution.
 
 use super::{CandidateRanker, CandidateRole, append_attribute};
+use crate::defaults::ranking_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
-use yivacy_rules::{CandidateOverrideKind, ranking_defaults};
+use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, LearningToken,
     MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, is_cancelled, lookup_candidate_override,

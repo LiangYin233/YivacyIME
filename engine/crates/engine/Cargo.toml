@@ -1,0 +1,26 @@
+[package]
+name = "yivacy-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+evaluation-diagnostics = ["yivacy-model/evaluation-diagnostics"]
+default = ["neural-reranker"]
+neural-reranker = ["yivacy-lm/neural-reranker", "yivacy-model/neural-reranker"]
+benchmark-timings = ["yivacy-model/benchmark-timings"]
+
+[dependencies]
+yivacy-dict.workspace = true
+yivacy-extensions.workspace = true
+yivacy-lm.workspace = true
+yivacy-model.workspace = true
+yivacy-rules.workspace = true
+yivacy-types.workspace = true
+
+[dev-dependencies]
+yivacy-user.workspace = true
+
+[lints]
+workspace = true

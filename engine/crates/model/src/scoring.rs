@@ -14,10 +14,10 @@ pub(crate) use history::{
     resolve_initial_octagram_words,
 };
 
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::unigram::DictionaryWeightScale;
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::PreparedOctagramContext;
-use yivacy_rules::{decoder_defaults, octagram_defaults, ranking_defaults};
+use yivacy_lm::{PreparedOctagramContext, octagram_defaults};
 use yivacy_types::{Candidate, CandidateAttribute};
 
 pub(crate) fn entry_shape_flags(text: &str, has_octagram: bool) -> u8 {

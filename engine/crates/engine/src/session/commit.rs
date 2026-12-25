@@ -72,7 +72,7 @@ fn is_direct_selection_auto_learnable(
         .iter()
         .any(|signal| signal.changed_default)
         && token_path.len() >= 2
-        && (2..=yivacy_rules::learning_defaults::SHORT_PHRASE_PROMOTION_MAX_CHARS)
+        && (2..=yivacy_types::SHORT_PHRASE_PROMOTION_MAX_CHARS)
             .contains(&canonical_text.chars().count())
 }
 

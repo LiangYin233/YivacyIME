@@ -1,12 +1,12 @@
 //! Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 
 use crate::correction::build_one_edit_table;
+use crate::scoring_penalties;
 use crate::{PINYIN_RULES, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use yivacy_rules::{
     AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, fuzzy_syllable_equivalents,
-    ranking_defaults,
 };
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
@@ -45,7 +45,7 @@ impl SpellingRules {
         let one_edit_variants = build_one_edit_table(&abbreviations);
         let fuzzy = parameters.pinyin.fuzzy;
         let fuzzy_equivalents = build_fuzzy_equivalents(fuzzy);
-        let fuzzy_penalty_q16 = (ranking_defaults::CORRECTION_EDIT_PENALTY_Q16 / 4).max(1);
+        let fuzzy_penalty_q16 = (scoring_penalties::CORRECTION_EDIT_PENALTY_Q16 / 4).max(1);
         Self {
             fuzzy,
             fuzzy_penalty_q16,

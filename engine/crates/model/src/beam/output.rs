@@ -6,6 +6,7 @@ use super::path::{
     BeamPathReserve, PathArena, PathFlags, candidate_has_permanent_user_entry,
     embedded_ascii_reserve_slots,
 };
+use crate::defaults::decoder_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{BeamScoringContext, candidate_attributes};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -14,7 +15,6 @@ use std::collections::BinaryHeap;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::decoder_defaults;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, is_cancelled};
 
 impl BeamLattice {

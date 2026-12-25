@@ -2,6 +2,7 @@
 
 use crate::correction::visit_syllable_variants;
 use crate::rules::{SpellingRules, default_spelling_rules};
+use crate::scoring_penalties;
 use crate::trie::ReadingTrie;
 use crate::{
     MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, PINYIN_STRICT_PREFIXES, PINYIN_SYLLABLES,
@@ -10,7 +11,7 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
-use yivacy_rules::{PinyinParameters, ranking_defaults};
+use yivacy_rules::PinyinParameters;
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -458,10 +459,10 @@ impl PinyinGraph {
                                 let partial_penalty = penalty.saturating_add(
                                     (omitted as i32)
                                         .saturating_mul(
-                                            ranking_defaults::SPELLING_OMISSION_PENALTY_Q16,
+                                            scoring_penalties::SPELLING_OMISSION_PENALTY_Q16,
                                         )
                                         .saturating_add(
-                                            ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
+                                            scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16,
                                         ),
                                 );
                                 scratch.record_best(
@@ -618,7 +619,7 @@ fn build_graph_edges_for_start(
                         end,
                         Some(target),
                         correction_edits,
-                        ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
+                        scoring_penalties::SPELLING_ABBREVIATION_PENALTY_Q16,
                         false,
                         false,
                         true,
@@ -637,8 +638,8 @@ fn build_graph_edges_for_start(
                         Some(target),
                         correction_edits,
                         (target.len().saturating_sub(canonical.len()) as i32)
-                            .saturating_mul(ranking_defaults::SPELLING_OMISSION_PENALTY_Q16)
-                            .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16)
+                            .saturating_mul(scoring_penalties::SPELLING_OMISSION_PENALTY_Q16)
+                            .saturating_add(scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16)
                             .saturating_add(match_penalty),
                         true,
                         false,
@@ -710,7 +711,7 @@ fn apply_ambiguous_seam_penalties(
                 target.is_ambiguous_seam = true;
                 target.match_penalty = target
                     .match_penalty
-                    .saturating_add(ranking_defaults::AMBIGUOUS_SEAM_PENALTY_Q16);
+                    .saturating_add(scoring_penalties::AMBIGUOUS_SEAM_PENALTY_Q16);
                 modified = true;
             }
         }

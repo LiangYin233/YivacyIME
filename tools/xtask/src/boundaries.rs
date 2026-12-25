@@ -1,8 +1,10 @@
-use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
+use super::{APP_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
 use std::path::Path;
 use std::process::Command;
 use toml_edit::{Document, Table};
 
+/// Portable engine facade crate manifest.
+const ENGINE_FACADE_MANIFEST: &str = "engine/crates/engine/Cargo.toml";
 /// Windows engine server manifest: engine, IPC, and shared host services.
 const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 /// Shared host service dependency surface.
@@ -163,8 +165,9 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
 
     // The engine facade is the library, so it carries no platform-specific part.
-    let library_manifest = read_manifest(root, ENGINE_MANIFEST)?;
+    let library_manifest = read_manifest(root, ENGINE_FACADE_MANIFEST)?;
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
+    check_source_module_paths(&root.join("engine/crates/engine"))?;
     let lm_manifest = read_manifest(root, LM_MANIFEST)?;
     check_manifest_dependencies(
         &lm_manifest,

@@ -8,11 +8,12 @@ use super::policy::CandidateRole;
 use super::quota::{ShortSentenceShapeReserve, token_shape_key};
 use super::{CandidateRanker, RERANK_PROTECTED_TOP_RANKS, append_attribute};
 use crate::DictionaryReranker;
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use yivacy_lm::{LinearEosPolicy, RERANKER_MAX_SEQUENCE_LENGTH, RerankCandidate};
-use yivacy_rules::{RerankerParameters, decoder_defaults, ranking_defaults};
+use yivacy_rules::RerankerParameters;
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
@@ -466,7 +467,7 @@ impl<'a> CandidateRanker<'a> {
             }
             #[cfg(feature = "evaluation-diagnostics")]
             self.record_batch(binding, channel, ranked, &selected, scoring);
-            let order = yivacy_rules::measure_stage!(timings, rerank_ns, {
+            let order = crate::measure_stage!(timings, rerank_ns, {
                 self.rerank_order(binding, channel, scoring, ranked, &selected, cancellation)
             });
             #[cfg(feature = "evaluation-diagnostics")]

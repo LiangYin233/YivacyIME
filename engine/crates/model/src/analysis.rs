@@ -2,6 +2,7 @@
 
 mod edges;
 
+use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::unigram::DictionaryWeightScale;
 pub(crate) use edges::edge_order;
 #[cfg(test)]
@@ -15,10 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{PinyinGraph, SpellingRules, default_spelling_rules};
-use yivacy_rules::{
-    EngineParameters, PinyinParameters, decoder_defaults, default_engine_parameters,
-    ranking_defaults,
-};
+use yivacy_rules::{EngineParameters, PinyinParameters, default_engine_parameters};
 use yivacy_types::{SegmentKind, is_cancelled};
 
 static NEXT_ANALYSIS_ID: AtomicU64 = AtomicU64::new(1);

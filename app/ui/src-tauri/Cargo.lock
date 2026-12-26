@@ -1883,12 +1883,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
-name = "nohash-hasher"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
-
-[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2744,14 +2738,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
- "nohash-hasher",
  "num-traits",
  "serde_core",
  "smallvec",
- "zmij",
 ]
 
 [[package]]

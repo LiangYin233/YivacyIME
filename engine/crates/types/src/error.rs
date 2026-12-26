@@ -27,6 +27,7 @@ pub enum ErrorDetail {
 pub enum DictImageError {
     BadMagic,
     Truncated,
+    TrailingBytes,
     InvalidWeights,
     NonZeroPadding,
     SectionOutOfBounds { section: u8 },
@@ -71,7 +72,6 @@ pub enum RerankerError {
     WeightsUnsupportedVersion,
     WeightsUnsupportedFeatures,
     WeightsInvalidValues,
-    FeatureDisabled,
 }
 
 /// Failure reasons reported by the local SQLite learning store.
@@ -126,6 +126,7 @@ impl fmt::Display for DictImageError {
         match self {
             Self::BadMagic => f.write_str("dict.bad_magic"),
             Self::Truncated => f.write_str("dict.truncated"),
+            Self::TrailingBytes => f.write_str("dict.trailing_bytes"),
             Self::InvalidWeights => f.write_str("dict.invalid_weights"),
             Self::NonZeroPadding => f.write_str("dict.non_zero_padding"),
             Self::SectionOutOfBounds { section } => {
@@ -182,7 +183,6 @@ impl fmt::Display for RerankerError {
                 f.write_str("reranker.weights_unsupported_features")
             }
             Self::WeightsInvalidValues => f.write_str("reranker.weights_invalid_values"),
-            Self::FeatureDisabled => f.write_str("reranker.feature_disabled"),
         }
     }
 }

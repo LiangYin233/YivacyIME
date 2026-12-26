@@ -322,7 +322,10 @@ where
                         }
                     }
                 }
-                if syllable.len() > 1 && rest.starts_with(&syllable[..1]) {
+                if syllable.len() > 1
+                    && let Some(&first) = syllable.as_bytes().first().filter(|b| b.is_ascii())
+                    && rest.as_bytes().first() == Some(&first)
+                {
                     relax(
                         pos + 1,
                         AlignState {

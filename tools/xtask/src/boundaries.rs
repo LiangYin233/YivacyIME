@@ -461,8 +461,9 @@ fn read_manifest(root: &Path, manifest: &str) -> Result<DocumentMut, String> {
 }
 
 fn push_table_dependencies(section: &str, table: &Table, out: &mut Vec<(String, String)>) {
-    for (name, _) in table.iter() {
-        out.push((section.to_owned(), name.to_owned()));
+    for (name, item) in table.iter() {
+        let real_name = item.get("package").and_then(Item::as_str).unwrap_or(name);
+        out.push((section.to_owned(), real_name.to_owned()));
     }
 }
 
@@ -1047,32 +1048,104 @@ fn strip_cfg_test_tail(source: &str) -> &str {
     source
 }
 
-fn check_model_file_layer(layer: &str, source: &str, label: &str) -> Result<(), String> {
+fn extract_root_path_idents(after: &str) -> Vec<&str> {
+    let trimmed = after.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('{') {
+        let mut idents = Vec::new();
+        let mut depth = 1usize;
+        let mut item_start = 0usize;
+        for (offset, ch) in rest.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let segment = rest[item_start..offset].trim_start();
+                        let len = segment
+                            .bytes()
+                            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                            .count();
+                        if len > 0 {
+                            idents.push(&segment[..len]);
+                        }
+                        break;
+                    }
+                }
+                ',' if depth == 1 => {
+                    let segment = rest[item_start..offset].trim_start();
+                    let len = segment
+                        .bytes()
+                        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                        .count();
+                    if len > 0 {
+                        idents.push(&segment[..len]);
+                    }
+                    item_start = offset + 1;
+                }
+                _ => {}
+            }
+        }
+        idents
+    } else {
+        let ident_len = trimmed
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if ident_len > 0 {
+            vec![&trimmed[..ident_len]]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn check_layer_prefix(
+    clean: &str,
+    prefix: &str,
+    layer: &str,
+    forbidden: &[&str],
+    label: &str,
+) -> Result<(), String> {
+    let mut offset = 0usize;
+    while let Some(rel) = clean[offset..].find(prefix) {
+        let pos = offset + rel;
+        let prev_is_ident = pos > 0
+            && (clean.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                || clean.as_bytes()[pos - 1] == b'_');
+        let prev_is_path = pos >= 2 && &clean.as_bytes()[pos - 2..pos] == b"::";
+        let after = &clean[pos + prefix.len()..];
+        if !prev_is_ident && !prev_is_path {
+            for ident in extract_root_path_idents(after) {
+                if ident != "tests" && ident != "measure_stage" && forbidden.contains(&ident) {
+                    return Err(format!(
+                        "yivacy-model layer violation in {label}: layer '{layer}' must not reference {prefix}{ident}"
+                    ));
+                }
+            }
+        }
+        offset = pos + prefix.len();
+    }
+    Ok(())
+}
+
+fn check_model_file_layer_at_depth(
+    layer: &str,
+    depth: usize,
+    source: &str,
+    label: &str,
+) -> Result<(), String> {
     let Some(forbidden) = model_layer_forbidden(layer) else {
         return Ok(());
     };
     let clean = crate::ffi_contracts::strip_comments(strip_cfg_test_tail(source));
-    let mut search = clean.as_str();
-    while let Some(pos) = search.find("crate::") {
-        let prev_is_ident = pos > 0
-            && (search.as_bytes()[pos - 1].is_ascii_alphanumeric()
-                || search.as_bytes()[pos - 1] == b'_');
-        let after = &search[pos + "crate::".len()..];
-        if !prev_is_ident {
-            let ident_len = after
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            let ident = &after[..ident_len];
-            if ident != "tests" && ident != "measure_stage" && forbidden.contains(&ident) {
-                return Err(format!(
-                    "yivacy-model layer violation in {label}: layer '{layer}' must not reference crate::{ident}"
-                ));
-            }
-        }
-        search = after;
-    }
-    Ok(())
+    check_layer_prefix(&clean, "crate::", layer, forbidden, label)?;
+    let super_prefix = "super::".repeat(depth + 1);
+    check_layer_prefix(&clean, &super_prefix, layer, forbidden, label)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn check_model_file_layer(layer: &str, source: &str, label: &str) -> Result<(), String> {
+    check_model_file_layer_at_depth(layer, 0, source, label)
 }
 
 fn check_model_internal_layers(root: &Path) -> Result<(), String> {
@@ -1100,6 +1173,11 @@ fn check_model_internal_layers(root: &Path) -> Result<(), String> {
             };
             let first = first.as_os_str().to_string_lossy();
             let layer = first.strip_suffix(".rs").unwrap_or(&first);
+            let is_mod_rs = path.file_name().is_some_and(|name| name == "mod.rs");
+            let depth = relative
+                .components()
+                .count()
+                .saturating_sub(1 + usize::from(is_mod_rs));
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("could not read {}: {error}", path.display()))?;
             let label = path
@@ -1107,7 +1185,7 @@ fn check_model_internal_layers(root: &Path) -> Result<(), String> {
                 .unwrap_or(&path)
                 .display()
                 .to_string();
-            check_model_file_layer(layer, &source, &label)?;
+            check_model_file_layer_at_depth(layer, depth, &source, &label)?;
         }
     }
     Ok(())

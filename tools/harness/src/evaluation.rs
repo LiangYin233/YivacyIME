@@ -842,11 +842,12 @@ fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
         };
         if left.code != right.code
             || left.expected == right.expected
+            || left.tag != right.tag
             || !case_has_context(left)
             || !case_has_context(right)
         {
             return Err(format!(
-                "pair {pair} requires the same code, different targets and context"
+                "pair {pair} requires the same code, matching tag, different targets and context"
             ));
         }
     }

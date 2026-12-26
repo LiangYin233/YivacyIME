@@ -63,6 +63,7 @@ fn parse_version(input: Option<&str>, label: &str) -> Result<String, String> {
             !part.is_empty()
                 && part.bytes().all(|byte| byte.is_ascii_digit())
                 && (part == "0" || !part.starts_with('0'))
+                && part.parse::<u64>().is_ok()
         })
     }) && parts.next().is_none();
     if !strict {
@@ -171,7 +172,6 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
         ));
     }
 
-    let version_str = version.to_string();
     let mut expected = BTreeMap::new();
     let local_member_dirs = [&app, &engine]
         .into_iter()
@@ -180,7 +180,7 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
         .collect::<BTreeSet<_>>();
     for workspace in [&app, &engine] {
         for member in &workspace.members {
-            expected.insert(member.name.clone(), version_str.clone());
+            expected.insert(member.name.clone(), version.clone());
         }
     }
     check_workspace_dependencies(&app, &local_member_dirs)?;
@@ -189,7 +189,7 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
     let ui = read_toml(&root.join(FRONTEND_MANIFEST))?;
     expect_version(
         ui["package"]["version"].as_str(),
-        &version_str,
+        &version,
         FRONTEND_MANIFEST,
     )?;
     for path in [
@@ -199,16 +199,16 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
     ] {
         let document: serde_json::Value = serde_json::from_str(&read_text(&root.join(path))?)
             .map_err(|error| format!("could not parse {path}: {error}"))?;
-        expect_version(document["version"].as_str(), &version_str, path)?;
+        expect_version(document["version"].as_str(), &version, path)?;
         if path.ends_with("package-lock.json") {
             expect_version(
                 document["packages"][""]["version"].as_str(),
-                &version_str,
+                &version,
                 "npm root package",
             )?;
         }
     }
-    expected.insert("yivacy-ui".to_owned(), version_str);
+    expected.insert("yivacy-ui".to_owned(), version.clone());
 
     for workspace in [&app, &engine] {
         let required = workspace
@@ -302,25 +302,24 @@ fn expect_version(actual: Option<&str>, expected: &str, label: &str) -> Result<(
 
 fn set(root: &Path, target: &str) -> Result<String, String> {
     let version = parse_version(Some(target), "VERSION")?;
-    let version_str = version.to_string();
 
     for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST] {
         let path = root.join(manifest);
         let mut document = read_toml(&path)?;
-        document["workspace"]["package"]["version"] = value(version_str.as_str());
+        document["workspace"]["package"]["version"] = value(version.as_str());
         write_toml(&path, &document)?;
     }
 
     let ui_manifest_path = root.join(FRONTEND_MANIFEST);
     let mut ui = read_toml(&ui_manifest_path)?;
-    ui["package"]["version"] = value(version_str.as_str());
+    ui["package"]["version"] = value(version.as_str());
     write_toml(&ui_manifest_path, &ui)?;
 
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/versions-ui.mjs");
     let status = Command::new("node")
         .arg(script)
         .arg(root)
-        .arg(&version_str)
+        .arg(&version)
         .status()
         .map_err(|error| format!("could not start node: {error}"))?;
     if !status.success() {

@@ -16,6 +16,7 @@ pub struct ConfigError {
     pub path: PathBuf,
     pub kind: DataError,
     pub message: String,
+    line_col: Option<(usize, usize)>,
     read_error: bool,
 }
 
@@ -25,12 +26,24 @@ impl ConfigError {
             path: path.to_owned(),
             kind,
             message: message.to_string(),
+            line_col: None,
             read_error: false,
         }
     }
 
+    pub fn line_col(&self) -> Option<(usize, usize)> {
+        self.line_col
+    }
+
     pub fn is_read_error(&self) -> bool {
         self.read_error
+    }
+
+    fn with_line_col(mut self, line: usize, column: usize) -> Self {
+        if line > 0 && column > 0 {
+            self.line_col = Some((line, column));
+        }
+        self
     }
 
     fn during_read(mut self) -> Self {
@@ -62,8 +75,11 @@ pub fn read<T: DeserializeOwned + Validate>(path: &Path) -> Result<Option<T>, Co
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(ConfigError::new(path, DataError::Io, error).during_read()),
     };
-    let value: T = serde_json::from_slice(&bytes)
-        .map_err(|error| ConfigError::new(path, DataError::Parse, error).during_read())?;
+    let value: T = serde_json::from_slice(&bytes).map_err(|error| {
+        ConfigError::new(path, DataError::Parse, &error)
+            .with_line_col(error.line(), error.column())
+            .during_read()
+    })?;
     validate(path, &value).map_err(ConfigError::during_read)?;
     Ok(Some(value))
 }

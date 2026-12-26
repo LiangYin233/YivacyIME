@@ -278,6 +278,29 @@ macro_rules! yivacy_tests {
                 );
             }
 
+            let mut trailing = bytes.clone();
+            trailing.extend_from_slice(&[0u8; 8]);
+            let trailing_err = MemoryDictionary::from_bytes(trailing).err().unwrap();
+            assert_eq!(
+                trailing_err.detail(),
+                yivacy_types::ErrorDetail::DictImage(yivacy_types::DictImageError::TrailingBytes)
+            );
+
+            // Truncating inside inter-section alignment padding reports Truncated, not NonZeroPadding.
+            let padded_end = (0..crate::image::SECTION_COUNT - 1)
+                .map(|sec| {
+                    let (start, len) = section_range(&bytes, sec);
+                    start + len
+                })
+                .find(|&end| end % 8 != 0);
+            if let Some(end) = padded_end {
+                let trunc_err = MemoryDictionary::from_bytes(bytes[..end].to_vec()).err().unwrap();
+                assert_eq!(
+                    trunc_err.detail(),
+                    yivacy_types::ErrorDetail::DictImage(yivacy_types::DictImageError::Truncated)
+                );
+            }
+
             let mut interior_mutations: Vec<Vec<u8>> = Vec::new();
             let mut bad_syl = bytes.clone();
             let (syl_off, _) = section_range(&bytes, section::KEY_SYLLABLE_IDS);

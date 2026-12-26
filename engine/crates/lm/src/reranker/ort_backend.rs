@@ -484,6 +484,11 @@ impl OrtLmScorer {
             for (&text, &score) in uncached_texts.iter().zip(&computed) {
                 cache.insert_in_context(ctx_slot, text, score);
             }
+        } else {
+            #[cfg(feature = "evaluation-diagnostics")]
+            for ((&text, &score), loss) in uncached_texts.iter().zip(&computed).zip(details) {
+                loss.record(text, (score.mean_nll, score.sum_nll));
+            }
         }
         for (index, unique_idx) in uncached_indices {
             results[index] = computed[unique_idx];
@@ -639,7 +644,7 @@ impl OrtLmScorer {
                             token_nll(slice, target_id)?
                         };
                         sum_nll += loss;
-                        let is_eos = offset + 1 == target_count && target == self.tokenizer.eos_id;
+                        let is_eos = row.has_eos && offset + 1 == target_count;
                         if is_eos {
                             eos = Some(loss);
                         } else {

@@ -395,6 +395,14 @@ macro_rules! yivacy_tests {
             assert!(validate_cases(std::slice::from_ref(&immature_long)).is_err());
             immature_long.learning_events[0].repeat = 3;
             assert!(validate_cases(&[immature_long]).is_ok());
+
+            let mut pair_left = case("pair-left", "xian", "西安", "context-word");
+            pair_left.context = "我们准备去".into();
+            pair_left.pair = Some("pair-tag-mismatch".into());
+            let mut pair_right = case("pair-right", "xian", "先", "context-sentence");
+            pair_right.context = "请你等一下".into();
+            pair_right.pair = Some("pair-tag-mismatch".into());
+            assert!(validate_cases(&[pair_left, pair_right]).is_err());
         }
 
         #[test]

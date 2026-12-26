@@ -62,7 +62,7 @@ impl PinyinParameters {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_correction_edits > Self::CORRECTION_EDIT_LIMIT {
             return Err(format!(
-                "pinyin.max_correction_edits must be <= {}",
+                "pinyin.max_correction_edits: must be <= {}",
                 Self::CORRECTION_EDIT_LIMIT
             ));
         }
@@ -143,21 +143,21 @@ impl RerankerParameters {
     pub fn validate(&self) -> Result<(), String> {
         if !(Self::MIN_CHARS_LOWER..=Self::MIN_CHARS_LIMIT).contains(&self.min_chars) {
             return Err(format!(
-                "reranker.min_chars must be in {}..={}",
+                "reranker.min_chars: must be in {}..={}",
                 Self::MIN_CHARS_LOWER,
                 Self::MIN_CHARS_LIMIT
             ));
         }
         if self.min_code_len > Self::MIN_CODE_LEN_LIMIT {
             return Err(format!(
-                "reranker.min_code_len must be <= {}",
+                "reranker.min_code_len: must be <= {}",
                 Self::MIN_CODE_LEN_LIMIT
             ));
         }
         if !(Self::MAX_CANDIDATES_LOWER..=Self::MAX_CANDIDATES_LIMIT).contains(&self.max_candidates)
         {
             return Err(format!(
-                "reranker.max_candidates must be in {}..={}",
+                "reranker.max_candidates: must be in {}..={}",
                 Self::MAX_CANDIDATES_LOWER,
                 Self::MAX_CANDIDATES_LIMIT
             ));
@@ -190,7 +190,7 @@ impl LearningParameters {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_auto_learn_chars > Self::MAX_AUTO_LEARN_CHARS_LIMIT {
             return Err(format!(
-                "learning.max_auto_learn_chars must be <= {}",
+                "learning.max_auto_learn_chars: must be <= {}",
                 Self::MAX_AUTO_LEARN_CHARS_LIMIT
             ));
         }

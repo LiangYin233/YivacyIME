@@ -49,10 +49,9 @@ pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
         .filter_map(|file| {
             let path = file.path(root);
             file.check(&transaction).err().map(|error| {
-                let location = std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).err())
-                    .map(|error| format!("行 {}，列 {}", error.line(), error.column()))
+                let location = error
+                    .line_col()
+                    .map(|(line, column)| format!("行 {line}，列 {column}"))
                     .unwrap_or_else(|| {
                         let field = error.message.split(':').next().unwrap_or("");
                         if !field.is_empty()

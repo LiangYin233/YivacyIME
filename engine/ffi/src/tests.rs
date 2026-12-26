@@ -326,23 +326,6 @@ macro_rules! yivacy_tests {
                 ok(yivacy_engine_open(&opts, &mut engine, &mut stage));
                 assert_eq!(yivacy_engine_dictionary_size(engine), 0);
                 yivacy_engine_destroy(engine);
-                #[cfg(not(feature = "neural-reranker"))]
-                {
-                    let dict_bytes = test_dictionary_bytes();
-                    let mut opts = default_open_options();
-                    opts.dictionary = bytes_view(&dict_bytes);
-                    opts.reranker_onnx = bytes_view(b"dummy");
-                    opts.reranker_tokenizer = opts.reranker_onnx;
-                    opts.reranker_weights = opts.reranker_onnx;
-                    let mut engine = null_mut();
-                    let mut stage = YIVACY_OPEN_STAGE_NONE;
-                    assert_eq!(
-                        yivacy_engine_open(&opts, &mut engine, &mut stage),
-                        ErrorCode::UnsupportedPack.as_u32()
-                    );
-                    assert_eq!(stage, YIVACY_OPEN_STAGE_RERANKER);
-                    assert!(engine.is_null());
-                }
             }
         }
         #[test]
@@ -695,7 +678,6 @@ macro_rules! yivacy_tests {
                 close_learning_handles(store, engine, session);
             }
         }
-        #[cfg(feature = "neural-reranker")]
         fn open_test_engine_with_reranker(
             dict_bytes: &[u8],
             store: *const YivacyLearningStore,
@@ -763,7 +745,6 @@ macro_rules! yivacy_tests {
                 yivacy_prediction_destroy(null_mut());
                 yivacy_engine_destroy(engine);
             }
-            #[cfg(feature = "neural-reranker")]
             {
                 let model = open_test_engine_with_reranker(&dict_bytes, null());
                 let mut prediction = null_mut();
@@ -842,12 +823,8 @@ macro_rules! yivacy_tests {
                         rows
                     }
                 };
-                #[cfg(feature = "neural-reranker")]
                 let model = open_test_engine_with_reranker(&dict, store);
-                #[cfg(feature = "neural-reranker")]
                 let (character, original) = predict(model)[1].clone();
-                #[cfg(not(feature = "neural-reranker"))]
-                let character = String::from("很");
                 let word = format!("{character}好");
                 let data = serde_json::to_vec(&serde_json::json!({
                     "entries": [{"layer":"frequency", "code":"wo", "text":"我", "reading":["wo"],
@@ -870,16 +847,13 @@ macro_rules! yivacy_tests {
                 let learned = predict(learned_engine);
                 assert_eq!(learned.len(), 2);
                 assert_eq!(learned[1].0, word);
-                #[cfg(feature = "neural-reranker")]
-                {
-                    let fused = predict(model);
-                    assert_eq!(fused[0].0, character);
-                    assert!(fused[0].1 > original);
-                    assert_eq!(fused[1].0, word);
-                    // SAFETY: Release the model engine once after its last use.
-                    unsafe {
-                        yivacy_engine_destroy(model);
-                    }
+                let fused = predict(model);
+                assert_eq!(fused[0].0, character);
+                assert!(fused[0].1 > original);
+                assert_eq!(fused[1].0, word);
+                // SAFETY: Release the model engine once after its last use.
+                unsafe {
+                    yivacy_engine_destroy(model);
                 }
                 // SAFETY: Remaining handles are owned by this test.
                 unsafe {

@@ -306,6 +306,28 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn feature_alignment_handles_non_ascii_reading_without_panicking() {
+            let candidate = make_candidate(1, "测试", "ceshi", -10_000, Vec::new());
+            let reading = ["测试", "ā"];
+            let inputs = [RerankCandidate {
+                candidate: &candidate,
+                segment_count: 1,
+                single_char_tokens: 0,
+                is_exact_word: false,
+                reading: Some(&reading),
+            }];
+            let rows = features::build_feature_rows(
+                "ceshi",
+                &inputs,
+                &[ort_backend::LmTextScore::default()],
+                yivacy_rules::FuzzyPinyinConfig::default(),
+                LinearEosPolicy::Include,
+            );
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].iter().all(|v| v.is_finite()));
+        }
+
+        #[test]
         fn linear_schema_requires_order_and_accumulates_in_f32() {
             let shipped =
                 std::fs::read(repo_root().join("assets/reranker/reranker.json")).unwrap();
@@ -1430,20 +1452,6 @@ macro_rules! yivacy_tests {
                 );
                 assert_close(batch_score.eos_nll, single.eos_nll, 1e-4, "eos_nll");
             }
-        }
-    };
-    (reranker_disabled) => {
-        use super::*;
-
-        #[test]
-        fn disabled_reranker_returns_unsupported_pack() {
-            let error = NeuralReranker::open_from_bytes(&[], &[], &[], None).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::UnsupportedPack);
-            assert_eq!(
-                error.detail(),
-                yivacy_types::ErrorDetail::Reranker(yivacy_types::RerankerError::FeatureDisabled)
-            );
-            assert!(NeuralReranker.predict_next("今天天气", 4, None).is_none());
         }
     };
 }

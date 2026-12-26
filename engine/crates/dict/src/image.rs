@@ -191,15 +191,15 @@ impl ImageLayout {
             } else {
                 align_to_eight(end)
             };
-            if bytes
-                .get(end..expected_offset)
-                .is_none_or(|padding| padding.iter().any(|&b| b != 0))
-            {
+            let Some(padding) = bytes.get(end..expected_offset) else {
+                return Err(corrupt(DictImageError::Truncated));
+            };
+            if padding.iter().any(|&b| b != 0) {
                 return Err(corrupt(DictImageError::NonZeroPadding));
             }
         }
         if expected_offset != bytes.len() {
-            return Err(corrupt(DictImageError::Truncated));
+            return Err(corrupt(DictImageError::TrailingBytes));
         }
 
         let layout = Self::from_sections(
@@ -795,11 +795,7 @@ impl ImageLayout {
             return "";
         }
         let slice = self.table_bytes(bytes, table::SYLLABLES, index);
-        // SAFETY: `parse_header` (`validate_syllable_table`) verifies every
-        // `SYLLABLE_OFFSETS` entry is monotonic within `SYLLABLE_POOL` and every
-        // byte in `SYLLABLE_POOL` is ASCII lowercase (`<= 0x7f`), so every slice
-        // is guaranteed valid UTF-8.
-        unsafe { std::str::from_utf8_unchecked(slice) }
+        std::str::from_utf8(slice).unwrap_or("")
     }
 
     pub(crate) fn row_annotation<'a>(&self, bytes: &'a [u8], row_id: usize) -> &'a str {

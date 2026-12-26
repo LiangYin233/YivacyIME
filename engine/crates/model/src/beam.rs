@@ -110,7 +110,9 @@ impl<T: Default> CacheLease<T> {
         let value = self.value.take().expect("cache lease holds a value");
         match self.shared.take() {
             Some(shared) => {
-                if let Ok(mut guard) = shared.try_lock() {
+                if self.taken
+                    && let Ok(mut guard) = shared.try_lock()
+                {
                     *guard = value;
                 }
                 shared
@@ -318,19 +320,19 @@ impl BeamLattice {
                         BeamPathReserve::None => (regular_floor, regular_floor),
                         BeamPathReserve::Correction(reserve_slots) => {
                             let (correction_floor, exact_floor) =
-                                class_floors(target, beam_width, reserve_slots, |item| {
+                                class_floors(target, quota.effective_beam, reserve_slots, |item| {
                                     item.flags.correction_edits > 0
                                 });
                             (exact_floor, correction_floor)
                         }
                         BeamPathReserve::Exact(reserve_slots) => {
-                            class_floors(target, beam_width, reserve_slots, |item| {
+                            class_floors(target, quota.effective_beam, reserve_slots, |item| {
                                 item.flags.correction_edits == 0
                             })
                         }
                         BeamPathReserve::ExactWithOmission(reserve_slots) => {
                             if quota.omission_count == 0 {
-                                class_floors(target, beam_width, reserve_slots, |item| {
+                                class_floors(target, quota.effective_beam, reserve_slots, |item| {
                                     item.flags.correction_edits == 0
                                 })
                             } else {

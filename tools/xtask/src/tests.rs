@@ -85,13 +85,16 @@ macro_rules! yivacy_tests {
         fn unified_version_check_and_parser_validate_strict_semver() {
             let root = crate::tests::repo_root();
             let version = check(&root).expect("workspace versions must stay synchronized");
-            assert_eq!(
-                parse_version(Some(&version.to_string()), "TEST").unwrap(),
-                version
-            );
+            assert_eq!(parse_version(Some(&version), "TEST").unwrap(), version);
             assert!(parse_version(Some("2026.12.21"), "TEST").is_ok());
             assert!(parse_version(Some("2026.12.21-abc1234"), "TEST").is_err());
             assert!(parse_version(Some("2026.12.21+abc1234"), "TEST").is_err());
+            assert!(parse_version(Some("01.0.0"), "TEST").is_err());
+            assert!(parse_version(Some("00.0.0"), "TEST").is_err());
+            assert!(parse_version(Some("1.2"), "TEST").is_err());
+            assert!(parse_version(Some("1.2.3.4"), "TEST").is_err());
+            assert!(parse_version(Some("1..0"), "TEST").is_err());
+            assert!(parse_version(Some("18446744073709551616.0.0"), "TEST").is_err());
         }
     };
 
@@ -323,11 +326,24 @@ result_large_err = "allow"
             // yivacy-model internal layering guard.
             assert!(check_model_file_layer("beam", "use crate::analysis::SegmentationAnalysis;\nlet _ = crate::measure_stage!(&mut t, x, { 1 });\n", "beam.rs").is_ok());
             assert!(check_model_file_layer("beam", "use crate::ranking::CandidateRanker;\n", "beam.rs").is_err());
+            assert!(check_model_file_layer("beam", "use crate::{analysis, ranking::CandidateRanker};\n", "beam.rs").is_err());
+            assert!(check_model_file_layer("beam", "use super::ranking::CandidateRanker;\n", "beam.rs").is_err());
+            assert!(check_model_file_layer_at_depth("beam", 1, "use super::path::PartialPath;\n", "beam/prune.rs").is_ok());
+            assert!(check_model_file_layer_at_depth("beam", 1, "use super::super::ranking::CandidateRanker;\n", "beam/prune.rs").is_err());
             assert!(check_model_file_layer("ranking", "use crate::beam::BeamLattice;\n", "ranking.rs").is_err());
             assert!(check_model_file_layer("analysis", "use crate::scoring::BeamScoreCache;\n", "analysis.rs").is_err());
             assert!(check_model_file_layer("timings", "pub beam: crate::BeamStageTimings;\n", "timings.rs").is_ok());
             assert!(check_model_file_layer("refresh", "use crate::beam::BeamLattice;\nuse crate::ranking::CandidateRanker;\n", "refresh.rs").is_ok());
             assert!(check_model_file_layer("analysis", "fn ok() {}\n#[cfg(test)]\nmod tests {\n    use crate::beam::BeamLattice;\n}\n", "analysis.rs").is_ok());
+
+            // Renamed dependencies (`package = "..."`) resolve to their real package name.
+            let aliased: DocumentMut = r#"
+[dependencies]
+serde = { package = "windows", version = "0.62" }
+"#
+            .parse()
+            .unwrap();
+            assert!(check_manifest_dependencies(&aliased, &["serde"], &[], "aliased test").is_err());
         }
     };
 
@@ -347,6 +363,15 @@ result_large_err = "allow"
                 .iter()
                 .map(|(name, text)| (name.as_str(), text.as_str()))
                 .collect();
+
+            // Char literals (`'"'`, `b'"'`) and raw strings must not desynchronize comment stripping.
+            let stripped = strip_comments(
+                "let q = '\"'; // drop\nlet bq = b'\"'; /* drop */\nlet raw = r#\"a \"b\" // keep\"#; // drop\n",
+            );
+            assert!(stripped.contains("let q = '\"';"));
+            assert!(stripped.contains("let bq = b'\"';"));
+            assert!(stripped.contains("r#\"a \"b\" // keep\"#"));
+            assert!(!stripped.contains("drop"));
 
             // Constant mismatch.
             let bad_const = header.replace("YIVACY_ERR_INVALID_INPUT = 1001u", "YIVACY_ERR_INVALID_INPUT = 1999u");

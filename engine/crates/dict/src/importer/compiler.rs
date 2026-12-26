@@ -345,13 +345,21 @@ impl BuildState {
             std::str::from_utf8(raw_bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         let (header, body, header_lines) = split_yaml_header(text);
         let mut name = None;
-        let parsed = match serde_saphyr::from_str::<YamlHeaderValue>(header) {
-            Ok(value) => self.parse_header(&value, file, &mut name),
-            Err(_) => {
-                self.error(file, 1, "invalid_yaml_header");
-                None
-            }
-        };
+        let mut yaml_options = serde_saphyr::Options::default();
+        yaml_options.strict_booleans = true;
+        yaml_options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::PassThrough;
+        let parsed =
+            match serde_saphyr::from_str_with_options::<YamlHeaderValue>(header, yaml_options) {
+                Ok(value) => self.parse_header(&value, file, &mut name),
+                Err(error) => {
+                    let line = error
+                        .location()
+                        .and_then(|loc| u32::try_from(loc.line()).ok())
+                        .unwrap_or(1);
+                    self.error(file, line, "invalid_yaml_header");
+                    None
+                }
+            };
         let columns =
             parsed.map(|header| (ColumnLayout::from_header(&header), header.literal_codes));
         let mut rows = 0;

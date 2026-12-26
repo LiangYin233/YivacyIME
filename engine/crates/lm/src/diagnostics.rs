@@ -58,7 +58,6 @@ pub fn begin(id: &str, code: &str, expected: &str) {
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TokenLoss {
     sum: f64,
@@ -66,7 +65,6 @@ pub(crate) struct TokenLoss {
     eos: Option<f64>,
 }
 
-#[cfg(feature = "neural-reranker")]
 impl TokenLoss {
     pub(crate) fn new(sum: f64, count: usize, eos: Option<f64>) -> Self {
         Self {
@@ -90,7 +88,6 @@ impl TokenLoss {
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 pub(crate) fn scores(field: &str, scores: &[f32]) {
     update(|trace| {
         for (index, score) in scores.iter().enumerate() {
@@ -100,7 +97,6 @@ pub(crate) fn scores(field: &str, scores: &[f32]) {
 }
 
 /// Records the raw linear feature rows and LM components for offline refitting.
-#[cfg(feature = "neural-reranker")]
 pub(crate) fn linear_features(
     texts: &[&str],
     features: &[impl AsRef<[f32]>],

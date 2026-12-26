@@ -24,7 +24,6 @@ macro_rules! yivacy_tests {
         }
     };
     (test_reranker) => {
-        #[cfg(feature = "neural-reranker")]
         fn open_test_reranker() -> yivacy_lm::NeuralReranker {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
@@ -1213,7 +1212,6 @@ macro_rules! yivacy_tests {
             assert_eq!(session.reranker_context(&[]), "汉语");
             assert!(session.last_committed_learning_word.is_none());
         }
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranking_uses_committed_text_for_characters_and_short_words() {
             let reranker = open_test_reranker();
@@ -1270,7 +1268,6 @@ macro_rules! yivacy_tests {
                 assert!(host_snapshot.candidates[0].has_attribute(CandidateAttribute::Onnx));
             }
         }
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn session_char_logits_cache_is_isolated_cleared_and_matches_uncached() {
             let reranker = open_test_reranker();

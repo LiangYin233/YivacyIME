@@ -490,7 +490,9 @@ pub(super) fn prune_paths(
             && !scratch.selected_segments.contains(&segmentation);
         let is_protected =
             takes_omission_slot || (quota.reserve_slots > 0 && reserve.protects(path));
-        let regular_selected = scratch.selected.len().saturating_sub(selected_embedded);
+        let regular_selected = scratch.selected.len().saturating_sub(
+            selected_embedded + selected_prefix_reserved + selected_segmentation_reserved,
+        );
         let exceeds_regular_cap = !takes_embedded_slot
             && !takes_prefix_slot
             && !takes_segmentation_slot
@@ -541,12 +543,11 @@ pub(super) fn prune_paths(
             }
             if takes_embedded_slot {
                 selected_embedded += 1;
+            } else if takes_prefix_slot {
+                selected_prefix_reserved += 1;
+            } else if takes_segmentation_slot {
+                selected_segmentation_reserved += 1;
             } else {
-                if takes_prefix_slot {
-                    selected_prefix_reserved += 1;
-                } else if takes_segmentation_slot {
-                    selected_segmentation_reserved += 1;
-                }
                 if !takes_omission_slot {
                     selected_non_omission += 1;
                 }

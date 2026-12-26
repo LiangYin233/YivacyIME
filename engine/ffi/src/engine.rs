@@ -261,13 +261,14 @@ pub unsafe extern "C" fn yivacy_learning_store_open(
 
 macro_rules! with_learning_store {
     ($store:expr, |$handle:ident| $body:expr) => {{
-        if $store.is_null() {
+        let store = $store;
+        if store.is_null() {
             Err(YivacyError::new(ErrorCode::InvalidHandle))
         } else {
             #[cfg(feature = "user-learning")]
             {
                 // SAFETY: The caller supplies a live handle and null was rejected.
-                let $handle = unsafe { &(*$store).inner };
+                let $handle = unsafe { &(*store).inner };
                 $body
             }
             #[cfg(not(feature = "user-learning"))]
@@ -281,26 +282,28 @@ macro_rules! with_learning_store {
 macro_rules! write_json_out {
     ($store:expr, $out:expr, |$handle:ident| $body:expr) => {
         ffi_guard(|| {
-            if $out.is_null() {
+            let store = $store;
+            let out = $out;
+            if out.is_null() {
                 return Err(YivacyError::new(ErrorCode::InvalidInput));
             }
-            // SAFETY: `$out` was verified non-null and the caller guarantees it is writable.
+            // SAFETY: `out` was verified non-null and the caller guarantees it is writable.
             unsafe {
-                *$out = std::ptr::null_mut();
+                *out = std::ptr::null_mut();
             }
             #[cfg(feature = "user-learning")]
             {
-                let bytes = with_learning_store!($store, |$handle| $body)?;
+                let bytes = with_learning_store!(store, |$handle| $body)?;
                 let buffer = make_json_buffer(bytes);
-                // SAFETY: `$out` was verified non-null and writable above.
+                // SAFETY: `out` was verified non-null and writable above.
                 unsafe {
-                    *$out = Box::into_raw(Box::new(buffer));
+                    *out = Box::into_raw(Box::new(buffer));
                 }
                 Ok(())
             }
             #[cfg(not(feature = "user-learning"))]
             {
-                if $store.is_null() {
+                if store.is_null() {
                     Err(YivacyError::new(ErrorCode::InvalidHandle))
                 } else {
                     Err(YivacyError::new(ErrorCode::UnsupportedPack))
@@ -484,6 +487,8 @@ pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
         let code = unsafe { required_utf8_str(code) }?;
         // SAFETY: `text` is checked by `required_utf8_str`.
         let text = unsafe { required_utf8_str(text) }?;
+        #[cfg(not(feature = "user-learning"))]
+        let _ = (code, text);
         let deleted = with_learning_store!(store, |s| s.delete_user_entry(code, text))?;
         if !out_deleted_rows.is_null() {
             // SAFETY: `out_deleted_rows` is non-null and writable per contract.

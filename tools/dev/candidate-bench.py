@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -878,7 +877,11 @@ def normalize_composition(raw: dict) -> dict:
         context = raw.get("context")
         if not isinstance(context, str) or not context.strip():
             raise ValidationError("host context requires a non-empty context string")
-        if raw.get("before_text") or raw.get("before_steps"):
+        if (
+            raw.get("before_text")
+            or raw.get("before_steps")
+            or any(raw.get(field) for field in shorthand_fields)
+        ):
             raise ValidationError("host context must not also define session before steps")
 
     if scenario in CONTEXT_SCENARIOS:
@@ -1360,15 +1363,37 @@ def cmd_submit(args: argparse.Namespace) -> int:
                 f"{split}/{scenario} would exceed quota {quota} ({have} + {count})"
             )
 
-    next_pair = 1 + sum(1 for record in existing if record.get("pair"))
-    next_group = 1 + sum(1 for record in existing if record.get("group"))
+    used_pairs = {record["pair"] for record in existing if record.get("pair")}
+    used_groups = {record["group"] for record in existing if record.get("group")}
+
+    def next_suffix(used: set[str], prefix: str) -> int:
+        highest = 0
+        for label in used:
+            if label.startswith(prefix):
+                tail = label[len(prefix) :]
+                if tail.isdigit():
+                    highest = max(highest, int(tail))
+        return highest + 1
+
+    next_pair = next_suffix(used_pairs, "pair-")
+    next_group = next_suffix(used_groups, "group-")
     pair_ids = {}
     for local in pairs:
-        pair_ids[local] = f"pair-{next_pair:05d}"
+        candidate_id = f"pair-{next_pair:05d}"
+        while candidate_id in used_pairs:
+            next_pair += 1
+            candidate_id = f"pair-{next_pair:05d}"
+        pair_ids[local] = candidate_id
+        used_pairs.add(candidate_id)
         next_pair += 1
     group_ids = {}
     for local in groups:
-        group_ids[local] = f"group-{next_group:05d}"
+        candidate_id = f"group-{next_group:05d}"
+        while candidate_id in used_groups:
+            next_group += 1
+            candidate_id = f"group-{next_group:05d}"
+        group_ids[local] = candidate_id
+        used_groups.add(candidate_id)
         next_group += 1
 
     accepted = []
@@ -1602,6 +1627,8 @@ def cmd_next(args: argparse.Namespace) -> int:
             domain = pick_domain(records, args.domain, len(briefs) + args.seed)
             brief = build_brief(records, args.split, name, domain, ordinal, index + args.seed)
             if brief["requirements"].get("output_records", 1) > available:
+                if brief["requirements"].get("group"):
+                    continue
                 brief["requirements"]["output_records"] = 1
                 brief["requirements"]["pair"] = False
             scenario = name
@@ -1710,7 +1737,6 @@ def validate_full_source(records: list[dict]) -> None:
     ids = set()
     identities = set()
     expected_counts: dict[tuple[str, str, str], int] = Counter()
-    host_contexts = []
     for record in records:
         record_id = record.get("id")
         if not isinstance(record_id, str) or not record_id or record_id in ids:
@@ -1720,9 +1746,6 @@ def validate_full_source(records: list[dict]) -> None:
             raise ValidationError(f"{record_id}: unknown scenario {record.get('scenario')!r}")
         if record.get("domain") not in DOMAINS:
             raise ValidationError(f"{record_id}: unknown domain {record.get('domain')!r}")
-        if "pair" in record and "context-pair" not in record.get("mechanisms", []):
-            # validate pair automatically covered by collect_pairs_and_groups; keep explicit check
-            pass
         identity = record_identity(record)
         if identity in identities:
             raise ValidationError(f"{record_id}: duplicate authored session identity")
@@ -1787,8 +1810,6 @@ def validate_full_source(records: list[dict]) -> None:
                                     f"{record_id}: before[{i}] code {before[i - 1]['code']!r} != {chunk_code!r}"
                                 )
             expected_counts[(record["split"], record["scenario"], record["expected"])] += 1
-            if record.get("context_kind") == "host":
-                host_contexts.append(record["context"])
         for i, event in enumerate(record.get("learning_events", [])):
             _, event_code = full_pinyin(event["text"], f"{record_id} learning_events[{i}]")
             if event["code"] != event_code:
@@ -1860,7 +1881,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

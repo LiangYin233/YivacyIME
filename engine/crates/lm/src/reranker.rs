@@ -1,29 +1,19 @@
 //! TinyLM reranking for sentence and lexical candidates.
 
-#[cfg(feature = "neural-reranker")]
 mod features;
-#[cfg(feature = "neural-reranker")]
 mod ort_backend;
-#[cfg(feature = "neural-reranker")]
 mod tokenizer;
 
-#[cfg(feature = "neural-reranker")]
 use features::{LinearRerankerWeights, build_feature_rows};
-#[cfg(feature = "neural-reranker")]
 use ort_backend::{LastLogitsCache, LmTextScore, OrtLmScorer};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-#[cfg(feature = "neural-reranker")]
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "neural-reranker")]
 use tokenizer::BpeTokenizer;
 use yivacy_rules::FuzzyPinyinConfig;
-#[cfg(feature = "neural-reranker")]
 use yivacy_types::Q16_SCORE_UNIT;
 use yivacy_types::{Candidate, YivacyError};
-#[cfg(not(feature = "neural-reranker"))]
-use yivacy_types::{ErrorCode, ErrorDetail, RerankerError};
 
 pub const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
 
@@ -51,20 +41,14 @@ pub enum LinearEosPolicy {
     ContextualLexical,
 }
 
-#[cfg(feature = "neural-reranker")]
 const TOP1_HYSTERESIS_MARGIN: f32 = 0.015;
 
 // Compress the engine prior so large score gaps have a bounded cost.
-#[cfg(feature = "neural-reranker")]
 const VARIANT_BASE_DELTA_FLOOR: f32 = -8.0;
-#[cfg(feature = "neural-reranker")]
 const VARIANT_BASE_DELTA_WEIGHT: f32 = 0.65;
-#[cfg(feature = "neural-reranker")]
 const VARIANT_CORRECTION_PENALTY: f32 = 0.9;
-#[cfg(feature = "neural-reranker")]
 const VARIANT_EXACT_HYSTERESIS_MARGIN: f32 = 0.3;
 
-#[cfg(feature = "neural-reranker")]
 fn variant_score(
     mean_nll_no_eos: f32,
     base_delta: f32,
@@ -82,14 +66,12 @@ fn variant_score(
         }
 }
 
-#[cfg(feature = "neural-reranker")]
 fn restore_original_top1(order: &mut [usize]) {
     if let Some(slot) = order.iter().position(|&idx| idx == 0) {
         order[..=slot].rotate_right(1);
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     if let Some(&winner) = order.first()
         && winner != 0
@@ -103,7 +85,6 @@ fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 fn character_score(
     alpha: f32,
     mut score_q16: i32,
@@ -117,7 +98,6 @@ fn character_score(
     alpha * (score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2) + logit
 }
 
-#[cfg(feature = "neural-reranker")]
 fn protect_lexical_word(
     order: &mut [usize],
     scores: &[f32],
@@ -143,7 +123,6 @@ pub struct CharPrediction {
     pub logit: f32,
 }
 
-#[cfg(feature = "neural-reranker")]
 pub(super) fn is_unified_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
 }
@@ -153,16 +132,10 @@ pub(super) fn is_unified_cjk(ch: char) -> bool {
 /// Pass one instance per input session to prevent cross-session sharing while
 /// letting repeated refreshes, backspace/retype, and next-character prediction
 /// reuse the same raw logits vector.
-#[cfg(feature = "neural-reranker")]
 #[derive(Default)]
 pub struct CharLogitsCache {
     inner: Mutex<LastLogitsCache>,
 }
-
-/// Stub cache handle compiled when the `neural-reranker` feature is disabled.
-#[cfg(not(feature = "neural-reranker"))]
-#[derive(Default)]
-pub struct CharLogitsCache;
 
 impl fmt::Debug for CharLogitsCache {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -172,7 +145,6 @@ impl fmt::Debug for CharLogitsCache {
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 impl CharLogitsCache {
     /// Creates an empty cache with the default bounded LRU capacity.
     #[must_use]
@@ -204,47 +176,16 @@ impl CharLogitsCache {
     }
 }
 
-#[cfg(not(feature = "neural-reranker"))]
-impl CharLogitsCache {
-    /// Creates a no-op cache handle when compiled without `neural-reranker`.
-    #[must_use]
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// No-op when compiled without `neural-reranker`.
-    pub fn clear(&self) {}
-
-    /// Always returns `0` when compiled without `neural-reranker`.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        0
-    }
-
-    /// Always returns `true` when compiled without `neural-reranker`.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        true
-    }
-}
-
-#[cfg(feature = "neural-reranker")]
 struct RerankerInner {
     scorer: OrtLmScorer,
     weights: Arc<LinearRerankerWeights>,
 }
 
 /// Thread-safe, shared ONNX TinyLM + linear reranker handle.
-#[cfg(feature = "neural-reranker")]
 #[derive(Clone)]
 pub struct NeuralReranker {
     inner: Arc<RerankerInner>,
 }
-
-/// Stub handle compiled when the `neural-reranker` feature is disabled.
-#[cfg(not(feature = "neural-reranker"))]
-#[derive(Clone)]
-pub struct NeuralReranker;
 
 impl fmt::Debug for NeuralReranker {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -254,7 +195,6 @@ impl fmt::Debug for NeuralReranker {
     }
 }
 
-#[cfg(feature = "neural-reranker")]
 impl NeuralReranker {
     /// Loads tokenizer, linear weights, and ONNX Runtime session from in-memory bytes.
     pub fn open_from_bytes(
@@ -610,88 +550,8 @@ impl<'a> From<&'a str> for TextScoringContext<&'a str> {
     }
 }
 
-#[cfg(not(feature = "neural-reranker"))]
-impl NeuralReranker {
-    /// Returns [`ErrorCode::UnsupportedPack`] when compiled without `neural-reranker`.
-    pub fn open_from_bytes(
-        _onnx_bytes: &[u8],
-        _tokenizer_bytes: &[u8],
-        _weights_bytes: &[u8],
-        _dylib_path: Option<&Path>,
-    ) -> Result<Self, YivacyError> {
-        Err(YivacyError::with_detail(
-            ErrorCode::UnsupportedPack,
-            ErrorDetail::Reranker(RerankerError::FeatureDisabled),
-        ))
-    }
-
-    /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_order<'a>(
-        &self,
-        _code: &str,
-        _left_context: impl Into<TextScoringContext<&'a str>>,
-        candidates: &[RerankCandidate<'_>],
-        _fuzzy: FuzzyPinyinConfig,
-        _eos_policy: LinearEosPolicy,
-        _cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        Some((0..candidates.len()).collect())
-    }
-
-    /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_variants<'a>(
-        &self,
-        _exact_spelling: Option<(&str, FuzzyPinyinConfig)>,
-        _context: impl Into<TextScoringContext<&'a str>>,
-        candidates: &[RerankCandidate<'_>],
-        _cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        Some((0..candidates.len()).collect())
-    }
-
-    pub fn rare_reading_threshold(&self) -> f64 {
-        0.0
-    }
-
-    /// Always returns `false` when compiled without `neural-reranker`.
-    #[must_use]
-    pub fn supports_lexical_text(&self, _text: &str) -> bool {
-        false
-    }
-
-    /// Returns identity ordering when compiled without `neural-reranker`.
-    pub fn rerank_characters<'a>(
-        &self,
-        _left_context: impl Into<TextScoringContext<&'a str>>,
-        candidates: &[(&Candidate, Option<(f64, i32)>)],
-        _cache: Option<&CharLogitsCache>,
-        _cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<usize>> {
-        Some((0..candidates.len()).collect())
-    }
-
-    /// No-op when compiled without `neural-reranker`.
-    pub fn terminate_cancellable_run_for(&self, _token: &std::sync::Arc<AtomicBool>) {}
-
-    /// Returns `None` when compiled without `neural-reranker`.
-    pub fn predict_next<'a>(
-        &self,
-        _left_context: impl Into<TextScoringContext<&'a str>>,
-        _top_k: usize,
-        _cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<CharPrediction>> {
-        None
-    }
-}
-
-#[cfg(all(test, feature = "neural-reranker"))]
+#[cfg(test)]
 mod tests {
     include!("reranker/tests.rs");
     yivacy_tests!(reranker);
-}
-
-#[cfg(all(test, not(feature = "neural-reranker")))]
-mod tests {
-    include!("reranker/tests.rs");
-    yivacy_tests!(reranker_disabled);
 }

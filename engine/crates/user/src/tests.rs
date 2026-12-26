@@ -55,7 +55,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::policy::{preference_q16, Counters};
         use crate::learning_defaults;
-use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
+        use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
         #[test]

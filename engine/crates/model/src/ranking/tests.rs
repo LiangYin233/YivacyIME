@@ -954,7 +954,6 @@ macro_rules! yivacy_tests {
     };
     (rerank) => {
         use crate::tests::tok;
-        #[cfg(feature = "neural-reranker")]
         use crate::{
             refresh::CandidateInput,
             tests::{
@@ -962,17 +961,11 @@ macro_rules! yivacy_tests {
             },
         };
         use super::*;
-        #[cfg(feature = "neural-reranker")]
         use std::path::{Path, PathBuf};
-        #[cfg(feature = "neural-reranker")]
         use std::sync::Arc;
-        #[cfg(feature = "neural-reranker")]
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        #[cfg(feature = "neural-reranker")]
         use yivacy_lm::NeuralReranker;
-        #[cfg(feature = "neural-reranker")]
         use yivacy_rules::EngineParameters;
-        #[cfg(feature = "neural-reranker")]
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
         #[test]
@@ -1635,7 +1628,6 @@ macro_rules! yivacy_tests {
             assert!(!backfill_entries.iter().any(|entry| entry.candidate.text == "今天天晴"));
         }
 
-        #[cfg(feature = "neural-reranker")]
         fn repo_root() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../..")
@@ -1643,7 +1635,6 @@ macro_rules! yivacy_tests {
                 .expect("repo root should resolve")
         }
 
-        #[cfg(feature = "neural-reranker")]
         fn open_test_reranker() -> NeuralReranker {
             let root = repo_root();
             let dir = root.join("assets/reranker");
@@ -1663,7 +1654,6 @@ macro_rules! yivacy_tests {
             .expect("bundled reranker should open")
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn permute_selected_in_place_handles_cycles_and_identity() {
             let mut items = ["a", "b", "c", "d", "e", "f"];
@@ -1676,7 +1666,6 @@ macro_rules! yivacy_tests {
             assert_eq!(identity, [10, 20, 30]);
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn long_rerank_limits_batches_and_variant_rerank_scores_unsupported_slot_zero() {
             let reranker = open_test_reranker();
@@ -1699,7 +1688,6 @@ macro_rules! yivacy_tests {
             );
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn reranker_keeps_two_best_stem_variants() {
             let reranker = open_test_reranker();
@@ -1773,7 +1761,6 @@ macro_rules! yivacy_tests {
             );
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn contextual_channel_requires_context_and_skips_confident_inputs() {
             let reranker = open_test_reranker();
@@ -1836,7 +1823,6 @@ macro_rules! yivacy_tests {
                 .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_propagates_cancellation_and_reranks_long_sentences_by_default() {
             let reranker = open_test_reranker();
@@ -1919,7 +1905,6 @@ macro_rules! yivacy_tests {
                 .has_attribute(CandidateAttribute::Onnx));
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_gates_inputs_and_falls_back_on_failure() {
             let reranker = open_test_reranker();
@@ -2064,7 +2049,6 @@ macro_rules! yivacy_tests {
             assert!(aborted.is_none());
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn contextual_to_long_boundary_transitions_channels_at_code_len_twelve() {
             let reranker = open_test_reranker();
@@ -2122,7 +2106,6 @@ macro_rules! yivacy_tests {
             );
         }
 
-        #[cfg(feature = "neural-reranker")]
         #[test]
         fn lexical_batch_skips_user_incumbent_without_dropping_rest_of_batch() {
             let reranker = open_test_reranker();

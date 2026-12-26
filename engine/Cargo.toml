@@ -25,16 +25,16 @@ yivacy-rules = { path = "crates/rules" }
 yivacy-pinyin = { path = "crates/pinyin" }
 yivacy-dict = { path = "crates/dict" }
 yivacy-extensions = { path = "crates/extensions" }
-yivacy-lm = { path = "crates/lm", default-features = false }
-yivacy-model = { path = "crates/model", default-features = false }
+yivacy-lm = { path = "crates/lm" }
+yivacy-model = { path = "crates/model" }
 yivacy-user = { path = "crates/user" }
 ferrous-opencc = { version = "0.4.0", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
-yivacy-engine = { path = "crates/engine", default-features = false }
+yivacy-engine = { path = "crates/engine" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149" }
-serde-saphyr = "3.1.0"
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
 sha2 = "0.11.3"
 rustc-hash = "2.1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }

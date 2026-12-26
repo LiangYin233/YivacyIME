@@ -473,11 +473,19 @@ macro_rules! yivacy_tests {
             assert!(found.iter().any(|issue| {
                 matches!(issue.file, ConfigFile::Ui) && issue.location.starts_with("行 ")
             }));
-            assert!(
-                found
-                    .iter()
-                    .any(|issue| matches!(issue.file, ConfigFile::Engine))
-            );
+            assert!(found.iter().any(|issue| {
+                matches!(issue.file, ConfigFile::Engine) && issue.location.starts_with("行 ")
+            }));
+            std::fs::write(
+                root.engine_parameters_path(),
+                r#"{"pinyin":{"max_correction_edits":99}}"#,
+            )
+            .unwrap();
+            let validation_issues = issues(&root).unwrap();
+            assert!(validation_issues.iter().any(|issue| {
+                matches!(issue.file, ConfigFile::Engine)
+                    && issue.location == "pinyin.max_correction_edits"
+            }));
             // Restoring backs up the corrupt file and persists defaults.
             let ui_restored = restore(&root, ConfigFile::Ui).unwrap();
             assert!(std::path::Path::new(ui_restored.as_ref().unwrap()).is_file());

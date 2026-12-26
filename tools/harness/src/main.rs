@@ -52,7 +52,13 @@ struct Args {
     #[arg(long, value_name = "bool", num_args = 1, requires = "evaluate")]
     reranker_context: Option<bool>,
     /// Worker threads for evaluation (0 = all available logical CPUs).
-    #[arg(short, long, value_name = "N", default_value_t = 1)]
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        conflicts_with = "script"
+    )]
     jobs: usize,
 }
 

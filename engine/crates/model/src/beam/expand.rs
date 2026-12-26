@@ -46,23 +46,35 @@ pub(super) fn beam_path_reserve(
 
 pub(super) fn class_floors(
     target: &[PartialPath],
-    beam_width: usize,
+    effective_beam: usize,
     reserve: usize,
     is_protected: impl Fn(&PartialPath) -> bool,
 ) -> (Option<i64>, Option<i64>) {
-    let overall_floor = target.last().map(|item| item.score_q16);
-    let protected_count = target.iter().filter(|item| is_protected(item)).count();
-    let unprotected_count = target.len() - protected_count;
-    let unprotected_cap = beam_width.saturating_sub(reserve);
+    let overall_floor = target
+        .iter()
+        .rev()
+        .find(|item| !item.is_reservable_embedded_ascii())
+        .map(|item| item.score_q16);
+    let mut protected_count = 0usize;
+    let mut unprotected_count = 0usize;
+    let mut unprotected_last = None;
+    for item in target
+        .iter()
+        .filter(|item| !item.is_reservable_embedded_ascii())
+    {
+        if is_protected(item) {
+            protected_count += 1;
+        } else {
+            unprotected_count += 1;
+            unprotected_last = Some(item.score_q16);
+        }
+    }
+    let unprotected_cap = effective_beam.saturating_sub(reserve);
     let protected_floor = (protected_count >= reserve)
         .then_some(overall_floor)
         .flatten();
     let unprotected_floor = if unprotected_count >= unprotected_cap && unprotected_count > 0 {
-        target
-            .iter()
-            .rev()
-            .find(|item| !is_protected(item))
-            .map(|item| item.score_q16)
+        unprotected_last
     } else {
         overall_floor
     };

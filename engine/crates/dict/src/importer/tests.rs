@@ -128,6 +128,32 @@ macro_rules! yivacy_tests {
             assert_eq!(image.lookup("ceshi", 10).next().unwrap().text(), "测试");
             let updated = "---\nname: solo\n...\n测试\tce shi\t43\n";
             assert_ne!(sources_digest([source_input("solo.dict.yaml", updated)]), digest_before);
+
+            // YAML 1.1 boolean-like names, non-finite float metadata, and >32 comment lines are accepted.
+            let comments = "# license line\n".repeat(40);
+            let yaml12 = format!(
+                "---\nname: on\ncolumns:\n  - text\n{comments}version: .inf\n...\n测试\tce shi\t10\n"
+            );
+            let yaml12_report = build_source("yaml12.dict.yaml", yaml12.as_bytes()).unwrap();
+            assert!(
+                yaml12_report
+                    .diagnostics
+                    .iter()
+                    .all(|d| d.severity != DiagnosticSeverity::Error),
+                "unexpected YAML 1.2 errors: {:?}",
+                yaml12_report.diagnostics
+            );
+            assert_eq!(yaml12_report.dictionary.candidate_count(), 1);
+
+            // Invalid YAML header preserves error line number.
+            let bad_yaml = "---\nname: bad\nbroken: [1, 2\n...\n测试\tce shi\t10\n";
+            let bad_report = build_source("bad_yaml.dict.yaml", bad_yaml.as_bytes()).unwrap();
+            let yaml_err = bad_report
+                .diagnostics
+                .iter()
+                .find(|d| d.message == "invalid_yaml_header")
+                .expect("expected invalid_yaml_header diagnostic");
+            assert!(yaml_err.line >= 3, "expected line >= 3, got {}", yaml_err.line);
         }
 
         #[test]

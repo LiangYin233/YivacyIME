@@ -168,14 +168,104 @@ fn skip_string_literal(source: &str, start: usize) -> usize {
     i
 }
 
+/// Returns the byte index immediately past a raw string literal (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`).
+fn skip_raw_string_literal(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        return None;
+    }
+    let mut i = start;
+    if matches!(bytes[i], b'b' | b'c') && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
+        i += 2;
+    } else if bytes[i] == b'r' {
+        i += 1;
+    } else {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while i < bytes.len() && bytes[i] == b'#' {
+        hashes += 1;
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let mut matched = 0usize;
+            while matched < hashes
+                && i + 1 + matched < bytes.len()
+                && bytes[i + 1 + matched] == b'#'
+            {
+                matched += 1;
+            }
+            if matched == hashes {
+                return Some(i + 1 + hashes);
+            }
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+/// Returns the byte index immediately past a Rust character or byte literal (ignoring lifetimes).
+fn skip_char_literal(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let quote = if bytes[start] == b'b'
+        && start + 1 < bytes.len()
+        && bytes[start + 1] == b'\''
+        && (start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'))
+    {
+        start + 1
+    } else if bytes[start] == b'\'' {
+        start
+    } else {
+        return None;
+    };
+    let mut i = quote + 1;
+    if i >= bytes.len() || bytes[i] == b'\n' {
+        return None;
+    }
+    if bytes[i] == b'\\' {
+        i += 1;
+        if i >= bytes.len() {
+            return None;
+        }
+        let escaped = source[i..].chars().next()?;
+        i += escaped.len_utf8();
+        while i < bytes.len() && bytes[i] != b'\'' && bytes[i] != b'\n' {
+            let ch = source[i..].chars().next()?;
+            i += ch.len_utf8();
+        }
+    } else {
+        let ch = source[i..].chars().next()?;
+        if ch == '\'' {
+            return None;
+        }
+        i += ch.len_utf8();
+    }
+    (i < bytes.len() && bytes[i] == b'\'').then_some(i + 1)
+}
+
+/// Returns the byte index immediately past a Rust string, raw string, or char/byte literal at `start`.
+fn skip_rust_literal(source: &str, start: usize) -> Option<usize> {
+    if let Some(end) = skip_raw_string_literal(source, start) {
+        return Some(end);
+    }
+    if source.as_bytes()[start] == b'"' {
+        return Some(skip_string_literal(source, start));
+    }
+    skip_char_literal(source, start)
+}
+
 /// Strips `// ...` and `/* ... */` comments while preserving newlines and string literals.
 pub(super) fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let end = skip_string_literal(source, i);
+        if let Some(end) = skip_rust_literal(source, i) {
             out.push_str(&source[i..end]);
             i = end;
             continue;
@@ -600,8 +690,8 @@ fn parse_rust_types_clean(sources: &[(&str, &str)]) -> Result<ParsedTypes, Strin
             if i >= bytes.len() {
                 break;
             }
-            if bytes[i] == b'"' {
-                i = skip_string_literal(clean, i);
+            if let Some(end) = skip_rust_literal(clean, i) {
+                i = end;
                 continue;
             }
             if depth == 0 && clean[i..].starts_with("#[") {

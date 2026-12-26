@@ -5,11 +5,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use yivacy_rules::LocalDateTime;
 
 /// Returns the current local date-time sampled from a single clock instant.
+///
+/// Uses the Windows local time zone on Windows and UTC (`utc_offset_minutes = 0`) on other targets.
 pub fn local_date_time() -> LocalDateTime {
     sample().0
 }
 
 /// Returns the local wall-clock time as `YYYY-MM-DD HH:MM:SS.mmm`.
+///
+/// Uses the Windows local time zone on Windows and UTC on other targets.
 pub fn timestamp() -> String {
     let (time, millis) = sample();
     format!(
@@ -44,7 +48,7 @@ fn sample() -> (LocalDateTime, u32) {
 
 /// Breaks `unix_seconds` into calendar fields at a fixed UTC offset.
 fn date_time_at(unix_seconds: i64, utc_offset_minutes: i16) -> LocalDateTime {
-    let local = unix_seconds + i64::from(utc_offset_minutes) * 60;
+    let local = unix_seconds.saturating_add(i64::from(utc_offset_minutes) * 60);
     let days = local.div_euclid(86_400);
     let seconds = local.rem_euclid(86_400);
     // Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
@@ -63,7 +67,7 @@ fn date_time_at(unix_seconds: i64, utc_offset_minutes: i16) -> LocalDateTime {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     LocalDateTime {
-        year: year as i32,
+        year: year.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
         month: month as u8,
         day: day as u8,
         // 1970-01-01 was a Thursday.
@@ -80,6 +84,7 @@ fn date_time_at(unix_seconds: i64, utc_offset_minutes: i16) -> LocalDateTime {
 fn utc_offset_minutes() -> i16 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
     const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
     const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
     let mut zone = TIME_ZONE_INFORMATION::default();
@@ -88,12 +93,14 @@ fn utc_offset_minutes() -> i16 {
     if id == TIME_ZONE_ID_INVALID {
         return 0;
     }
-    let bias = if id == TIME_ZONE_ID_DAYLIGHT {
-        zone.Bias + zone.DaylightBias
-    } else {
-        zone.Bias + zone.StandardBias
+    let bias = match id {
+        TIME_ZONE_ID_STANDARD => zone.Bias.saturating_add(zone.StandardBias),
+        TIME_ZONE_ID_DAYLIGHT => zone.Bias.saturating_add(zone.DaylightBias),
+        _ => zone.Bias,
     };
-    i16::try_from(-bias).unwrap_or(0)
+    bias.checked_neg()
+        .and_then(|minutes| i16::try_from(minutes).ok())
+        .unwrap_or(0)
 }
 
 #[cfg(not(windows))]

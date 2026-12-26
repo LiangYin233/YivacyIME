@@ -5,6 +5,14 @@
 <h1 align="center">Yivacy IME 字在输入法</h1>
 <p align="center">字在本地 拼的自在</p>
 
+<p align="center">
+  <a href="https://github.com/LiangYin233/YivacyIME/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiangYin233/YivacyIME/ci.yml?branch=main&label=CI" alt="CI"></a>
+  <a href="https://github.com/LiangYin233/YivacyIME/releases/latest"><img src="https://img.shields.io/github/v/release/LiangYin233/YivacyIME?label=release" alt="Release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%2B%20x64-0078D4?logo=windows" alt="Windows 10+ x64">
+  <img src="https://img.shields.io/badge/Rust-1.96-orange?logo=rust" alt="Rust 1.96">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
+</p>
+
 Yivacy IME 是使用 Rust 开发的为全拼输入而设计的中文输入法。隐私优先、输入准确。
 
 ## 特色
@@ -18,9 +26,9 @@ Yivacy IME 是使用 Rust 开发的为全拼输入而设计的中文输入法。
 
 ## 平台
 
-本项目仅包含 Windows实现 及 跨平台的输入引擎。
+本项目仅包含 Windows 实现及跨平台的输入引擎。
 
-如果需要在 Android 上使用 YivacyIME，请使用本项目的 [Fcitx5-Android 插件](https://github.com/LiangYin233/fcitx5-android-yivacyime)
+如果需要在 Android 上使用 YivacyIME，请使用基于本项目的 [Fcitx5-Android 插件](https://github.com/LiangYin233/fcitx5-android-yivacyime)
 
 ## 许可证
 

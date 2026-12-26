@@ -60,7 +60,8 @@ pub fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
 }
 
 /// How a committed [`LearningEvent`] updates the phrase and context layers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PhraseLearningMode {
     /// Update multi-token component frequencies and context bigrams without writing a whole-phrase entry.
     ContextOnly,

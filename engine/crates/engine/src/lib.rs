@@ -36,7 +36,8 @@ pub use yivacy_types::{
     KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext,
     KeyRoutingDecision, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
     LearningToken, OctagramError, PhraseLearningMode, RerankerError, ResourceKind, Snapshot,
-    SnapshotStatus, UserStoreError, YivacyError,
+    SnapshotStatus, UserStoreError, YivacyError, is_valid_entry_text, valid_entry_code,
+    valid_reading,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

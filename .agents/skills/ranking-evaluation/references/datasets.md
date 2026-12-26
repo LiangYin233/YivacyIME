@@ -2,8 +2,8 @@
 
 | Fixture | Cases | Purpose |
 | --- | ---: | --- |
-| `tests/fixtures/semantic-regression.json` | 3,680 | Fixed composition regression |
-| `tests/fixtures/semantic-calibration.json` | 920 | Independent composition tuning |
+| `tests/fixtures/semantic-regression.json` | 3,704 | Fixed composition regression |
+| `tests/fixtures/semantic-calibration.json` | 926 | Independent composition tuning |
 | `tests/fixtures/prediction-regression.json` | 320 | Fixed `predict_next` regression |
 | `tests/fixtures/prediction-calibration.json` | 80 | Independent prediction tuning |
 | `tests/fixtures/golden.json` | 12 actions | Engine action and snapshot contract |
@@ -13,9 +13,10 @@ every record is authored as a concrete user session rather than a word-list
 template. `python tools/dev/candidate-bench.py next` prints one authoring brief,
 `submit` validates and appends a session (with `--dry-run` for validation only),
 `status` reports quota progress, and `build` compiles the fixtures. `build --check`
-verifies the committed files match the source byte for byte. Pinyin codes for
-full-spelling composition records are derived with `pypinyin==0.55.0`; review
-polyphonic and proper-name readings when maintaining cases.
+verifies the committed files match the source byte for byte. Pinyin codes for full-spelling composition records are derived with
+`pypinyin==0.55.0` plus reviewed polyphone overrides in
+`tools/dev/candidate-bench.py`; review polyphonic and proper-name readings
+when maintaining cases.
 
 ## Composition scenarios
 
@@ -41,9 +42,14 @@ and different context, used to measure counterfactual contextual ranking.
 mixed, omission, transpose or neighbor) with the same target. Session cases
 cover partial selection, backspace, punctuation, reset and continuous input.
 Personalization cases carry isolated `learning_events` (including optional
-`previous_word` bigrams). Extension cases cover emoji/symbol lookup,
-`uu` numeric conversion and `uu` date/time modes with the fixed evaluation
-clock (2026-12-22 10:30:00 +08:00, Tuesday).
+`phrase_mode` and `previous_word` bigrams). `phrase-promotion` cases seed OOV
+phrases (absent from the base dictionary) with
+`phrase_mode: "promote_when_mature"`, canonical `token_path` readings and
+`repeat` at or above the length-tiered threshold (2 for ≤4 chars, 3 for >4
+chars). `bigram-context` cases replay `session` `before` steps; contrast
+controls carry both `bigram-context` and `bigram-contrast`. Extension cases
+cover emoji/symbol lookup, `uu` numeric conversion and `uu` date/time modes
+with the fixed evaluation clock (2026-12-22 10:30:00 +08:00, Tuesday).
 
 ## Prediction scenarios
 

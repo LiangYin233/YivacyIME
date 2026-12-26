@@ -109,6 +109,7 @@ macro_rules! yivacy_tests {
                 token_path: Vec::new(),
                 repeat: 3,
                 changed_default: true,
+                phrase_mode: PhraseLearningMode::FrequencyOnly,
                 previous_word: None,
             }];
             let cases = vec![boosted, case("baseline-clean", "beijing", "北京", "base")];
@@ -136,8 +137,54 @@ macro_rules! yivacy_tests {
                 serde_json::from_str(&load("semantic-calibration.json")).unwrap();
             validate_cases(&regression).unwrap();
             validate_cases(&calibration).unwrap();
-            assert_eq!(regression.len(), 3680);
-            assert_eq!(calibration.len(), 920);
+            assert_eq!(regression.len(), 3704);
+            assert_eq!(calibration.len(), 926);
+
+            let check_promotion_fixtures = |cases: &[EvaluationCase]| -> usize {
+                let mut count = 0;
+                for item in cases
+                    .iter()
+                    .filter(|item| item.mechanisms.iter().any(|m| m == "phrase-promotion"))
+                {
+                    count += 1;
+                    let empty = UserOverlay::default();
+                    assert!(
+                        !empty.is_permanent_phrase(&item.code, &item.expected),
+                        "{} should not be permanent before learning",
+                        item.id
+                    );
+                    assert!(empty.learned_word_layer().is_none());
+
+                    let immature_repeat = minimum_promotion_repeat(&item.expected) - 1;
+                    let pre_mature: Vec<_> = item
+                        .learning_events
+                        .iter()
+                        .cloned()
+                        .map(|mut event| {
+                            event.repeat = immature_repeat;
+                            event
+                        })
+                        .collect();
+                    let pending = build_case_overlay(&pre_mature);
+                    assert!(
+                        !pending.is_permanent_phrase(&item.code, &item.expected),
+                        "{} should remain probationary at repeat={immature_repeat}",
+                        item.id
+                    );
+                    assert!(pending.learned_word_layer().is_none());
+
+                    let promoted = build_case_overlay(&item.learning_events);
+                    assert!(
+                        promoted.is_permanent_phrase(&item.code, &item.expected),
+                        "{} should be permanent after full learning_events",
+                        item.id
+                    );
+                    assert!(promoted.learned_word_layer().is_some());
+                }
+                count
+            };
+            assert_eq!(check_promotion_fixtures(&regression), 28);
+            assert_eq!(check_promotion_fixtures(&calibration), 7);
 
             let prediction_regression: Vec<crate::prediction::PredictionCase> =
                 serde_json::from_str(&load("prediction-regression.json")).unwrap();
@@ -147,6 +194,207 @@ macro_rules! yivacy_tests {
             crate::prediction::validate_prediction_cases(&prediction_calibration).unwrap();
             assert_eq!(prediction_regression.len(), 320);
             assert_eq!(prediction_calibration.len(), 80);
+        }
+
+        #[test]
+        fn phrase_promotion_transitions_permanent_state_and_enables_oov_recall() {
+            let engine = Engine::with_dictionary(MemoryDictionary::new([
+                DictionaryEntry::from_syllables("假一病", ["jia", "yi", "bing"], 500),
+                DictionaryEntry::from_syllables("甲", ["jia"], 10),
+                DictionaryEntry::from_syllables("乙", ["yi"], 10),
+                DictionaryEntry::from_syllables("丙", ["bing"], 10),
+                DictionaryEntry::from_syllables(
+                    "假一病定五",
+                    ["jia", "yi", "bing", "ding", "wu"],
+                    500,
+                ),
+                DictionaryEntry::from_syllables("丁", ["ding"], 10),
+                DictionaryEntry::from_syllables("戊", ["wu"], 10),
+            ]));
+            let make_event = |code: &str,
+                              text: &str,
+                              reading: &[&str],
+                              repeat: u16,
+                              mode: PhraseLearningMode| {
+                EvaluationLearningEvent {
+                    code: code.into(),
+                    text: text.into(),
+                    token_path: vec![LearningToken {
+                        code: code.into(),
+                        text: text.into(),
+                        reading: reading.iter().map(|s| (*s).to_owned()).collect(),
+                    }],
+                    repeat,
+                    changed_default: true,
+                    phrase_mode: mode,
+                    previous_word: None,
+                }
+            };
+            let check_oov = |id: &str,
+                             code: &str,
+                             text: &str,
+                             reading: &[&str],
+                             mature_repeat: u16,
+                             expected_len: usize| {
+                // FrequencyOnly never promotes even above the maturity threshold.
+                let freq_overlay = build_case_overlay(&[make_event(
+                    code,
+                    text,
+                    reading,
+                    mature_repeat + 2,
+                    PhraseLearningMode::FrequencyOnly,
+                )]);
+                assert!(!freq_overlay.is_permanent_phrase(code, text), "{id}");
+
+                // One event short of maturity stays probationary and out of recall.
+                let pending_event = make_event(
+                    code,
+                    text,
+                    reading,
+                    mature_repeat - 1,
+                    PhraseLearningMode::PromoteWhenMature,
+                );
+                let pending_overlay = build_case_overlay(std::slice::from_ref(&pending_event));
+                assert!(!pending_overlay.is_permanent_phrase(code, text), "{id}");
+                assert!(pending_overlay.learned_word_layer().is_none(), "{id}");
+                let mut pending_case = case(id, code, text, "personalization");
+                pending_case.mechanisms = vec!["phrase-promotion".into()];
+                pending_case.learning_events = vec![pending_event];
+                let pending_report = evaluate_engine(&engine, &[pending_case], false).unwrap();
+                assert_ne!(pending_report.results[0].expected_rank, Some(1), "{id}");
+
+                // Reaching maturity promotes to permanent and recalls as a single learned word.
+                let mature_event = make_event(
+                    code,
+                    text,
+                    reading,
+                    mature_repeat,
+                    PhraseLearningMode::PromoteWhenMature,
+                );
+                let mature_overlay = build_case_overlay(std::slice::from_ref(&mature_event));
+                assert!(mature_overlay.is_permanent_phrase(code, text), "{id}");
+                assert!(mature_overlay.learned_word_layer().is_some(), "{id}");
+                let mut mature_case = case(id, code, text, "personalization");
+                mature_case.mechanisms = vec!["phrase-promotion".into()];
+                mature_case.learning_events = vec![mature_event];
+                validate_cases(std::slice::from_ref(&mature_case)).unwrap();
+                let mut trace = Vec::new();
+                let mature_report =
+                    evaluate_engine_inner(&engine, &[mature_case], false, Some(&mut trace))
+                        .unwrap();
+                assert_eq!(mature_report.results[0].expected_rank, Some(1), "{id}");
+                assert_eq!(mature_report.correct_commits, 1, "{id}");
+                let refresh: serde_json::Value = serde_json::from_slice(&trace).unwrap();
+                let candidate = refresh["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["text"] == text)
+                    .unwrap();
+                assert_eq!(
+                    candidate["token_lens"],
+                    serde_json::json!([expected_len]),
+                    "{id}"
+                );
+            };
+
+            check_oov("short", "jiayibing", "甲乙丙", &["jia", "yi", "bing"], 2, 3);
+            check_oov(
+                "long",
+                "jiayibingdingwu",
+                "甲乙丙丁戊",
+                &["jia", "yi", "bing", "ding", "wu"],
+                3,
+                5,
+            );
+        }
+
+        #[test]
+        fn validate_cases_enforces_promote_when_mature_mode_and_readings() {
+            let mut base = case("promo", "jiayi", "甲乙", "personalization");
+            base.mechanisms = vec!["phrase-promotion".into()];
+            base.learning_events = vec![EvaluationLearningEvent {
+                code: "jiayi".into(),
+                text: "甲乙".into(),
+                token_path: vec![LearningToken {
+                    code: "jiayi".into(),
+                    text: "甲乙".into(),
+                    reading: vec!["jia".into(), "yi".into()],
+                }],
+                repeat: 2,
+                changed_default: true,
+                phrase_mode: PhraseLearningMode::PromoteWhenMature,
+                previous_word: None,
+            }];
+            assert!(validate_cases(std::slice::from_ref(&base)).is_ok());
+
+            let mut freq_only = base.clone();
+            freq_only.learning_events[0].phrase_mode = PhraseLearningMode::FrequencyOnly;
+            assert!(validate_cases(&[freq_only]).is_err());
+
+            let mut missing_tokens = base.clone();
+            missing_tokens.learning_events[0].token_path.clear();
+            assert!(validate_cases(&[missing_tokens]).is_err());
+
+            let mut empty_reading = base.clone();
+            empty_reading.learning_events[0].token_path[0]
+                .reading
+                .clear();
+            assert!(validate_cases(&[empty_reading]).is_err());
+
+            let mut mismatched_reading = base.clone();
+            mismatched_reading.learning_events[0].token_path[0].reading =
+                vec!["jia".into(), "bing".into()];
+            assert!(validate_cases(&[mismatched_reading]).is_err());
+
+            let mut empty_token_code = base.clone();
+            empty_token_code.learning_events[0].token_path[0]
+                .code
+                .clear();
+            assert!(validate_cases(&[empty_token_code]).is_err());
+
+            let mut mismatched_text = base.clone();
+            mismatched_text.learning_events[0].token_path[0].text = "甲丙".into();
+            assert!(validate_cases(&[mismatched_text]).is_err());
+
+            let mut whitespace_reading = base.clone();
+            whitespace_reading.learning_events[0].token_path[0].reading =
+                vec!["jia ".into(), "yi".into()];
+            assert!(validate_cases(&[whitespace_reading]).is_err());
+
+            let mut immature_short = base;
+            immature_short.learning_events[0].repeat = 1;
+            assert!(validate_cases(&[immature_short]).is_err());
+
+            let mut immature_long = case(
+                "promo-long",
+                "jiayibingdingwu",
+                "甲乙丙丁戊",
+                "personalization",
+            );
+            immature_long.mechanisms = vec!["phrase-promotion".into()];
+            immature_long.learning_events = vec![EvaluationLearningEvent {
+                code: "jiayibingdingwu".into(),
+                text: "甲乙丙丁戊".into(),
+                token_path: vec![LearningToken {
+                    code: "jiayibingdingwu".into(),
+                    text: "甲乙丙丁戊".into(),
+                    reading: vec![
+                        "jia".into(),
+                        "yi".into(),
+                        "bing".into(),
+                        "ding".into(),
+                        "wu".into(),
+                    ],
+                }],
+                repeat: 2,
+                changed_default: true,
+                phrase_mode: PhraseLearningMode::PromoteWhenMature,
+                previous_word: None,
+            }];
+            assert!(validate_cases(std::slice::from_ref(&immature_long)).is_err());
+            immature_long.learning_events[0].repeat = 3;
+            assert!(validate_cases(&[immature_long]).is_ok());
         }
 
         #[test]
@@ -243,6 +491,7 @@ macro_rules! yivacy_tests {
                 token_path: Vec::new(),
                 repeat,
                 changed_default: false,
+                phrase_mode: yivacy_engine::PhraseLearningMode::FrequencyOnly,
                 previous_word: Some(previous.into()),
             }
         }

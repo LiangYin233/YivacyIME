@@ -13,10 +13,11 @@ use yivacy_engine::{
     Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
     ExtensionConfig, ExtensionResources, LearningEvent, LearningSelectionSignal, LearningSink,
     LearningToken, LeftContext, LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel,
-    PhraseLearningMode, Session, SnapshotStatus,
+    PhraseLearningMode, Session, SnapshotStatus, is_valid_entry_text, valid_entry_code,
+    valid_reading,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
-use yivacy_user::UserOverlay;
+use yivacy_user::{UserOverlay, learning_defaults};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +96,8 @@ pub struct EvaluationLearningEvent {
     pub repeat: u16,
     #[serde(default)]
     pub changed_default: bool,
+    #[serde(default)]
+    pub phrase_mode: PhraseLearningMode,
     /// Last committed word before this event, used to learn a context bigram.
     #[serde(default)]
     pub previous_word: Option<String>,
@@ -797,6 +800,35 @@ fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
         if case.context_kind == ContextKind::Host && case.context.is_empty() {
             return Err(format!("case {} marks an empty host context", case.id));
         }
+        for event in &case.learning_events {
+            if event.phrase_mode == PhraseLearningMode::PromoteWhenMature
+                && !has_valid_event_reading(event)
+            {
+                return Err(format!(
+                    "case {} promote_when_mature event {} requires token_path readings matching {}",
+                    case.id, event.text, event.code
+                ));
+            }
+        }
+        if case
+            .mechanisms
+            .iter()
+            .any(|mechanism| mechanism == "phrase-promotion")
+        {
+            let has_promotion_event = case.learning_events.iter().any(|event| {
+                event.phrase_mode == PhraseLearningMode::PromoteWhenMature
+                    && event.code == case.code
+                    && event.text == case.expected
+                    && event.repeat >= minimum_promotion_repeat(&event.text)
+                    && has_valid_event_reading(event)
+            });
+            if !has_promotion_event {
+                return Err(format!(
+                    "case {} phrase-promotion requires a mature promote_when_mature learning event with matching token_path reading",
+                    case.id
+                ));
+            }
+        }
         if !ids.insert(&case.id) {
             return Err(format!("duplicate case ID {}", case.id));
         }
@@ -892,13 +924,39 @@ fn replay_before(
     Ok(checks)
 }
 
-pub(crate) fn engine_for_case(
-    engine: &Engine,
-    learning_events: &[EvaluationLearningEvent],
-) -> Engine {
-    if learning_events.is_empty() {
-        return engine.clone();
+pub(crate) fn minimum_promotion_repeat(text: &str) -> u16 {
+    let threshold = if text.chars().count() <= learning_defaults::SHORT_PHRASE_PROMOTION_MAX_CHARS {
+        learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD
+    } else {
+        learning_defaults::LONG_PHRASE_PROMOTION_THRESHOLD
+    };
+    u16::try_from(threshold).expect("promotion threshold fits in u16")
+}
+
+fn has_valid_event_reading(event: &EvaluationLearningEvent) -> bool {
+    if event.token_path.is_empty()
+        || event.token_path.iter().any(|token| {
+            !valid_entry_code(&token.code)
+                || !is_valid_entry_text(&token.text)
+                || token.reading.is_empty()
+        })
+    {
+        return false;
     }
+    let reading: Vec<String> = event
+        .token_path
+        .iter()
+        .flat_map(|token| token.reading.iter().cloned())
+        .collect();
+    let text: String = event
+        .token_path
+        .iter()
+        .map(|token| token.text.as_str())
+        .collect();
+    valid_reading(&reading) && text == event.text && reading.concat() == event.code
+}
+
+pub(crate) fn build_case_overlay(learning_events: &[EvaluationLearningEvent]) -> UserOverlay {
     let mut overlay = UserOverlay::default();
     for event in learning_events {
         let token_path = if event.token_path.is_empty() {
@@ -919,13 +977,24 @@ pub(crate) fn engine_for_case(
                 rank: if event.changed_default { 2 } else { 1 },
                 changed_default: event.changed_default,
             }],
-            phrase_mode: PhraseLearningMode::FrequencyOnly,
+            phrase_mode: event.phrase_mode,
             previous_word: event.previous_word.clone(),
         };
         for _ in 0..event.repeat {
             overlay.increment(&learning_event);
         }
     }
+    overlay
+}
+
+pub(crate) fn engine_for_case(
+    engine: &Engine,
+    learning_events: &[EvaluationLearningEvent],
+) -> Engine {
+    if learning_events.is_empty() {
+        return engine.clone();
+    }
+    let overlay = build_case_overlay(learning_events);
     engine
         .clone()
         .with_learning_sink(Arc::new(EvaluationLearningSink(

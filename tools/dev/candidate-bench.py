@@ -9,14 +9,18 @@ fixtures and verifies the result byte for byte with ``--check``.
 
 Composition records describe one user typing moment:
   * ``expected`` is the Chinese text the user commits.
-  * Full-spelling codes are derived from ``expected`` with ``pypinyin``; a
-    record only supplies ``code`` for variants and extension modes.
+  * Full-spelling codes are derived from ``expected`` with ``pypinyin`` plus
+    reviewed polyphone overrides; a record only supplies ``code`` for
+    variants and extension modes.
   * Context is either ``session`` (``before_text`` chunks committed in order,
     or explicit ``before_steps``) or ``host`` (surrounding text supplied as
     ``context``).  No-context records use neither.
   * ``pair`` labels two counterfactual sides of one context conflict.  Labels
     are local to one submission batch and become global identifiers on submit.
   * ``group`` labels a control/variant pair for ``variant-correction``.
+  * ``phrase-promotion`` personalization cases seed ``learning_events`` with
+    ``phrase_mode: "promote_when_mature"`` and canonical ``token_path``
+    syllable readings at or above the length-tiered promotion threshold.
 
 Prediction records describe one ``predict_next`` request:
   * ``scenario`` is ``prediction-character``, ``prediction-learned`` or
@@ -60,7 +64,7 @@ COMPOSITION_QUOTAS = {
     "context-long": (450, 113),
     "variant-correction": (160, 40),
     "session": (160, 40),
-    "personalization": (80, 20),
+    "personalization": (104, 26),
     "extension": (80, 20),
 }
 PREDICTION_QUOTAS = {
@@ -100,6 +104,11 @@ VARIANT_KINDS = ("initials", "mixed", "omission", "transpose", "neighbor")
 SESSION_KINDS = ("partial-selection", "backspace", "punctuation", "reset", "continuous")
 EXTENSION_KINDS = ("emoji-lookup", "symbol-lookup", "number-mode", "time-mode")
 PERSONALIZATION_KINDS = ("frequency-learning", "phrase-promotion", "bigram-context")
+ALLOWED_PHRASE_MODES = ("context_only", "frequency_only", "promote_when_mature")
+SHORT_PHRASE_PROMOTION_MAX_CHARS = 4
+SHORT_PHRASE_PROMOTION_THRESHOLD = 2
+LONG_PHRASE_PROMOTION_THRESHOLD = 3
+MAX_AUTO_LEARN_CHARS = 6
 PREDICTION_SCENARIOS = {
     "prediction-character": ("neural", "neural"),
     "prediction-learned": ("learned", "learned-bigram"),
@@ -123,6 +132,7 @@ ALLOWED_MECHANISMS = {
     *SESSION_KINDS,
     *EXTENSION_KINDS,
     *PERSONALIZATION_KINDS,
+    "bigram-contrast",
     "neural",
     "learned-bigram",
     "fusion",
@@ -363,9 +373,82 @@ def require_hanzi(text: str, label: str) -> None:
         raise ValidationError(f"{label} must contain only Chinese characters: {text!r}")
 
 
+# Reviewed polyphone readings where pypinyin's lazy_pinyin() chooses the wrong
+# syllable. Exact full-text matches run before longest-match phrase overrides.
+# Use `v` for `ü` (matching yivacy_pinyin's canonical syllable table).
+POLYPHONE_PHRASE_OVERRIDES: dict[str, tuple[str, ...]] = {
+    "重试": ("chong", "shi"),
+    "重构": ("chong", "gou"),
+    "重定向": ("chong", "ding", "xiang"),
+    "重载": ("chong", "zai"),
+    "重连": ("chong", "lian"),
+    "重开": ("chong", "kai"),
+    "重吸收": ("chong", "xi", "shou"),
+    "重结晶": ("chong", "jie", "jing"),
+    "重赛": ("chong", "sai"),
+    "重置": ("chong", "zhi"),
+    "重穿": ("chong", "chuan"),
+    "查重": ("cha", "chong"),
+    "还款": ("huan", "kuan"),
+    "还车": ("huan", "che"),
+    "还回来": ("huan", "hui", "lai"),
+    "调优": ("tiao", "you"),
+    "调大": ("tiao", "da"),
+    "调成": ("tiao", "cheng"),
+    "调高": ("tiao", "gao"),
+    "调低": ("tiao", "di"),
+    "调到": ("tiao", "dao"),
+    "调蓄": ("tiao", "xu"),
+    "调馅": ("tiao", "xian"),
+    "调个色": ("tiao", "ge", "se"),
+    "联调": ("lian", "tiao"),
+    "跨行": ("kua", "hang"),
+    "这行代码": ("zhe", "hang", "dai", "ma"),
+    "长信": ("chang", "xin"),
+    "长图": ("chang", "tu"),
+    "长文章": ("chang", "wen", "zhang"),
+    "长时间": ("chang", "shi", "jian"),
+    "长距离": ("chang", "ju", "li"),
+    "太长": ("tai", "chang"),
+    "多长": ("duo", "chang"),
+    "很长": ("hen", "chang"),
+    "盛出": ("cheng", "chu"),
+}
+POLYPHONE_TEXT_OVERRIDES: dict[str, tuple[str, ...]] = {
+    "这月账单要还多少钱": ("zhe", "yue", "zhang", "dan", "yao", "huan", "duo", "shao", "qian"),
+    "明天要去图书馆还那本快到期的书": (
+        "ming", "tian", "yao", "qu", "tu", "shu", "guan", "huan",
+        "na", "ben", "kuai", "dao", "qi", "de", "shu",
+    ),
+    "飞控算法还要继续调": ("fei", "kong", "suan", "fa", "hai", "yao", "ji", "xu", "tiao"),
+    "球鞋鞋带松了要系": ("qiu", "xie", "xie", "dai", "song", "le", "yao", "ji"),
+    "米饭在电饭煲里自己盛就行": (
+        "mi", "fan", "zai", "dian", "fan", "bao", "li", "zi", "ji", "cheng", "jiu", "xing",
+    ),
+    "配送改到晚上行吗": ("pei", "song", "gai", "dao", "wan", "shang", "xing", "ma"),
+}
+_SORTED_POLYPHONE_PHRASES = tuple(sorted(POLYPHONE_PHRASE_OVERRIDES, key=len, reverse=True))
+
+
 def full_pinyin(text: str, label: str = "text") -> tuple[list[str], str]:
     require_hanzi(text, label)
-    syllables = lazy_pinyin(text, v_to_u=False)
+    if text in POLYPHONE_TEXT_OVERRIDES:
+        syllables = list(POLYPHONE_TEXT_OVERRIDES[text])
+    else:
+        syllables = lazy_pinyin(text, v_to_u=False)
+        matched = [False] * len(text)
+        for phrase in _SORTED_POLYPHONE_PHRASES:
+            override = POLYPHONE_PHRASE_OVERRIDES[phrase]
+            start = 0
+            while True:
+                idx = text.find(phrase, start)
+                if idx < 0:
+                    break
+                end = idx + len(phrase)
+                if not any(matched[idx:end]):
+                    syllables[idx:end] = override
+                    matched[idx:end] = [True] * len(phrase)
+                start = idx + 1
     if len(syllables) != len(text) or not all(
         syllable.isascii() and syllable.isalpha() and syllable.islower()
         for syllable in syllables
@@ -444,6 +527,13 @@ def normalize_learning_events(raw: object) -> list[dict]:
             raise ValidationError(f"learning event {index} changed_default must be boolean")
         if changed:
             item["changed_default"] = True
+        phrase_mode = event.get("phrase_mode", "frequency_only")
+        if phrase_mode not in ALLOWED_PHRASE_MODES:
+            raise ValidationError(
+                f"learning event {index} phrase_mode must be one of {ALLOWED_PHRASE_MODES}"
+            )
+        if phrase_mode != "frequency_only":
+            item["phrase_mode"] = phrase_mode
         previous = event.get("previous_word")
         if previous is not None:
             require_hanzi(previous, f"learning event {index} previous_word")
@@ -465,14 +555,29 @@ def normalize_learning_events(raw: object) -> list[dict]:
                     _, token_code = full_pinyin(
                         token_text, f"learning event {index} token {token_index} text"
                     )
+                elif not isinstance(token_code, str) or not 0 < len(token_code.encode("utf-8")) <= 256:
+                    raise ValidationError(
+                        f"learning event {index} token {token_index} code must be 1..=256 UTF-8 bytes"
+                    )
                 reading = token.get("reading", [])
-                if not isinstance(reading, list) or not all(isinstance(r, str) for r in reading):
-                    raise ValidationError(f"learning event {index} token reading must be strings")
+                if not isinstance(reading, list) or not all(
+                    isinstance(r, str)
+                    and 0 < len(r.encode("utf-8")) <= 64
+                    and not any(ch.isspace() for ch in r)
+                    for r in reading
+                ):
+                    raise ValidationError(
+                        f"learning event {index} token {token_index} reading must be non-empty syllables without whitespace"
+                    )
                 entry = {"code": token_code, "text": token_text}
                 if reading:
                     entry["reading"] = reading
                 tokens.append(entry)
             item["token_path"] = tokens
+        if phrase_mode == "promote_when_mature" and not has_valid_event_reading(item):
+            raise ValidationError(
+                f"learning event {index} promote_when_mature requires token_path text and readings matching {text!r}/{code!r}"
+            )
         normalized.append(item)
     return normalized
 
@@ -616,6 +721,61 @@ def build_session_steps(raw: dict) -> list[dict]:
     return steps
 
 
+def minimum_promotion_repeat(text: str) -> int:
+    if len(text) <= SHORT_PHRASE_PROMOTION_MAX_CHARS:
+        return SHORT_PHRASE_PROMOTION_THRESHOLD
+    return LONG_PHRASE_PROMOTION_THRESHOLD
+
+
+def has_valid_event_reading(event: dict) -> bool:
+    tokens = event.get("token_path")
+    if not isinstance(tokens, list) or not tokens:
+        return False
+    reading: list[str] = []
+    texts: list[str] = []
+    for token in tokens:
+        if not isinstance(token, dict):
+            return False
+        token_code = token.get("code")
+        token_text = token.get("text")
+        token_reading = token.get("reading")
+        if (
+            not isinstance(token_code, str)
+            or not 0 < len(token_code.encode("utf-8")) <= 256
+            or not isinstance(token_text, str)
+            or not token_text
+            or not isinstance(token_reading, list)
+            or not token_reading
+            or not all(
+                isinstance(part, str)
+                and 0 < len(part.encode("utf-8")) <= 64
+                and not any(ch.isspace() for ch in part)
+                for part in token_reading
+            )
+        ):
+            return False
+        reading.extend(token_reading)
+        texts.append(token_text)
+    return (
+        len(reading) <= 256
+        and sum(len(part.encode("utf-8")) for part in reading) <= 1024
+        and "".join(texts) == event.get("text")
+        and "".join(reading) == event.get("code")
+    )
+
+
+def has_mature_promotion_event(code: str, expected: str, events: list[dict]) -> bool:
+    required_repeat = minimum_promotion_repeat(expected)
+    return any(
+        event.get("phrase_mode") == "promote_when_mature"
+        and event.get("code") == code
+        and event.get("text") == expected
+        and event.get("repeat", 1) >= required_repeat
+        and has_valid_event_reading(event)
+        for event in events
+    )
+
+
 def normalize_composition(raw: dict) -> dict:
     scenario = raw.get("scenario")
     if scenario not in COMPOSITION_QUOTAS:
@@ -627,6 +787,10 @@ def normalize_composition(raw: dict) -> dict:
     if domain not in DOMAINS:
         raise ValidationError(f"unknown domain {domain!r}")
     mechanisms = normalize_mechanisms(raw.get("mechanisms"))
+    if "phrase-promotion" in mechanisms and scenario != "personalization":
+        raise ValidationError("phrase-promotion requires personalization")
+    if "bigram-contrast" in mechanisms and "bigram-context" not in mechanisms:
+        raise ValidationError("bigram-contrast requires bigram-context")
     context_source = raw.get("context_source")
     if context_source not in ("none", "session", "host"):
         raise ValidationError("context_source must be none, session or host")
@@ -751,26 +915,56 @@ def normalize_composition(raw: dict) -> dict:
         if raw.get("learning_events"):
             raise ValidationError("session cases must not declare learning events")
     elif scenario == "personalization":
-        if context_source != "none":
-            raise ValidationError("personalization requires context_source none")
-        if any(
-            raw.get(field)
-            for field in (
-                "context",
-                "before_text",
-                "before_steps",
-                "before_punctuation",
-                "before_reset",
-                "before_backspace",
-                "before_partial",
-            )
-        ):
-            raise ValidationError("personalization cases must not define context")
         if not any(m in PERSONALIZATION_KINDS for m in mechanisms):
             raise ValidationError("personalization requires a learning mechanism")
-        if not raw.get("learning_events"):
-            raise ValidationError("personalization cases require learning_events")
-        record["learning_events"] = normalize_learning_events(raw["learning_events"])
+        if "bigram-context" in mechanisms:
+            if context_source != "session":
+                raise ValidationError("bigram-context personalization requires context_source session")
+            if "phrase-promotion" in mechanisms or "frequency-learning" in mechanisms:
+                raise ValidationError("bigram-context cannot be combined with other personalization kinds")
+            if not raw.get("learning_events"):
+                raise ValidationError("bigram-context personalization requires learning_events")
+            events = normalize_learning_events(raw["learning_events"])
+            if not any(event.get("previous_word") for event in events):
+                raise ValidationError(
+                    "bigram-context personalization requires a learning event with previous_word"
+                )
+            record["learning_events"] = events
+        else:
+            if context_source != "none":
+                raise ValidationError("personalization requires context_source none")
+            if any(
+                raw.get(field)
+                for field in (
+                    "context",
+                    "before_text",
+                    "before_steps",
+                    "before_punctuation",
+                    "before_reset",
+                    "before_backspace",
+                    "before_partial",
+                )
+            ):
+                raise ValidationError("personalization cases must not define context")
+            if "phrase-promotion" in mechanisms:
+                if "frequency-learning" in mechanisms:
+                    raise ValidationError("phrase-promotion cannot be combined with frequency-learning")
+                if len(expected) > MAX_AUTO_LEARN_CHARS:
+                    raise ValidationError(
+                        f"phrase-promotion target exceeds auto-learning limit ({MAX_AUTO_LEARN_CHARS})"
+                    )
+                if not raw.get("learning_events"):
+                    raise ValidationError("phrase-promotion requires learning_events")
+                events = normalize_learning_events(raw["learning_events"])
+                if not has_mature_promotion_event(derived, expected, events):
+                    raise ValidationError(
+                        "phrase-promotion requires a mature promote_when_mature event with matching token_path reading"
+                    )
+                record["learning_events"] = events
+            elif not raw.get("learning_events"):
+                raise ValidationError("personalization cases require learning_events")
+            else:
+                record["learning_events"] = normalize_learning_events(raw["learning_events"])
 
     if scenario == "variant-correction":
         group_record = raw.get("code")
@@ -932,7 +1126,7 @@ def save_source(records: list[dict]) -> None:
         json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         for record in records
     )
-    SOURCE.write_text(payload, encoding="utf-8")
+    SOURCE.write_text(payload, encoding="utf-8", newline="\n")
 
 
 def scenario_totals(records: list[dict]) -> Counter:
@@ -970,14 +1164,12 @@ def record_identity(record: dict) -> tuple:
     if record["kind"] == "composition":
         return (
             "composition",
-            record["scenario"],
             record["code"],
             record["expected"],
             setup_signature(record),
         )
     return (
         "prediction",
-        record["scenario"],
         record["left_context"],
         record["expected"],
         setup_signature(record),
@@ -1347,13 +1539,21 @@ def build_brief(
         kind_cycle = PERSONALIZATION_KINDS[ordinal % len(PERSONALIZATION_KINDS)]
         requirements.update(
             {
-                "target_chars": [2, 8],
+                "target_chars": [2, 6 if kind_cycle == "phrase-promotion" else 8],
                 "full_pinyin": True,
-                "context_source": "none",
+                "context_source": "session" if kind_cycle == "bigram-context" else "none",
                 "mechanisms_suggested": [kind_cycle],
-                "learning_events": "non-empty; seed history with code/text/repeat/changed_default/previous_word",
             }
         )
+        if kind_cycle == "phrase-promotion":
+            requirements["learning_events"] = (
+                "include a mature phrase_mode=promote_when_mature event matching expected/code with token_path readings"
+            )
+        elif kind_cycle == "bigram-context":
+            requirements["before_text"] = "committed previous_word (or a different word for contrast controls)"
+            requirements["learning_events"] = "non-empty; include bigram event(s) with previous_word"
+        else:
+            requirements["learning_events"] = "non-empty; seed history with code/text/repeat/changed_default/previous_word"
     elif scenario == "extension":
         cycle = ("emoji-lookup", "emoji-lookup", "emoji-lookup", "symbol-lookup", "symbol-lookup", "number-mode", "number-mode", "number-mode", "number-mode", "time-mode")[ordinal % 10]
         requirements.update(
@@ -1528,9 +1728,82 @@ def validate_full_source(records: list[dict]) -> None:
             raise ValidationError(f"{record_id}: duplicate authored session identity")
         identities.add(identity)
         if record["kind"] == "composition":
+            if "phrase-promotion" in record["mechanisms"]:
+                if (
+                    record["scenario"] != "personalization"
+                    or record.get("context_source") != "none"
+                    or record.get("before")
+                    or record.get("context")
+                    or len(record["expected"]) > MAX_AUTO_LEARN_CHARS
+                    or not has_mature_promotion_event(
+                        record["code"], record["expected"], record.get("learning_events", [])
+                    )
+                ):
+                    raise ValidationError(f"{record_id}: invalid phrase-promotion setup")
+            if "bigram-contrast" in record["mechanisms"] and "bigram-context" not in record["mechanisms"]:
+                raise ValidationError(f"{record_id}: bigram-contrast requires bigram-context")
+            if "bigram-context" in record["mechanisms"]:
+                if (
+                    record["scenario"] != "personalization"
+                    or record.get("context_source") != "session"
+                    or not record.get("before")
+                    or not any(
+                        event.get("previous_word") for event in record.get("learning_events", [])
+                    )
+                ):
+                    raise ValidationError(f"{record_id}: bigram-context requires session before steps and previous_word")
+            if record["scenario"] != "extension":
+                syllables, derived = full_pinyin(record["expected"], f"{record_id} expected")
+                if record["scenario"] == "variant-correction":
+                    if "control" in record["mechanisms"]:
+                        if record["code"] != derived:
+                            raise ValidationError(
+                                f"{record_id}: code {record['code']!r} != {derived!r}"
+                            )
+                    else:
+                        variant_kind = next(m for m in record["mechanisms"] if m in VARIANT_KINDS)
+                        expected_code = variant_code(variant_kind, syllables)
+                        if record["code"] != expected_code:
+                            raise ValidationError(
+                                f"{record_id}: variant {variant_kind} code {record['code']!r} != {expected_code!r}"
+                            )
+                elif record["code"] != derived:
+                    raise ValidationError(
+                        f"{record_id}: code {record['code']!r} != {derived!r}"
+                    )
+                before = record.get("before", [])
+                for i, step in enumerate(before):
+                    if (
+                        step["type"] == "select"
+                        and "expected" in step
+                        and i > 0
+                        and before[i - 1]["type"] == "type"
+                    ):
+                        chunk = step["expected"]
+                        if chunk and all(is_hanzi(ch) for ch in chunk):
+                            _, chunk_code = full_pinyin(chunk, f"{record_id} before[{i}]")
+                            if before[i - 1]["code"] != chunk_code:
+                                raise ValidationError(
+                                    f"{record_id}: before[{i}] code {before[i - 1]['code']!r} != {chunk_code!r}"
+                                )
             expected_counts[(record["split"], record["scenario"], record["expected"])] += 1
             if record.get("context_kind") == "host":
                 host_contexts.append(record["context"])
+        for i, event in enumerate(record.get("learning_events", [])):
+            _, event_code = full_pinyin(event["text"], f"{record_id} learning_events[{i}]")
+            if event["code"] != event_code:
+                raise ValidationError(
+                    f"{record_id}: learning_events[{i}] code {event['code']!r} != {event_code!r}"
+                )
+            phrase_mode = event.get("phrase_mode", "frequency_only")
+            if phrase_mode not in ALLOWED_PHRASE_MODES:
+                raise ValidationError(
+                    f"{record_id}: learning_events[{i}] invalid phrase_mode {phrase_mode!r}"
+                )
+            if phrase_mode == "promote_when_mature" and not has_valid_event_reading(event):
+                raise ValidationError(
+                    f"{record_id}: learning_events[{i}] promote_when_mature requires matching token_path reading"
+                )
         if record["kind"] == "prediction":
             if record.get("mode") == "neural" and record.get("learning_events"):
                 raise ValidationError(f"{record_id}: neural prediction repeats learning events")

@@ -9,7 +9,6 @@ use crate::candidate_pipe;
 #[cfg(windows)]
 use crate::candidate_pipe::CandidatePipeEvent;
 use crate::candidate_pipe::{CandidateRouting, RoutingError};
-use crate::diagnostics::ui_debug;
 use crate::error::UiError;
 use crate::settings::UiPreferencesCache;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,15 +168,13 @@ pub(crate) fn candidate_content_size_is_current(
 /// Reports whether the window should send timing marks for a host comparison.
 #[tauri::command]
 pub(crate) fn candidate_timing_enabled() -> bool {
-    crate::diagnostics::ui_debug_enabled()
+    log::log_enabled!(log::Level::Debug)
 }
 
 /// Records one window timing mark beside the native lines that share its revision.
 #[tauri::command]
 pub(crate) fn candidate_timing_mark(mark: String, native_revision: u64) {
-    ui_debug(&format!(
-        "candidate timing mark={mark} native_revision={native_revision}"
-    ));
+    log::debug!("candidate timing mark={mark} native_revision={native_revision}");
 }
 
 #[tauri::command]
@@ -275,7 +272,7 @@ pub(crate) fn start_candidate_client(app: AppHandle, state: CandidateState) {
     if let Err(error) = candidate_pipe::start_client(move |event| {
         route_candidate_event(&app, &state, event);
     }) {
-        ui_debug(&format!("candidate client failed: {error}"));
+        log::debug!("candidate client failed: {error}");
     }
 }
 
@@ -296,7 +293,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .map(|mut routing| routing.connected(sender))
                     .unwrap_or(false);
                 if cleared {
-                    ui_debug("candidate window hidden reason=engine_reconnected");
+                    log::debug!("candidate window hidden reason=engine_reconnected");
                     emit_candidate_hide_current(&target, &current);
                 }
             }
@@ -335,11 +332,16 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                             if let Err(error) =
                                 render_candidate_snapshot(&target, &current, &snapshot, revision)
                             {
-                                ui_debug(&format!("snapshot apply failed {}", error.code));
+                                log::warn!(
+                                    "failed to apply candidate snapshot code={}",
+                                    error.code
+                                );
                             }
                         }
                         Ok(None) => {}
-                        Err(error) => ui_debug(&format!("snapshot routing lock failed: {error}")),
+                        Err(error) => {
+                            log::debug!("failed to lock candidate routing state: {error}")
+                        }
                     }
                 }
                 UiPush::State(state) => {
@@ -387,7 +389,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 UiPush::OpenSettings => launch_settings("--settings"),
                 UiPush::OpenGuide => launch_settings("--guide"),
                 UiPush::Shutdown => {
-                    ui_debug("candidate UI shutdown requested");
+                    log::info!("candidate UI shutdown requested");
                     target.exit(0);
                 }
             },
@@ -398,7 +400,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .map(|mut routing| routing.disconnected())
                     .unwrap_or(false);
                 if cleared {
-                    ui_debug("candidate window hidden reason=engine_disconnected");
+                    log::debug!("candidate window hidden reason=engine_disconnected");
                     emit_candidate_hide_current(&target, &current);
                 }
             }
@@ -455,9 +457,7 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
             if let Ok(window) = candidate_window(&main_app)
                 && let Err(error) = set_candidate_window_visible(&window, false)
             {
-                ui_debug(&format!(
-                    "candidate window hide failed after fade-out: {error}"
-                ));
+                log::debug!("candidate window hide failed after fade-out: {error}");
             }
         });
     });
@@ -492,7 +492,7 @@ pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, nativ
             },
         )
     {
-        ui_debug(&format!("candidate hide state event failed: {error}"));
+        log::debug!("candidate hide state event failed: {error}");
     }
 }
 
@@ -508,18 +508,14 @@ pub(crate) fn set_candidate_window_visible(
     if current == Some(visible) {
         return Ok(());
     }
-    ui_debug(&format!(
-        "candidate window visibility transition current={current:?} requested={visible}"
-    ));
+    log::debug!("changing candidate window visibility current={current:?} requested={visible}");
     let result = if visible {
         window.show()
     } else {
         window.hide()
     };
     if let Err(error) = &result {
-        ui_debug(&format!(
-            "candidate window visibility transition failed requested={visible}: {error}"
-        ));
+        log::debug!("failed to change candidate window visibility requested={visible}: {error}");
     }
     result
 }
@@ -547,18 +543,18 @@ fn render_candidate_snapshot(
         },
     );
     match &emit_result {
-        Err(error) => ui_debug(&format!(
-            "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
+        Err(error) => log::debug!(
+            "failed to send candidate snapshot visible={} selectable={} candidates={}: {error}",
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len()
-        )),
-        Ok(()) => ui_debug(&format!(
-            "candidate snapshot queued previous_visible={was_visible:?} visible={} selectable={} candidates={}",
+        ),
+        Ok(()) => log::debug!(
+            "queued candidate snapshot previous_visible={was_visible:?} visible={} selectable={} candidates={}",
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len()
-        )),
+        ),
     }
     emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
     Ok(())

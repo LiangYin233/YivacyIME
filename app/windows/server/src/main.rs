@@ -12,7 +12,7 @@
 //! that service. The engine facade remains portable; this process owns the
 //! Named Pipe listener and process lifecycle.
 
-use yivacy_host::log_timestamp;
+use yivacy_logging::{Component, Logger};
 
 #[cfg(windows)]
 mod host;
@@ -43,15 +43,8 @@ struct Options {
     data_dir: Option<PathBuf>,
 }
 
-/// Writes one timestamped diagnostic line to stderr.
-fn report(message: impl std::fmt::Display) {
-    eprintln!("{}", log_timestamp::timestamped(&message.to_string()));
-}
-
 fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
-    report(format!(
-        "yivacy-server: runtime settings are not usable ({error:?})"
-    ));
+    log::error!("failed to load runtime settings: {error:?}");
     ExitCode::from(EXIT_USAGE)
 }
 
@@ -63,7 +56,7 @@ pub(crate) fn sibling_ui_executable() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<host::UiOpenTarget>) {
+pub(crate) fn spawn_ui_process(open_target: Option<host::UiOpenTarget>) {
     let Some(ui_path) = sibling_ui_executable() else {
         return;
     };
@@ -73,16 +66,7 @@ pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<host
     let Some(directory) = ui_path.parent() else {
         return;
     };
-    let mut command = if let Some(logs_dir) = logs_dir {
-        let _ = std::fs::create_dir_all(logs_dir);
-        let log_path = logs_dir.join("ui.log");
-        match yivacy_host::process::logged_command(&ui_path, directory, &log_path) {
-            Ok(command) => command,
-            Err(_) => yivacy_host::process::hidden_null_command(&ui_path, directory),
-        }
-    } else {
-        yivacy_host::process::hidden_null_command(&ui_path, directory)
-    };
+    let mut command = yivacy_host::process::hidden_null_command(&ui_path, directory);
     if let Some(target) = open_target {
         command.arg(match target {
             host::UiOpenTarget::Settings => "--settings",
@@ -90,30 +74,41 @@ pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<host
         });
     }
     if let Err(error) = command.spawn() {
-        report(format!(
-            "yivacy-server: failed to spawn UI process ({error})"
-        ));
+        log::error!("failed to start UI: {error}");
     }
 }
 
 fn main() -> ExitCode {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.first().map(String::as_str) == Some("--validate-octagram") {
+        Logger::console(Component::Server).install(log::LevelFilter::Warn);
         return validate_octagram_arguments(&arguments[1..]);
     }
-    let options = match parse(arguments) {
+    let mut options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => {
-            report(message);
+            Logger::console(Component::Server).install(log::LevelFilter::Warn);
+            log::error!("{message}");
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    let logger = match options.log.take() {
+        Some(path) => {
+            let data = options
+                .data_dir
+                .clone()
+                .unwrap_or_else(yivacy_host::default_data_dir);
+            Logger::new(Component::Server, &data.join("logs"), Some(path))
+        }
+        None => Logger::console(Component::Server),
+    };
+    logger.install(log::LevelFilter::Warn);
     run(options)
 }
 
 fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
     if paths.is_empty() {
-        report("--validate-octagram needs at least one .gram path");
+        log::error!("--validate-octagram needs at least one .gram path");
         return ExitCode::from(EXIT_USAGE);
     }
     for path in paths {
@@ -121,10 +116,10 @@ fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
             .map_err(|_| yivacy_engine::YivacyError::new(yivacy_engine::ErrorCode::Io))
             .and_then(|bytes| yivacy_engine::validate_octagram_bytes(&bytes));
         if let Err(error) = result {
-            report(format!(
+            log::error!(
                 "Octagram model validation failed for {path} ({})",
                 error.code().as_u32()
-            ));
+            );
             return ExitCode::from(EXIT_OCTAGRAM);
         }
     }
@@ -174,13 +169,11 @@ fn run(options: Options) -> ExitCode {
     let _server_mutex = match ProcessMutex::acquire(ENGINE_SERVER_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
-            report("yivacy-server: another server instance is already running");
+            log::info!("server already running");
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            report(format!(
-                "yivacy-server: could not acquire process mutex ({error})"
-            ));
+            log::error!("failed to acquire server mutex: {error}");
             return ExitCode::from(EXIT_SERVER);
         }
     };
@@ -193,13 +186,6 @@ fn run(options: Options) -> ExitCode {
         Ok(root) => root,
         Err(error) => return runtime_settings_error(error),
     };
-    let logs_dir = root.logs_dir().to_path_buf();
-    let mut server_options = server::ServerOptions {
-        log_path: options.log,
-        logs_dir: Some(logs_dir.clone()),
-        log_level: "warn".to_owned(),
-        parameters: yivacy_host::ServerParameters::DEFAULT,
-    };
     let mut transaction = root.transaction();
     if let Err(error) = transaction.ensure_layout() {
         return runtime_settings_error(error);
@@ -211,8 +197,9 @@ fn run(options: Options) -> ExitCode {
     };
     match transaction.read_or_create_runtime_config() {
         Ok(config) => {
-            server_options.log_level = config.log_level.clone();
-            host_options.debug_logging = yivacy_host::is_debug_log_level(&config.log_level);
+            let level = config.log_level.parse().expect("validated log level");
+            log::set_max_level(level);
+            host_options.debug_logging = level == log::LevelFilter::Debug;
             host_options.octagram_model_id = config.active_octagram_model_id().map(str::to_owned);
             host_options.key_mappings = yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
@@ -237,36 +224,32 @@ fn run(options: Options) -> ExitCode {
     if engine_parameters.reranker.enabled {
         host_options.reranker_paths = resolve_bundled_reranker_paths();
     }
-    server_options.parameters = server_parameters;
     host_options.parameters = Arc::new(engine_parameters);
     let host = match EngineHost::open_with_transaction(host_options, &transaction) {
         Ok(host) => host,
         Err(failure) => {
-            report(format!("yivacy-server: {failure}"));
+            log::error!("engine initialization failed: {failure}");
             return ExitCode::from(EXIT_DICTIONARY);
         }
     };
     drop(transaction);
     let status = host.status();
-    println!(
-        "{}",
-        log_timestamp::timestamped(&format!(
-            "yivacy-server version {} commit {} dictionary {} image {} learning_available {} pending {}",
-            status.engine_version,
-            status.engine_commit,
-            status.dictionary_size,
-            host.pack_id().unwrap_or("none"),
-            status.learning_available,
-            status.learning_pending
-        ))
+    log::info!(
+        "engine ready version={} commit={} dictionary_entries={} image={} learning_available={} learning_pending={}",
+        status.engine_version,
+        status.engine_commit,
+        status.dictionary_size,
+        host.pack_id().unwrap_or("none"),
+        status.learning_available,
+        status.learning_pending
     );
     if !test_dictionary && !ProcessMutex::exists(UI_MUTEX_NAME) {
-        spawn_ui_process(Some(&logs_dir), None);
+        spawn_ui_process(None);
     }
-    match server::serve(host, server_options) {
+    match server::serve(host, server_parameters) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            report(format!("yivacy-server: listener stopped ({error})"));
+            log::error!("engine listener stopped: {error}");
             ExitCode::from(EXIT_SERVER)
         }
     }
@@ -282,6 +265,46 @@ fn resolve_bundled_reranker_paths() -> Option<yivacy_host::files::RerankerFilePa
         yivacy_host::files::resolve_ort_dylib(None, &[exe_dir], &[]),
     );
     paths.onnx_path.is_file().then_some(paths)
+}
+
+/// Returns the current local date-time sampled from a single clock instant.
+///
+/// Uses the Windows local time zone on Windows and UTC (`utc_offset_minutes = 0`) on other targets.
+fn local_date_time() -> yivacy_engine::LocalDateTime {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let unix_seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+    yivacy_engine::LocalDateTime::from_unix_seconds(unix_seconds, utc_offset_minutes())
+}
+
+#[cfg(windows)]
+fn utc_offset_minutes() -> i16 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: `zone` is a valid out-pointer for the duration of the call.
+    let id = unsafe { GetTimeZoneInformation(&mut zone) };
+    if id == TIME_ZONE_ID_INVALID {
+        return 0;
+    }
+    let bias = match id {
+        TIME_ZONE_ID_STANDARD => zone.Bias.saturating_add(zone.StandardBias),
+        TIME_ZONE_ID_DAYLIGHT => zone.Bias.saturating_add(zone.DaylightBias),
+        _ => zone.Bias,
+    };
+    bias.checked_neg()
+        .and_then(|minutes| i16::try_from(minutes).ok())
+        .unwrap_or(0)
+}
+
+#[cfg(not(windows))]
+fn utc_offset_minutes() -> i16 {
+    0
 }
 
 fn load_extension_resources(
@@ -305,7 +328,7 @@ fn load_extension_resources(
     yivacy_engine::ExtensionResources::from_overrides(
         emoji_json.as_deref(),
         symbol_json.as_deref(),
-        Some(Arc::new(log_timestamp::local_date_time)),
+        Some(Arc::new(local_date_time)),
     )
     .map(Arc::new)
     .map_err(|error| {
@@ -320,7 +343,7 @@ fn load_extension_resources(
 
 #[cfg(not(windows))]
 fn run(_options: Options) -> ExitCode {
-    report("yivacy-server: the engine listener requires a Windows host");
+    log::error!("engine listener requires Windows");
     ExitCode::from(EXIT_USAGE)
 }
 

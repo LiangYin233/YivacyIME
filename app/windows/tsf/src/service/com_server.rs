@@ -135,7 +135,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     match result {
         Ok(hr) => hr,
         Err(_) => {
-            crate::debug::runtime_log("panic in DllCanUnloadNow");
+            crate::debug::tsf_log!(Error, "panic in DllCanUnloadNow");
             S_FALSE
         }
     }

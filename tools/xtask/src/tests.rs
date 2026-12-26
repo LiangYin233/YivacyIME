@@ -437,6 +437,8 @@ serde = { package = "windows", version = "0.62" }
             );
             assert_eq!(fs::read(root.0.join("outside.bin")).unwrap(), b"outside");
 
+            assert_eq!(utc_timestamp(951_782_400_999), "2000-02-29T00:00:00Z");
+            assert_eq!(utc_iso8601(-1), "1969-12-31T23:59:59Z");
             assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
             assert_eq!(utc_timestamp(1_700_000_000_000), "2023-11-14T22:13:20Z");
 

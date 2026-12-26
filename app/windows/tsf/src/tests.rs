@@ -119,7 +119,6 @@ macro_rules! yivacy_tests {
             let client = EngineClient::start_on_pipe(pipe).unwrap();
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.active_generation() != 0);
-            assert!(!crate::debug::is_enabled());
             assert!(client.needs_dictionary_guide());
             assert_eq!(client.preflight_rules().len(), 1);
             client
@@ -195,32 +194,6 @@ macro_rules! yivacy_tests {
                 }
             }
             assert!(woken.get());
-        }
-    };
-    (debug) => {
-        use super::*;
-
-        #[test]
-        fn debug_config_scanner_and_gate_handle_startup_and_updates() {
-            // Only a top-level string `log_level` of `debug` enables tracing; nested
-            // values, duplicate keys, non-objects, and malformed documents do not.
-            let cases: [(&[u8], bool); 6] = [
-                (br#"{"log_level":"debug"}"#, true),
-                (b"\xEF\xBB\xBF {\"other\":\"a\\\"b\",\"log_level\" : \"debug\"}", true),
-                (br#"{"log_level":"warn"}"#, false),
-                (br#"{"log_level":"warn","log_level":"debug"}"#, false),
-                (br#"{"nested":{"log_level":"debug"}}"#, false),
-                (b"{broken", false),
-            ];
-            for (bytes, expected) in cases {
-                assert_eq!(is_debug_config_bytes(bytes), expected, "{bytes:?}");
-            }
-            let previous = is_enabled();
-            set_enabled(true);
-            assert!(is_enabled());
-            set_enabled(false);
-            assert!(!is_enabled());
-            set_enabled(previous);
         }
     };
 }

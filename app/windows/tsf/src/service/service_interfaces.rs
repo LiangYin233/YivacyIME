@@ -7,13 +7,14 @@ impl SharedState {
         if self.engine.borrow().is_none() {
             match EngineClient::start() {
                 Ok(client) => {
-                    tsf_debug!("engine client started");
+                    tsf_log!(Debug, "engine client started");
                     client.set_action_waker(self.action_waker.get());
                     self.engine.borrow_mut().replace(client);
                 }
                 Err(error) => {
-                    tsf_debug!(
-                        "engine client startup failed (error {})",
+                    tsf_log!(
+                        Error,
+                        "failed to start engine client os_error={}",
                         error.raw_os_error().unwrap_or_default()
                     );
                 }
@@ -211,7 +212,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_id: u32,
     ) -> windows::core::Result<()> {
         guard_com("TextService::Activate", || {
-            tsf_debug!("Activate entered thread_id={thread_id}");
+            tsf_log!(Debug, "activating TSF thread_id={thread_id}");
             let _ = self.teardown_active_state(false);
             self.thread_id.set(thread_id);
             runtime::schedule_runtime_start()
@@ -220,11 +221,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             let manager = thread_manager.ok()?.clone();
             let event_source: ITfSource = manager.cast()?;
             if let Err(error) = self.install_language_bar(&manager, thread_id) {
-                crate::debug::runtime_log(&format!(
+                tsf_log!(
+                    Warn,
                     "language bar install failed hresult=0x{:08x}",
                     error.code().0 as u32
-                ));
-                tsf_error("language bar AddItem", &error);
+                );
             }
             let (event_sink, focus_cookie) = (|| -> windows::core::Result<_> {
                 let key_sink: ITfKeyEventSink = self.to_interface();
@@ -261,19 +262,22 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     let waker = notifier.waker();
                     self.set_action_waker(Some(waker));
                     replace_slot(&self.notifier, Some(notifier));
-                    tsf_debug!("candidate wake window ready");
+                    tsf_log!(Debug, "candidate wake window ready");
                 }
-                None => tsf_debug!("candidate wake window unavailable; clicks wait for a key"),
+                None => tsf_log!(
+                    Debug,
+                    "candidate wake window unavailable, clicks deferred until next key"
+                ),
             }
             self.reconcile();
-            tsf_debug!("Activate completed");
+            tsf_log!(Info, "TSF activated");
             Ok(())
         })
     }
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         guard_com("TextService::Deactivate", || {
-            tsf_debug!("Deactivate entered");
+            tsf_log!(Info, "deactivating TSF");
             self.teardown_active_state(true)
         })
     }
@@ -287,7 +291,7 @@ impl windows::Win32::UI::TextServices::ITfTextInputProcessorEx_Impl for TextServ
         flags: u32,
     ) -> windows::core::Result<()> {
         guard_com("TextService::ActivateEx", || {
-            tsf_debug!("ActivateEx flags={flags:#x}");
+            tsf_log!(Debug, "extended activation flags={flags:#x}");
             ITfTextInputProcessor_Impl::Activate(self, manager, client_id)
         })
     }

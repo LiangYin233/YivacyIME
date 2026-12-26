@@ -12,11 +12,16 @@ name = "yivacy-server"
 path = "src/main.rs"
 
 [dependencies]
+log.workspace = true
+yivacy-logging.workspace = true
 yivacy-host.workspace = true
 yivacy-engine.workspace = true
 yivacy-ipc.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Time"] }
 
 [build-dependencies]
 yivacy-winres.workspace = true

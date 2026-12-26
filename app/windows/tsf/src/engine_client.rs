@@ -367,16 +367,16 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
         match read_frame_after_idle_into(stream, REQUEST_WAIT, &mut frame) {
             Ok(true) => {}
             Ok(false) => {
-                debug::debug_log!("engine", "pipe closed by backend");
+                debug::tsf_log!(Debug, "engine closed the pipe");
                 break;
             }
             Err(error) => {
-                debug::debug_log!("engine", "pipe read failed: {error}");
+                debug::tsf_log!(Warn, "engine pipe read failed: {error}");
                 break;
             }
         }
         let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
-            debug::debug_log!("engine", "rejected response envelope");
+            debug::tsf_log!(Warn, "invalid response from engine");
             break;
         };
         if request_id == 0 {
@@ -384,7 +384,7 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
                 EngineResponse::PushEdit(edit) => TsfPush::Edit(edit),
                 EngineResponse::PushHostCandidates(batch) => TsfPush::HostCandidates(batch),
                 _ => {
-                    debug::debug_log!("engine", "ignored unexpected push response");
+                    debug::tsf_log!(Warn, "ignored unexpected engine push");
                     continue;
                 }
             };
@@ -405,7 +405,7 @@ fn greet(shared: &Shared, generation: u64) -> Option<PipeStream> {
     let mut stream = match PipeStream::connect(&shared.pipe_name, CONNECT_RETRY) {
         Ok(stream) => stream,
         Err(error) => {
-            debug::debug_log!("engine", "pipe not connected: {error}");
+            debug::tsf_log!(Debug, "engine pipe not connected: {error}");
             return None;
         }
     };
@@ -422,7 +422,7 @@ fn greet(shared: &Shared, generation: u64) -> Option<PipeStream> {
     match greeting {
         Ok(hello) => {
             let reader_stream = stream.clone();
-            debug::set_enabled(hello.debug_logging);
+            debug::refresh_level();
             *lock(&shared.preflight_rules) = Arc::from(hello.key_preflight);
             {
                 let mut slot = lock(&shared.connection);
@@ -447,12 +447,12 @@ fn greet(shared: &Shared, generation: u64) -> Option<PipeStream> {
                 shared.notify_connection_changed();
             }
             shared.wake();
-            debug::debug_log!("engine", "pipe connected (generation {generation})");
+            debug::tsf_log!(Debug, "connected to engine generation={generation}");
             Some(reader_stream)
         }
         Err(error) => {
             disconnect_locked(shared, &mut lock(&shared.connection));
-            debug::debug_log!("engine", "greeting failed: {error}");
+            debug::tsf_log!(Warn, "engine handshake failed: {error}");
             None
         }
     }

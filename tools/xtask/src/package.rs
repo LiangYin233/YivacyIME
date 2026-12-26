@@ -402,10 +402,19 @@ fn manifest_value(
     })
 }
 
+/// Formats Unix seconds as `YYYY-MM-DDTHH:MM:SSZ`.
+fn utc_iso8601(unix_seconds: i64) -> String {
+    let time = yivacy_rules::LocalDateTime::from_unix_seconds(unix_seconds, 0);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
+    )
+}
+
 /// Formats epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` for the manifest.
 fn utc_timestamp(epoch_ms: u64) -> String {
     let seconds = i64::try_from(epoch_ms / 1000).unwrap_or_default();
-    yivacy_host::log_timestamp::utc_iso8601(seconds)
+    utc_iso8601(seconds)
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

@@ -1,7 +1,7 @@
 //! Physical-key normalization and engine key decisions.
 
 use super::composition::EndSessionDisposition;
-use super::{SharedState, tsf_debug, tsf_error};
+use super::{SharedState, tsf_error, tsf_log};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState;
@@ -223,7 +223,6 @@ impl SharedState {
     }
 
     fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
-        let virtual_key = route.stroke.virtual_key;
         let request = EngineRequest::RouteKeyEvent(route);
         let response = self
             .engine
@@ -231,7 +230,7 @@ impl SharedState {
             .as_ref()
             .map(|client| client.request(&request));
         self.drain_engine_pushes();
-        let (reason, detail) = match response {
+        let reason = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 return self.apply_key_decision(key, decision);
             }
@@ -241,20 +240,22 @@ impl SharedState {
                 return true;
             }
             Some(Ok(EngineResponse::Error { code })) => {
-                ("key_routing_rejected", Some(format!("code={code}")))
+                tsf_log!(Warn, "engine rejected key routing code={code}");
+                "key_routing_rejected"
             }
-            Some(Ok(_)) => ("key_routing_unexpected_response", None),
-            Some(Err(error)) => ("key_routing_transport_failed", Some(error.to_string())),
-            None => ("engine_client_unavailable", None),
+            Some(Ok(_)) => {
+                tsf_log!(Warn, "unexpected response to key routing request");
+                "key_routing_unexpected_response"
+            }
+            Some(Err(error)) => {
+                tsf_log!(Warn, "key routing request failed: {error}");
+                "key_routing_transport_failed"
+            }
+            None => {
+                tsf_log!(Warn, "cannot route key: engine client unavailable");
+                "engine_client_unavailable"
+            }
         };
-        if crate::debug::is_enabled() {
-            let suffix = detail
-                .as_deref()
-                .map_or(String::new(), |text| format!(" {text}"));
-            tsf_debug!(
-                "key routing failed reason={reason} context={key:#x} virtual_key={virtual_key}{suffix}"
-            );
-        }
         self.fail_key_event_to_host(key, reason);
         false
     }

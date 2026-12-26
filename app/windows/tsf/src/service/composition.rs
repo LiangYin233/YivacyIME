@@ -3,7 +3,7 @@
 use super::super::engine_client::{EngineClientError, TsfPush};
 use super::candidate_presenter::LocalCandidateAction;
 use super::edit_session;
-use super::{SharedState, TextEdit, tsf_debug, tsf_error};
+use super::{SharedState, TextEdit, tsf_error, tsf_log};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
@@ -93,7 +93,8 @@ impl SharedState {
             return;
         };
 
-        tsf_debug!(
+        tsf_log!(
+            Debug,
             "session ended reason={reason} context={target_key:#x} attached={attached} composing={} preedit_utf16_len={} clear_context={clear_context}",
             cached_session.as_ref().is_some_and(|edit| edit.composing),
             cached_session
@@ -127,12 +128,13 @@ impl SharedState {
         };
         if let Some(edit) = teardown_edit {
             if kind != edit_session::EditKind::CancelDisabled {
-                tsf_debug!(
+                tsf_log!(
+                    Debug,
                     "{} reason={reason} context={target_key:#x} preedit_utf16_len={}",
                     if edit.commit.is_some() {
-                        "literal preedit commit"
+                        "committing literal preedit"
                     } else {
-                        "composition cancellation"
+                        "cancelling composition"
                     },
                     edit.preedit.encode_utf16().count()
                 );
@@ -146,7 +148,7 @@ impl SharedState {
                 context_key: target_key,
             }) {
                 let stage = if kind == edit_session::EditKind::CancelDisabled {
-                    "disabled context composition cancellation"
+                    "disabled context cancelling composition"
                 } else {
                     "composition teardown edit session"
                 };
@@ -263,7 +265,7 @@ impl SharedState {
         };
 
         let composing = edit.composing;
-        let preedit_utf16_len = if crate::debug::is_enabled() {
+        let preedit_utf16_len = if crate::debug::enabled(log::Level::Debug) {
             edit.preedit.encode_utf16().count()
         } else {
             0
@@ -288,7 +290,8 @@ impl SharedState {
                 state.last_presentation = None;
             }
         }
-        tsf_debug!(
+        tsf_log!(
+            Debug,
             "text edit applied context={key:#x} composing={composing} preedit_utf16_len={preedit_utf16_len}"
         );
         true
@@ -432,10 +435,10 @@ impl SharedState {
                 self.apply_edit(key, edit, true);
             }
             Ok(EngineResponse::Error { code }) => {
-                tsf_debug!("host candidate action rejected ({code})");
+                tsf_log!(Warn, "engine rejected candidate action code={code}");
             }
             Ok(_) | Err(EngineClientError::NotConnected) => {}
-            Err(error) => tsf_debug!("host candidate action failed: {error}"),
+            Err(error) => tsf_log!(Warn, "host candidate action failed: {error}"),
         }
     }
 }

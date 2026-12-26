@@ -2,7 +2,6 @@
 
 use crate::DataRoot;
 use std::ffi::OsString;
-use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -41,34 +40,9 @@ fn engine_server_args(root: &DataRoot) -> [OsString; 4] {
     ]
 }
 
-/// Creates a hidden-console command appending stdout and stderr to `log_path`.
-pub fn logged_command(executable: &Path, directory: &Path, log_path: &Path) -> io::Result<Command> {
-    let stdout = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    let stderr = stdout.try_clone()?;
-    let mut command = hidden_null_command(executable, directory);
-    command
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr));
-    Ok(command)
-}
-
-/// Creates a hidden-console command to launch `yivacy-server` for `root`.
-///
-/// With `log_path`, stdout and stderr are appended to that file; without it,
-/// the process runs detached with null stdio.
-pub fn engine_server_command(
-    server_path: &Path,
-    directory: &Path,
-    root: &DataRoot,
-    log_path: Option<&Path>,
-) -> io::Result<Command> {
-    let mut command = match log_path {
-        Some(log_path) => logged_command(server_path, directory, log_path)?,
-        None => hidden_null_command(server_path, directory),
-    };
+/// The child owns its log. Startup never depends on opening the log file.
+pub fn engine_server_command(server_path: &Path, directory: &Path, root: &DataRoot) -> Command {
+    let mut command = hidden_null_command(server_path, directory);
     command.args(engine_server_args(root));
-    Ok(command)
+    command
 }

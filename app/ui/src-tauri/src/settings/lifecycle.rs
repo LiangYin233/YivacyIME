@@ -26,14 +26,11 @@ pub(crate) fn engine_server_path() -> Result<PathBuf, UiError> {
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
-    let log_path = root.logs_dir().join("server.log");
     yivacy_host::process::engine_server_command(
         server_path,
         server_path.parent().unwrap_or_else(|| Path::new(".")),
         root,
-        Some(&log_path),
     )
-    .map_err(|_| UiError::new("engine_log_unavailable"))?
     .spawn()
     .map_err(|_| UiError::new("engine_start_failed"))
 }

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "app/shared/ipc",
+    "app/shared/logging",
     "app/shared/host",
     "app/windows/winpipe",
     "app/windows/winres",
@@ -20,6 +21,8 @@ rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
+log = "0.4.35"
+yivacy-logging = { path = "app/shared/logging" }
 yivacy-rules = { path = "engine/crates/rules" }
 yivacy-host = { path = "app/shared/host" }
 yivacy-dict = { path = "engine/crates/dict" }

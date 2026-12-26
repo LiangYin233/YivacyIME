@@ -1,6 +1,5 @@
 //! Native application windows and single-instance startup.
 
-use crate::diagnostics::ui_debug;
 use crate::error::UiError;
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -9,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub(crate) fn configure_settings_backdrop(window: &WebviewWindow) {
     let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
     if let Err(error) = window.set_effects(effects) {
-        ui_debug(&format!("settings backdrop could not be applied: {error}"));
+        log::debug!("settings backdrop could not be applied: {error}");
     }
 }
 
@@ -20,9 +19,7 @@ pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
     let hwnd = match window.hwnd() {
         Ok(hwnd) => hwnd,
         Err(error) => {
-            ui_debug(&format!(
-                "candidate DWM transitions could not be disabled: {error}"
-            ));
+            log::debug!("candidate DWM transitions could not be disabled: {error}");
             return;
         }
     };
@@ -36,11 +33,9 @@ pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
         )
     };
     if let Err(error) = result {
-        ui_debug(&format!(
-            "candidate DWM transitions could not be disabled: {error}"
-        ));
+        log::debug!("candidate DWM transitions could not be disabled: {error}");
     } else {
-        ui_debug("candidate DWM transitions disabled");
+        log::debug!("candidate DWM transitions disabled");
     }
 }
 
@@ -147,7 +142,7 @@ fn bring_window_to_foreground(window: &WebviewWindow) {
 
 #[cfg(windows)]
 mod wakeup {
-    use super::{SettingsWakeTarget, show_settings_target, ui_debug};
+    use super::{SettingsWakeTarget, show_settings_target};
     use std::time::{Duration, Instant};
     use tauri::AppHandle;
     use windows::Win32::Foundation::{
@@ -314,7 +309,7 @@ mod wakeup {
         match result {
             Ok(value) => value,
             Err(_) => {
-                ui_debug("panic in settings wakeup window proc");
+                log::error!("panic in settings window message handler");
                 // SAFETY: default fallback return after catching an unwind.
                 unsafe { DefWindowProcW(window, message, wparam, lparam) }
             }
@@ -325,7 +320,10 @@ mod wakeup {
         MessageWindow::create_with_class(CLASS_NAME, move |signal| match signal {
             Signal::Open(target) => {
                 if let Err(error) = show_settings_target(&app, target) {
-                    ui_debug(&format!("settings wakeup show failed {}", error.code));
+                    log::debug!(
+                        "failed to show existing settings window code={}",
+                        error.code
+                    );
                 }
             }
             Signal::Stop => app.exit(0),
@@ -368,7 +366,7 @@ mod wakeup {
         if let Some((hwnd, _)) = find(CANDIDATE_CLASS)
             && !post(hwnd, RELOAD)
         {
-            ui_debug("candidate preferences notification failed");
+            log::warn!("failed to notify candidate window of changed preferences");
         }
     }
 
@@ -440,7 +438,7 @@ pub(crate) fn launch_settings(argument: &str) {
     if let Err(error) = std::env::current_exe()
         .and_then(|exe| std::process::Command::new(exe).arg(argument).spawn())
     {
-        ui_debug(&format!("settings launch failed: {error}"));
+        log::error!("failed to start settings: {error}");
     }
 }
 

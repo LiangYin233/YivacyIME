@@ -1,5 +1,4 @@
 use super::*;
-use crate::debug::runtime_log;
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -94,7 +93,7 @@ pub(super) fn schedule_runtime_start() -> std::io::Result<()> {
 /// Schedules an asynchronous runtime launch during key input with cooldown throttling.
 pub(super) fn schedule_runtime_start_on_demand() {
     if let Err(error) = schedule_runtime_start_with_cooldown(Some(RUNTIME_RETRY_COOLDOWN)) {
-        tsf_debug!("on-demand runtime start failed: {error}");
+        tsf_log!(Error, "failed to schedule engine startup: {error}");
     }
 }
 
@@ -122,24 +121,24 @@ pub(super) fn request_settings_window() {
     schedule_runtime_start_on_demand();
 
     let Some(module_path) = current_module_path() else {
-        tsf_debug!("settings launch skipped: module path unavailable");
+        tsf_log!(Error, "cannot start settings: module path unavailable");
         return;
     };
     let Some(directory) = module_path.parent() else {
-        tsf_debug!("settings launch skipped: module directory unavailable");
+        tsf_log!(Error, "cannot start settings: module directory unavailable");
         return;
     };
     let window_path = directory.join("yivacy-ui.exe");
     if !window_path.is_file() {
-        tsf_debug!("settings launch skipped: UI executable missing");
+        tsf_log!(Error, "cannot start settings: UI executable missing");
         return;
     }
     match hidden_null_command(&window_path, directory)
         .arg("--settings")
         .spawn()
     {
-        Ok(child) => tsf_debug!("settings UI started pid={}", child.id()),
-        Err(error) => tsf_debug!("settings UI start failed: {error}"),
+        Ok(child) => tsf_log!(Info, "started settings process settings_pid={}", child.id()),
+        Err(error) => tsf_log!(Error, "failed to start settings: {error}"),
     }
 }
 
@@ -192,7 +191,7 @@ pub(super) fn current_module_path() -> Option<&'static Path> {
         .as_deref()
 }
 
-// Deliberately duplicates `yivacy_host::process::{hidden_null_command, logged_command}`:
+// Deliberately duplicates `yivacy_host::process::hidden_null_command`:
 // TSF is a cdylib loaded into every host process, so it must not pull in
 // `yivacy-host` and its dependency tree (dictionary compiler, sha2, memmap2).
 fn hidden_null_command(executable: &Path, directory: &Path) -> Command {
@@ -206,42 +205,21 @@ fn hidden_null_command(executable: &Path, directory: &Path) -> Command {
     command
 }
 
-fn logged_command(
-    executable: &Path,
-    directory: &Path,
-    log_path: &Path,
-) -> std::io::Result<Command> {
-    let stdout = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    let stderr = stdout.try_clone()?;
-    let mut command = hidden_null_command(executable, directory);
-    command
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr));
-    Ok(command)
-}
-
 fn ensure_runtime_processes() {
+    crate::debug::refresh_level();
     let Some(module_path) = current_module_path() else {
-        runtime_log("launch skipped: module path unavailable");
-        tsf_debug!("runtime launch skipped: module path unavailable");
+        tsf_log!(Error, "cannot start engine: module path unavailable");
         return;
     };
     let Some(directory) = module_path.parent() else {
-        runtime_log("launch skipped: module directory unavailable");
-        tsf_debug!("runtime launch skipped: module directory unavailable");
+        tsf_log!(Error, "cannot start engine: module directory unavailable");
         return;
     };
     let _runtime_supervisor = match ProcessMutex::acquire(RUNTIME_SUPERVISOR_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => return,
         Err(error) => {
-            runtime_log(&format!(
-                "launch skipped: mutex acquisition failed ({error})"
-            ));
-            tsf_debug!("runtime launch skipped: mutex acquisition failed");
+            tsf_log!(Error, "failed to acquire runtime mutex: {error}");
             return;
         }
     };
@@ -252,36 +230,24 @@ fn ensure_runtime_processes() {
 
     let data_dir = crate::debug::default_data_dir();
     let logs_dir = data_dir.join("logs");
-    let _ = std::fs::create_dir_all(&logs_dir);
     let server_path = directory.join("yivacy-server.exe");
     if server_path.is_file() {
         let log_path = logs_dir.join("server.log");
         let args: [OsString; 4] = [
             OsString::from("--log"),
-            log_path.clone().into_os_string(),
+            log_path.into_os_string(),
             OsString::from("--data-dir"),
             data_dir.as_os_str().to_os_string(),
         ];
-        let result = logged_command(&server_path, directory, &log_path).and_then(|mut command| {
-            command.args(args);
-            command.spawn()
-        });
+        let result = hidden_null_command(&server_path, directory)
+            .args(args)
+            .spawn();
         match result {
-            Ok(child) => {
-                runtime_log(&format!(
-                    "engine started pid={} log={}",
-                    child.id(),
-                    log_path.display()
-                ));
-                tsf_debug!("runtime engine started");
-            }
-            Err(error) => {
-                runtime_log(&format!("engine start failed error={error}"));
-                tsf_debug!("runtime engine start failed: {error}");
-            }
+            Ok(child) => tsf_log!(Info, "started engine process engine_pid={}", child.id()),
+            Err(error) => tsf_log!(Error, "failed to start engine: {error}"),
         }
     } else {
-        runtime_log("engine start skipped: executable missing");
+        tsf_log!(Error, "cannot start engine: yivacy-server.exe missing");
     }
 }
 

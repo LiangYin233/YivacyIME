@@ -3,7 +3,7 @@
 use super::composition::EndSessionDisposition;
 use super::edit_session;
 use super::language_bar::{CompartmentWatch, compartment_value};
-use super::{CompositionSlot, ContextState, SharedState, tsf_debug, tsf_error};
+use super::{CompositionSlot, ContextState, SharedState, tsf_error, tsf_log};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -179,7 +179,8 @@ impl SharedState {
         } else {
             self.cancel_disabled_input();
         }
-        tsf_debug!(
+        tsf_log!(
+            Debug,
             "input mode changed to {}",
             match self.mode.mode() {
                 InputMode::Chinese => "chinese",
@@ -198,16 +199,18 @@ impl SharedState {
         let current = client.active_generation();
         if self.generation.get() != current {
             if current != 0 {
-                tsf_debug!(
-                    "engine connection changed (generation {} -> {current})",
+                tsf_log!(
+                    Debug,
+                    "engine connection changed previous_generation={} generation={current}",
                     self.generation.get()
                 );
                 self.preflight.replace(client.preflight_rules());
                 self.needs_dictionary_guide
                     .set(client.needs_dictionary_guide());
             } else {
-                tsf_debug!(
-                    "engine connection lost (generation {} -> 0)",
+                tsf_log!(
+                    Debug,
+                    "engine disconnected previous_generation={}",
                     self.generation.get()
                 );
                 self.preflight.replace(Arc::from([]));
@@ -254,7 +257,8 @@ impl SharedState {
         });
         match active {
             Some((key, matches_active_document)) => {
-                tsf_debug!(
+                tsf_log!(
+                    Debug,
                     "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
                 );
                 // `end_session` performs the single candidate-surface clear when
@@ -312,12 +316,12 @@ impl SharedState {
                 true
             }
             Ok(EngineResponse::Error { code }) => {
-                tsf_debug!("attach rejected ({code})");
+                tsf_log!(Warn, "engine rejected context attachment code={code}");
                 false
             }
             Ok(_) => false,
             Err(error) => {
-                tsf_debug!("attach failed: {error}");
+                tsf_log!(Warn, "failed to attach input context: {error}");
                 false
             }
         }

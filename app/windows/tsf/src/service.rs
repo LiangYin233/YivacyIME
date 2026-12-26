@@ -62,15 +62,14 @@ pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(yivacy_ipc::tsf_ids::CLSID_YI
 /// Stable display-attribute GUID for the active pre-edit composition.
 const GUID_YIVACY_COMPOSITION_ATTRIBUTE: GUID =
     GUID::from_u128(0x7b4f0ec9_7aa2_4f1e_9f6f_7d7c53a65e11);
-macro_rules! tsf_debug {
-    ($($arg:tt)+) => {{
-        $crate::debug::debug_log!("TSF", $($arg)+);
-    }};
-}
-pub(super) use tsf_debug;
+use crate::debug::tsf_log;
 
 fn tsf_error(stage: &str, error: &windows::core::Error) {
-    tsf_debug!("{stage} failed (HRESULT 0x{:08x})", error.code().0 as u32);
+    tsf_log!(
+        Debug,
+        "{stage} failed (HRESULT 0x{:08x})",
+        error.code().0 as u32
+    );
 }
 fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
     result.inspect_err(|error| tsf_error(stage, error))
@@ -82,7 +81,7 @@ pub(super) fn guard_com<T>(
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
         Ok(result) => result,
         Err(_) => {
-            crate::debug::runtime_log(&format!("panic in {stage}"));
+            tsf_log!(Error, "panic in {stage}");
             Err(windows::core::Error::from_hresult(E_FAIL))
         }
     }
@@ -411,7 +410,7 @@ impl SharedState {
         let manager: ITfLangBarItemMgr = manager.cast()?;
         unsafe { manager.AddItem(&item)? };
         unsafe { item.Show(true)? };
-        tsf_debug!("language bar item registered");
+        tsf_log!(Info, "language bar item registered");
         replace_slot(
             &self.language_bar,
             Some(LanguageBarRegistration { manager, item }),

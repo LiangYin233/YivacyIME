@@ -44,7 +44,6 @@ impl DataRoot {
             self.dictionary_build_dir(),
             self.octagram_models_dir(),
             self.extensions_dir(),
-            self.logs_dir(),
         ] {
             std::fs::create_dir_all(directory).map_err(|_| DataError::Io)?;
         }

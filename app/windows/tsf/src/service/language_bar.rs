@@ -1,5 +1,5 @@
 use super::{
-    CLSID_YIVACY_IME, ObjectLifetime, SharedState, guard_com, request_settings_window, tsf_debug,
+    CLSID_YIVACY_IME, ObjectLifetime, SharedState, guard_com, request_settings_window, tsf_log,
     variant_i4,
 };
 use std::cell::{Cell, RefCell};
@@ -113,7 +113,7 @@ impl CompartmentWatch {
                 match advise_compartment_sink(compartment, on_change.clone()) {
                     Ok(sub) => subscriptions.push(sub),
                     Err(error) => {
-                        tsf_debug!("compartment sink advise failed: {error}");
+                        tsf_log!(Debug, "compartment sink advise failed: {error}");
                         event_driven = false;
                     }
                 }
@@ -312,7 +312,7 @@ impl LanguageBarState {
         if let Some(sink) = sink
             && let Err(error) = unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON) }
         {
-            tsf_debug!("language bar mode update failed: {error}");
+            tsf_log!(Warn, "language bar mode update failed: {error}");
         }
     }
 
@@ -491,7 +491,7 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
             } else if click.0 == TF_LBI_CLK_LEFT.0
                 && let Err(error) = self.state.toggle()
             {
-                tsf_debug!("language bar mode toggle failed: {error}");
+                tsf_log!(Warn, "language bar mode toggle failed: {error}");
             }
             Ok(())
         })

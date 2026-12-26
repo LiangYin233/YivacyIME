@@ -12,15 +12,8 @@ use yivacy_rules::{
     RerankerParameters,
 };
 
-/// The saved log level that enables verbose host diagnostics.
-const DEBUG_LOG_LEVEL: &str = "debug";
-/// Accepted values for [`RuntimeConfig::log_level`].
-const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
-
-/// Reports whether the saved `log_level` enables verbose diagnostics.
-pub fn is_debug_log_level(level: &str) -> bool {
-    level == DEBUG_LOG_LEVEL
-}
+/// Accepted values for the runtime log level.
+const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", "debug"];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

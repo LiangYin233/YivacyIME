@@ -2,7 +2,7 @@ macro_rules! yivacy_tests {
     (temp_dir) => {
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        struct TempDir(PathBuf);
+        struct TempDir(std::path::PathBuf);
         impl TempDir {
             fn new(label: &str) -> Self {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -28,6 +28,17 @@ macro_rules! yivacy_tests {
     (main) => {
         use super::*;
         yivacy_tests!(temp_dir);
+
+        #[test]
+        fn calendar_fields_follow_the_unix_epoch_and_offset() {
+            let time = yivacy_engine::LocalDateTime::from_unix_seconds(1_700_000_000, 480);
+            assert_eq!(
+                (time.year, time.month, time.day, time.hour, time.minute, time.second),
+                (2023, 11, 15, 6, 13, 20)
+            );
+            assert_eq!((time.weekday, time.unix_seconds), (3, 1_700_000_000));
+            assert_eq!(yivacy_engine::LocalDateTime::from_unix_seconds(0, 0).weekday, 4);
+        }
 
         #[test]
         fn cli_parse_validate_octagram_and_extension_loading_enforce_contracts() {
@@ -166,9 +177,7 @@ macro_rules! yivacy_tests {
                         Duration::from_millis(
                             yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
                         ),
-                        None,
                         host,
-                        Logger::new(None, "warn"),
                     ).unwrap();
                     PipeReactor::run(
                         ReactorConfig {
@@ -237,9 +246,7 @@ macro_rules! yivacy_tests {
                 Duration::from_millis(
                     yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
                 ),
-                None,
                 host,
-                Logger::new(None, "warn"),
             )
             .unwrap();
             let server_thread = thread::spawn({

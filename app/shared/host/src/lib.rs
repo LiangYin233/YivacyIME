@@ -1,4 +1,4 @@
-//! Host-owned configuration, data layout, file operations, and diagnostics.
+//! Host-owned configuration, data layout, and file operations.
 //!
 //! Shared by the server, desktop UI, bridge, and command-line tools.
 //! Algorithm crates receive explicit paths and do not depend on this crate.
@@ -10,12 +10,11 @@ mod data_transaction;
 pub mod files;
 mod installed_resources;
 pub mod key_mappings;
-pub mod log_timestamp;
 pub mod package;
 pub mod process;
 pub mod ui_contracts;
 
-pub use config::{EngineConfig, RuntimeConfig, ServerParameters, is_debug_log_level};
+pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::{ConfigError, Validate};
 pub(crate) use data_root::database_identity;
 pub use data_root::{DataRoot, default_data_dir};

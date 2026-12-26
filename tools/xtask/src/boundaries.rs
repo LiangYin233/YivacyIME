@@ -12,6 +12,7 @@ const HOST_COMPONENTS: &[&str] = &[
     "app/windows/tsf",
     "app/ui/src-tauri",
     "app/shared/host",
+    "app/shared/logging",
     "app/windows/winres",
     "app/windows/registration",
     "tools/xtask",
@@ -49,6 +50,9 @@ const SERVER_FORBIDDEN: &[&str] = &[
 
 /// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[
+    "windows",
+    "log",
+    "yivacy-logging",
     "serde",
     "yivacy-engine",
     "yivacy-ipc",
@@ -260,6 +264,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // entries can be checked against the allowlist here.
     let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
     const FRONTEND_ALLOWED: &[&str] = &[
+        "yivacy-logging",
         "yivacy-host",
         "yivacy-ipc",
         "yivacy-winpipe",

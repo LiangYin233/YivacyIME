@@ -451,7 +451,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         #[test]
-        fn debug_enabled_tracks_log_level_and_append_creates_parent() {
+        fn saved_level_tracks_runtime_config() {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let root = std::env::temp_dir().join(format!(
                 "yivacy-ui-diag-{}-{}",
@@ -464,16 +464,16 @@ macro_rules! yivacy_tests {
                 std::fs::write(&path, body).unwrap();
                 path
             };
-            assert!(debug_enabled(&cfg("on.json", r#"{"log_level":"debug"}"#)));
-            assert!(!debug_enabled(&cfg("off.json", r#"{"log_level":"warn"}"#)));
-            // Appends create the log parent and preserve line order.
-            let log_path = root.join("logs").join("ui.log");
-            append_line(&log_path, "line-one");
-            append_line(&log_path, "line-two");
-            assert_eq!(
-                std::fs::read_to_string(&log_path).unwrap(),
-                "line-one\nline-two\n"
-            );
+            for (name, expected) in [
+                ("debug", LevelFilter::Debug),
+                ("warn", LevelFilter::Warn),
+                ("error", LevelFilter::Error),
+                ("info", LevelFilter::Info),
+                ("trace", LevelFilter::Off),
+            ] {
+                let path = cfg(name, &format!(r#"{{"log_level":"{name}"}}"#));
+                assert_eq!(saved_level(&path), expected);
+            }
             let _ = std::fs::remove_dir_all(&root);
         }
     };

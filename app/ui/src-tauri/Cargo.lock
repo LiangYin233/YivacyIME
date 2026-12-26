@@ -4390,6 +4390,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-logging"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "yivacy-pinyin"
 version = "0.0.0"
 dependencies = [
@@ -4424,6 +4434,7 @@ dependencies = [
 name = "yivacy-ui"
 version = "0.0.0"
 dependencies = [
+ "log",
  "serde",
  "serde_json",
  "tauri",
@@ -4434,6 +4445,7 @@ dependencies = [
  "yivacy-dict",
  "yivacy-host",
  "yivacy-ipc",
+ "yivacy-logging",
  "yivacy-registration",
  "yivacy-winpipe",
 ]

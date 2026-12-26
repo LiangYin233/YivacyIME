@@ -540,7 +540,7 @@ pub(super) fn request_update(request: EditRequest) -> windows::core::Result<Upda
     let session = ClosureEditSession::into_interface({
         let sync_in_flight = Rc::clone(&sync_in_flight);
         move |ec| {
-            tsf_debug!("DoEditSession entered");
+            tsf_log!(Debug, "DoEditSession entered");
             let EditRequest {
                 state,
                 composition,

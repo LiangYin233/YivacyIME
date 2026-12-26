@@ -190,7 +190,7 @@ unsafe extern "system" fn window_proc(
     match result {
         Ok(value) => value,
         Err(_) => {
-            crate::debug::runtime_log("panic in ThreadNotifier::window_proc");
+            crate::debug::tsf_log!(Error, "panic in ThreadNotifier::window_proc");
             unsafe { DefWindowProcW(window, message, wparam, lparam) }
         }
     }

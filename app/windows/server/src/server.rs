@@ -5,9 +5,7 @@
 
 use crate::host::{ConnectionId, EngineHost, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
 use std::collections::HashMap;
-use std::fmt;
 use std::io;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -24,80 +22,11 @@ use yivacy_winpipe::iocp::{
 use yivacy_winpipe::process_image_path;
 use yivacy_winpipe::{PipeError, is_process_app_container};
 
-#[derive(Clone, Debug, Default)]
-pub struct ServerOptions {
-    pub log_path: Option<PathBuf>,
-    pub logs_dir: Option<PathBuf>,
-    pub log_level: String,
-    pub parameters: yivacy_host::ServerParameters,
-}
-
 /// Flattens one [`PipeError`] into the `io::Error` reported by [`serve`].
 fn pipe_to_io(error: PipeError) -> io::Error {
     match error {
         PipeError::Io(io) => io,
         other => io::Error::other(other.to_string()),
-    }
-}
-
-#[derive(Clone)]
-struct Logger {
-    path: Option<PathBuf>,
-    max_level: u8,
-}
-
-impl Logger {
-    fn new(path: Option<PathBuf>, level: &str) -> Self {
-        Self {
-            path,
-            max_level: log_level_value(level),
-        }
-    }
-
-    fn log(&self, severity: LogSeverity, message: &str) {
-        if severity as u8 > self.max_level {
-            return;
-        }
-        let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
-        if let Some(path) = &self.path {
-            let written = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut file| {
-                    use std::io::Write;
-                    writeln!(file, "{line}")
-                });
-            if written.is_ok() {
-                return;
-            }
-        }
-        use std::io::Write;
-        let _ = writeln!(std::io::stdout().lock(), "{line}");
-    }
-
-    fn connection_warn(&self, connection: ConnectionId, message: fmt::Arguments<'_>) {
-        self.log(
-            LogSeverity::Warn,
-            &format!("connection {connection} {message}"),
-        );
-    }
-}
-
-#[derive(Clone, Copy)]
-enum LogSeverity {
-    Error = 0,
-    Warn = 1,
-    Info = 2,
-    Debug = 3,
-}
-
-fn log_level_value(level: &str) -> u8 {
-    match level {
-        "error" => LogSeverity::Error as u8,
-        "info" => LogSeverity::Info as u8,
-        "debug" => LogSeverity::Debug as u8,
-        _ => LogSeverity::Warn as u8,
     }
 }
 
@@ -282,32 +211,23 @@ fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
 
 struct ServerCore {
     shutdown_ack_timeout: Duration,
-    logs_dir: Option<PathBuf>,
     host: Option<EngineHost>,
-    logger: Logger,
     query_worker: Arc<QueryWorker>,
     connections: HashMap<ConnectionId, u32>,
     encode_buf: Vec<u8>,
 }
 
 impl ServerCore {
-    fn new(
-        shutdown_ack_timeout: Duration,
-        logs_dir: Option<PathBuf>,
-        host: EngineHost,
-        logger: Logger,
-    ) -> Result<Self, io::Error> {
-        let query_worker = QueryWorker::spawn().inspect_err(|_| {
-            logger.log(
-                LogSeverity::Error,
-                "failed to spawn background candidate query worker",
-            );
+    fn new(shutdown_ack_timeout: Duration, host: EngineHost) -> Result<Self, io::Error> {
+        let query_worker = QueryWorker::spawn().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("failed to start candidate worker: {error}"),
+            )
         })?;
         Ok(Self {
             shutdown_ack_timeout,
-            logs_dir,
             host: Some(host),
-            logger,
             query_worker,
             connections: HashMap::new(),
             encode_buf: Vec::with_capacity(2048),
@@ -318,21 +238,19 @@ impl ServerCore {
         &mut self,
         connection: ConnectionId,
         control: &mut ReactorControl<'_>,
-        write_failure: &str,
-        encode_failure: &str,
+        message: &str,
         encode: impl FnOnce(&mut Vec<u8>) -> Result<(), ProtocolErrorCode>,
     ) -> bool {
         if let Err(error) = encode(&mut self.encode_buf) {
-            self.logger.connection_warn(
-                connection,
-                format_args!("{encode_failure} ({})", error.as_u32()),
+            log::warn!(
+                "failed to encode {message} connection={connection} code={}",
+                error.as_u32()
             );
             control.close(connection);
             return false;
         }
         if !control.send(connection, &self.encode_buf) {
-            self.logger
-                .connection_warn(connection, format_args!("{write_failure} (closed)"));
+            log::warn!("failed to send {message} connection={connection} reason=closed");
             return false;
         }
         true
@@ -351,16 +269,10 @@ impl ServerCore {
                 code: error_code::HELLO_REQUIRED,
             }
         );
-        if self.send_encoded(
-            connection,
-            control,
-            "frame write failed",
-            "frame write failed",
-            |out| {
-                out.clear();
-                encode_framed_engine_response_into(wire_request_id, response, out)
-            },
-        ) && close_after_response
+        if self.send_encoded(connection, control, "response", |out| {
+            out.clear();
+            encode_framed_engine_response_into(wire_request_id, response, out)
+        }) && close_after_response
         {
             control.close_after_write(connection);
         }
@@ -376,13 +288,9 @@ impl ServerCore {
                     self.send_response(connection, 0, &response, control);
                 }
                 HostPush::Ui { connection, push } => {
-                    self.send_encoded(
-                        connection,
-                        control,
-                        "ui push write failed",
-                        "ui push encode failed",
-                        |out| encode_ui_push_frames_into(&push, out),
-                    );
+                    self.send_encoded(connection, control, "UI update", |out| {
+                        encode_ui_push_frames_into(&push, out)
+                    });
                 }
             }
         }
@@ -403,12 +311,10 @@ impl ServerCore {
             self.query_worker.shutdown();
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
-                self.logger.log(
-                    LogSeverity::Info,
-                    &format!(
-                        "shutdown requested by a client; released {} session(s); learning {:?}",
-                        teardown.sessions_closed, teardown.learning
-                    ),
+                log::info!(
+                    "client requested shutdown sessions_closed={} learning={:?}",
+                    teardown.sessions_closed,
+                    teardown.learning
                 );
             }
             self.send_pushes(step.pushes, control);
@@ -424,7 +330,7 @@ impl ServerCore {
             control.close(conn);
         }
         if let Some(target) = step.spawn_ui {
-            crate::spawn_ui_process(self.logs_dir.as_deref(), Some(target));
+            crate::spawn_ui_process(Some(target));
         }
         if let Some(work) = step.work {
             self.query_worker.submit(work);
@@ -445,15 +351,16 @@ impl ReactorHandler for ServerCore {
     fn on_connect(&mut self, connection: u64, client_pid: u32, control: &mut ReactorControl<'_>) {
         self.query_worker.init_waker(|| control.waker());
         self.connections.insert(connection, client_pid);
+        log::debug!("client connected connection={connection} client_pid={client_pid}");
     }
 
     fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
         let (wire_request_id, request) = match decode_engine_request_frame(frame) {
             Ok(decoded) => decoded,
             Err(error) => {
-                self.logger.connection_warn(
-                    connection,
-                    format_args!("rejected frame ({})", error.as_u32()),
+                log::warn!(
+                    "rejected request frame connection={connection} code={}",
+                    error.as_u32()
                 );
                 control.close(connection);
                 return;
@@ -470,10 +377,7 @@ impl ReactorHandler for ServerCore {
             }
         ) && !verify_ui_client_identity(process_id)
         {
-            self.logger.connection_warn(
-                connection,
-                format_args!("rejected UI hello from pid {process_id}"),
-            );
+            log::warn!("rejected UI handshake connection={connection} client_pid={process_id}");
             let response = EngineResponse::Error {
                 code: ProtocolErrorCode::InvalidPayload.as_u32(),
             };
@@ -495,6 +399,7 @@ impl ReactorHandler for ServerCore {
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
         self.query_worker.cancel_pending_for(connection);
         self.connections.remove(&connection);
+        log::debug!("client disconnected connection={connection}");
         if let Some(host) = self.host.as_mut() {
             let step = host.disconnect(connection);
             self.dispatch_step(step, control);
@@ -506,47 +411,35 @@ impl ReactorHandler for ServerCore {
     }
 
     fn on_accept_error(&mut self, error: &PipeError) {
-        self.logger.log(
-            LogSeverity::Error,
-            &format!("engine pipe accept failed ({error})"),
-        );
+        log::error!("failed to accept pipe connection: {error}");
     }
 }
 
-pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), io::Error> {
-    let logger = Logger::new(options.log_path, &options.log_level);
-    logger.log(
-        LogSeverity::Info,
-        &format!("listening on engine pipe {ENGINE_PIPE_NAME}"),
-    );
-
-    let frame_timeout = Duration::from_millis(options.parameters.frame_timeout_ms);
+pub fn serve(host: EngineHost, parameters: yivacy_host::ServerParameters) -> Result<(), io::Error> {
+    let frame_timeout = Duration::from_millis(parameters.frame_timeout_ms);
     let config = ReactorConfig {
         pipe_name: ENGINE_PIPE_NAME.to_owned(),
         first_instance: true,
-        accept_retry: Duration::from_millis(options.parameters.accept_retry_ms),
+        accept_retry: Duration::from_millis(parameters.accept_retry_ms),
         first_frame_timeout: Some(frame_timeout),
         inter_frame_timeout: Some(frame_timeout),
-        write_timeout: Duration::from_millis(options.parameters.write_timeout_ms),
+        write_timeout: Duration::from_millis(parameters.write_timeout_ms),
     };
     let mut core = ServerCore::new(
-        Duration::from_millis(options.parameters.shutdown_ack_timeout_ms),
-        options.logs_dir,
+        Duration::from_millis(parameters.shutdown_ack_timeout_ms),
         host,
-        logger.clone(),
     )?;
+    log::info!("starting pipe listener pipe={ENGINE_PIPE_NAME}");
     let result = PipeReactor::run(config, &mut core);
     // The reactor has completed its bounded flush and shutdown before this wait.
     if let Err(error) = result {
         core.query_worker.shutdown();
         if let Some(host) = core.host.take() {
             let teardown = host.shutdown();
-            logger.log(
-                LogSeverity::Error,
-                &format!(
-                    "engine pipe reactor exited ({error}); released {} session(s); learning {:?}",
-                    teardown.sessions_closed, teardown.learning
-                ),
+            log::info!(
+                "engine shutdown after listener failure sessions_closed={} learning={:?}",
+                teardown.sessions_closed,
+                teardown.learning
             );
         }
         return Err(pipe_to_io(error));

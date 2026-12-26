@@ -172,7 +172,7 @@ fn start_runtime(directory: &Path) -> io::Result<()> {
             let data = yivacy_host::DataRoot::from_path(yivacy_host::default_data_dir()).map_err(
                 |error| io::Error::other(format!("invalid runtime data directory: {error:?}")),
             )?;
-            yivacy_host::process::engine_server_command(&executable, directory, &data, None)?
+            yivacy_host::process::engine_server_command(&executable, directory, &data)
         } else {
             yivacy_host::process::hidden_null_command(&executable, directory)
         };

@@ -23,7 +23,6 @@ use crate::candidate_window::{
     CandidateState, set_candidate_snapshot_inner, set_candidate_window_visible,
     start_candidate_client,
 };
-use crate::diagnostics::ui_debug;
 use crate::settings::{PendingSettingsSection, SettingsStateStore, UiPreferencesCache};
 use tauri::{Emitter, Manager, WindowEvent};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
@@ -85,6 +84,7 @@ fn main() {
     if let Some(code) = maintenance::run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    diagnostics::install();
     let preview_mode = std::env::args().any(|arg| arg == "--preview");
     let settings_mode = std::env::args().any(|arg| arg == "--settings");
     let guide_mode = std::env::args().any(|arg| arg == "--guide");
@@ -98,11 +98,11 @@ fn main() {
     let Some(_single_instance) = acquire_single_instance(open_target.is_some()) else {
         if let Some(target) = open_target {
             let woken = application::notify_running_instance_open(target);
-            ui_debug(&format!(
-                "duplicate settings instance exited woken={woken} target={target:?}"
-            ));
+            log::debug!(
+                "duplicate settings instance exiting window_notified={woken} target={target:?}"
+            );
         } else {
-            ui_debug("duplicate instance exited");
+            log::debug!("duplicate UI instance exiting");
         }
         return;
     };
@@ -200,7 +200,7 @@ fn main() {
                         }
                         if let WindowEvent::CloseRequested { api, .. } = event {
                             api.prevent_close();
-                            ui_debug("candidate window hidden reason=close_requested");
+                            log::debug!("candidate window hidden reason=close_requested");
                             if let Some(revision) = candidate_state
                                 .routing
                                 .lock()

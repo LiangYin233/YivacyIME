@@ -5,17 +5,28 @@
 <h1 align="center">Yivacy IME 字在输入法</h1>
 <p align="center">字在本地 拼的自在</p>
 
-Yivacy IME 是基于 Rust 开发的隐私优先、完全离线的中文输入法。为全拼输入而设计。
+Yivacy IME 是使用 Rust 开发的为全拼输入而设计的中文输入法。隐私优先、输入准确。
+
+## 特色
+
+- **隐私优先**：完全离线，不连接任何远程服务器。
+- **YivacyIME Language Model**：内置的端侧轻量级神经语言模型，结合上下文优化候选排序，同时提供下一字预测的能力。
+- **Octagram**：兼容 Rime 词语搭配模型，利用词语间的搭配关系优化整句输入。
+- **Rime 词库兼容**：支持导入 Rime `.dict.yaml` 格式的全拼、带调拼音、无编码及中英混合词库。
+- **本地自学习**：根据你的输入习惯调整候选，学习数据只保存在本机。
+- **纠错与表情**：支持多项拼音纠错和表情、符号输入。
 
 ## 平台
 
-本项目当前仅实现了 Windows TSF 及其前端。
+本项目仅包含 Windows实现 及 跨平台的输入引擎。
 
-如果需要 Android 实现，请使用本项目的 [Fcitx5-Android 插件](https://github.com/LiangYin233/fcitx5-android-yivacyime)
+如果需要在 Android 上使用 YivacyIME，请使用本项目的 [Fcitx5-Android 插件](https://github.com/LiangYin233/fcitx5-android-yivacyime)
 
 ## 许可证
 
-随包分发的 ONNX模型和表情符号 的各自许可证在 `/assets/reranker/LICENSES` `/assets/extensions/LICENSES`。
+项目主代码遵循 MIT。
+
+随包分发的 语言模型和表情符号 的各自许可证另见 `/assets/reranker/LICENSES` `/assets/extensions/LICENSES`。
 
 ## 鸣谢
 

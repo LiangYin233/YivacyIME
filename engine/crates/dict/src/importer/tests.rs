@@ -11,6 +11,38 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn names_are_strings_and_comment_column_is_annotation() {
+            let report = build_sources(
+                [
+                    source_input("a.dict.yaml", "---\nname: 0012\n...\n阿\ta\t1\n"),
+                    source_input("b.dict.yaml", "---\nname: \"0012\"\n...\n我\two\t2\n"),
+                    source_input("c.dict.yaml", "---\nname: 41448 # 字表\n...\n好\thao\t3\n"),
+                    source_input("d.dict.yaml", "---\nname: -1\n...\n你\tni\t4\n"),
+                    source_input("e.dict.yaml", "---\nname: true\n...\n他\tta\t5\n"),
+                    source_input("f.dict.yaml", "---\nname: 1.5\ncolumns: [text, code, comment]\n...\n蓝\tlan\t颜色\n"),
+                ],
+                BuildOptions::default(),
+            ).unwrap();
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            let names: Vec<_> = report.manifest.files.iter().map(|file| file.name.as_str()).collect();
+            assert_eq!(names, ["0012", "0012", "41448", "-1", "true", "1.5"]);
+            assert_eq!(report.dictionary.lookup("lan", 1).next().unwrap().annotation(), Some("颜色"));
+        }
+
+        #[test]
+        fn non_scalar_names_and_columns_are_rejected() {
+            for (field, message) in [
+                ("name: [8105]", "name_must_be_string"),
+                ("columns: [text, 8105]", "columns_contain_unknown_field"),
+            ] {
+                let source = format!("---\n{field}\n...\n你\tni\t1\n");
+                let report = build_source("bad.dict.yaml", source.as_bytes()).unwrap();
+                assert_eq!(report.error_count, 1, "{field}");
+                assert_eq!(report.diagnostics[0].message, message, "{field}");
+            }
+        }
+
+        #[test]
         fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
             let a = "---\nname: core\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao\t你好\t50\n";
             let b = "---\nname: extra\n...\n世界 shi jie 80\n拼音 pin yin\n";

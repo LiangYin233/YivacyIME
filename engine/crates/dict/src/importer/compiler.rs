@@ -137,28 +137,28 @@ impl<'de> Deserialize<'de> for YamlHeaderValue {
                 formatter.write_str("a YAML header value")
             }
 
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
-            fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_i128<E: de::Error>(self, value: i128) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
-            fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_u128<E: de::Error>(self, value: u128) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(YamlHeaderValue::Other)
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(YamlHeaderValue::String(value.to_string()))
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
@@ -347,6 +347,8 @@ impl BuildState {
         let mut name = None;
         let mut yaml_options = serde_saphyr::Options::default();
         yaml_options.strict_booleans = true;
+        // Dictionary names are identifiers, so 0012 must remain distinct from 12.
+        yaml_options.leading_zero_numbers_as_strings = true;
         yaml_options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::PassThrough;
         let parsed =
             match serde_saphyr::from_str_with_options::<YamlHeaderValue>(header, yaml_options) {
@@ -405,9 +407,9 @@ impl BuildState {
                 continue;
             };
             match key {
-                "name" => match value.as_str() {
-                    Some(text) => *name = Some(text.to_owned()),
-                    None => self.error(file, 1, "name_must_be_string"),
+                "name" => match value {
+                    YamlHeaderValue::String(text) => *name = Some(text.clone()),
+                    _ => self.error(file, 1, "name_must_be_string"),
                 },
                 "columns" => columns_value = Some(value),
                 "yivacy_code_kind" => code_kind_value = Some(value),
@@ -429,7 +431,12 @@ impl BuildState {
                 };
                 let Some(columns) = values
                     .iter()
-                    .map(|value| value.as_str().map(str::to_owned))
+                    .map(|value| {
+                        value.as_str().map(|column| match column {
+                            "comment" => "annotation".to_owned(),
+                            other => other.to_owned(),
+                        })
+                    })
                     .collect::<Option<Vec<_>>>()
                 else {
                     self.error(file, 1, "columns_must_be_strings");

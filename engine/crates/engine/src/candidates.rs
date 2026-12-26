@@ -266,6 +266,9 @@ fn promote_pinned(candidates: &mut Vec<Candidate>) {
 
 impl Engine {
     pub(super) fn resolve_extension<'a>(&self, raw_input: &'a str) -> Option<ExtensionTrigger<'a>> {
+        if !self.extension_modes_enabled {
+            return None;
+        }
         self.extension_resources.resolve_trigger(raw_input)
     }
 

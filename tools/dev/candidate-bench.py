@@ -1044,6 +1044,24 @@ def normalize_composition(raw: dict) -> dict:
     return record
 
 
+def validate_prediction_bigrams(events: list[dict], left_context: str, expected: str) -> None:
+    # The overlay uses the longest matching suffix, including within-commit transitions.
+    matches = set()
+    targets = set()
+    for event in events:
+        previous = event.get("previous_word")
+        for index, token in enumerate(event.get("token_path") or [event]):
+            if previous and len(previous) <= 32 and left_context.endswith(previous):
+                matches.add(previous)
+                if index == 0 and event["text"] == token["text"] == expected:
+                    targets.add(previous)
+            previous = token["text"]
+    if not matches or max(matches, key=len) not in targets:
+        raise ValidationError(
+            "learned/fusion prediction requires a bigram from the longest matching context suffix to expected"
+        )
+
+
 def normalize_prediction(raw: dict) -> dict:
     scenario = raw.get("scenario")
     if scenario not in PREDICTION_SCENARIOS:
@@ -1094,13 +1112,7 @@ def normalize_prediction(raw: dict) -> dict:
             raise ValidationError("prediction-character must not declare learning events")
     else:
         normalized = normalize_learning_events(events)
-        if not any(
-            event.get("text") == expected and event.get("previous_word")
-            for event in normalized
-        ):
-            raise ValidationError(
-                "learned/fusion prediction requires a bigram event ending in expected with previous_word"
-            )
+        validate_prediction_bigrams(normalized, left_context, expected)
         record["learning_events"] = normalized
     for optional in ("scene", "note"):
         if raw.get(optional) is not None:
@@ -1826,10 +1838,10 @@ def validate_full_source(records: list[dict]) -> None:
                     f"{record_id}: learning_events[{i}] promote_when_mature requires matching token_path reading"
                 )
         if record["kind"] == "prediction":
-            if record.get("mode") == "neural" and record.get("learning_events"):
-                raise ValidationError(f"{record_id}: neural prediction repeats learning events")
-            if record.get("mode") in ("learned", "fusion") and not record.get("learning_events"):
-                raise ValidationError(f"{record_id}: prediction requires learning events")
+            try:
+                normalize_prediction(record)
+            except ValidationError as error:
+                raise ValidationError(f"{record_id}: {error}") from error
     for (split, scenario, expected), count in expected_counts.items():
         limit = expected_repeat_limit(scenario)
         if count > limit:

@@ -46,6 +46,7 @@ struct Args {
     trace: Option<PathBuf>,
     #[arg(long, requires = "evaluate")]
     incremental: bool,
+    /// Disable uu modes, emoji, symbols and output conversion.
     #[arg(long, requires = "evaluate")]
     no_extensions: bool,
     /// Overrides `reranker.context_enabled` for left-context conditioning.
@@ -124,12 +125,6 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
     let dictionary = args
         .dictionary
         .expect("clap requires --dictionary with --evaluate");
-    let mut extensions = yivacy_engine::ExtensionConfig::default();
-    if args.no_extensions {
-        extensions.emoji_enabled = false;
-        extensions.symbol_enabled = false;
-        extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
-    }
     let reranker_paths =
         resolve_reranker_paths(args.reranker.as_deref(), args.ort_dylib.as_deref());
     #[cfg(feature = "evaluation-diagnostics")]
@@ -142,7 +137,7 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
             cases: &cases,
             incremental: args.incremental,
             trace: args.trace.as_deref(),
-            extensions,
+            extensions: (!args.no_extensions).then(yivacy_engine::ExtensionConfig::default),
             reranker_context: args.reranker_context.unwrap_or(
                 yivacy_engine::EngineParameters::default()
                     .reranker

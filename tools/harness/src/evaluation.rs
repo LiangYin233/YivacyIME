@@ -400,7 +400,8 @@ pub struct EvaluationInputs<'a> {
     pub cases: &'a Path,
     pub incremental: bool,
     pub trace: Option<&'a Path>,
-    pub extensions: ExtensionConfig,
+    /// None disables all extensions, including the uu selector.
+    pub extensions: Option<ExtensionConfig>,
     /// Overrides `reranker.context_enabled` for left-context conditioning.
     pub reranker_context: bool,
     /// Worker threads (0 = all available logical CPUs).
@@ -490,10 +491,16 @@ pub(crate) fn fixed_evaluation_clock() -> LocalDateTime {
     }
 }
 
-pub(crate) fn evaluation_extension_resources() -> Arc<ExtensionResources> {
-    Arc::new(ExtensionResources::builtin_with_clock(
-        fixed_evaluation_clock,
-    ))
+fn configure_extensions(engine: Engine, extensions: Option<ExtensionConfig>) -> Engine {
+    match extensions {
+        Some(config) => engine.with_extension_resources(
+            Arc::new(ExtensionResources::builtin_with_clock(
+                fixed_evaluation_clock,
+            )),
+            config,
+        ),
+        None => engine.without_extensions(),
+    }
 }
 
 pub(crate) fn hash_artifacts(
@@ -537,6 +544,23 @@ pub(crate) fn hash_artifacts(
     Ok(artifacts)
 }
 
+fn spawn_workers<T>(
+    worker_count: usize,
+    next_index: &AtomicUsize,
+    schedule_len: usize,
+    mut spawn: impl FnMut(usize) -> std::io::Result<T>,
+) -> Result<Vec<T>, String> {
+    (0..worker_count)
+        .map(|id| {
+            spawn(id).map_err(|error| {
+                // Scoped workers already running will finish their current case and exit.
+                next_index.store(schedule_len, Ordering::Relaxed);
+                format!("failed to start evaluation worker {}: {error}", id + 1)
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn run_with_workers<R: Send>(
     worker_engine_0: &Engine,
     shared_reranker: Option<(&RerankerBytes, &NeuralReranker)>,
@@ -548,32 +572,34 @@ pub(crate) fn run_with_workers<R: Send>(
 
     let next_index = AtomicUsize::new(0);
     let (mut indexed_results, times) = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for worker_id in 0..worker_count {
+        let handles = spawn_workers(worker_count, &next_index, schedule.len(), |worker_id| {
             let next_index = &next_index;
             let eval_one = &eval_one;
-            handles.push(scope.spawn(move || -> Result<WorkerOutput<R>, String> {
-                let worker_engine = if worker_id == 0 {
-                    worker_engine_0.clone()
-                } else if let Some((bytes, base_model)) = shared_reranker {
-                    let model = bytes.open_worker_model(base_model, Some(1))?;
-                    worker_engine_0.clone().with_reranker_model(model)
-                } else {
-                    worker_engine_0.clone()
-                };
-                let mut local_results = Vec::new();
-                let mut local_times = Vec::new();
-                loop {
-                    let slot = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(&index) = schedule.get(slot) else {
-                        break;
+            std::thread::Builder::new().spawn_scoped(
+                scope,
+                move || -> Result<WorkerOutput<R>, String> {
+                    let worker_engine = if worker_id == 0 {
+                        worker_engine_0.clone()
+                    } else if let Some((bytes, base_model)) = shared_reranker {
+                        let model = bytes.open_worker_model(base_model, Some(1))?;
+                        worker_engine_0.clone().with_reranker_model(model)
+                    } else {
+                        worker_engine_0.clone()
                     };
-                    let result = eval_one(&worker_engine, index, &mut local_times)?;
-                    local_results.push((index, result));
-                }
-                Ok((local_results, local_times))
-            }));
-        }
+                    let mut local_results = Vec::new();
+                    let mut local_times = Vec::new();
+                    loop {
+                        let slot = next_index.fetch_add(1, Ordering::Relaxed);
+                        let Some(&index) = schedule.get(slot) else {
+                            break;
+                        };
+                        let result = eval_one(&worker_engine, index, &mut local_times)?;
+                        local_results.push((index, result));
+                    }
+                    Ok((local_results, local_times))
+                },
+            )
+        })?;
         let mut all_results = Vec::with_capacity(schedule.len());
         let mut all_times = Vec::new();
         for handle in handles {
@@ -649,7 +675,7 @@ pub fn evaluate_file_with_trace(
     parameters.reranker.context_enabled = reranker_context;
     let mut engine = Engine::from_parameters(dictionary, parameters)
         .map_err(|error| format!("invalid engine parameters: {error}"))?;
-    engine = engine.with_extension_resources(evaluation_extension_resources(), extensions);
+    engine = configure_extensions(engine, extensions);
     if let Some(path) = grammar {
         let gram_bytes = mmap_file(path)?;
         let model = OctagramModel::from_shared(gram_bytes)
@@ -1291,7 +1317,7 @@ fn evaluate_engine_with_workers(
     #[cfg(any(feature = "evaluation-diagnostics", feature = "benchmark-timings"))]
     {
         let _ = (shared_reranker, worker_count);
-        return evaluate_engine_inner(engine, cases, incremental, trace);
+        evaluate_engine_inner(engine, cases, incremental, trace)
     }
     #[cfg(not(any(feature = "evaluation-diagnostics", feature = "benchmark-timings")))]
     {

@@ -68,6 +68,46 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn disabling_extensions_keeps_plain_input_and_removes_number_and_time_modes() {
+            let cases = [
+                case("number", "uusz128", "壹佰贰拾捌", "extension"),
+                case("time", "uurqnow", "2026-12-22 10:30:00", "extension"),
+                case("plain", "beijing", "北京", "plain"),
+            ];
+            let enabled = configure_extensions(eval_engine(), Some(ExtensionConfig::default()));
+            let disabled = configure_extensions(enabled.clone(), None);
+            for incremental in [false, true] {
+                let on = evaluate_engine(&enabled, &cases, incremental).unwrap();
+                let off = evaluate_engine(&disabled, &cases, incremental).unwrap();
+                assert_eq!(on.slices["extension"].recalled, 2);
+                assert_eq!(off.slices["extension"].recalled, 0);
+                assert_eq!(off.slices["plain"].top1, 1);
+                assert!(!off.extensions.emoji_enabled && !off.extensions.symbol_enabled);
+            }
+        }
+
+        #[test]
+        fn worker_spawn_failure_stops_dispatch_and_reports_the_os_error() {
+            let next = AtomicUsize::new(0);
+            let error = spawn_workers(3, &next, 10, |id| match id {
+                0 => Ok(()),
+                1 => Err(std::io::Error::other("thread limit")),
+                _ => panic!("must stop spawning after a failure"),
+            })
+            .unwrap_err();
+            assert!(error.contains("worker 2") && error.contains("thread limit"));
+            assert_eq!(next.load(Ordering::Relaxed), 10);
+        }
+
+        #[test]
+        fn parallel_workers_restore_fixture_order() {
+            let (results, _) =
+                run_with_workers(&eval_engine(), None, &[2, 0, 1], 2, |_, index, _| Ok(index))
+                    .unwrap();
+            assert_eq!(results, [0, 1, 2]);
+        }
+
+        #[test]
         fn reports_expose_only_build_time_git_metadata_and_preserve_compound_trace() {
             let report = build_evaluation_report(&eval_engine(), vec![], vec![], false, None);
             let json = serde_json::to_value(report).unwrap();
@@ -525,6 +565,32 @@ macro_rules! yivacy_tests {
             assert!(report.slices.contains_key("prediction-learned"));
             assert!(report.domain_slices.contains_key("daily-chat"));
             assert!(report.mechanism_slices.contains_key("learned-bigram"));
+        }
+
+        #[test]
+        fn prediction_requires_a_learnable_target_at_the_longest_matching_suffix() {
+            for mode in [PredictionMode::Learned, PredictionMode::Fusion] {
+                for events in [
+                    vec![bigram_event("关闭", "设置", 1)],
+                    vec![bigram_event("打开", "文件", 1)],
+                    vec![bigram_event("打开", "设置", 0)],
+                    vec![bigram_event("", "设置", 1)],
+                    vec![
+                        bigram_event("开", "设置", 1),
+                        bigram_event("打开", "文件", 1),
+                    ],
+                ] {
+                    let mut case = learned_case(events);
+                    case.mode = mode;
+                    assert!(validate_prediction_cases(&[case]).is_err());
+                }
+                let mut case = learned_case(vec![
+                    bigram_event("关闭", "设置", 1),
+                    bigram_event("打开", "设置", 1),
+                ]);
+                case.mode = mode;
+                validate_prediction_cases(&[case]).unwrap();
+            }
         }
 
         #[test]

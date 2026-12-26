@@ -106,6 +106,7 @@ pub struct Engine {
     pub(super) reranker_model: Option<Arc<yivacy_model::DictionaryReranker>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) extension_resources: Arc<ExtensionResources>,
+    pub(super) extension_modes_enabled: bool,
     pub(super) extension_config: ExtensionConfig,
 }
 
@@ -118,6 +119,7 @@ impl Engine {
             reranker_model: None,
             learning_sink: None,
             extension_resources: Arc::new(ExtensionResources::builtin()),
+            extension_modes_enabled: true,
             extension_config: ExtensionConfig::default(),
         }
     }
@@ -199,6 +201,7 @@ impl Engine {
             reranker_model,
             learning_sink: options.learning_sink,
             extension_resources,
+            extension_modes_enabled: true,
             extension_config: options.extension_config,
         })
     }
@@ -226,7 +229,20 @@ impl Engine {
         config: ExtensionConfig,
     ) -> Self {
         self.extension_resources = resources;
+        self.extension_modes_enabled = true;
         self.extension_config = config;
+        self
+    }
+
+    /// Disables the uu namespace, presentation candidates and output conversion.
+    #[must_use]
+    pub fn without_extensions(mut self) -> Self {
+        self.extension_modes_enabled = false;
+        self.extension_config = ExtensionConfig {
+            emoji_enabled: false,
+            symbol_enabled: false,
+            opencc_profile: yivacy_extensions::OpenCcProfile::Unchanged,
+        };
         self
     }
 

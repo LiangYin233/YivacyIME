@@ -1,15 +1,15 @@
 //! Replayable evaluation of next-character and learned-word predictions.
 
 use crate::evaluation::{
-    EvaluationArtifact, EvaluationLearningEvent, bucket_common_slices, engine_for_case,
-    hash_artifacts, load_dictionary_mmap, load_reranker_for_workers, percentile, resolve_jobs,
-    run_with_workers, summarize_groups,
+    EvaluationArtifact, EvaluationLearningEvent, bucket_common_slices, build_case_overlay,
+    engine_for_case, hash_artifacts, load_dictionary_mmap, load_reranker_for_workers, percentile,
+    resolve_jobs, run_with_workers, summarize_groups,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use yivacy_engine::Engine;
+use yivacy_engine::{ContextScoreSnapshot, Engine, is_valid_entry_text, valid_entry_code};
 use yivacy_host::files::RerankerFilePaths;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -268,9 +268,32 @@ pub(crate) fn validate_prediction_cases(cases: &[PredictionCase]) -> Result<(), 
                 }
             }
             PredictionMode::Learned | PredictionMode::Fusion => {
-                if case.learning_events.is_empty() {
+                if case.learning_events.iter().any(|event| {
+                    event.repeat == 0
+                        || !valid_entry_code(&event.code)
+                        || !is_valid_entry_text(&event.text)
+                }) {
                     return Err(format!(
-                        "prediction case {} requires learning events for its source",
+                        "prediction case {} requires valid learning entries with positive repeats",
+                        case.id
+                    ));
+                }
+                let has_target = case.learning_events.iter().any(|event| {
+                    event.text == case.expected
+                        && event.previous_word.as_deref().is_some_and(|previous| {
+                            is_valid_entry_text(previous) && case.left_context.ends_with(previous)
+                        })
+                });
+                // The overlay uses the longest matching suffix and the first token of a commit.
+                // Check the whole learned pool before applying the evaluation's top-k cutoff.
+                if !has_target
+                    || !build_case_overlay(&case.learning_events)
+                        .predict_context_bigrams(&case.left_context, usize::MAX)
+                        .iter()
+                        .any(|(text, _)| text == &case.expected)
+                {
+                    return Err(format!(
+                        "prediction case {} requires a learned bigram from the matching context suffix to the expected text",
                         case.id
                     ));
                 }

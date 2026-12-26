@@ -29,17 +29,13 @@ yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
 yivacy-registration = { path = "app/windows/registration" }
 yivacy-winres = { path = "app/windows/winres" }
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
-garde = { version = "0.23.0", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149" }
-serde_path_to_error = "0.1.20"
 tempfile = "3.27.0"
 sha2 = { version = "0.11.3" }
 memmap2 = "0.9.12"
 rmp-serde = "1"
-semver = "1.0.28"
 toml_edit = "0.25.22"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",

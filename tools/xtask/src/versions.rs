@@ -1,5 +1,4 @@
 use super::{ENGINE_MANIFEST, FRONTEND_MANIFEST};
-use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,15 +33,15 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {
 
 /// Returns the build-time version override (`YIVACY_BUILD_VERSION`) when set,
 /// otherwise the unified workspace semantic version.
-pub(super) fn effective_version(package_version: &Version) -> String {
+pub(super) fn effective_version(package_version: &str) -> String {
     std::env::var(BUILD_VERSION_ENV)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| package_version.to_string())
+        .unwrap_or_else(|| package_version.to_owned())
 }
 
-pub(super) fn read(root: &Path) -> Result<Version, String> {
+pub(super) fn read(root: &Path) -> Result<String, String> {
     let app = read_toml(&root.join(super::APP_MANIFEST))?;
     let engine = read_toml(&root.join(ENGINE_MANIFEST))?;
     let app_version = parse_version(app["workspace"]["package"]["version"].as_str(), "APP")?;
@@ -56,14 +55,20 @@ pub(super) fn read(root: &Path) -> Result<Version, String> {
     Ok(app_version)
 }
 
-fn parse_version(input: Option<&str>, label: &str) -> Result<Version, String> {
+fn parse_version(input: Option<&str>, label: &str) -> Result<String, String> {
     let input = input.ok_or_else(|| format!("{label} needs an explicit x.x.x version"))?;
-    let version =
-        Version::parse(input).map_err(|error| format!("invalid {label} version: {error}"))?;
-    if !version.pre.is_empty() || !version.build.is_empty() {
+    let mut parts = input.split('.');
+    let strict = (0..3).all(|_| {
+        parts.next().is_some_and(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == "0" || !part.starts_with('0'))
+        })
+    }) && parts.next().is_none();
+    if !strict {
         return Err(format!("{label} version must use x.x.x: {input}"));
     }
-    Ok(version)
+    Ok(input.to_owned())
 }
 
 fn load_workspace(
@@ -155,7 +160,7 @@ fn validate_member_owner(
     Ok(())
 }
 
-pub(super) fn check(root: &Path) -> Result<Version, String> {
+pub(super) fn check(root: &Path) -> Result<String, String> {
     let version = read(root)?;
     let app = load_workspace(root, super::APP_MANIFEST, "APP")?;
     let engine = load_workspace(root, ENGINE_MANIFEST, "ENGINE")?;
@@ -295,7 +300,7 @@ fn expect_version(actual: Option<&str>, expected: &str, label: &str) -> Result<(
     }
 }
 
-fn set(root: &Path, target: &str) -> Result<Version, String> {
+fn set(root: &Path, target: &str) -> Result<String, String> {
     let version = parse_version(Some(target), "VERSION")?;
     let version_str = version.to_string();
 

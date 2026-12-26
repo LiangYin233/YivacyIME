@@ -1,10 +1,15 @@
 //! Validated JSON configuration documents in the product data directory.
 
 use crate::{DataError, files::write_atomic};
-use garde::Validate;
 use serde::{Serialize, de::DeserializeOwned};
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+/// A persisted document that rejects values outside its accepted domain.
+pub trait Validate {
+    /// Returns a message naming the first field that is out of range.
+    fn validate(&self) -> Result<(), String>;
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigError {
@@ -43,36 +48,27 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
-pub(crate) fn parse_validated_json<T: DeserializeOwned + Validate<Context = ()>>(
+pub(crate) fn parse_validated_json<T: DeserializeOwned + Validate>(
     bytes: &[u8],
 ) -> Result<T, String> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value: T =
-        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
-    deserializer.end().map_err(|error| error.to_string())?;
-    value.validate().map_err(|report| report.to_string())?;
+    let value: T = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    value.validate()?;
     Ok(value)
 }
 
-pub fn read<T: DeserializeOwned + Validate<Context = ()>>(
-    path: &Path,
-) -> Result<Option<T>, ConfigError> {
+pub fn read<T: DeserializeOwned + Validate>(path: &Path) -> Result<Option<T>, ConfigError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(ConfigError::new(path, DataError::Io, error).during_read()),
     };
-    let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
-    let value: T = serde_path_to_error::deserialize(&mut deserializer)
-        .map_err(|error| ConfigError::new(path, DataError::Parse, error).during_read())?;
-    deserializer
-        .end()
+    let value: T = serde_json::from_slice(&bytes)
         .map_err(|error| ConfigError::new(path, DataError::Parse, error).during_read())?;
     validate(path, &value).map_err(ConfigError::during_read)?;
     Ok(Some(value))
 }
 
-pub fn read_or_create<T: DeserializeOwned + Serialize + Default + Validate<Context = ()>>(
+pub fn read_or_create<T: DeserializeOwned + Serialize + Default + Validate>(
     path: &Path,
 ) -> Result<T, ConfigError> {
     if let Some(value) = read(path)? {
@@ -83,16 +79,13 @@ pub fn read_or_create<T: DeserializeOwned + Serialize + Default + Validate<Conte
     Ok(value)
 }
 
-pub fn validate<T: Validate<Context = ()>>(path: &Path, value: &T) -> Result<(), ConfigError> {
+pub fn validate<T: Validate>(path: &Path, value: &T) -> Result<(), ConfigError> {
     value
         .validate()
-        .map_err(|report| ConfigError::new(path, DataError::InvalidConfig, report))
+        .map_err(|message| ConfigError::new(path, DataError::InvalidConfig, message))
 }
 
-pub fn write<T: Serialize + Validate<Context = ()>>(
-    path: &Path,
-    value: &T,
-) -> Result<(), ConfigError> {
+pub fn write<T: Serialize + Validate>(path: &Path, value: &T) -> Result<(), ConfigError> {
     validate(path, value)?;
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| ConfigError::new(path, DataError::Parse, error))?;

@@ -24,7 +24,6 @@ const HOST_COMPONENTS: &[&str] = &[
 /// restart for every backend change.
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-host",
-    "garde",
     "sha2",
     "yivacy-types",
     "yivacy-dict",
@@ -83,12 +82,9 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
     (
         "app/shared/host/Cargo.toml",
         &[
-            "chrono",
-            "garde",
             "memmap2",
             "serde",
             "serde_json",
-            "serde_path_to_error",
             "sha2", // Package file digests and stable database ownership keys.
             "tempfile",
             "yivacy-ipc",

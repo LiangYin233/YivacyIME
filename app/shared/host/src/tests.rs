@@ -23,14 +23,18 @@ macro_rules! yivacy_tests {
     (config_file) => {
         yivacy_tests!(support);
         use super::*;
-        use garde::Validate;
         use serde::{Deserialize, Serialize};
 
-        #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Validate)]
+        #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
         #[serde(deny_unknown_fields)]
         struct SampleDoc {
-            #[garde(range(min = 1))]
             count: u32,
+        }
+
+        impl Validate for SampleDoc {
+            fn validate(&self) -> Result<(), String> {
+                if self.count >= 1 { Ok(()) } else { Err("count: lower than 1".to_owned()) }
+            }
         }
 
         impl SampleDoc {
@@ -75,12 +79,11 @@ macro_rules! yivacy_tests {
     };
     (config) => {
         use super::*;
-        use garde::Validate;
 
         #[test]
         fn runtime_and_engine_configs_validate_and_round_trip() {
             let runtime = RuntimeConfig::default();
-            Validate::validate(&runtime).unwrap();
+            runtime.validate().unwrap();
             assert_eq!(runtime.active_octagram_model_id(), None);
             let mut model = RuntimeConfig {
                 octagram_model_id: Some("import-1".into()),
@@ -112,7 +115,7 @@ macro_rules! yivacy_tests {
                     ..runtime
                 },
             ] {
-                assert!(Validate::validate(&invalid).is_err(), "accepted {invalid:?}");
+                assert!(invalid.validate().is_err(), "accepted {invalid:?}");
             }
 
             let engine_cfg = EngineConfig::default();
@@ -224,7 +227,24 @@ macro_rules! yivacy_tests {
             assert!(has_dictionary_sources(&dict_dir));
         }
     };
-    (log_timestamp) => {};
+    (log_timestamp) => {
+        use super::*;
+
+        #[test]
+        fn calendar_fields_follow_the_unix_epoch_and_offset() {
+            assert_eq!(utc_iso8601(0), "1970-01-01T00:00:00Z");
+            assert_eq!(utc_iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
+            assert_eq!(utc_iso8601(951_782_400), "2000-02-29T00:00:00Z");
+            assert_eq!(utc_iso8601(-1), "1969-12-31T23:59:59Z");
+            let time = date_time_at(1_700_000_000, 480);
+            assert_eq!(
+                (time.year, time.month, time.day, time.hour, time.minute, time.second),
+                (2023, 11, 15, 6, 13, 20)
+            );
+            assert_eq!((time.weekday, time.unix_seconds), (3, 1_700_000_000));
+            assert_eq!(date_time_at(0, 0).weekday, 4);
+        }
+    };
     (data_transaction) => {
         yivacy_tests!(support);
         use super::*;

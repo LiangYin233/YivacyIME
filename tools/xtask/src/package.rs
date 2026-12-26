@@ -404,12 +404,8 @@ fn manifest_value(
 
 /// Formats epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` for the manifest.
 fn utc_timestamp(epoch_ms: u64) -> String {
-    i64::try_from(epoch_ms)
-        .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_default()
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+    let seconds = i64::try_from(epoch_ms / 1000).unwrap_or_default();
+    yivacy_host::log_timestamp::utc_iso8601(seconds)
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

@@ -134,7 +134,7 @@ impl DataRoot {
 
     pub fn read_ui_document<T>(&self) -> Result<Option<T>, ConfigError>
     where
-        T: serde::de::DeserializeOwned + garde::Validate<Context = ()>,
+        T: serde::de::DeserializeOwned + crate::Validate,
     {
         config_file::read(&self.ui_preferences_path())
     }

@@ -4,7 +4,6 @@ use crate::{
     ConfigError, DataError, DataRoot, EngineConfig, RuntimeConfig, config_file, database_identity,
     files,
 };
-use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -236,7 +235,7 @@ impl DataTransaction<'_> {
 
     pub fn write_ui_document<T>(&mut self, value: &T) -> Result<(), ConfigError>
     where
-        T: Serialize + Validate<Context = ()>,
+        T: Serialize + crate::Validate,
     {
         config_file::write(&self.root.ui_preferences_path(), value)
     }

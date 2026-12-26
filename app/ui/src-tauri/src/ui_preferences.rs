@@ -6,9 +6,9 @@
 //! stored in `ui.json` beside the engine config and read only from here.
 
 use crate::error::UiError;
-use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_host::DataRoot;
+use yivacy_host::Validate;
 use yivacy_host::ui_contracts::{
     DEFAULT_CANDIDATE_ENTER_MS, DEFAULT_CANDIDATE_EXIT_MS, DEFAULT_CANDIDATE_HIGHLIGHT_MS,
     DEFAULT_CANDIDATES_PER_PAGE, MAX_CANDIDATE_ANIMATION_MS, MAX_CANDIDATE_HIGHLIGHT_MS,
@@ -27,20 +27,14 @@ static CANDIDATE_THEMES: std::sync::LazyLock<Vec<CandidateTheme>> =
             .expect("candidate theme catalogue should be valid JSON")
     });
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateColors {
-    #[garde(custom(valid_hex_color))]
     pub background: String,
-    #[garde(custom(valid_hex_color))]
     pub foreground: String,
-    #[garde(custom(valid_hex_color))]
     pub border: String,
-    #[garde(custom(valid_hex_color))]
     pub accent: String,
-    #[garde(custom(valid_hex_color))]
     pub selection: String,
-    #[garde(custom(valid_hex_color))]
     pub muted: String,
 }
 
@@ -66,25 +60,17 @@ pub enum CandidateLayout {
     Vertical,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateUiConfig {
-    #[garde(skip)]
     pub layout: CandidateLayout,
-    #[garde(range(min = MIN_CANDIDATES_PER_PAGE, max = MAX_CANDIDATES_PER_PAGE))]
     pub candidates_per_page: u8,
-    #[garde(dive)]
     pub colors: CandidateColors,
-    #[garde(dive)]
     pub dark_colors: CandidateColors,
-    #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
     pub enter_ms: u16,
-    #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
     pub exit_ms: u16,
-    #[garde(range(max = MAX_CANDIDATE_HIGHLIGHT_MS))]
     pub highlight_ms: u16,
     /// Whether resting the pointer on a candidate opens its action menu.
-    #[garde(skip)]
     pub candidate_menu_enabled: bool,
 }
 
@@ -128,26 +114,75 @@ impl Default for CandidateTagConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Validate)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPreferences {
-    #[garde(dive)]
     pub candidate_ui: CandidateUiConfig,
-    #[garde(skip)]
     pub candidate_tags: CandidateTagConfig,
 }
 
-fn valid_hex_color(value: &str, _: &()) -> garde::Result {
-    let Some(hex) = value.strip_prefix('#') else {
-        return Err(garde::Error::new("expected a hexadecimal color"));
-    };
-    if matches!(hex.len(), 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+impl Validate for CandidateColors {
+    fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("background", &self.background),
+            ("foreground", &self.foreground),
+            ("border", &self.border),
+            ("accent", &self.accent),
+            ("selection", &self.selection),
+            ("muted", &self.muted),
+        ] {
+            if !is_hex_color(value) {
+                return Err(format!("{name}: expected a hexadecimal color"));
+            }
+        }
         Ok(())
-    } else {
-        Err(garde::Error::new("expected a hexadecimal color"))
     }
 }
 
+impl Validate for CandidateUiConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !(MIN_CANDIDATES_PER_PAGE..=MAX_CANDIDATES_PER_PAGE).contains(&self.candidates_per_page)
+        {
+            return Err(format!(
+                "candidates_per_page: must be {MIN_CANDIDATES_PER_PAGE} to {MAX_CANDIDATES_PER_PAGE}"
+            ));
+        }
+        self.colors
+            .validate()
+            .map_err(|message| format!("colors.{message}"))?;
+        self.dark_colors
+            .validate()
+            .map_err(|message| format!("dark_colors.{message}"))?;
+        for (name, value, max) in [
+            ("enter_ms", self.enter_ms, MAX_CANDIDATE_ANIMATION_MS),
+            ("exit_ms", self.exit_ms, MAX_CANDIDATE_ANIMATION_MS),
+            (
+                "highlight_ms",
+                self.highlight_ms,
+                MAX_CANDIDATE_HIGHLIGHT_MS,
+            ),
+        ] {
+            if value > max {
+                return Err(format!("{name}: greater than {max}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Validate for UiPreferences {
+    fn validate(&self) -> Result<(), String> {
+        self.candidate_ui
+            .validate()
+            .map_err(|message| format!("candidate_ui.{message}"))
+    }
+}
+
+fn is_hex_color(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
 /// Reads `ui.json`. `Ok(None)` means the file does not exist yet, which is not
 /// an error — the caller falls back to defaults.
 pub fn read(root: &DataRoot) -> Result<Option<UiPreferences>, UiError> {

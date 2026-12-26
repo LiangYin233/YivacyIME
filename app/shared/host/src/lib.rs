@@ -16,7 +16,7 @@ pub mod process;
 pub mod ui_contracts;
 
 pub use config::{EngineConfig, RuntimeConfig, ServerParameters, is_debug_log_level};
-pub use config_file::ConfigError;
+pub use config_file::{ConfigError, Validate};
 pub(crate) use data_root::database_identity;
 pub use data_root::{DataRoot, default_data_dir};
 pub use data_transaction::{

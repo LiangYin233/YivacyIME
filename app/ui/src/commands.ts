@@ -66,7 +66,11 @@ export type CandidateCommands = {
   candidate_finish_exit: { generation: number };
 };
 
+type PopupPointer = { kind: "move" | "down" | "up" | "leave"; x: number; y: number };
+
 export type TauriEvents = {
+  "candidate-pointer": PopupPointer;
+  "candidate-menu-pointer": PopupPointer;
   "candidate-snapshot": CandidateSnapshot;
   "candidate-append": CandidateAppendEvent;
   "candidate-state": CandidateStateEvent;

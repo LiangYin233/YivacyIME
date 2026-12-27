@@ -194,19 +194,11 @@ impl ITfTextEditSink_Impl for TextLayoutSink_Impl {
             let Ok(comp_range) = (unsafe { active_composition.GetRange() }) else {
                 return Ok(());
             };
-            let Ok(sel_range) = default_selection_range(context, ecreadonly) else {
-                return Ok(());
-            };
-            let outside = unsafe {
-                let start_cmp = sel_range
-                    .CompareStart(ecreadonly, &comp_range, TF_ANCHOR_START)
-                    .unwrap_or(0);
-                let end_cmp = sel_range
-                    .CompareEnd(ecreadonly, &comp_range, TF_ANCHOR_END)
-                    .unwrap_or(0);
-                start_cmp < 0 || end_cmp > 0
-            };
-            if outside && let Some(state) = self.state.upgrade() {
+            if matches!(
+                selection_in_composition(context, ecreadonly, &comp_range),
+                Ok(false)
+            ) && let Some(state) = self.state.upgrade()
+            {
                 state.end_session(
                     Some(self.context_key),
                     super::composition::EndSessionDisposition::TeardownCached,
@@ -216,6 +208,19 @@ impl ITfTextEditSink_Impl for TextLayoutSink_Impl {
             }
             Ok(())
         })
+    }
+}
+
+fn selection_in_composition(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+) -> windows::core::Result<bool> {
+    let selection = default_selection_range(context, ec)?;
+    // SAFETY: both ranges belong to the context locked by this edit cookie.
+    unsafe {
+        Ok(selection.CompareStart(ec, range, TF_ANCHOR_START)? >= 0
+            && selection.CompareEnd(ec, range, TF_ANCHOR_END)? <= 0)
     }
 }
 
@@ -487,6 +492,10 @@ impl EditKind {
 
     fn force_async(self) -> bool {
         matches!(self, Self::Teardown | Self::Update { force_async: true })
+    }
+
+    fn place_commit_caret(self, selection_inside: impl FnOnce() -> bool) -> bool {
+        !self.is_teardown() || selection_inside()
     }
 }
 
@@ -784,10 +793,10 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
 
     if let Some(commit) = &edit.commit {
         let commit_utf16: Vec<u16> = commit.encode_utf16().collect();
-        return finish_composition(ec, context, composition, &current, Some(&commit_utf16));
+        return finish_composition(ec, request, &current, Some(&commit_utf16));
     }
     if edit.end_composition {
-        return finish_composition(ec, context, composition, &current, None);
+        return finish_composition(ec, request, &current, None);
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
     let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
@@ -818,17 +827,23 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
 
 fn finish_composition(
     ec: u32,
-    context: &ITfContext,
-    composition: &RefCell<CompositionSlot>,
+    request: &EditRequest,
     current: &ITfComposition,
     commit: Option<&[u16]>,
 ) -> windows::core::Result<()> {
+    let context = &request.context;
     let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    // Teardown can run after the user has already moved the caret. Check the
+    // live selection before SetText changes the range endpoints.
+    let place_caret = commit.is_some()
+        && request.kind.place_commit_caret(|| {
+            matches!(selection_in_composition(context, ec, &range), Ok(true))
+        });
     clear_display_attribute(context, ec, &range);
     unsafe {
         range.SetText(ec, 0, commit.unwrap_or(&[]))?;
     }
-    if commit.is_some() {
+    if place_caret {
         tsf_result("Range.Collapse(commit)", unsafe {
             range.Collapse(ec, TF_ANCHOR_END)
         })?;
@@ -837,7 +852,7 @@ fn finish_composition(
             set_selection_range(context, ec, range),
         )?;
     }
-    composition.borrow_mut().composition = None;
+    request.composition.borrow_mut().composition = None;
     tsf_result("Composition.EndComposition", unsafe {
         current.EndComposition(ec)
     })

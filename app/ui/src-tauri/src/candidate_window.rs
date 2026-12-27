@@ -149,7 +149,7 @@ pub(crate) fn candidate_content_size(
         && let Err(error) = crate::candidate_native::bind(&window, target)
     {
         crate::candidate_menu::hide(&app);
-        let _ = set_candidate_window_visible(&window, false);
+        let _ = hide_popup(&window);
         return Err(error);
     }
     show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
@@ -289,29 +289,26 @@ pub(crate) fn start_candidate_client(_app: AppHandle, _state: CandidateState) {}
 fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: CandidatePipeEvent) {
     let target = app.clone();
     let current = state.clone();
-    let _ = app.run_on_main_thread(move || {
-        crate::candidate_menu::record_host_window();
-        match event {
-            CandidatePipeEvent::Connection(sender) => {
-                let reason = if sender.is_some() {
-                    "engine_reconnected"
-                } else {
-                    "engine_disconnected"
-                };
-                let revision = current
-                    .routing()
-                    .ok()
-                    .and_then(|mut routing| routing.set_server(sender));
-                if let Some(revision) = revision {
-                    log::debug!("candidate window hidden reason={reason}");
-                    if let Ok(window) = candidate_window(&target) {
-                        let _ = set_candidate_window_visible(&window, false);
-                    }
-                    emit_candidate_hide(&target, &current, revision);
+    let _ = app.run_on_main_thread(move || match event {
+        CandidatePipeEvent::Connection(sender) => {
+            let reason = if sender.is_some() {
+                "engine_reconnected"
+            } else {
+                "engine_disconnected"
+            };
+            let revision = current
+                .routing()
+                .ok()
+                .and_then(|mut routing| routing.set_server(sender));
+            if let Some(revision) = revision {
+                log::debug!("candidate window hidden reason={reason}");
+                if let Ok(window) = candidate_window(&target) {
+                    let _ = hide_popup(&window);
                 }
+                emit_candidate_hide(&target, &current, revision);
             }
-            CandidatePipeEvent::Push(push) => route_candidate_push(&target, &current, push),
         }
+        CandidatePipeEvent::Push(push) => route_candidate_push(&target, &current, push),
     });
 }
 
@@ -391,7 +388,7 @@ pub(crate) fn set_candidate_snapshot_inner(
 
 fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> tauri::Result<()> {
     state.visibility_generation.fetch_add(1, Ordering::SeqCst);
-    set_candidate_window_visible(window, true)
+    show_popup(window)
 }
 
 #[tauri::command]
@@ -407,7 +404,7 @@ fn finish_exit(app: &AppHandle, state: &CandidateState, generation: u64) -> taur
     if state.visibility_generation.load(Ordering::SeqCst) == generation
         && let Ok(window) = candidate_window(app)
     {
-        set_candidate_window_visible(&window, false)?;
+        hide_popup(&window)?;
     }
     Ok(())
 }
@@ -452,7 +449,7 @@ fn emit_candidate_state(
     };
     let (limits, hide_generation) = if should_hide && update.immediate {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
-        let _ = set_candidate_window_visible(&window, false);
+        let _ = hide_popup(&window);
         (None, None)
     } else {
         candidate_visibility_options(app, &window, state, should_hide, update.anchor)
@@ -468,30 +465,28 @@ fn emit_candidate_state(
     }
 }
 
-/// Controls the candidate surface while keeping keyboard focus in the host.
-pub(crate) fn set_candidate_window_visible(
-    window: &WebviewWindow,
-    visible: bool,
-) -> tauri::Result<()> {
-    // Keep Tao's visibility state synchronized with the native window. Calling
-    // ShowWindow directly leaves Tao's cached state hidden, allowing a later
-    // window update to hide the candidate surface again.
-    let current = window.is_visible().ok();
+/// Shows the candidate or its menu while leaving keyboard focus in the host.
+pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(windows)]
-    if !visible && let Ok(hwnd) = window.hwnd() {
-        crate::candidate_native::release_when_hidden(hwnd);
-    }
-    if current == Some(visible) {
-        return Ok(());
-    }
-    log::debug!("changing candidate window visibility current={current:?} requested={visible}");
-    let result = if visible {
-        window.show()
-    } else {
-        window.hide()
-    };
+    let result = crate::candidate_native::show(window.hwnd()?)
+        .map_err(|error| tauri::Error::Io(error.into()));
+    #[cfg(not(windows))]
+    let result = window.show();
     if let Err(error) = &result {
-        log::debug!("failed to change candidate window visibility requested={visible}: {error}");
+        log::debug!("failed to show popup: {error}");
+    }
+    result
+}
+
+/// Hides the candidate or its menu while leaving keyboard focus in the host.
+pub(super) fn hide_popup(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(windows)]
+    let result = crate::candidate_native::hide(window.hwnd()?)
+        .map_err(|error| tauri::Error::Io(error.into()));
+    #[cfg(not(windows))]
+    let result = window.hide();
+    if let Err(error) = &result {
+        log::debug!("failed to hide popup: {error}");
     }
     result
 }
@@ -510,8 +505,7 @@ fn render_candidate_snapshot(
         && let Ok(hwnd) = window.hwnd()
         && !crate::candidate_native::matches_target(hwnd, target)
     {
-        set_candidate_window_visible(&window, false)
-            .map_err(|_| UiError::new("candidate_hide_failed"))?;
+        hide_popup(&window).map_err(|_| UiError::new("candidate_hide_failed"))?;
     }
     let should_hide = snapshot_should_hide(snapshot);
     let (limits, hide_generation) =

@@ -36,7 +36,7 @@
   color: var(--candidate-muted, #8aa095);
   background: transparent;
   line-height: 1;
-  &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
+  &:not(:disabled):is(:hover, [data-hovered]) { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &:disabled { color: var(--candidate-muted, #8aa095); opacity: .42; cursor: default; }
 }
 .candidate-list-wrap { position: relative; flex: 1 1 auto; min-width: 0; isolation: isolate; }
@@ -74,12 +74,11 @@
   background: transparent;
 
   & + & { margin-left: contracts.$candidate-row-gap; }
-  &:hover, &.selected { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
+  &:hover, &[data-hovered], &.selected { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &.disabled { cursor: default; }
   &.selected .ordinal { color: var(--candidate-accent, #087744); font-weight: 600; }
 }
-.candidate-list-wrap .candidate-row.selected,
-.candidate-list-wrap .candidate-row.selected:hover { background: transparent; }
+.candidate-list-wrap .candidate-row.selected { background: transparent; }
 .ordinal { color: var(--candidate-muted, #84958d); font-size: 11px; font-variant-numeric: tabular-nums; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
 .annotation { color: var(--candidate-muted, #89a096); font-size: 10px; white-space: nowrap; }
@@ -168,7 +167,7 @@
   text-align: left;
   white-space: nowrap;
   background: transparent;
-  &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
+  &:not(:disabled):is(:hover, [data-hovered]) { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &:disabled { color: var(--candidate-muted, #8aa095); opacity: .6; cursor: default; }
 }
 /* A pinned candidate keeps its preview text but marks the pin that cancels it. */

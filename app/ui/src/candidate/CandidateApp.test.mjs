@@ -102,6 +102,58 @@ test("a new owner or UIElement rebinds even when geometry stays identical", asyn
   });
 });
 
+test("native popup input hits the visible row and pages without focusing a button", async () => {
+  await withApp({ uiConfig: { candidates_per_page: 2 } }, async ({ dom, primary }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload());
+    const pointer = (kind) => emit(dom, "candidate-pointer", { kind, x: 90, y: 48 });
+    Object.defineProperty(dom.window, "devicePixelRatio", { value: 1.5 });
+    let target = primary().querySelector('[aria-label="下一页"] polyline');
+    dom.document.elementFromPoint = (x, y) => {
+      assert.deepEqual([x, y], [60, 32]);
+      return target;
+    };
+    const focused = dom.document.activeElement;
+    await pointer("down");
+    await pointer("leave");
+    await pointer("up");
+    assert.equal(primary().querySelector(".page-indicator").textContent, "1 / 2");
+    await pointer("down");
+    await pointer("up");
+    assert.equal(primary().querySelector(".page-indicator").textContent, "2 / 2");
+    target = primary().querySelector(".candidate-row .text");
+    await pointer("move");
+    assert.ok(target.closest("[data-hovered]"));
+    await pointer("down");
+    await pointer("up");
+    await pointer("leave");
+    assert.equal(target.closest("[data-hovered]"), null);
+    assert.equal(dom.document.activeElement, focused);
+    const selections = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_select");
+    assert.deepEqual(selections.map(({ args }) => args), [{ candidateId: 13, snapshotRevision: 1 }]);
+  });
+});
+
+test("paging away while hovering clears dwell state even if pointer leaves after row unmount", async () => {
+  await withApp({ uiConfig: { candidates_per_page: 2 } }, async ({ dom, primary, dwellMs }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload());
+    const pointer = (kind) => emit(dom, "candidate-pointer", { kind, x: 20, y: 12 });
+    let target = primary().querySelector('.candidate-row[data-candidate-id="11"]');
+    dom.document.elementFromPoint = () => target;
+    await pointer("move");
+    assert.ok(target.hasAttribute("data-hovered"));
+    // Keyboard pagination unmounts row 11 before the pointer leaves the popup.
+    await emit(dom, "candidate-intent", { navigation_id: 1, nav: { page: { delta: 1 } } });
+    assert.equal(primary().querySelector('[data-candidate-id="11"]'), null);
+    target = null;
+    await pointer("leave");
+    // Returning to page 1 with the pointer outside must not open the stale menu.
+    await emit(dom, "candidate-intent", { navigation_id: 2, nav: { page: { delta: -1 } } });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, dwellMs + 80)));
+    await flushUi(2);
+    assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "candidate_menu_open"), false);
+  });
+});
+
 test("CandidateApp measures pages, navigates, appends tail, and commits only when selectable", async () => {
   await withApp({ uiConfig: { candidates_per_page: 2 } }, async ({ dom, mounted, primary }) => {
     await emit(dom, "candidate-snapshot", snapshotPayload());

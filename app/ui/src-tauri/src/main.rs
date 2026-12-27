@@ -22,8 +22,7 @@ use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };
 use crate::candidate_window::{
-    CandidateState, set_candidate_snapshot_inner, set_candidate_window_visible,
-    start_candidate_client,
+    CandidateState, hide_popup, set_candidate_snapshot_inner, start_candidate_client,
 };
 use crate::settings::{PendingSettingsSection, SettingsStateStore, UiPreferencesCache};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -192,10 +191,7 @@ fn main() {
                     window.set_always_on_top(preview_mode)?;
                     #[cfg(windows)]
                     if !preview_mode {
-                        candidate_native::observe(
-                            window.hwnd()?,
-                            candidate_native::Popup::Candidate,
-                        )?;
+                        candidate_native::install(&window, candidate_native::Popup::Candidate)?;
                     }
                     let candidate_app = app.handle().clone();
                     let candidate_state = state.clone();
@@ -235,7 +231,7 @@ fn main() {
                             .ok_or("candidate window missing")?;
                         disable_candidate_dwm_transitions(&window);
                         candidate_native::set_owner(window.hwnd()?, candidate.hwnd()?)?;
-                        candidate_native::observe(window.hwnd()?, candidate_native::Popup::Menu)?;
+                        candidate_native::install(&window, candidate_native::Popup::Menu)?;
                     }
                     let menu_app = app.handle().clone();
                     window.on_window_event(move |event| {
@@ -248,7 +244,7 @@ fn main() {
                 if preview_mode {
                     spawn_preview(app.handle().clone(), state.clone());
                 } else if let Some(window) = app.get_webview_window("candidate") {
-                    set_candidate_window_visible(&window, false)?;
+                    hide_popup(&window)?;
                 }
                 if !preview_mode {
                     start_candidate_client(app.handle().clone(), state);

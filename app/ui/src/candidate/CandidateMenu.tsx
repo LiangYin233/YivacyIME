@@ -1,4 +1,4 @@
-import { useSuppressContextMenu } from "./useSuppressContextMenu";
+import { usePopupPointer } from "./usePopupPointer";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invokeCandidate, subscribeEvent } from "../ipc";
 import { CANDIDATE_MENU_FRAME_PADDING_PX } from "../runtimeContracts";
@@ -59,7 +59,7 @@ export function CandidateMenu() {
     return appearance.layout === "vertical" ? { maxHeight: extent } : { maxWidth: extent };
   }, [target, appearance.layout]);
 
-  useSuppressContextMenu();
+  usePopupPointer("candidate-menu-pointer");
 
   useEffect(() => subscribeEvent(MENU_EVENT, setTarget, {
     onReady: () => invokeCandidate("candidate_menu_ready", undefined),

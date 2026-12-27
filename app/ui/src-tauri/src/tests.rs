@@ -2,8 +2,63 @@ macro_rules! yivacy_tests {
     (candidate_native) => {
         use super::*;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+            CWP_SKIPDISABLED, ChildWindowFromPointEx, CreateWindowExW, DestroyWindow,
+            WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WS_CHILD, WS_POPUP, WS_VISIBLE,
         };
+
+        thread_local! {
+            static ACTIVATED: Cell<bool> = const { Cell::new(false) };
+            static LEAKED_INPUT: Cell<bool> = const { Cell::new(false) };
+            static POINTER_EVENTS: RefCell<Vec<(usize, PopupPointer)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        unsafe extern "system" fn track_inner(
+            hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+        ) -> LRESULT {
+            if msg == WM_ACTIVATE && wp.0 as u16 != WA_INACTIVE as u16 {
+                ACTIVATED.set(true);
+            }
+            if matches!(
+                msg,
+                WM_LBUTTONDOWN
+                    | WM_LBUTTONDBLCLK
+                    | WM_LBUTTONUP
+                    | WM_RBUTTONDOWN
+                    | WM_RBUTTONDBLCLK
+                    | WM_RBUTTONUP
+                    | WM_MBUTTONDOWN
+                    | WM_MBUTTONDBLCLK
+                    | WM_MBUTTONUP
+                    | WM_XBUTTONDOWN
+                    | WM_XBUTTONDBLCLK
+                    | WM_XBUTTONUP
+                    | WM_CONTEXTMENU
+            ) {
+                LEAKED_INPUT.set(true);
+            }
+            if msg == WM_DESTROY {
+                // SAFETY: remove our own test subclass on window destruction.
+                let _ = unsafe { RemoveWindowSubclass(hwnd, Some(track_inner), id) };
+            }
+            // SAFETY: forward the original subclass arguments.
+            unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+        }
+
+        fn observe_popup(window: HWND, popup: Popup) {
+            // SAFETY: the test owns the window and both subclasses on this thread.
+            unsafe {
+                // Install inner observer before `observe` so comctl32 runs `window_proc`
+                // first and any unswallowed button message reaches `track_inner`.
+                SetWindowSubclass(window, Some(track_inner), 2, 0).ok().unwrap();
+                for _ in 0..2 {
+                    CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
+                        WS_CHILD | WS_VISIBLE, 0, 0, 8, 8, Some(window), None, None, None).unwrap();
+                }
+                observe(window, popup, Rc::new(move |event| {
+                    POINTER_EVENTS.with_borrow_mut(|events| events.push((popup as usize, event)));
+                })).unwrap();
+            }
+        }
 
         #[test]
         fn light_dismiss_tracks_only_visible_changes() {
@@ -38,8 +93,8 @@ macro_rules! yivacy_tests {
             use windows::Win32::System::Threading::GetCurrentThreadId;
             use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
             use windows::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
+                DispatchMessageW, HTCLIENT, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+                WINEVENT_OUTOFCONTEXT,
             };
             thread_local! {
                 static EVENTS: std::cell::RefCell<Vec<(HWND, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -47,27 +102,66 @@ macro_rules! yivacy_tests {
             unsafe extern "system" fn record(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
                 EVENTS.with_borrow_mut(|events| events.push((hwnd, event)));
             }
+            ACTIVATED.set(false);
+            LEAKED_INPUT.set(false);
             // SAFETY: observe only this test thread and display a nonactivating, offscreen popup.
             unsafe {
                 let window = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
                     WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
-                observe(window, Popup::Candidate).unwrap();
+                observe_popup(window, Popup::Candidate);
                 let menu = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
                     WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
                 set_owner(menu, window).unwrap();
-                observe(menu, Popup::Menu).unwrap();
+                observe_popup(menu, Popup::Menu);
                 let hook = SetWinEventHook(EVENT_OBJECT_IME_SHOW, EVENT_OBJECT_IME_CHANGE,
                     None, Some(record), std::process::id(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
                 assert!(!hook.is_invalid());
-                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-                let _ = ShowWindow(menu, SW_SHOWNOACTIVATE);
+                for (popup, hwnd) in [(Popup::Candidate, window), (Popup::Menu, menu)] {
+                    show(hwnd).unwrap();
+                    assert!(IsWindowVisible(hwnd).as_bool());
+                    let point = windows::Win32::Foundation::POINT { x: 3, y: 5 };
+                    assert_eq!(ChildWindowFromPointEx(hwnd, point, CWP_SKIPDISABLED), hwnd);
+                    for click in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
+                        let hit = LPARAM(((click << 16) | HTCLIENT) as isize);
+                        let result = SendMessageW(hwnd, WM_MOUSEACTIVATE, Some(WPARAM(hwnd.0 as usize)), Some(hit));
+                        assert_eq!(result, LRESULT(MA_NOACTIVATE as isize));
+                    }
+                    POINTER_EVENTS.take();
+                    // Press-without-move still arms leave tracking, and non-left clicks are swallowed.
+                    for msg in [
+                        WM_LBUTTONDOWN,
+                        WM_LBUTTONDBLCLK,
+                        WM_LBUTTONUP,
+                        WM_RBUTTONDOWN,
+                        WM_RBUTTONUP,
+                        WM_MBUTTONDOWN,
+                        WM_XBUTTONDOWN,
+                        WM_CONTEXTMENU,
+                        WM_MOUSEMOVE,
+                        WM_MOUSELEAVE,
+                    ] {
+                        SendMessageW(hwnd, msg, None, Some(LPARAM((5 << 16) | 3)));
+                        if msg == WM_LBUTTONDOWN {
+                            assert!(with_slot(popup, |slot| slot.tracking.get()));
+                        }
+                    }
+                    assert!(!with_slot(popup, |slot| slot.tracking.get()));
+                    assert_eq!(POINTER_EVENTS.take(), ["down", "down", "up", "move", "leave"].map(|kind| {
+                        (popup as usize, PopupPointer { kind, x: 3, y: 5 })
+                    }));
+                }
                 for _ in 0..2 {
                     SetWindowPos(window, None, -29999, -30000, 12, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
                     SetWindowPos(menu, None, -29995, -30000, 10, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
                 }
-                let _ = ShowWindow(menu, SW_HIDE);
+                POINTER_EVENTS.take();
+                hide(menu).unwrap();
                 assert_eq!(GetWindow(menu, GW_OWNER).unwrap(), window);
-                let _ = ShowWindow(window, SW_HIDE);
+                hide(window).unwrap();
+                assert_eq!(POINTER_EVENTS.take(), [
+                    (1, PopupPointer { kind: "leave", x: 0, y: 0 }),
+                    (0, PopupPointer { kind: "leave", x: 0, y: 0 }),
+                ]);
                 let mut msg = MSG::default();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
                 while std::time::Instant::now() < deadline {
@@ -78,6 +172,8 @@ macro_rules! yivacy_tests {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 assert!(UnhookWinEvent(hook).as_bool());
+                assert!(!ACTIVATED.take(), "a popup activated during show, resize or hide");
+                assert!(!LEAKED_INPUT.take(), "a mouse button or context menu leaked to DefSubclassProc");
                 assert_eq!(EVENTS.take(), [
                     (window, EVENT_OBJECT_IME_SHOW), (menu, EVENT_OBJECT_IME_SHOW),
                     (window, EVENT_OBJECT_IME_CHANGE), (menu, EVENT_OBJECT_IME_CHANGE),
@@ -94,10 +190,11 @@ macro_rules! yivacy_tests {
             use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
             use windows::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, GetMessageW, MSG, PostMessageW, SetTimer, WM_CLOSE, WM_TIMER,
+                DispatchMessageW, GW_HWNDPREV, GetMessageW, HWND_BOTTOM, MSG, PostMessageW,
+                SW_SHOWNOACTIVATE, SetTimer, ShowWindow, WM_CLOSE, WM_TIMER,
             };
             const HOST: &str = "YIVACY_TEST_POPUP_HOST";
-            // SAFETY: each process creates and destroys its own hidden windows.
+            // SAFETY: each process creates and destroys its own offscreen windows.
             unsafe {
                 let create = || {
                     CreateWindowExW(
@@ -105,8 +202,8 @@ macro_rules! yivacy_tests {
                         w!("STATIC"),
                         None,
                         WS_POPUP,
-                        0,
-                        0,
+                        -30000,
+                        -30000,
                         10,
                         10,
                         None,
@@ -118,6 +215,7 @@ macro_rules! yivacy_tests {
                 };
                 if std::env::var_os(HOST).is_some() {
                     let host = create();
+                    let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
                     println!("\nhwnd={}", host.0 as usize);
                     std::io::stdout().flush().unwrap();
                     let mut msg = MSG::default();
@@ -142,7 +240,14 @@ macro_rules! yivacy_tests {
                 let first = HWND(raw as *mut _);
                 let second = create();
                 let window = create();
-                observe(window, Popup::Candidate).unwrap();
+                observe_popup(window, Popup::Candidate);
+                let menu = create();
+                set_owner(menu, window).unwrap();
+                observe_popup(menu, Popup::Menu);
+                let is_above = |popup, owner| {
+                    std::iter::successors(Some(owner), |&hwnd| GetWindow(hwnd, GW_HWNDPREV).ok())
+                        .any(|hwnd| hwnd == popup)
+                };
                 let target = CandidateTarget {
                     owner: first.0 as u32,
                     source: second.0 as u32,
@@ -152,8 +257,45 @@ macro_rules! yivacy_tests {
                 SetPropW(second, w!("YivacyIME.Grant"), Some(HANDLE(7usize as *mut _))).unwrap();
                 SetPropW(second, w!("YivacyIME.Owner"), Some(HANDLE(first.0))).unwrap();
                 assert!(permitted(target));
+                ACTIVATED.set(false);
+                LEAKED_INPUT.set(false);
+                // A foreign owner links the two input queues. Exercise repeated
+                // compositions without transiently activating the popup.
+                for _ in 0..2 {
+                    // A reused popup can be behind the next host before binding.
+                    SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE).unwrap();
+                    attach(window, first, target).unwrap();
+                    show(window).unwrap();
+                    assert!(IsWindowVisible(window).as_bool());
+                    assert!(matches_target(window, target));
+                    assert!(is_above(window, first), "candidate is behind its host");
+                    show(menu).unwrap();
+                    assert!(is_above(menu, window), "menu is behind the candidate");
+                    hide(menu).unwrap();
+                    hide(window).unwrap();
+                    assert!(!IsWindowVisible(window).as_bool());
+                    assert!(GetWindow(window, GW_OWNER).is_err());
+                    assert!(!ACTIVATED.take(), "owned candidate stole focus");
+                }
+                // A topmost owner temporarily elevates owned popups; hiding must not
+                // leave permanent WS_EX_TOPMOST behind for later normal hosts.
+                let topmost = CreateWindowExW(
+                    WS_EX_TOPMOST, w!("STATIC"), None, WS_POPUP,
+                    -30000, -30000, 10, 10, None, None, None, None,
+                ).unwrap();
+                let _ = ShowWindow(topmost, SW_SHOWNOACTIVATE);
+                attach(window, topmost, CandidateTarget { owner: topmost.0 as u32, ..target }).unwrap();
+                show(window).unwrap();
+                show(menu).unwrap();
+                assert!(is_above(window, topmost), "candidate is behind topmost host");
+                assert!(is_above(menu, window), "menu is behind topmost candidate");
+                hide(menu).unwrap();
+                hide(window).unwrap();
+                assert!(!is_topmost(window));
+                assert!(!is_topmost(menu));
+                DestroyWindow(topmost).unwrap();
                 attach(window, first, target).unwrap();
-                assert!(matches_target(window, target));
                 RemovePropW(second, w!("YivacyIME.Grant")).unwrap();
                 RemovePropW(second, w!("YivacyIME.Owner")).unwrap();
                 assert!(!permitted(target));
@@ -176,11 +318,11 @@ macro_rules! yivacy_tests {
                         ..target
                     }
                 ));
-                release_when_hidden(window);
+                hide(window).unwrap();
                 assert!(GetWindow(window, GW_OWNER).is_err());
                 assert!(GetPropW(window, ELEMENT).0.is_null());
                 assert!(GetPropW(window, SOURCE).0.is_null());
-                for hwnd in [window, second] {
+                for hwnd in [menu, window, second] {
                     DestroyWindow(hwnd).unwrap();
                 }
             }

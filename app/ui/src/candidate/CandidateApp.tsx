@@ -1,4 +1,4 @@
-import { useSuppressContextMenu } from "./useSuppressContextMenu";
+import { usePopupPointer } from "./usePopupPointer";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   candidateAppearanceStyle,
@@ -70,6 +70,9 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
   const listRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLSpanElement>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
+  if (hoveredId !== null && !page.some((item) => item.id === hoveredId)) {
+    setHoveredId(null);
+  }
 
   // Resting the pointer on a candidate opens its action menu; leaving the row
   // or receiving a newer snapshot cancels the pending dwell. Correction
@@ -203,7 +206,7 @@ export function CandidateApp() {
   const menuEnabled = loadedAppearance?.candidate_menu_enabled ?? DEFAULT_CANDIDATE_UI.candidate_menu_enabled;
   const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);
-  useSuppressContextMenu();
+  usePopupPointer("candidate-pointer");
   const [state, dispatch] = useReducer(candidateReducer, undefined, initialCandidateState);
   const {
     snapshot,

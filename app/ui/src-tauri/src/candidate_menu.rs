@@ -13,6 +13,7 @@ use crate::candidate_geometry::{
     apply_popup_geometry, area_height, area_width, beside_position, candidate_surface_rect,
     menu_size_within_candidate, work_area_for_rect,
 };
+use crate::candidate_window::{hide_popup, show_popup};
 use crate::error::UiError;
 use crate::settings::UiPreferencesCache;
 use crate::ui_preferences::CandidateLayout;
@@ -262,7 +263,7 @@ pub(crate) fn candidate_menu_size(
     if !can_open(&app, &candidate, &target) {
         return Ok(());
     }
-    show_menu(&app, &window)?;
+    show_popup(&window).map_err(|_| UiError::new("candidate_menu_show_failed"))?;
     #[cfg(windows)]
     outside_click::watch(&window, &candidate);
     Ok(())
@@ -271,41 +272,12 @@ pub(crate) fn candidate_menu_size(
 /// Hides the menu and stops watching for the click that dismisses it.
 pub(crate) fn hide(app: &AppHandle) {
     dispatch().hide();
-    let window = menu_window(app).ok();
-    let was_open = window
-        .as_ref()
-        .is_some_and(|w| w.is_visible().unwrap_or(false));
-    if was_open && let Some(window) = window {
-        let _ = window.hide();
+    if let Ok(window) = menu_window(app) {
+        let _ = hide_popup(&window);
     }
     #[cfg(windows)]
     outside_click::unwatch();
-    #[cfg(windows)]
-    if was_open {
-        focus::restore_host_window(app);
-    }
 }
-
-/// Remembers the window the user is typing in, so focus can return to it.
-#[cfg(windows)]
-pub(crate) fn record_host_window() {
-    focus::record_host_window();
-}
-
-#[cfg(windows)]
-fn show_menu(app: &AppHandle, window: &WebviewWindow) -> Result<(), UiError> {
-    focus::show_without_stealing_focus(app, window)
-}
-
-#[cfg(not(windows))]
-fn show_menu(_app: &AppHandle, window: &WebviewWindow) -> Result<(), UiError> {
-    window
-        .show()
-        .map_err(|_| UiError::new("candidate_menu_show_failed"))
-}
-
-#[cfg(windows)]
-mod focus;
 
 #[cfg(windows)]
 mod outside_click;

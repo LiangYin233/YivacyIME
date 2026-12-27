@@ -38,6 +38,28 @@ async function openMenu(dom, payload) {
   await flushUi();
 }
 
+test("native menu input acts only on the button pressed and released in the same opening", async () => {
+  const { dom, mounted } = await mountMenu();
+  try {
+    const pointer = (kind) => act(async () => dom.bridge.emit("candidate-menu-pointer", { kind, x: 20, y: 12 }));
+    dom.document.elementFromPoint = () => mounted.container.querySelector(".candidate-menu-item");
+    await openMenu(dom, target);
+    await pointer("down");
+    await openMenu(dom, { ...target, menu_id: 8 });
+    await pointer("up");
+    await pointer("down");
+    await pointer("up");
+    await openMenu(dom, { ...target, menu_id: 9, actionable: false });
+    await pointer("down");
+    await pointer("up");
+    const actions = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_action");
+    assert.deepEqual(actions.map(({ args }) => args), [{ candidateId: 12, snapshotRevision: 4, action: "block" }]);
+  } finally {
+    await mounted.unmount();
+    await dom.cleanup();
+  }
+});
+
 test("CandidateMenu reports readiness after installing its listener and forwards actions", async () => {
   const installed = Promise.withResolvers();
   let registered = () => {};

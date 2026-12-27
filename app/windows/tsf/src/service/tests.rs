@@ -570,6 +570,14 @@ macro_rules! yivacy_tests {
                 assert_eq!(kind.is_teardown(), teardown);
                 assert_eq!(kind.force_async(), force_async);
             }
+            // A queued teardown must leave a new selection in the document alone.
+            assert!(!EditKind::Teardown.place_commit_caret(|| false));
+            assert!(EditKind::Teardown.place_commit_caret(|| true));
+            for force_async in [false, true] {
+                assert!(EditKind::Update { force_async }.place_commit_caret(|| {
+                    panic!("explicit commits do not need a selection query")
+                }));
+            }
             // Anchor refreshes skip destroyed compositions, our own edit sessions,
             // and a refresh that is already pending.
             for (layout_code, composing, in_own_edit, pending, expected) in [

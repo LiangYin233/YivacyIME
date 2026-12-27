@@ -338,8 +338,7 @@ impl CandidatePresenter {
     }
 
     pub(super) fn set_active_context(&self, document_manager: Option<ITfDocumentMgr>) {
-        let old = self.document_manager.replace(document_manager);
-        drop(old);
+        super::replace_slot(&self.document_manager, document_manager);
     }
 
     fn host_ui(&self) -> bool {
@@ -361,8 +360,8 @@ impl CandidatePresenter {
         }
         // GetWnd can reenter TSF. Do not hold a registration borrow across it.
         let owner = owner();
-        let mut slot = self.registration.borrow_mut();
-        let Some(reg) = slot.as_mut().filter(|_| self.lifetime_id.get() == lifetime) else {
+        let slot = self.registration.borrow();
+        let Some(reg) = slot.as_ref().filter(|_| self.lifetime_id.get() == lifetime) else {
             return CandidatePresentation::Hidden;
         };
         if !reg.custom_ui {
@@ -536,38 +535,36 @@ impl CandidatePresenter {
         }
     }
 
-    pub(super) fn show_host_ui(&self, show: bool) {
-        let changed = self
-            .registration
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|reg| std::mem::replace(&mut reg.custom_ui, show) != show);
-        if !changed {
-            return;
-        }
+    fn show_host_ui(&self, show: bool) {
+        // Release the registration borrow before UpdateUIElement can reenter.
+        let popup = {
+            let mut slot = self.registration.borrow_mut();
+            let Some(reg) = slot.as_mut().filter(|reg| reg.custom_ui != show) else {
+                return;
+            };
+            reg.custom_ui = show;
+            reg.popup
+        };
         if show {
             self.epoch.set(self.epoch.get().wrapping_add(1));
         } else {
-            if let Some(popup) = self
-                .registration
-                .borrow()
-                .as_ref()
-                .and_then(|reg| reg.popup)
-            {
+            if let Some(popup) = popup {
                 popup.revoke();
             }
             self.notify_ui(UPDATED);
         }
         self.presentation_dirty.set(true);
-        if let Some(waker) = self.waker.get() {
-            let _ = waker.wake();
-        }
+        self.wake();
     }
 
     fn queue_host_action(&self, action: LocalCandidateAction) {
         self.actions
             .borrow_mut()
             .push_back((self.epoch.get(), action));
+        self.wake();
+    }
+
+    fn wake(&self) {
         if let Some(waker) = self.waker.get() {
             let _ = waker.wake();
         }

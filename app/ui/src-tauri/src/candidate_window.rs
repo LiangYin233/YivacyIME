@@ -12,7 +12,7 @@ use crate::candidate_pipe::{CandidateRouting, RoutingError};
 use crate::error::UiError;
 use crate::settings::UiPreferencesCache;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 #[cfg(windows)]
@@ -22,9 +22,18 @@ use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, Scr
 
 #[derive(Clone, Default)]
 pub(crate) struct CandidateState {
-    pub(crate) routing: Arc<Mutex<CandidateRouting>>,
+    routing: Arc<Mutex<CandidateRouting>>,
     visibility_generation: Arc<AtomicU64>,
     display_limits: Arc<Mutex<Option<CandidateWindowLimits>>>,
+}
+
+impl CandidateState {
+    pub(super) fn routing(&self) -> Result<MutexGuard<'_, CandidateRouting>, UiError> {
+        self.routing.lock().map_err(|error| {
+            log::debug!("failed to lock candidate routing state: {error}");
+            UiError::new("state_lock")
+        })
+    }
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -62,9 +71,9 @@ fn update_display_limits(
         .display_limits
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
-    let changed = last_limits.is_some_and(|previous| previous != limits);
-    *last_limits = Some(limits);
-    Ok(changed)
+    Ok(last_limits
+        .replace(limits)
+        .is_some_and(|previous| previous != limits))
 }
 
 pub(crate) fn current_display_limits(
@@ -72,8 +81,7 @@ pub(crate) fn current_display_limits(
     state: &CandidateState,
 ) -> Option<CandidateWindowLimits> {
     let anchor = state
-        .routing
-        .lock()
+        .routing()
         .ok()
         .and_then(|routing| routing.snapshot().map(|snapshot| snapshot.anchor))
         .unwrap_or_default();
@@ -86,10 +94,7 @@ pub(crate) fn get_candidate_snapshot(
     state: State<'_, CandidateState>,
 ) -> Result<Option<CandidateView<CandidateSnapshot>>, UiError> {
     let (snapshot, native_revision, snapshot_revision) = {
-        let routing = state
-            .routing
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
+        let routing = state.routing()?;
         let Some(snapshot) = routing.snapshot().cloned() else {
             return Ok(None);
         };
@@ -121,19 +126,15 @@ pub(crate) fn candidate_content_size(
 ) -> Result<bool, UiError> {
     let window = candidate_window(&app)?;
     let (anchor, target) = {
-        let routing = state
-            .routing
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
-        if !candidate_content_size_is_current(
+        let routing = state.routing()?;
+        let Some(snapshot) = measured_snapshot(
             routing.snapshot(),
             routing.layout_revision(),
             routing.revision(),
             revision,
-        ) {
+        ) else {
             return Ok(false);
-        }
-        let snapshot = routing.snapshot().expect("current visible snapshot");
+        };
         (snapshot.anchor, snapshot.target)
     };
     let display = candidate_display(&window, anchor)?;
@@ -155,7 +156,7 @@ pub(crate) fn candidate_content_size(
     Ok(true)
 }
 
-/// Reports whether a size report still measures the page the window shows.
+/// Returns the visible snapshot if this size report still measures its layout.
 ///
 /// A report stays current for as long as its revision falls inside the open
 /// layout generation. Replacing the candidates, changing presentation metadata
@@ -163,15 +164,17 @@ pub(crate) fn candidate_content_size(
 /// from a previous input is rejected. A tail append only extends the list, so
 /// the page measured before the tail arrived keeps its validity and the window
 /// opens while the bridge is still streaming the remaining rows.
-pub(crate) fn candidate_content_size_is_current(
+fn measured_snapshot(
     current: Option<&CandidateSnapshot>,
     layout_revision: u64,
     current_revision: u64,
     measured_revision: u64,
-) -> bool {
-    layout_revision <= measured_revision
-        && measured_revision <= current_revision
-        && current.is_some_and(|snapshot| snapshot.visible && !snapshot.candidates.is_empty())
+) -> Option<&CandidateSnapshot> {
+    current.filter(|snapshot| {
+        (layout_revision..=current_revision).contains(&measured_revision)
+            && snapshot.visible
+            && !snapshot.candidates.is_empty()
+    })
 }
 
 /// Reports whether the window should send timing marks for a host comparison.
@@ -193,9 +196,7 @@ pub(crate) fn candidate_select(
     snapshot_revision: u64,
 ) -> Result<(), UiError> {
     state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?
+        .routing()?
         .send_candidate_select(candidate_id, snapshot_revision)
         .map_err(routing_error)
 }
@@ -210,9 +211,7 @@ pub(crate) fn candidate_viewport(
     viewport: CandidateViewport,
 ) -> Result<(), UiError> {
     state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?
+        .routing()?
         .send_candidate_viewport(viewport)
         .map_err(routing_error)
 }
@@ -227,9 +226,7 @@ pub(crate) fn candidate_action(
     action: CandidateAction,
 ) -> Result<(), UiError> {
     let sent = state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?
+        .routing()?
         .send_candidate_action(candidate_id, snapshot_revision, action)
         .map_err(routing_error);
     crate::candidate_menu::hide(&app);
@@ -295,132 +292,92 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
     let _ = app.run_on_main_thread(move || {
         crate::candidate_menu::record_host_window();
         match event {
-            CandidatePipeEvent::Connected(sender) => {
-                let cleared = current
-                    .routing
-                    .lock()
-                    .map(|mut routing| routing.connected(sender))
-                    .unwrap_or(false);
-                if cleared {
-                    log::debug!("candidate window hidden reason=engine_reconnected");
-                    emit_candidate_hide_current(&target, &current);
+            CandidatePipeEvent::Connection(sender) => {
+                let reason = if sender.is_some() {
+                    "engine_reconnected"
+                } else {
+                    "engine_disconnected"
+                };
+                let revision = current
+                    .routing()
+                    .ok()
+                    .and_then(|mut routing| routing.set_server(sender));
+                if let Some(revision) = revision {
+                    log::debug!("candidate window hidden reason={reason}");
+                    if let Ok(window) = candidate_window(&target) {
+                        let _ = set_candidate_window_visible(&window, false);
+                    }
+                    emit_candidate_hide(&target, &current, revision);
                 }
             }
-            CandidatePipeEvent::Push(push) => match push {
-                UiPush::Append { candidates } => {
-                    let revision = current
-                        .routing
-                        .lock()
-                        .ok()
-                        .and_then(|mut routing| routing.append_candidates(&candidates));
-                    if let Some(native_revision) = revision {
-                        #[derive(serde::Serialize, Clone)]
-                        struct Append {
-                            candidates: Vec<yivacy_ipc::CandidateItem>,
-                            native_revision: u64,
-                        }
-                        if let Ok(window) = candidate_window(&target) {
-                            let _ = window.emit(
-                                "candidate-append",
-                                Append {
-                                    candidates,
-                                    native_revision,
-                                },
-                            );
-                        }
-                    }
-                }
-                UiPush::Snapshot(snapshot) => {
-                    let result = current.routing.lock().map(|mut routing| {
-                        routing
-                            .apply_snapshot(&snapshot)
-                            .then(|| routing.snapshot_revision())
-                    });
-                    match result {
-                        Ok(Some(revision)) => {
-                            if let Err(error) =
-                                render_candidate_snapshot(&target, &current, &snapshot, revision)
-                            {
-                                log::warn!(
-                                    "failed to apply candidate snapshot code={}",
-                                    error.code
-                                );
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            log::debug!("failed to lock candidate routing state: {error}")
-                        }
-                    }
-                }
-                UiPush::State(state) => {
-                    let state_update = current.routing.lock().ok().and_then(|mut routing| {
-                        let native_revision = routing.apply_state(state)?;
-                        let should_hide =
-                            !state.visible || routing.snapshot().is_some_and(snapshot_should_hide);
-                        Some((native_revision, should_hide))
-                    });
-                    if let Some((native_revision, should_hide)) = state_update {
-                        crate::candidate_menu::hide(&target);
-                        let Ok(window) = candidate_window(&target) else {
-                            return;
-                        };
-                        let (limits, hide_generation) = if should_hide && state.immediate {
-                            current.visibility_generation.fetch_add(1, Ordering::SeqCst);
-                            let _ = set_candidate_window_visible(&window, false);
-                            (None, None)
-                        } else {
-                            candidate_visibility_options(
-                                &target,
-                                &window,
-                                &current,
-                                should_hide,
-                                state.anchor,
-                            )
-                        };
-                        let _ = window.emit(
-                            "candidate-state",
-                            CandidateStateEvent {
-                                state,
-                                native_revision,
-                                limits,
-                                hide_generation,
-                            },
-                        );
-                    }
-                }
-                UiPush::Intent(intent) => {
-                    let intent = current
-                        .routing
-                        .lock()
-                        .ok()
-                        .and_then(|routing| routing.route_intent(intent));
-                    if let Some(intent) = intent
-                        && let Ok(window) = candidate_window(&target)
-                    {
-                        let _ = window.emit("candidate-intent", intent);
-                    }
-                }
-                UiPush::OpenSettings => launch_settings("--settings"),
-                UiPush::OpenGuide => launch_settings("--guide"),
-                UiPush::Shutdown => {
-                    log::info!("candidate UI shutdown requested");
-                    target.exit(0);
-                }
-            },
-            CandidatePipeEvent::Disconnected => {
-                let cleared = current
-                    .routing
-                    .lock()
-                    .map(|mut routing| routing.disconnected())
-                    .unwrap_or(false);
-                if cleared {
-                    log::debug!("candidate window hidden reason=engine_disconnected");
-                    emit_candidate_hide_current(&target, &current);
-                }
-            }
+            CandidatePipeEvent::Push(push) => route_candidate_push(&target, &current, push),
         }
     });
+}
+
+#[cfg(windows)]
+fn route_candidate_push(app: &AppHandle, state: &CandidateState, push: UiPush) {
+    match push {
+        UiPush::Append { candidates } => {
+            #[derive(serde::Serialize, Clone)]
+            struct Append {
+                candidates: Vec<yivacy_ipc::CandidateItem>,
+                native_revision: u64,
+            }
+            let revision = state
+                .routing()
+                .ok()
+                .and_then(|mut routing| routing.append_candidates(&candidates));
+            if let Some(native_revision) = revision
+                && let Ok(window) = candidate_window(app)
+            {
+                let _ = window.emit(
+                    "candidate-append",
+                    Append {
+                        candidates,
+                        native_revision,
+                    },
+                );
+            }
+        }
+        UiPush::Snapshot(snapshot) => {
+            let revision = state
+                .routing()
+                .ok()
+                .and_then(|mut routing| routing.apply_snapshot(&snapshot));
+            if let Some(revision) = revision
+                && let Err(error) = render_candidate_snapshot(app, state, &snapshot, revision)
+            {
+                log::warn!("failed to apply candidate snapshot code={}", error.code);
+            }
+        }
+        UiPush::State(update) => {
+            let state_update = state.routing().ok().and_then(|mut routing| {
+                let native_revision = routing.apply_state(update)?;
+                Some((native_revision, snapshot_should_hide(routing.snapshot()?)))
+            });
+            if let Some((native_revision, should_hide)) = state_update {
+                emit_candidate_state(app, state, update, native_revision, should_hide);
+            }
+        }
+        UiPush::Intent(intent) => {
+            let intent = state
+                .routing()
+                .ok()
+                .and_then(|routing| routing.route_intent(intent));
+            if let Some(intent) = intent
+                && let Ok(window) = candidate_window(app)
+            {
+                let _ = window.emit("candidate-intent", intent);
+            }
+        }
+        UiPush::OpenSettings => launch_settings("--settings"),
+        UiPush::OpenGuide => launch_settings("--guide"),
+        UiPush::Shutdown => {
+            log::info!("candidate UI shutdown requested");
+            app.exit(0);
+        }
+    }
 }
 
 pub(crate) fn set_candidate_snapshot_inner(
@@ -428,11 +385,7 @@ pub(crate) fn set_candidate_snapshot_inner(
     state: &CandidateState,
     snapshot: CandidateSnapshot,
 ) -> Result<(), UiError> {
-    let revision = state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?
-        .set_local_snapshot(&snapshot);
+    let revision = state.routing()?.publish_snapshot(&snapshot);
     render_candidate_snapshot(app, state, &snapshot, revision)
 }
 
@@ -447,12 +400,14 @@ pub(crate) fn candidate_finish_exit(
     state: State<'_, CandidateState>,
     generation: u64,
 ) -> Result<(), UiError> {
-    if state.visibility_generation.load(Ordering::SeqCst) != generation {
-        return Ok(());
-    }
-    if let Ok(window) = candidate_window(&app) {
-        set_candidate_window_visible(&window, false)
-            .map_err(|_| UiError::new("candidate_hide_failed"))?;
+    finish_exit(&app, &state, generation).map_err(|_| UiError::new("candidate_hide_failed"))
+}
+
+fn finish_exit(app: &AppHandle, state: &CandidateState, generation: u64) -> tauri::Result<()> {
+    if state.visibility_generation.load(Ordering::SeqCst) == generation
+        && let Ok(window) = candidate_window(app)
+    {
+        set_candidate_window_visible(&window, false)?;
     }
     Ok(())
 }
@@ -466,12 +421,7 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
         tokio::time::sleep(Duration::from_millis(delay + 60)).await;
         let main_app = target.clone();
         let _ = target.run_on_main_thread(move || {
-            if current.visibility_generation.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            if let Ok(window) = candidate_window(&main_app)
-                && let Err(error) = set_candidate_window_visible(&window, false)
-            {
+            if let Err(error) = finish_exit(&main_app, &current, generation) {
                 log::debug!("candidate window hide failed after fade-out: {error}");
             }
         });
@@ -479,39 +429,42 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
     generation
 }
 
-#[cfg(windows)]
-fn emit_candidate_hide_current(app: &AppHandle, state: &CandidateState) {
-    if let Ok(window) = candidate_window(app) {
-        let _ = set_candidate_window_visible(&window, false);
-    }
-    let native_revision = state
-        .routing
-        .lock()
-        .map(|routing| routing.revision())
-        .expect("candidate routing lock");
-    emit_candidate_hide(app, state, native_revision);
+pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
+    let update = CandidateStateUpdate {
+        immediate: false,
+        visible: false,
+        selectable: false,
+        anchor: ScreenRect::default(),
+    };
+    emit_candidate_state(app, state, update, native_revision, true);
 }
 
-pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
+fn emit_candidate_state(
+    app: &AppHandle,
+    state: &CandidateState,
+    update: CandidateStateUpdate,
+    native_revision: u64,
+    should_hide: bool,
+) {
     crate::candidate_menu::hide(app);
-    let generation = arm_hide_fallback(app, state);
-    if let Ok(window) = candidate_window(app)
-        && let Err(error) = window.emit(
-            "candidate-state",
-            CandidateStateEvent {
-                state: CandidateStateUpdate {
-                    immediate: false,
-                    visible: false,
-                    selectable: false,
-                    anchor: ScreenRect::default(),
-                },
-                native_revision,
-                limits: None,
-                hide_generation: Some(generation),
-            },
-        )
-    {
-        log::debug!("candidate hide state event failed: {error}");
+    let Ok(window) = candidate_window(app) else {
+        return;
+    };
+    let (limits, hide_generation) = if should_hide && update.immediate {
+        state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = set_candidate_window_visible(&window, false);
+        (None, None)
+    } else {
+        candidate_visibility_options(app, &window, state, should_hide, update.anchor)
+    };
+    let event = CandidateStateEvent {
+        state: update,
+        native_revision,
+        limits,
+        hide_generation,
+    };
+    if let Err(error) = window.emit("candidate-state", event) {
+        log::debug!("candidate state event failed: {error}");
     }
 }
 

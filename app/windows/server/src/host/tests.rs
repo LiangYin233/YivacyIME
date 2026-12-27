@@ -1298,7 +1298,6 @@ macro_rules! yivacy_tests {
             active.delivered_ui = Some(DeliveredUi {
                 target: TARGET,
                 snapshot_revision: 1,
-                visible: true,
                 selectable: true,
                 anchor: anchor(10, 20),
             });
@@ -1439,10 +1438,10 @@ macro_rules! yivacy_tests {
             let mut proj = CandidateProjection {
                 generation: snapshot.generation,
                 candidates: snapshot.candidates.clone().into(),
-                visible: snapshot.visible,
                 selectable: snapshot.selectable,
                 ..Default::default()
             };
+            assert_eq!(proj.visible(), snapshot.visible);
             assert!(proj.accept_viewport(initial));
             assert_eq!(proj.selected_id(), snapshot.selected_id);
 

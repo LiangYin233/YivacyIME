@@ -89,14 +89,12 @@ pub(super) fn guard_com<T>(
 
 /// Replaces a `RefCell` slot and drops the previous value after releasing the borrow.
 pub(super) fn replace_slot<T>(cell: &RefCell<T>, value: T) {
-    let previous = std::mem::replace(&mut *cell.borrow_mut(), value);
-    drop(previous);
+    drop(cell.replace(value));
 }
 
 /// Clears an `Option` slot inside a `RefCell` and drops any previous value after releasing the borrow.
 pub(super) fn clear_slot<T>(cell: &RefCell<Option<T>>) {
-    let previous = cell.borrow_mut().take();
-    drop(previous);
+    drop(cell.take());
 }
 
 /// Wraps one `VT_I4` value for a TSF compartment or property write.

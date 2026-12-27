@@ -429,8 +429,11 @@ macro_rules! yivacy_tests {
             let mut routing = CandidateRouting::default();
             let (sender_a, _rx_a) = test_sender(4);
             let (sender_b, _rx_b) = test_sender(4);
-            assert!(!routing.connected(sender_a));
-            assert!(routing.apply_snapshot(&snapshot(1, true, true)));
+            assert_eq!(routing.set_server(Some(sender_a)), None);
+            let mut missing_target = snapshot(1, true, true);
+            missing_target.target = None;
+            assert!(routing.apply_snapshot(&missing_target).is_none());
+            assert_eq!(routing.apply_snapshot(&snapshot(1, true, true)), Some(1));
             let (snap_rev, layout_rev) = (routing.snapshot_revision(), routing.layout_revision());
             // Tail append advances only the current revision.
             let appended = candidate(103, "三");
@@ -451,11 +454,11 @@ macro_rules! yivacy_tests {
             assert_eq!(routing.layout_revision(), new_layout);
             assert_eq!(routing.snapshot_revision(), snap_rev);
             // Disconnect drops the snapshot; reconnect clears again and only a connected route accepts one.
-            assert!(routing.disconnected());
+            assert_eq!(routing.set_server(None), Some(new_layout + 1));
             assert!(routing.snapshot().is_none());
-            assert!(!routing.apply_snapshot(&snapshot(2, true, true)));
-            assert!(!routing.connected(sender_b));
-            assert!(routing.apply_snapshot(&snapshot(3, true, true)));
+            assert!(routing.apply_snapshot(&snapshot(2, true, true)).is_none());
+            assert_eq!(routing.set_server(Some(sender_b)), None);
+            assert_eq!(routing.apply_snapshot(&snapshot(3, true, true)), Some(new_layout + 2));
             // A local close hides the active surface exactly once.
             assert!(routing.hide_active_snapshot().is_some());
             assert!(routing.hide_active_snapshot().is_none());
@@ -471,7 +474,7 @@ macro_rules! yivacy_tests {
                 routing.send_candidate_action(101, 1, Act::Block),
                 Unavailable,
             );
-            routing.connected(sender);
+            routing.set_server(Some(sender));
             routing.apply_snapshot(&snapshot(7, true, true));
             let snap_rev = routing.snapshot_revision();
             let anchor = snapshot(7, true, true).anchor;
@@ -575,23 +578,23 @@ macro_rules! yivacy_tests {
         fn content_size_hide_rule_and_empty_view_serialization_keep_contracts() {
             let visible = snapshot(true, true, vec![candidate_item()]);
             // A tail append keeps both the opened layout revision and current revision valid.
-            assert!(candidate_content_size_is_current(Some(&visible), 5, 6, 5));
-            assert!(candidate_content_size_is_current(Some(&visible), 5, 6, 6));
+            assert!(measured_snapshot(Some(&visible), 5, 6, 5).is_some());
+            assert!(measured_snapshot(Some(&visible), 5, 6, 6).is_some());
             // Prior layout generations and future revisions are rejected.
-            assert!(!candidate_content_size_is_current(Some(&visible), 5, 6, 4));
-            assert!(!candidate_content_size_is_current(Some(&visible), 5, 6, 7));
+            assert!(measured_snapshot(Some(&visible), 5, 6, 4).is_none());
+            assert!(measured_snapshot(Some(&visible), 5, 6, 7).is_none());
             let hidden = CandidateSnapshot {
                 visible: false,
                 ..visible.clone()
             };
-            assert!(!candidate_content_size_is_current(Some(&hidden), 5, 5, 5));
+            assert!(measured_snapshot(Some(&hidden), 5, 5, 5).is_none());
             let mut empty = CandidateSnapshot {
                 candidates: Vec::new(),
                 ..visible.clone()
             };
             empty.selected_id = None;
-            assert!(!candidate_content_size_is_current(Some(&empty), 5, 5, 5));
-            assert!(!candidate_content_size_is_current(None, 5, 5, 5));
+            assert!(measured_snapshot(Some(&empty), 5, 5, 5).is_none());
+            assert!(measured_snapshot(None, 5, 5, 5).is_none());
             // Empty selectable and invisible lists hide; an unselectable retained list does not.
             assert!(snapshot_should_hide(&empty));
             assert!(!snapshot_should_hide(&snapshot(true, false, Vec::new())));

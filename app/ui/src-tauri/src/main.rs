@@ -212,8 +212,7 @@ fn main() {
                             api.prevent_close();
                             log::debug!("candidate window hidden reason=close_requested");
                             if let Some(revision) = candidate_state
-                                .routing
-                                .lock()
+                                .routing()
                                 .ok()
                                 .and_then(|mut routing| routing.hide_active_snapshot())
                             {

@@ -3,7 +3,7 @@
 use super::view;
 use std::sync::Arc;
 use yivacy_engine::{Snapshot, SnapshotStatus};
-use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, resolve_candidate_nav};
+use yivacy_ipc::candidate::{key_candidate_viewport, page_starts, resolve_candidate_nav};
 use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -20,7 +20,6 @@ pub(super) struct CandidateProjection {
     pub(super) snapshot_revision: u64,
     pub(super) generation: u64,
     pub(super) candidates: Arc<[CandidateItem]>,
-    pub(super) visible: bool,
     pub(super) selectable: bool,
     pages: Vec<u32>,
     page: usize,
@@ -29,28 +28,22 @@ pub(super) struct CandidateProjection {
 }
 
 impl CandidateProjection {
+    pub(super) fn visible(&self) -> bool {
+        !self.candidates.is_empty()
+    }
+
     fn selected_id(&self) -> Option<u32> {
         self.selection
             .and_then(|index| self.candidates.get(index))
             .map(|item| item.id)
     }
 
-    fn reset_pages(&mut self) {
-        self.pages = page_starts(self.candidates.len());
-        self.page = self
-            .selection
-            .map_or(0, |index| page_for(&self.pages, index));
-    }
-
     fn clear(&mut self, generation: u64) {
-        self.generation = generation;
-        self.candidates = Arc::default();
-        self.visible = false;
-        self.selectable = false;
-        self.pages.clear();
-        self.page = 0;
-        self.selection = None;
-        self.navigation_id = 0;
+        *self = Self {
+            generation,
+            snapshot_revision: self.snapshot_revision,
+            ..Self::default()
+        };
     }
 
     pub(super) fn apply_snapshot(
@@ -74,15 +67,12 @@ impl CandidateProjection {
             *next_revision = next_revision.wrapping_add(1).max(1);
             self.generation = snapshot.generation;
             self.candidates = items;
-            self.visible = true;
-            self.selectable = candidates_current;
             self.navigation_id = 0;
+            self.pages = page_starts(self.candidates.len());
+            self.page = 0;
             self.selection = Some(0);
-            self.reset_pages();
-        } else {
-            self.visible = !self.candidates.is_empty();
-            self.selectable = candidates_current && self.visible;
         }
+        self.selectable = candidates_current && self.visible();
         false
     }
 
@@ -99,7 +89,7 @@ impl CandidateProjection {
             revision: self.snapshot_revision,
             generation: self.generation,
             selected_id,
-            visible: self.visible,
+            visible: self.visible(),
             selectable: self.selectable,
             anchor,
             candidates: Arc::clone(&self.candidates),

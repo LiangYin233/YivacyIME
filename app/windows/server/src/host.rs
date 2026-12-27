@@ -21,7 +21,7 @@ use yivacy_ipc::engine::{
 };
 use yivacy_ipc::{
     CandidateItem, CandidatePresentation, CandidateStateUpdate, CandidateTarget, CandidateViewport,
-    HostCandidateBatch, ProtocolErrorCode, ScreenRect, UiPush,
+    ProtocolErrorCode, ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
 
@@ -162,7 +162,6 @@ impl HostStep {
 struct DeliveredUi {
     target: CandidateTarget,
     snapshot_revision: u64,
-    visible: bool,
     selectable: bool,
     anchor: ScreenRect,
 }
@@ -271,10 +270,7 @@ impl ActiveSession {
         immediate: bool,
         pushes: &mut Vec<HostPush>,
     ) {
-        if self
-            .delivered_ui
-            .take()
-            .is_some_and(|delivered| delivered.visible)
+        if self.delivered_ui.take().is_some()
             && let Some(ui) = ui_connection
         {
             pushes.push(HostPush::Ui {
@@ -289,95 +285,89 @@ impl ActiveSession {
         }
     }
 
-    fn clear_host_if_delivered(&mut self, pushes: &mut Vec<HostPush>) {
-        if let Some(prev) = self.delivered_host.take() {
-            pushes.push(HostPush::Tsf {
-                connection: self.owner,
-                response: EngineResponse::PushHostCandidates(HostCandidateBatch {
-                    generation: prev.generation,
-                    selectable: false,
-                    candidates: Vec::new(),
-                }),
-            });
-        }
-    }
-
     fn sync_presentation(
         &mut self,
         ui_connection: Option<ConnectionId>,
         pushes: &mut Vec<HostPush>,
     ) {
-        let Some(presentation) = self.presentation else {
+        let Some(PresentationState { anchor, renderer }) = self.presentation else {
             return;
         };
-        if let CandidatePresentation::Custom(target) = presentation.renderer {
-            // Show(TRUE) clears the local host list without ending its UIElement.
-            self.delivered_host = None;
-            if !self.projection.visible {
-                self.hide_ui_if_delivered(ui_connection, presentation.anchor, false, pushes);
-                return;
+        match renderer {
+            CandidatePresentation::Custom(target) => {
+                // Show(TRUE) clears the local host list without ending its UIElement.
+                self.delivered_host = None;
+                self.sync_custom_ui(ui_connection, anchor, target, pushes);
             }
-            let Some(ui) = ui_connection else {
-                self.delivered_ui = None;
-                return;
-            };
-            let desired = DeliveredUi {
-                target,
-                snapshot_revision: self.projection.snapshot_revision,
-                visible: true,
-                selectable: self.projection.selectable,
-                anchor: presentation.anchor,
-            };
-            if self.delivered_ui == Some(desired) {
-                return;
+            CandidatePresentation::Host => {
+                self.hide_ui_if_delivered(ui_connection, anchor, true, pushes);
+                self.sync_host_candidates(pushes);
             }
-            let same_snapshot = self.delivered_ui.is_some_and(|prev| {
-                prev.visible
-                    && prev.target == target
-                    && prev.snapshot_revision == desired.snapshot_revision
-            });
-            let push = if same_snapshot {
+            CandidatePresentation::Hidden => {
+                self.hide_ui_if_delivered(ui_connection, anchor, true, pushes);
+                self.delivered_host = None;
+            }
+        }
+    }
+
+    fn sync_custom_ui(
+        &mut self,
+        ui_connection: Option<ConnectionId>,
+        anchor: ScreenRect,
+        target: CandidateTarget,
+        pushes: &mut Vec<HostPush>,
+    ) {
+        if !self.projection.visible() {
+            self.hide_ui_if_delivered(ui_connection, anchor, false, pushes);
+            return;
+        }
+        let Some(connection) = ui_connection else {
+            self.delivered_ui = None;
+            return;
+        };
+        let desired = DeliveredUi {
+            target,
+            snapshot_revision: self.projection.snapshot_revision,
+            selectable: self.projection.selectable,
+            anchor,
+        };
+        let push = match self.delivered_ui {
+            Some(prev) if prev == desired => return,
+            Some(prev)
+                if prev.target == target && prev.snapshot_revision == desired.snapshot_revision =>
+            {
                 UiPush::State(CandidateStateUpdate {
                     immediate: false,
                     visible: true,
                     selectable: desired.selectable,
-                    anchor: desired.anchor,
+                    anchor,
                 })
-            } else {
-                UiPush::Snapshot(self.projection.to_ui_snapshot(desired.anchor, target))
-            };
-            self.delivered_ui = Some(desired);
-            pushes.push(HostPush::Ui {
-                connection: ui,
-                push,
-            });
-        } else {
-            self.hide_ui_if_delivered(ui_connection, presentation.anchor, true, pushes);
-            if presentation.renderer == CandidatePresentation::Hidden {
-                self.delivered_host = None;
-                return;
             }
-            if !self.projection.visible {
-                self.clear_host_if_delivered(pushes);
-                return;
-            }
-            let desired = DeliveredHost {
-                generation: self.projection.generation,
-                selectable: self.projection.selectable,
-            };
-            if self.delivered_host == Some(desired) {
-                return;
-            }
-            self.delivered_host = Some(desired);
-            pushes.push(HostPush::Tsf {
-                connection: self.owner,
-                response: EngineResponse::PushHostCandidates(view::host_candidates(
-                    &self.projection.candidates,
-                    desired.generation,
-                    desired.selectable,
-                )),
-            });
-        }
+            _ => UiPush::Snapshot(self.projection.to_ui_snapshot(anchor, target)),
+        };
+        self.delivered_ui = Some(desired);
+        pushes.push(HostPush::Ui { connection, push });
+    }
+
+    fn sync_host_candidates(&mut self, pushes: &mut Vec<HostPush>) {
+        let desired = self.projection.visible().then_some(DeliveredHost {
+            generation: self.projection.generation,
+            selectable: self.projection.selectable,
+        });
+        let batch = match (self.delivered_host, desired) {
+            (previous, Some(next)) if previous != desired => view::host_candidates(
+                &self.projection.candidates,
+                next.generation,
+                next.selectable,
+            ),
+            (Some(previous), None) => view::host_candidates(&[], previous.generation, false),
+            _ => return,
+        };
+        self.delivered_host = desired;
+        pushes.push(HostPush::Tsf {
+            connection: self.owner,
+            response: EngineResponse::PushHostCandidates(batch),
+        });
     }
 }
 
@@ -1276,7 +1266,6 @@ impl EngineHost {
         };
         if !active.custom_ui()
             || !active.deferred_keys.is_empty()
-            || !active.projection.visible
             || !active.projection.selectable
             || active.projection.snapshot_revision != snapshot_revision
             || !active.session.candidates_current()
@@ -1309,7 +1298,7 @@ impl EngineHost {
         }
         if let Some(active) = self.session.as_mut()
             && active.custom_ui()
-            && active.projection.visible
+            && active.projection.visible()
         {
             let _ = active.projection.accept_viewport(viewport);
         }

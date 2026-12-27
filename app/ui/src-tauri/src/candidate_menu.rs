@@ -149,25 +149,25 @@ fn window_scale(window: &WebviewWindow) -> f64 {
 
 fn can_open(app: &AppHandle, candidate: &WebviewWindow, target: &CandidateMenuTarget) -> bool {
     let state = app.state::<crate::candidate_window::CandidateState>();
-    let Ok(routing) = state.routing.lock() else {
+    let Ok(routing) = state.routing() else {
         return false;
     };
-    if routing
-        .validate_active_candidate(target.candidate_id, target.snapshot_revision)
-        .is_err()
-    {
+    let Ok(snapshot) =
+        routing.active_candidate_snapshot(target.candidate_id, target.snapshot_revision)
+    else {
         return false;
-    }
+    };
     #[cfg(windows)]
-    let popup = routing.snapshot().and_then(|snapshot| snapshot.target);
+    let popup = snapshot.target;
     drop(routing);
     #[cfg(windows)]
-    if let Some(popup) = popup {
-        return candidate.hwnd().is_ok_and(|hwnd| {
+    if let Some(popup) = popup
+        && !candidate.hwnd().is_ok_and(|hwnd| {
             crate::candidate_native::matches_target(hwnd, popup)
                 && crate::candidate_native::permitted(popup)
-                && candidate.is_visible().unwrap_or(false)
-        });
+        })
+    {
+        return false;
     }
     candidate.is_visible().unwrap_or(false)
 }

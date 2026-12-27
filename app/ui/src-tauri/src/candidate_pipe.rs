@@ -29,7 +29,6 @@ const RECONNECT_RETRY: Duration = Duration::from_millis(200);
 #[cfg(any(windows, test))]
 const OUTBOUND_QUEUE: usize = 32;
 
-#[derive(Clone)]
 enum UiSink {
     #[cfg(windows)]
     Pipe(mpsc::SyncSender<Vec<u8>>),
@@ -138,11 +137,6 @@ impl CandidateRouting {
         self.snapshot.as_ref()
     }
 
-    pub fn set_local_snapshot(&mut self, snapshot: &CandidateSnapshot) -> u64 {
-        self.publish_snapshot(snapshot);
-        self.snapshot_revision
-    }
-
     pub fn hide_active_snapshot(&mut self) -> Option<u64> {
         let snapshot = self.snapshot.as_mut()?;
         if !snapshot.visible && !snapshot.selectable {
@@ -154,14 +148,12 @@ impl CandidateRouting {
         Some(self.revision)
     }
 
-    fn clear_snapshot(&mut self) -> bool {
-        if self.snapshot.is_none() {
-            return false;
-        }
-        let had_visible = self.snapshot.as_ref().is_some_and(|s| s.visible);
+    /// A new connection invalidates the old layout. Only visible rows need a hide event.
+    pub fn set_server(&mut self, server: Option<UiSender>) -> Option<u64> {
+        self.server = server;
+        let visible = self.snapshot.take()?.visible;
         self.publish_layout_change();
-        self.snapshot = None;
-        had_visible
+        visible.then_some(self.revision)
     }
 
     fn publish_layout_change(&mut self) {
@@ -169,28 +161,17 @@ impl CandidateRouting {
         self.layout_revision = self.revision;
     }
 
-    fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) {
+    pub fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) -> u64 {
         self.publish_layout_change();
         self.snapshot_revision = self.revision;
         self.snapshot = Some(snapshot.clone());
+        self.snapshot_revision
     }
 
-    pub fn connected(&mut self, sender: UiSender) -> bool {
-        self.server = Some(sender);
-        self.clear_snapshot()
-    }
-
-    pub fn disconnected(&mut self) -> bool {
-        self.server = None;
-        self.clear_snapshot()
-    }
-
-    pub fn apply_snapshot(&mut self, snapshot: &CandidateSnapshot) -> bool {
-        if self.server.is_none() || snapshot.target.is_none() {
-            return false;
-        }
-        self.publish_snapshot(snapshot);
-        true
+    pub fn apply_snapshot(&mut self, snapshot: &CandidateSnapshot) -> Option<u64> {
+        self.server.as_ref()?;
+        snapshot.target?;
+        Some(self.publish_snapshot(snapshot))
     }
 
     pub fn apply_state(&mut self, state: CandidateStateUpdate) -> Option<u64> {
@@ -215,16 +196,14 @@ impl CandidateRouting {
             .map(|_| intent)
     }
 
-    pub(super) fn validate_active_candidate(
+    pub(super) fn active_candidate_snapshot(
         &self,
         candidate_id: u32,
         snapshot_revision: u64,
-    ) -> Result<u64, RoutingError> {
+    ) -> Result<&CandidateSnapshot, RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        if !snapshot.visible || !snapshot.selectable {
-            return Err(RoutingError::Stale);
-        }
-        if snapshot_revision != self.snapshot_revision {
+        if !snapshot.visible || !snapshot.selectable || snapshot_revision != self.snapshot_revision
+        {
             return Err(RoutingError::Stale);
         }
         if !snapshot
@@ -234,7 +213,7 @@ impl CandidateRouting {
         {
             return Err(RoutingError::Invalid);
         }
-        Ok(snapshot.revision)
+        Ok(snapshot)
     }
 
     /// Validates the window's active list before sending selection to `yivacy-server`.
@@ -243,10 +222,10 @@ impl CandidateRouting {
         candidate_id: u32,
         snapshot_revision: u64,
     ) -> Result<(), RoutingError> {
-        let snapshot_revision = self.validate_active_candidate(candidate_id, snapshot_revision)?;
+        let snapshot = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiSelect {
             candidate_id,
-            snapshot_revision,
+            snapshot_revision: snapshot.revision,
         })
     }
 
@@ -257,10 +236,10 @@ impl CandidateRouting {
         snapshot_revision: u64,
         action: CandidateAction,
     ) -> Result<(), RoutingError> {
-        let snapshot_revision = self.validate_active_candidate(candidate_id, snapshot_revision)?;
+        let snapshot = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiCandidateAction(CandidateActionRequest {
             candidate_id,
-            snapshot_revision,
+            snapshot_revision: snapshot.revision,
             action,
         }))
     }
@@ -287,18 +266,16 @@ impl CandidateRouting {
 
 #[cfg(windows)]
 pub enum CandidatePipeEvent {
-    Connected(UiSender),
+    Connection(Option<UiSender>),
     Push(UiPush),
-    Disconnected,
 }
 
 #[cfg(windows)]
 pub fn start_client(
-    callback: impl Fn(CandidatePipeEvent) + Send + Sync + 'static,
+    callback: impl Fn(CandidatePipeEvent) + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     use std::thread;
 
-    let callback = Arc::new(callback);
     thread::Builder::new()
         .name("yivacy-ui-pipe".to_owned())
         .spawn(move || {
@@ -333,7 +310,7 @@ pub fn start_client(
                     });
 
                 let sender = UiSender::pipe(tx);
-                callback(CandidatePipeEvent::Connected(sender.clone()));
+                callback(CandidatePipeEvent::Connection(Some(sender.clone())));
 
                 let mut stop_process = false;
                 let mut frame = Vec::new();
@@ -360,7 +337,7 @@ pub fn start_client(
                 if let Ok(handle) = writer_handle {
                     let _ = handle.join();
                 }
-                callback(CandidatePipeEvent::Disconnected);
+                callback(CandidatePipeEvent::Connection(None));
                 if stop_process {
                     break;
                 }

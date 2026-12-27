@@ -131,12 +131,7 @@ impl PrefixScoreBounds {
 pub(crate) fn octagram_net_score_q16(raw_score: f64) -> i32 {
     let scaled = (raw_score - octagram_defaults::NON_COLLOCATION_PENALTY)
         * octagram_defaults::Q16_PER_SCORE_POINT;
-    if scaled.is_nan() {
-        return 0;
-    }
-    scaled
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    scaled.round() as i32
 }
 
 pub(crate) fn candidate_attributes(

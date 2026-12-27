@@ -476,7 +476,7 @@ pub(crate) mod windows_pipe {
     /// here would cancel a wait that still has up to one millisecond left.
     pub(crate) fn wait_milliseconds(remaining: Duration) -> u32 {
         let millis = remaining.as_nanos().div_ceil(1_000_000);
-        u32::try_from(millis.min(u128::from(u32::MAX - 1))).unwrap_or(u32::MAX - 1)
+        millis.min(u128::from(u32::MAX - 1)) as u32
     }
 
     fn raw_handle(handle: &OwnedHandle) -> HANDLE {

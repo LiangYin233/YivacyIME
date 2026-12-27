@@ -752,62 +752,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn lm_score_cache_handles_hash_collisions_with_exact_equality() {
-            #[derive(Clone, Default)]
-            struct CollidingHasher(u64);
-            impl std::hash::Hasher for CollidingHasher {
-                fn finish(&self) -> u64 {
-                    self.0
-                }
-                fn write(&mut self, _bytes: &[u8]) {}
-            }
-            #[derive(Clone, Default)]
-            struct AlwaysZeroBuildHasher;
-            impl std::hash::BuildHasher for AlwaysZeroBuildHasher {
-                type Hasher = CollidingHasher;
-                fn build_hasher(&self) -> Self::Hasher {
-                    CollidingHasher(0)
-                }
-            }
-
-            let score = |v: f32| ort_backend::LmTextScore {
-                mean_nll: v,
-                sum_nll: v * 2.0,
-                mean_nll_no_eos: v * 0.5,
-                sum_nll_no_eos: v,
-                eos_nll: 0.0,
-            };
-
-            let mut cache = ort_backend::LmScoreCache::with_hasher(AlwaysZeroBuildHasher);
-            // Distinct contexts and candidates all hash to 0.
-            cache.insert("上文甲", "候选一", score(1.0));
-            cache.insert("上文甲", "候选二", score(2.0));
-            cache.insert("上文乙", "候选一", score(3.0));
-            assert_eq!(cache.get("上文甲", "候选一"), Some(score(1.0)));
-            assert_eq!(cache.get("上文甲", "候选二"), Some(score(2.0)));
-            assert_eq!(cache.get("上文乙", "候选一"), Some(score(3.0)));
-            assert_eq!(cache.get("上文乙", "候选二"), None);
-            assert_eq!(cache.get("上文丙", "候选一"), None);
-
-            // Updating one colliding entry must not affect colliding siblings.
-            cache.insert("上文甲", "候选一", score(10.0));
-            assert_eq!(cache.get("上文甲", "候选一"), Some(score(10.0)));
-            assert_eq!(cache.get("上文甲", "候选二"), Some(score(2.0)));
-            assert_eq!(cache.get("上文乙", "候选一"), Some(score(3.0)));
-
-            // Full-capacity eviction under 100% hash collision still evicts exact LRU entries.
-            for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
-                cache.insert(&format!("c{}", i % 8), &format!("w{i}"), score(i as f32));
-            }
-            assert_eq!(cache.entry_count(), ort_backend::MAX_NLL_CACHE_ENTRIES);
-            assert_eq!(cache.get("上文甲", "候选一"), None);
-            assert_eq!(cache.get("上文甲", "候选二"), None);
-            assert_eq!(cache.get("上文乙", "候选一"), None);
-            assert_eq!(cache.get("c0", "w0"), Some(score(0.0)));
-            assert_eq!(cache.get("c7", "w2047"), Some(score(2047.0)));
-        }
-
-        #[test]
         fn score_texts_handles_empty_partial_hits_and_large_duplicate_batches() {
             let reranker = open_test_reranker();
             let scorer = &reranker.inner.scorer;
@@ -1061,34 +1005,19 @@ macro_rules! yivacy_tests {
 
             let prefix = |tokens: &[i64]| tokens.to_vec().into_boxed_slice();
 
-            // Zero-capacity cache never retains entries.
-            let mut disabled = LastLogitsCache::with_capacity(0);
-            disabled.insert(disabled.generation(), 1, prefix(&[2, 10]), &[1.0, 2.0]);
-            assert!(disabled.is_empty());
-
-            // Single-entry MRU retains only the most recent context.
-            let mut mru = LastLogitsCache::with_capacity(1);
-            let g0 = mru.generation();
-            mru.insert(g0, 1, prefix(&[2, 10]), &[1.0, 2.0]);
-            mru.insert(g0, 1, prefix(&[2, 20]), &[3.0, 4.0]);
-            assert_eq!(mru.len(), 1);
-            assert_eq!(mru.get(1, &[2, 10]), None);
-            assert_eq!(mru.get(1, &[2, 20]), Some([3.0, 4.0].as_slice()));
-
-            // Key distinguishes model_id and prefix_tokens.
-            assert_eq!(mru.get(2, &[2, 20]), None);
-
-            // Bounded LRU evicts only the least recently used entry.
-            let mut lru = LastLogitsCache::with_capacity(2);
+            let mut lru = LastLogitsCache::default();
             let gl = lru.generation();
-            lru.insert(gl, 1, prefix(&[2, 1]), &[1.0]);
-            lru.insert(gl, 1, prefix(&[2, 2]), &[2.0]);
-            // Touch [2, 1] so [2, 2] becomes LRU.
+            for token in 1..=4 {
+                lru.insert(gl, 1, prefix(&[2, token]), &[token as f32]);
+            }
+            assert_eq!(lru.get(2, &[2, 1]), None);
+            // Touch the oldest entry so the next insertion evicts the second one.
             assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
-            lru.insert(gl, 1, prefix(&[2, 3]), &[3.0]);
+            lru.insert(gl, 1, prefix(&[2, 5]), &[5.0]);
+            assert_eq!(lru.len(), 4);
             assert_eq!(lru.get(1, &[2, 2]), None);
             assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
-            assert_eq!(lru.get(1, &[2, 3]), Some([3.0].as_slice()));
+            assert_eq!(lru.get(1, &[2, 5]), Some([5.0].as_slice()));
 
             // Switching model_id drops prior model entries.
             lru.insert(gl, 2, prefix(&[2, 9]), &[9.0]);

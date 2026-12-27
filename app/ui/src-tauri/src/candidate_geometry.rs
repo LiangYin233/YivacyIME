@@ -24,11 +24,11 @@ pub(super) struct CandidateWindowLimits {
 }
 
 pub(super) fn area_width(area: ScreenRect) -> u32 {
-    (i64::from(area.right) - i64::from(area.left)).clamp(0, i64::from(u32::MAX)) as u32
+    (i64::from(area.right) - i64::from(area.left)).max(0) as u32
 }
 
 pub(super) fn area_height(area: ScreenRect) -> u32 {
-    (i64::from(area.bottom) - i64::from(area.top)).clamp(0, i64::from(u32::MAX)) as u32
+    (i64::from(area.bottom) - i64::from(area.top)).max(0) as u32
 }
 
 /// Transparent shadow padding around the visible candidate surface, in physical pixels.

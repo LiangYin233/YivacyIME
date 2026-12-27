@@ -265,10 +265,8 @@ impl OctagramContextCache {
     }
 
     pub fn trim_between_refreshes(&mut self) {
-        let Some(trim_limit) = self.max_entries.checked_mul(3) else {
-            return;
-        };
-        if self.contexts.len() > trim_limit / 4 {
+        let trim_limit = self.max_entries - self.max_entries.div_ceil(4);
+        if self.contexts.len() > trim_limit {
             self.contexts.clear();
         }
     }
@@ -514,11 +512,7 @@ fn collocation_value_upper_q16(value: u32, penalty: f64) -> i32 {
     let raw = f64::from(value) / STORED_VALUE_SCALE + penalty;
     let net = (raw - octagram_defaults::NON_COLLOCATION_PENALTY).max(0.0);
     let scaled = (net * octagram_defaults::Q16_PER_SCORE_POINT).ceil();
-    if scaled.is_nan() {
-        0
-    } else {
-        scaled.clamp(0.0, f64::from(i32::MAX)) as i32
-    }
+    scaled as i32
 }
 
 #[inline]

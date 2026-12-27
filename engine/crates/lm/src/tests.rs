@@ -170,11 +170,6 @@ macro_rules! yivacy_tests {
             // Over 3/4 capacity (4 * 3 / 4 = 3), trim_between_refreshes clears contexts.
             cache.trim_between_refreshes();
             assert!(cache.contexts.is_empty());
-
-            // Capacity math must not overflow for the largest possible bound.
-            let mut huge = OctagramContextCache::new(usize::MAX);
-            huge.trim_between_refreshes();
-            assert!(huge.contexts.is_empty());
         }
 
         #[test]

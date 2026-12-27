@@ -171,72 +171,17 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn shared_pages_keep_legacy_messagepack_frames() {
-            #[derive(Serialize)]
-            struct LegacyPage<T> {
-                total_count: u64,
-                entries: Vec<T>,
-            }
-            fn legacy_page<T>(total_count: u64, entries: Vec<T>) -> LegacyPage<T> {
-                LegacyPage {
-                    total_count,
-                    entries,
-                }
-            }
-            fn shared_page<T>(total_count: u64, entries: Vec<T>) -> yivacy_rules::Page<T> {
-                yivacy_rules::Page {
-                    total_count,
-                    entries,
-                }
-            }
-
-            #[derive(Serialize)]
-            #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-            #[expect(
-                clippy::enum_variant_names,
-                reason = "legacy wire-format fixture mirrors historical enum names"
-            )]
-            enum LegacyResponse {
-                UserDictionaryPage(LegacyPage<UserDictionaryRow>),
-                CandidateOverridePage(LegacyPage<CandidateOverrideRow>),
-                UserContextBigramPage(LegacyPage<UserContextBigramRow>),
-            }
-
-            let dictionary = UserDictionaryRow {
-                code: "ni".into(),
-                text: "you".into(),
-                frequency: Some(7),
-                probation: true,
-            };
-            let candidate_override = CandidateOverrideRow {
-                code: "ni".into(),
-                text: "you".into(),
-                kind: CandidateOverrideKind::Blocked,
-                weight: 0,
-            };
-            let cases = [
-                (
-                    LegacyResponse::UserDictionaryPage(legacy_page(12, vec![dictionary.clone()])),
-                    EngineResponse::UserDictionaryPage(shared_page(12, vec![dictionary])),
-                ),
-                (
-                    LegacyResponse::CandidateOverridePage(legacy_page(
-                        4,
-                        vec![candidate_override.clone()],
-                    )),
-                    EngineResponse::CandidateOverridePage(shared_page(4, vec![candidate_override])),
-                ),
-                (
-                    LegacyResponse::UserContextBigramPage(legacy_page(5, Vec::new())),
-                    EngineResponse::UserContextBigramPage(shared_page(5, Vec::new())),
-                ),
+        fn page_responses_match_messagepack_fixtures() {
+            let frames: &[&[u8]] = &[
+                b"\x92\x01\x82\xa4kind\xb4user_dictionary_page\xa7payload\x82\xabtotal_count\x0c\xa7entries\x91\x84\xa4code\xa2ni\xa4text\xa3you\xa9frequency\x07\xa9probation\xc3",
+                b"\x92\x01\x82\xa4kind\xb7candidate_override_page\xa7payload\x82\xabtotal_count\x04\xa7entries\x91\x84\xa4code\xa2ni\xa4text\xa3you\xa4kind\xa7blocked\xa6weight\x00",
+                b"\x92\x01\x82\xa4kind\xb8user_context_bigram_page\xa7payload\x82\xabtotal_count\x05\xa7entries\x90",
             ];
-            for (legacy, shared) in cases {
-                let legacy = rmp_serde::to_vec_named(&(1u64, legacy)).unwrap();
-                let mut framed = Vec::new();
-                encode_framed_engine_response_into(1, &shared, &mut framed).unwrap();
-                assert_eq!(&framed[crate::FRAME_HEADER_BYTES..], legacy);
-                assert_eq!(decode_engine_response_frame(&legacy).unwrap(), (1, shared));
+            for &frame in frames {
+                let (id, response) = decode_engine_response_frame(frame).unwrap();
+                let mut encoded = Vec::new();
+                encode_framed_engine_response_into(id, &response, &mut encoded).unwrap();
+                assert_eq!(&encoded[crate::FRAME_HEADER_BYTES..], frame);
             }
         }
 

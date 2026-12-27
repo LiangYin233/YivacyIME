@@ -1,22 +1,21 @@
 //! Bounded LRU caches for sentence NLL scores and last-position logits.
 
-use rustc_hash::FxBuildHasher;
-use std::collections::{HashMap as StdHashMap, VecDeque};
-use std::hash::BuildHasher;
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub(in crate::reranker) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
 
-/// Default capacity for the bounded last-position logits LRU cache.
+/// Capacity for the bounded last-position logits LRU cache.
 ///
 /// Each entry holds one full vocabulary row (~28.6 KiB for the bundled 7320-dim
 /// model), so four lazily allocated entries cap memory near 114 KiB while
 /// covering repeated refreshes, backspace/retype, and short context toggles.
-pub(super) const DEFAULT_LAST_LOGITS_CACHE_ENTRIES: usize = 4;
+const LAST_LOGITS_CACHE_ENTRIES: usize = 4;
 
-struct ContextSlot<S> {
+struct ContextSlot {
     key: Arc<str>,
-    scores: StdHashMap<Arc<str>, usize, S>,
+    scores: FxHashMap<Arc<str>, usize>,
 }
 
 struct CacheEntry {
@@ -46,40 +45,29 @@ pub(in crate::reranker) struct LmTextScore {
 ///
 /// Grouping entries by `left_context` hashes the context once per batch rather than
 /// once per candidate while keeping exact string equality for both context and candidate.
-pub(in crate::reranker) struct LmScoreCache<S = FxBuildHasher> {
-    contexts: StdHashMap<Arc<str>, usize, S>,
-    context_slots: Vec<Option<ContextSlot<S>>>,
+pub(in crate::reranker) struct LmScoreCache {
+    contexts: FxHashMap<Arc<str>, usize>,
+    context_slots: Vec<Option<ContextSlot>>,
     free_context_slots: Vec<usize>,
     entries: Vec<CacheEntry>,
     lru_queue: VecDeque<(usize, u64)>,
     tick: u64,
-    hash_builder: S,
 }
 
-impl Default for LmScoreCache<FxBuildHasher> {
+impl Default for LmScoreCache {
     fn default() -> Self {
-        Self::new_with_hasher(FxBuildHasher)
-    }
-}
-
-impl<S: BuildHasher + Clone> LmScoreCache<S> {
-    fn new_with_hasher(hash_builder: S) -> Self {
         Self {
-            contexts: StdHashMap::with_hasher(hash_builder.clone()),
+            contexts: FxHashMap::default(),
             context_slots: Vec::new(),
             free_context_slots: Vec::new(),
             entries: Vec::new(),
             lru_queue: VecDeque::with_capacity(2 * MAX_NLL_CACHE_ENTRIES),
             tick: 0,
-            hash_builder,
         }
     }
+}
 
-    #[cfg(test)]
-    pub(in crate::reranker) fn with_hasher(hash_builder: S) -> Self {
-        Self::new_with_hasher(hash_builder)
-    }
-
+impl LmScoreCache {
     #[cfg(test)]
     pub(in crate::reranker) fn live_context_count(&self) -> usize {
         self.contexts.len()
@@ -146,7 +134,7 @@ impl<S: BuildHasher + Clone> LmScoreCache<S> {
         let key: Arc<str> = Arc::from(left_context);
         let slot_data = ContextSlot {
             key: Arc::clone(&key),
-            scores: StdHashMap::with_hasher(self.hash_builder.clone()),
+            scores: FxHashMap::default(),
         };
         let slot_idx = if let Some(reused) = self.free_context_slots.pop() {
             self.context_slots[reused] = Some(slot_data);
@@ -266,29 +254,14 @@ struct LastLogitsEntry {
 /// Entries are ordered from least-recently-used (`entries[0]`) to
 /// most-recently-used (`entries.last()`). Lookups borrow the stored slice
 /// directly without cloning the logits vector.
+#[derive(Default)]
 pub(in crate::reranker) struct LastLogitsCache {
-    max_entries: usize,
     model_id: u64,
     generation: u64,
     entries: Vec<LastLogitsEntry>,
 }
 
-impl Default for LastLogitsCache {
-    fn default() -> Self {
-        Self::with_capacity(DEFAULT_LAST_LOGITS_CACHE_ENTRIES)
-    }
-}
-
 impl LastLogitsCache {
-    pub(in crate::reranker) fn with_capacity(max_entries: usize) -> Self {
-        Self {
-            max_entries,
-            model_id: 0,
-            generation: 0,
-            entries: Vec::new(),
-        }
-    }
-
     pub(in crate::reranker) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -343,7 +316,7 @@ impl LastLogitsCache {
         prefix_tokens: Box<[i64]>,
         logits: &[f32],
     ) {
-        if expected_generation != self.generation || self.max_entries == 0 {
+        if expected_generation != self.generation {
             return;
         }
         // Drop entries produced by an earlier model instance when switching models.
@@ -363,7 +336,7 @@ impl LastLogitsCache {
             }
             return;
         }
-        if self.entries.len() < self.max_entries {
+        if self.entries.len() < LAST_LOGITS_CACHE_ENTRIES {
             self.entries.push(LastLogitsEntry {
                 prefix_tokens,
                 logits: logits.to_vec(),
@@ -372,9 +345,7 @@ impl LastLogitsCache {
             let victim = &mut self.entries[0];
             victim.prefix_tokens = prefix_tokens;
             copy_logits_into(&mut victim.logits, logits);
-            if self.entries.len() > 1 {
-                self.entries.rotate_left(1);
-            }
+            self.entries.rotate_left(1);
         }
     }
 }

@@ -584,6 +584,7 @@ fn confident_path_info(
         };
         let syllables = reading.len();
         let single = syllables == 1;
+        // Keep neighbor correction open for e.g. fiaochajieguo (覅查结果 → 调查结果).
         if !reading.all(|part| {
             yivacy_pinyin::is_pinyin_syllable(part)
                 && !(single

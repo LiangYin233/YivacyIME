@@ -147,6 +147,31 @@ fn window_scale(window: &WebviewWindow) -> f64 {
     }
 }
 
+fn can_open(app: &AppHandle, candidate: &WebviewWindow, target: &CandidateMenuTarget) -> bool {
+    let state = app.state::<crate::candidate_window::CandidateState>();
+    let Ok(routing) = state.routing.lock() else {
+        return false;
+    };
+    if routing
+        .validate_active_candidate(target.candidate_id, target.snapshot_revision)
+        .is_err()
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    let popup = routing.snapshot().and_then(|snapshot| snapshot.target);
+    drop(routing);
+    #[cfg(windows)]
+    if let Some(popup) = popup {
+        return candidate.hwnd().is_ok_and(|hwnd| {
+            crate::candidate_native::matches_target(hwnd, popup)
+                && crate::candidate_native::permitted(popup)
+                && candidate.is_visible().unwrap_or(false)
+        });
+    }
+    candidate.is_visible().unwrap_or(false)
+}
+
 /// Queues an opening until the menu page can receive and measure it.
 #[tauri::command]
 pub(crate) fn candidate_menu_open(
@@ -155,6 +180,9 @@ pub(crate) fn candidate_menu_open(
 ) -> Result<(), UiError> {
     menu_window(&app)?;
     let candidate = candidate_window(&app)?;
+    if !can_open(&app, &candidate, &target) {
+        return Ok(());
+    }
     let scale = window_scale(&candidate);
     let rect = window_rect(&candidate)?;
     // The menu page bounds its layout with the candidate window's size, so the
@@ -231,6 +259,9 @@ pub(crate) fn candidate_menu_size(
         ),
         size,
     )?;
+    if !can_open(&app, &candidate, &target) {
+        return Ok(());
+    }
     show_menu(&app, &window)?;
     #[cfg(windows)]
     outside_click::watch(&window, &candidate);

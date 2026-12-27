@@ -32,6 +32,7 @@ impl ResourceTarget<'_> {
 /// Package-specific strings embedded alongside Cargo's semantic version.
 #[derive(Clone, Copy, Debug)]
 pub struct PackageMetadata<'a> {
+    pub icon: Option<&'a Path>,
     pub target: ResourceTarget<'a>,
     pub file_description: &'a str,
     pub file_name: &'a str,
@@ -52,6 +53,9 @@ pub fn embed_version_resource(metadata: &PackageMetadata<'_>) {
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let rc_path = out_dir.join("yivacy-version.rc");
+    if let Some(icon) = metadata.icon {
+        println!("cargo:rerun-if-changed={}", icon.display());
+    }
     let res_path = out_dir.join("yivacy-version.res");
 
     let build_version = env::var("YIVACY_BUILD_VERSION")
@@ -151,6 +155,12 @@ fn render_rc_script(
          }\n\
          }\n",
     );
+    if let Some(icon) = metadata.icon {
+        script.push_str(&format!(
+            "1 ICON \"{}\"\n",
+            escape_rc_string(&icon.to_string_lossy())
+        ));
+    }
     script
 }
 

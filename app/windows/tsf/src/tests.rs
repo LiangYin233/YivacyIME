@@ -75,7 +75,7 @@ macro_rules! yivacy_tests {
                     assert_eq!(pres_id, 0);
                     assert!(matches!(
                         pres_req,
-                        EngineRequest::UpdatePresentation { custom_ui: true, .. }
+                        EngineRequest::UpdatePresentation { presentation: yivacy_ipc::CandidatePresentation::Host, .. }
                     ));
                     // Pushes queued before the key decision stay ahead of it on the FIFO pipe.
                     respond(
@@ -116,7 +116,7 @@ macro_rules! yivacy_tests {
                     );
                 }
             });
-            let client = EngineClient::start_on_pipe(pipe).unwrap();
+            let mut client = EngineClient::start_on_pipe(pipe).unwrap();
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.active_generation() != 0);
             assert!(client.needs_dictionary_guide());
@@ -124,7 +124,7 @@ macro_rules! yivacy_tests {
             client
                 .send_notification(&EngineRequest::UpdatePresentation {
                     anchor: yivacy_ipc::ScreenRect::default(),
-                    custom_ui: true,
+                    presentation: yivacy_ipc::CandidatePresentation::Host,
                 })
                 .unwrap();
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
@@ -153,7 +153,11 @@ macro_rules! yivacy_tests {
                 &pushes[1],
                 TsfPush::Edit(e) if e.commit.as_deref() == Some("你")
             ));
+            // Join this fixture's worker here so it cannot affect a concurrent
+            // DllCanUnloadNow probe through the process-wide worker registry.
+            let worker = client.worker.take().unwrap();
             drop(client);
+            worker.join().unwrap();
             server_thread.join().unwrap();
         }
     };

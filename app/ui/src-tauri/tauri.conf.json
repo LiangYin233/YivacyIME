@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "candidate",
+        "windowClassname": "YivacyCandidateWindow",
         "title": "Yivacy Candidates",
         "width": 520,
         "height": 92,
@@ -21,7 +22,7 @@
         "decorations": false,
         "transparent": true,
         "noRedirectionBitmap": true,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "focus": false,
         "focusable": false,
@@ -52,7 +53,7 @@
         "visible": false,
         "decorations": false,
         "transparent": true,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "focus": false,
         "focusable": false,

@@ -16,6 +16,7 @@ fn main() {
     }
     yivacy_winres::embed_version_resource(&yivacy_winres::PackageMetadata {
         target: yivacy_winres::ResourceTarget::Cdylib,
+        icon: Some(std::path::Path::new("../../../assets/logo.ico")),
         file_description: "Yivacy IME Text Service",
         file_name,
     });

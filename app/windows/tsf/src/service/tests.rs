@@ -121,18 +121,164 @@ macro_rules! yivacy_tests {
     };
     (candidate_presenter) => {
         use super::*;
+        use super::super::COM_TEST_LOCK;
+        use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl};
         use yivacy_ipc::{HostCandidateBatch, HostCandidateItem};
 
-        #[test]
-        fn presenter_defaults_to_custom_ui_and_drives_uiless_navigation_when_disabled() {
+        #[implement(ITfUIElementMgr)]
+        struct TestManager(Option<bool>, Rc<Trace>);
+
+        #[derive(Default)]
+        struct Trace {
+            element: RefCell<Option<ITfUIElement>>,
+            flags: RefCell<Vec<u32>>,
+            ends: Cell<u32>,
+        }
+
+        fn presenter_with_notifier() -> (Rc<CandidatePresenter>, crate::notify::ThreadNotifier) {
             let presenter = CandidatePresenter::new();
-            assert!(presenter.custom_ui());
+            let weak = Rc::downgrade(&presenter);
+            let notifier = crate::notify::ThreadNotifier::create(move || {
+                if let Some(presenter) = weak.upgrade() {
+                    presenter.finish_hidden();
+                }
+            }).unwrap();
+            presenter.set_waker(Some(notifier.waker()));
+            (presenter, notifier)
+        }
+
+        impl ITfUIElementMgr_Impl for TestManager_Impl {
+            fn BeginUIElement(&self, element: windows::core::Ref<ITfUIElement>, show: *mut windows::core::BOOL, id: *mut u32) -> windows::core::Result<()> {
+                let allow = self.0.ok_or(E_FAIL)?;
+                self.1.element.replace(Some(element.ok()?.clone()));
+                // SAFETY: begin_ui supplies both output slots.
+                unsafe {
+                    *show = allow.into();
+                    *id = 1;
+                }
+                Ok(())
+            }
+            fn UpdateUIElement(&self, _: u32) -> windows::core::Result<()> {
+                let list = self.1.element.borrow().as_ref().unwrap().cast::<ITfCandidateListUIElementBehavior>()?;
+                // SAFETY: the mock manager holds the registered element.
+                self.1.flags.borrow_mut().push(unsafe { list.GetUpdatedFlags()? });
+                Ok(())
+            }
+            fn EndUIElement(&self, _: u32) -> windows::core::Result<()> {
+                self.1.ends.set(self.1.ends.get() + 1);
+                self.1.element.take();
+                Ok(())
+            }
+            fn GetUIElement(&self, _: u32) -> windows::core::Result<ITfUIElement> { Err(E_FAIL.into()) }
+            fn EnumUIElements(&self) -> windows::core::Result<IEnumTfUIElements> { Err(E_FAIL.into()) }
+        }
+
+        #[test]
+        fn negotiation_requires_a_manager_permission_and_an_owner() {
+            let _lock = COM_TEST_LOCK.lock().unwrap();
+            let (presenter, _notifier) = presenter_with_notifier();
+            presenter.ensure_negotiated();
+            assert_eq!(presenter.presentation(|| Some(42)), CandidatePresentation::Hidden);
+            presenter.begin_ui(TestManager(None, Rc::default()).into());
+            assert_eq!(presenter.presentation(|| Some(42)), CandidatePresentation::Hidden);
             assert!(!presenter.navigate_host(CandidateNav::Move { delta: 1 }));
             assert!(presenter.host_key_context(true).is_none());
-            presenter.show_host_ui(false);
-            assert!(!presenter.custom_ui());
+            let trace = Rc::<Trace>::default();
+            presenter.begin_ui(TestManager(Some(true), trace.clone()).into());
+            assert_eq!(presenter.presentation(|| None), CandidatePresentation::Hidden);
+            assert!(matches!(presenter.presentation(|| Some(42)), CandidatePresentation::Custom(_)));
+            assert!(trace.flags.borrow().is_empty());
+            presenter.clear();
+            assert_eq!(trace.ends.get(), 1);
+            assert_eq!(presenter.presentation(|| Some(42)), CandidatePresentation::Hidden);
+        }
+
+        #[test]
+        fn shown_follows_the_native_window_during_layout_and_exit() {
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, RemovePropW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetPropW, ShowWindow, WINDOW_EX_STYLE, WS_POPUP, RegisterClassW, WNDCLASSW, DefWindowProcW, UnregisterClassW,
+            };
+            use windows::core::w;
+            let _lock = COM_TEST_LOCK.lock().unwrap();
+            let (presenter, notifier) = presenter_with_notifier();
+            let trace = Rc::<Trace>::default();
+            presenter.begin_ui(TestManager(Some(true), trace.clone()).into());
+            let element = trace.element.borrow().clone().unwrap();
+            // SAFETY: both offscreen test windows belong to this thread.
+            unsafe {
+                let class = w!("YivacyCandidateWindow");
+                assert_ne!(RegisterClassW(&WNDCLASSW {
+                    lpszClassName: class,
+                    lpfnWndProc: Some(proc),
+                    ..Default::default()
+                }), 0);
+                unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+                    // SAFETY: forward all messages for the test class unchanged.
+                    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+                }
+                let create = |owner: Option<HWND>| CreateWindowExW(
+                    WINDOW_EX_STYLE::default(), if owner.is_some() { class } else { w!("STATIC") }, None, WS_POPUP,
+                    -30000, -30000, 8, 8, owner, None, None, None,
+                ).unwrap();
+                let host = create(None);
+                let popup = create(Some(host));
+                let CandidatePresentation::Custom(target) = presenter.presentation(|| Some(host.0 as u32)) else {
+                    panic!("expected permission to show the popup");
+                };
+                let property = w!("YivacyIME.Element");
+                SetPropW(popup, property, Some(HANDLE(target.element as usize as *mut _))).unwrap();
+                let source = w!("YivacyIME.Source");
+                SetPropW(popup, source, Some(HANDLE(notifier.waker().hwnd().0))).unwrap();
+                assert!(!element.IsShown().unwrap().as_bool());
+                let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+                assert!(element.IsShown().unwrap().as_bool());
+                SetPropW(popup, source, Some(HANDLE(host.0))).unwrap();
+                assert!(!element.IsShown().unwrap().as_bool());
+                SetPropW(popup, source, Some(HANDLE(notifier.waker().hwnd().0))).unwrap();
+                let _ = presenter.presentation(|| Some(42));
+                assert!(element.IsShown().unwrap().as_bool());
+                element.Show(false).unwrap();
+                assert!(GetPropW(notifier.waker().hwnd(), w!("YivacyIME.Grant")).0.is_null());
+                assert_eq!(*trace.flags.borrow(), [UPDATED]);
+                presenter.clear();
+                assert_eq!(trace.ends.get(), 0);
+                assert!(element.IsShown().unwrap().as_bool());
+                let _ = ShowWindow(popup, SW_HIDE);
+                assert!(!element.IsShown().unwrap().as_bool());
+                use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PeekMessageW, PM_REMOVE, WM_TIMER};
+                let mut msg = MSG::default();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                while trace.ends.get() == 0 && std::time::Instant::now() < deadline {
+                    if PeekMessageW(&mut msg, Some(notifier.waker().hwnd()), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                assert_eq!(trace.ends.get(), 1);
+                RemovePropW(popup, source).unwrap();
+                RemovePropW(popup, property).unwrap();
+                DestroyWindow(popup).unwrap();
+                DestroyWindow(host).unwrap();
+                UnregisterClassW(class, None).unwrap();
+            }
+        }
+
+        #[test]
+        fn returning_to_custom_ui_keeps_the_registration_and_drops_host_rows() {
+            let _lock = COM_TEST_LOCK.lock().unwrap();
+            let (presenter, notifier) = presenter_with_notifier();
+            let trace = Rc::<Trace>::default();
+            presenter.begin_ui(TestManager(Some(false), trace.clone()).into());
+            assert_eq!(*trace.flags.borrow(), [UPDATED]);
+            let lifetime = presenter.lifetime_id.get();
+            assert_eq!(presenter.presentation(|| None), CandidatePresentation::Host);
             assert!(presenter.take_presentation_dirty());
             assert!(!presenter.take_presentation_dirty());
+            presenter.apply_host_candidates(HostCandidateBatch::default());
+            assert_eq!(presenter.lifetime_id.get(), lifetime);
             presenter.apply_host_candidates(HostCandidateBatch {
                 generation: 7,
                 selectable: true,
@@ -150,9 +296,23 @@ macro_rules! yivacy_tests {
             assert!(presenter.navigate_host(CandidateNav::Page { delta: 1 }));
             let page2 = presenter.host_key_context(true).unwrap();
             assert_eq!((page2.page_start, page2.page_len), (7, 3));
-            presenter.clear();
-            assert!(presenter.custom_ui());
+            presenter.show_host_ui(true);
+            presenter.show_host_ui(false);
+            assert_eq!(presenter.presentation(|| None), CandidatePresentation::Host);
+            assert_eq!(presenter.host_key_context(true), Some(page2));
+            presenter.show_host_ui(true);
+            presenter.apply_host_candidates(HostCandidateBatch::default());
+            assert_eq!(presenter.lifetime_id.get(), lifetime);
+            assert!(matches!(presenter.presentation(|| Some(42)), CandidatePresentation::Custom(_)));
+            assert_eq!(presenter.host.borrow().count(), 0);
             assert!(presenter.host_key_context(true).is_none());
+            presenter.set_waker(None);
+            assert_eq!(presenter.presentation(|| Some(42)), CandidatePresentation::Hidden);
+            // SAFETY: the test still owns the notifier and its message window.
+            unsafe {
+                assert!(GetPropW(notifier.waker().hwnd(), w!("YivacyIME.Grant")).0.is_null());
+                assert!(GetPropW(notifier.waker().hwnd(), w!("YivacyIME.Owner")).0.is_null());
+            }
         }
     };
     (com_server) => {

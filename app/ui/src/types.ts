@@ -20,6 +20,7 @@ export type CandidateItem = {
  * window measures the rows and decides the page breaks and the highlight.
  */
 export type CandidateSnapshot = {
+  target?: { owner: number; element: number; source: number } | null;
   native_revision?: number;
   snapshot_revision?: number;
   /** Candidate batch the rows belong to, as published by the engine. */
@@ -34,6 +35,7 @@ export type CandidateSnapshot = {
 };
 
 export type CandidateStateUpdate = {
+  immediate: boolean;
   visible: boolean;
   selectable: boolean;
   anchor: ScreenRect;

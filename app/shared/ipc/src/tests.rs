@@ -25,6 +25,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot(candidates: Vec<CandidateItem>, visible: bool) -> CandidateSnapshot {
             CandidateSnapshot {
+                target: Some(crate::CandidateTarget { owner: 42, source: 100, element: 7 }),
                 revision: 9,
                 generation: 4,
                 selected_id: Some(2),

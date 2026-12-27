@@ -3,6 +3,8 @@
 mod application;
 mod candidate_geometry;
 mod candidate_menu;
+#[cfg(windows)]
+mod candidate_native;
 mod candidate_pipe;
 mod candidate_window;
 mod diagnostics;
@@ -29,6 +31,7 @@ use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 fn preview_snapshot() -> CandidateSnapshot {
     CandidateSnapshot {
+        target: None,
         revision: 0,
         generation: 0,
         selected_id: Some(1),
@@ -186,7 +189,14 @@ fn main() {
 
                     window.set_focusable(preview_mode)?;
                     window.set_decorations(false)?;
-                    window.set_always_on_top(true)?;
+                    window.set_always_on_top(preview_mode)?;
+                    #[cfg(windows)]
+                    if !preview_mode {
+                        candidate_native::observe(
+                            window.hwnd()?,
+                            candidate_native::Popup::Candidate,
+                        )?;
+                    }
                     let candidate_app = app.handle().clone();
                     let candidate_state = state.clone();
                     let candidate_win = window.clone();
@@ -218,7 +228,16 @@ fn main() {
                 }
                 if let Some(window) = app.get_webview_window("candidate-menu") {
                     window.set_focusable(false)?;
-                    window.set_always_on_top(true)?;
+                    window.set_always_on_top(preview_mode)?;
+                    #[cfg(windows)]
+                    if !preview_mode {
+                        let candidate = app
+                            .get_webview_window("candidate")
+                            .ok_or("candidate window missing")?;
+                        disable_candidate_dwm_transitions(&window);
+                        candidate_native::set_owner(window.hwnd()?, candidate.hwnd()?)?;
+                        candidate_native::observe(window.hwnd()?, candidate_native::Popup::Menu)?;
+                    }
                     let menu_app = app.handle().clone();
                     window.on_window_event(move |event| {
                         if let WindowEvent::CloseRequested { api, .. } = event {

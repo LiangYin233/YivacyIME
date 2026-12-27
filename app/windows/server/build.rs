@@ -21,6 +21,7 @@ fn main() {
 
     yivacy_winres::embed_version_resource(&yivacy_winres::PackageMetadata {
         target: yivacy_winres::ResourceTarget::Binary("yivacy-server"),
+        icon: None,
         file_description: "Yivacy IME Engine Server",
         file_name: "yivacy-server.exe",
     });

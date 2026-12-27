@@ -204,7 +204,7 @@
             "right": 280,
             "bottom": 210
           },
-          "custom_ui": true
+          "presentation": { "custom": { "owner": 42, "source": 100, "element": 7 } }
         }
       }
     },
@@ -286,6 +286,7 @@
         "payload": {
           "type": "snapshot",
           "payload": {
+            "target": { "owner": 42, "source": 100, "element": 7 },
             "revision": 1,
             "generation": 1,
             "selected_id": 1,
@@ -339,6 +340,7 @@
         "payload": {
           "type": "state",
           "payload": {
+            "immediate": false,
             "visible": true,
             "selectable": false,
             "anchor": {
@@ -658,6 +660,7 @@
       "direction": "Rust event -> WebView",
       "payload": {
         "state": {
+          "immediate": false,
           "visible": true,
           "selectable": false,
           "anchor": {

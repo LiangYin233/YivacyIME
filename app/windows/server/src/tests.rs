@@ -305,7 +305,7 @@ macro_rules! yivacy_tests {
                         right: 110,
                         bottom: 220,
                     },
-                    custom_ui: true,
+                    presentation: yivacy_ipc::CandidatePresentation::Custom(yivacy_ipc::CandidateTarget { owner: 42, source: 100, element: 7 }),
                 },
             );
             for (req_id, vk, ch) in [(3u64, b'N' as u16, 'n'), (4u64, b'I' as u16, 'i')] {

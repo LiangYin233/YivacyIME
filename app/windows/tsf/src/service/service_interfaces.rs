@@ -129,8 +129,8 @@ impl SharedState {
 
 impl TextService_Impl {
     fn reset_notifier(&self) {
-        clear_slot(&self.notifier);
         self.set_action_waker(None);
+        clear_slot(&self.notifier);
     }
 
     fn reset_runtime_state(&self) {
@@ -251,11 +251,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             }
             self.presenter.activate(&manager);
             replace_slot(&self.thread_manager, Some(manager));
-            // The wake window is what makes a candidate click apply at once: the
-            // engine pipe reader thread posts it, and the host's message pump dispatches the
-            // callback on this thread, the only thread allowed to edit the
-            // active context this service owns. Without it a click still applies, but
-            // only when the next key event drains the queue.
+            // Only the TSF apartment can edit its context. Its message window
+            // also identifies the current rendering permission to the UI.
             let state = Rc::clone(&self.state);
             match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
                 Some(notifier) => {
@@ -266,7 +263,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 }
                 None => tsf_log!(
                     Debug,
-                    "candidate wake window unavailable, clicks deferred until next key"
+                    "candidate wake window unavailable, custom UI disabled"
                 ),
             }
             self.reconcile();

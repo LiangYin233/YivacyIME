@@ -1,4 +1,191 @@
 macro_rules! yivacy_tests {
+    (candidate_native) => {
+        use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+        };
+
+        #[test]
+        fn light_dismiss_tracks_only_visible_changes() {
+            let first = RECT {
+                left: 1,
+                top: 2,
+                right: 11,
+                bottom: 12,
+            };
+            let moved = RECT {
+                top: 4,
+                bottom: 14,
+                ..first
+            };
+            let resized = RECT { right: 20, ..moved };
+            assert_eq!(transition(None, None), None);
+            assert_eq!(transition(None, Some(first)), Some(EVENT_OBJECT_IME_SHOW));
+            assert_eq!(transition(Some(first), Some(first)), None);
+            assert_eq!(
+                transition(Some(first), Some(moved)),
+                Some(EVENT_OBJECT_IME_CHANGE)
+            );
+            assert_eq!(
+                transition(Some(moved), Some(resized)),
+                Some(EVENT_OBJECT_IME_CHANGE)
+            );
+            assert_eq!(transition(Some(resized), None), Some(EVENT_OBJECT_IME_HIDE));
+        }
+
+        #[test]
+        fn native_popup_emits_show_change_and_hide_in_order() {
+            use windows::Win32::System::Threading::GetCurrentThreadId;
+            use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
+            };
+            thread_local! {
+                static EVENTS: std::cell::RefCell<Vec<(HWND, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            unsafe extern "system" fn record(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+                EVENTS.with_borrow_mut(|events| events.push((hwnd, event)));
+            }
+            // SAFETY: observe only this test thread and display a nonactivating, offscreen popup.
+            unsafe {
+                let window = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
+                    WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
+                observe(window, Popup::Candidate).unwrap();
+                let menu = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
+                    WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
+                set_owner(menu, window).unwrap();
+                observe(menu, Popup::Menu).unwrap();
+                let hook = SetWinEventHook(EVENT_OBJECT_IME_SHOW, EVENT_OBJECT_IME_CHANGE,
+                    None, Some(record), std::process::id(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+                assert!(!hook.is_invalid());
+                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(menu, SW_SHOWNOACTIVATE);
+                for _ in 0..2 {
+                    SetWindowPos(window, None, -29999, -30000, 12, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+                    SetWindowPos(menu, None, -29995, -30000, 10, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+                }
+                let _ = ShowWindow(menu, SW_HIDE);
+                assert_eq!(GetWindow(menu, GW_OWNER).unwrap(), window);
+                let _ = ShowWindow(window, SW_HIDE);
+                let mut msg = MSG::default();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                while std::time::Instant::now() < deadline {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    if EVENTS.with_borrow(Vec::len) >= 6 { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert!(UnhookWinEvent(hook).as_bool());
+                assert_eq!(EVENTS.take(), [
+                    (window, EVENT_OBJECT_IME_SHOW), (menu, EVENT_OBJECT_IME_SHOW),
+                    (window, EVENT_OBJECT_IME_CHANGE), (menu, EVENT_OBJECT_IME_CHANGE),
+                    (menu, EVENT_OBJECT_IME_HIDE), (window, EVENT_OBJECT_IME_HIDE),
+                ]);
+                DestroyWindow(menu).unwrap();
+                DestroyWindow(window).unwrap();
+            }
+        }
+
+        #[test]
+        fn popup_rebinds_and_releases_its_owner_and_registration_tag() {
+            use std::io::{BufRead, BufReader, Write};
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, MSG, PostMessageW, SetTimer, WM_CLOSE, WM_TIMER,
+            };
+            const HOST: &str = "YIVACY_TEST_POPUP_HOST";
+            // SAFETY: each process creates and destroys its own hidden windows.
+            unsafe {
+                let create = || {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        w!("STATIC"),
+                        None,
+                        WS_POPUP,
+                        0,
+                        0,
+                        10,
+                        10,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                };
+                if std::env::var_os(HOST).is_some() {
+                    let host = create();
+                    println!("\nhwnd={}", host.0 as usize);
+                    std::io::stdout().flush().unwrap();
+                    let mut msg = MSG::default();
+                    assert_ne!(SetTimer(Some(host), 1, 10000, None), 0);
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        if msg.message == WM_CLOSE || msg.message == WM_TIMER {
+                            break;
+                        }
+                        DispatchMessageW(&msg);
+                    }
+                    DestroyWindow(host).unwrap();
+                    return;
+                }
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "candidate_native::tests::popup_rebinds_and_releases_its_owner_and_registration_tag", "--nocapture"])
+                    .env(HOST, "1")
+                    .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+                    .stdout(Stdio::piped())
+                    .spawn().unwrap();
+                let raw = BufReader::new(child.stdout.as_mut().unwrap()).lines()
+                    .find_map(|line| line.unwrap().strip_prefix("hwnd=")?.parse::<usize>().ok()).unwrap();
+                let first = HWND(raw as *mut _);
+                let second = create();
+                let window = create();
+                observe(window, Popup::Candidate).unwrap();
+                let target = CandidateTarget {
+                    owner: first.0 as u32,
+                    source: second.0 as u32,
+                    element: 7,
+                };
+                assert!(!permitted(target));
+                SetPropW(second, w!("YivacyIME.Grant"), Some(HANDLE(7usize as *mut _))).unwrap();
+                SetPropW(second, w!("YivacyIME.Owner"), Some(HANDLE(first.0))).unwrap();
+                assert!(permitted(target));
+                attach(window, first, target).unwrap();
+                assert!(matches_target(window, target));
+                RemovePropW(second, w!("YivacyIME.Grant")).unwrap();
+                RemovePropW(second, w!("YivacyIME.Owner")).unwrap();
+                assert!(!permitted(target));
+                assert!(!matches_target(
+                    window,
+                    CandidateTarget {
+                        element: 8,
+                        ..target
+                    }
+                ));
+                attach(window, second, CandidateTarget { owner: second.0 as u32, element: 8, ..target }).unwrap();
+                PostMessageW(Some(first), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+                assert!(child.wait().unwrap().success());
+                assert!(!matches_target(window, target));
+                assert!(matches_target(
+                    window,
+                    CandidateTarget {
+                        owner: second.0 as u32,
+                        element: 8,
+                        ..target
+                    }
+                ));
+                release_when_hidden(window);
+                assert!(GetWindow(window, GW_OWNER).is_err());
+                assert!(GetPropW(window, ELEMENT).0.is_null());
+                assert!(GetPropW(window, SOURCE).0.is_null());
+                for hwnd in [window, second] {
+                    DestroyWindow(hwnd).unwrap();
+                }
+            }
+        }
+    };
     (candidate_geometry) => {
         use super::*;
 
@@ -34,6 +221,30 @@ macro_rules! yivacy_tests {
             assert_eq!(clamped.x, 1920 - 400);
             assert!(clamped.x >= work.left);
             assert!(clamped.x + wide.width as i32 <= work.right);
+        }
+
+        #[test]
+        fn popup_stays_on_the_caret_display_across_mixed_dpi_and_negative_origins() {
+            for (work_area, scale_factor) in [
+                (screen(0, 0, 1920, 1080), 1.0),
+                (screen(-2560, -360, 0, 1080), 1.5),
+                (screen(0, -2160, 3840, 0), 2.0),
+            ] {
+                let anchor = screen(
+                    work_area.right - 12,
+                    work_area.bottom - 30,
+                    work_area.right - 10,
+                    work_area.bottom - 8,
+                );
+                let display = CandidateDisplay { work_area, anchor, scale_factor };
+                let size = candidate_physical_size(320, 150, display);
+                let position = candidate_window_position(anchor, work_area, size, scale_factor);
+                assert_eq!(size.width, (320.0 * scale_factor) as u32);
+                assert_eq!(position.x + size.width as i32, work_area.right);
+                assert!(position.x >= work_area.left);
+                assert!(position.y >= work_area.top && position.y < anchor.top);
+                assert!(position.y + size.height as i32 <= work_area.bottom);
+            }
         }
 
         #[test]
@@ -194,6 +405,11 @@ macro_rules! yivacy_tests {
 
         fn snapshot(revision: u64, visible: bool, selectable: bool) -> CandidateSnapshot {
             CandidateSnapshot {
+                target: Some(yivacy_ipc::CandidateTarget {
+                    owner: 42,
+                    source: 100,
+                    element: 7,
+                }),
                 revision,
                 generation: 1,
                 selected_id: Some(101),
@@ -225,6 +441,7 @@ macro_rules! yivacy_tests {
             // Unchanged state is a no-op; a changed field opens a new layout revision.
             let anchor = snapshot(1, true, true).anchor;
             let state_update = |selectable| CandidateStateUpdate {
+                immediate: false,
                 visible: true,
                 selectable,
                 anchor,
@@ -259,6 +476,7 @@ macro_rules! yivacy_tests {
             let snap_rev = routing.snapshot_revision();
             let anchor = snapshot(7, true, true).anchor;
             let state_update = |selectable| CandidateStateUpdate {
+                immediate: false,
                 visible: true,
                 selectable,
                 anchor,
@@ -342,6 +560,7 @@ macro_rules! yivacy_tests {
             candidates: Vec<CandidateItem>,
         ) -> CandidateSnapshot {
             CandidateSnapshot {
+                target: None,
                 revision: 5,
                 generation: 1,
                 selected_id: Some(1),

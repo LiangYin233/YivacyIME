@@ -186,7 +186,7 @@ impl CandidateRouting {
     }
 
     pub fn apply_snapshot(&mut self, snapshot: &CandidateSnapshot) -> bool {
-        if self.server.is_none() {
+        if self.server.is_none() || snapshot.target.is_none() {
             return false;
         }
         self.publish_snapshot(snapshot);
@@ -215,7 +215,7 @@ impl CandidateRouting {
             .map(|_| intent)
     }
 
-    fn validate_active_candidate(
+    pub(super) fn validate_active_candidate(
         &self,
         candidate_id: u32,
         snapshot_revision: u64,

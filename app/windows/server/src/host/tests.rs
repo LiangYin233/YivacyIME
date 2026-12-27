@@ -193,10 +193,12 @@ macro_rules! yivacy_tests {
             }
         }
 
+        const TARGET: CandidateTarget = CandidateTarget { owner: 42, source: 100, element: 7 };
+
         fn presentation(left: i32, top: i32, custom_ui: bool) -> EngineRequest {
             EngineRequest::UpdatePresentation {
                 anchor: anchor(left, top),
-                custom_ui,
+                presentation: if custom_ui { CandidatePresentation::Custom(TARGET) } else { CandidatePresentation::Host },
             }
         }
 
@@ -324,6 +326,28 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn hidden_presentation_sends_no_rows_and_owner_changes_republish_the_list() {
+            let mut host = ui_host("hidden");
+            let update = |presentation| EngineRequest::UpdatePresentation {
+                anchor: anchor(10, 20),
+                presentation,
+            };
+            let _ = host.handle_with_step(1, route_text('n'));
+            let hidden = host.handle_with_step(1, update(CandidatePresentation::Hidden));
+            assert!(hidden.pushes.is_empty());
+            assert!(host.handle_with_step(1, route_text('i')).pushes.is_empty());
+            let first = host.handle_with_step(1, update(CandidatePresentation::Custom(TARGET)));
+            assert_eq!(ui_snapshot(&first.pushes).target, Some(TARGET));
+            let other = CandidateTarget { owner: 43, ..TARGET };
+            let moved = host.handle_with_step(1, update(CandidatePresentation::Custom(other)));
+            assert_eq!(ui_snapshot(&moved.pushes).target, Some(other));
+            let hidden = host.handle_with_step(1, update(CandidatePresentation::Hidden));
+            assert_eq!(hidden.pushes.len(), 1);
+            assert!(!ui_state(&hidden.pushes).visible);
+            assert!(ui_state(&hidden.pushes).immediate);
+        }
+
+        #[test]
         fn presentation_buffers_until_anchor_then_supports_ui_navigation_flip_and_reconnect() {
             let mut host = ui_host("nav");
 
@@ -331,7 +355,7 @@ macro_rules! yivacy_tests {
             assert!(host.handle_with_step(1, route_text('n')).pushes.is_empty());
             assert!(host.handle_with_step(1, route_text('i')).pushes.is_empty());
 
-            // UpdatePresentation(custom_ui = true) flushes a snapshot at the new anchor.
+            // Negotiating custom UI flushes a snapshot at the new anchor.
             let pres = host.handle_with_step(1, presentation(50, 60, true));
             let snapshot = ui_snapshot(&pres.pushes);
             assert!(snapshot.visible && snapshot.selectable);
@@ -352,7 +376,7 @@ macro_rules! yivacy_tests {
             assert_eq!(intent.navigation_id, 1);
             assert_eq!(intent.nav, CandidateNav::Move { delta: 1 });
 
-            // Flipping custom_ui off hides the UI and pushes a compact host candidate batch.
+            // Switching to host rendering hides the UI and pushes a compact host batch.
             let uiless = host.handle_with_step(1, presentation(50, 60, false));
             let [HostPush::Ui {
                 push: UiPush::State(state),
@@ -379,7 +403,9 @@ macro_rules! yivacy_tests {
             );
 
             // Flipping back clears the host list; a reconnecting UI closes the old one and replays the snapshot.
-            let _ = host.handle_with_step(1, presentation(50, 60, true));
+            let resumed = host.handle_with_step(1, presentation(50, 60, true));
+            assert_eq!(resumed.pushes.len(), 1);
+            assert_eq!(ui_snapshot(&resumed.pushes).target, Some(TARGET));
             let reconnect = host.handle_with_step(3, hello_ui());
             assert_eq!(reconnect.close_connections, vec![2]);
             let snapshot = ui_snapshot(&reconnect.pushes);
@@ -457,6 +483,7 @@ macro_rules! yivacy_tests {
                 EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             assert!(!ui_state(&commit.pushes).visible);
+            assert!(!ui_state(&commit.pushes).immediate);
 
             // A second composition buffers until TSF sends the new anchor.
             assert!(host.handle_with_step(1, route_text('h')).pushes.is_empty());
@@ -527,7 +554,7 @@ macro_rules! yivacy_tests {
                 route_text('i'),
                 EngineRequest::UpdatePresentation {
                     anchor: ScreenRect::default(),
-                    custom_ui: true,
+                    presentation: CandidatePresentation::Custom(TARGET),
                 },
             ] {
                 assert_eq!(
@@ -1266,9 +1293,10 @@ macro_rules! yivacy_tests {
             active.query_in_flight = Some(InFlightQuery { id: 99, revision });
             active.presentation = Some(PresentationState {
                 anchor: anchor(10, 20),
-                custom_ui: true,
+                renderer: CandidatePresentation::Custom(TARGET),
             });
             active.delivered_ui = Some(DeliveredUi {
+                target: TARGET,
                 snapshot_revision: 1,
                 visible: true,
                 selectable: true,

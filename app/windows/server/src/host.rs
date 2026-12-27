@@ -20,8 +20,8 @@ use yivacy_ipc::engine::{
     MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDictionaryDeleteRequest, error_code,
 };
 use yivacy_ipc::{
-    CandidateItem, CandidateStateUpdate, CandidateViewport, HostCandidateBatch, ProtocolErrorCode,
-    ScreenRect, UiPush,
+    CandidateItem, CandidatePresentation, CandidateStateUpdate, CandidateTarget, CandidateViewport,
+    HostCandidateBatch, ProtocolErrorCode, ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
 
@@ -160,6 +160,7 @@ impl HostStep {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DeliveredUi {
+    target: CandidateTarget,
     snapshot_revision: u64,
     visible: bool,
     selectable: bool,
@@ -244,7 +245,8 @@ impl ActiveSession {
     }
 
     fn custom_ui(&self) -> bool {
-        self.presentation.is_none_or(|pres| pres.custom_ui)
+        self.presentation
+            .is_some_and(|pres| matches!(pres.renderer, CandidatePresentation::Custom(_)))
     }
 
     fn apply_text_update(
@@ -266,6 +268,7 @@ impl ActiveSession {
         &mut self,
         ui_connection: Option<ConnectionId>,
         anchor: ScreenRect,
+        immediate: bool,
         pushes: &mut Vec<HostPush>,
     ) {
         if self
@@ -277,6 +280,7 @@ impl ActiveSession {
             pushes.push(HostPush::Ui {
                 connection: ui,
                 push: UiPush::State(CandidateStateUpdate {
+                    immediate,
                     visible: false,
                     selectable: false,
                     anchor,
@@ -306,10 +310,11 @@ impl ActiveSession {
         let Some(presentation) = self.presentation else {
             return;
         };
-        if presentation.custom_ui {
-            self.clear_host_if_delivered(pushes);
+        if let CandidatePresentation::Custom(target) = presentation.renderer {
+            // Show(TRUE) clears the local host list without ending its UIElement.
+            self.delivered_host = None;
             if !self.projection.visible {
-                self.hide_ui_if_delivered(ui_connection, presentation.anchor, pushes);
+                self.hide_ui_if_delivered(ui_connection, presentation.anchor, false, pushes);
                 return;
             }
             let Some(ui) = ui_connection else {
@@ -317,6 +322,7 @@ impl ActiveSession {
                 return;
             };
             let desired = DeliveredUi {
+                target,
                 snapshot_revision: self.projection.snapshot_revision,
                 visible: true,
                 selectable: self.projection.selectable,
@@ -326,16 +332,19 @@ impl ActiveSession {
                 return;
             }
             let same_snapshot = self.delivered_ui.is_some_and(|prev| {
-                prev.visible && prev.snapshot_revision == desired.snapshot_revision
+                prev.visible
+                    && prev.target == target
+                    && prev.snapshot_revision == desired.snapshot_revision
             });
             let push = if same_snapshot {
                 UiPush::State(CandidateStateUpdate {
+                    immediate: false,
                     visible: true,
                     selectable: desired.selectable,
                     anchor: desired.anchor,
                 })
             } else {
-                UiPush::Snapshot(self.projection.to_ui_snapshot(desired.anchor))
+                UiPush::Snapshot(self.projection.to_ui_snapshot(desired.anchor, target))
             };
             self.delivered_ui = Some(desired);
             pushes.push(HostPush::Ui {
@@ -343,7 +352,11 @@ impl ActiveSession {
                 push,
             });
         } else {
-            self.hide_ui_if_delivered(ui_connection, presentation.anchor, pushes);
+            self.hide_ui_if_delivered(ui_connection, presentation.anchor, true, pushes);
+            if presentation.renderer == CandidatePresentation::Hidden {
+                self.delivered_host = None;
+                return;
+            }
             if !self.projection.visible {
                 self.clear_host_if_delivered(pushes);
                 return;
@@ -590,9 +603,10 @@ impl EngineHost {
             EngineRequest::RouteKeyEvent(route) => {
                 self.enqueue_session_request(connection, DeferredRequest::Key { request_id, route })
             }
-            EngineRequest::UpdatePresentation { anchor, custom_ui } => {
-                self.update_presentation(request_id, connection, anchor, custom_ui)
-            }
+            EngineRequest::UpdatePresentation {
+                anchor,
+                presentation,
+            } => self.update_presentation(request_id, connection, anchor, presentation),
             EngineRequest::OpenSettings => self.open_settings(connection, request_id),
             EngineRequest::UiSelect {
                 candidate_id,
@@ -914,7 +928,7 @@ impl EngineHost {
             let anchor = active
                 .presentation
                 .map_or_else(ScreenRect::default, |pres| pres.anchor);
-            active.hide_ui_if_delivered(self.ui_connection, anchor, &mut step.pushes);
+            active.hide_ui_if_delivered(self.ui_connection, anchor, true, &mut step.pushes);
         }
     }
 
@@ -1215,12 +1229,12 @@ impl EngineHost {
         request_id: u64,
         connection: ConnectionId,
         anchor: ScreenRect,
-        custom_ui: bool,
+        renderer: CandidatePresentation,
     ) -> HostStep {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
             return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
-        active.presentation = Some(PresentationState { anchor, custom_ui });
+        active.presentation = Some(PresentationState { anchor, renderer });
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         self.reconcile_active_session(&mut step);
         step

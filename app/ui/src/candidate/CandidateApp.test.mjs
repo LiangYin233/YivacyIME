@@ -87,6 +87,21 @@ async function withApp({ uiConfig = {}, handler, rect, setup } = {}, run) {
   }
 }
 
+test("a new owner or UIElement rebinds even when geometry stays identical", async () => {
+  await withApp({}, async ({ dom }) => {
+    const send = (revision, owner, element, source) => emit(dom, "candidate-snapshot", snapshotPayload({
+      native_revision: revision, snapshot_revision: revision, target: { owner, element, source },
+    }));
+    await send(1, 42, 7, 100);
+    await send(2, 43, 7, 100);
+    await send(3, 43, 8, 100);
+    await send(4, 43, 8, 101);
+    await send(5, 43, 8, 101);
+    const sizes = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_content_size");
+    assert.deepEqual(sizes.map(({ args }) => args.revision), [1, 2, 3, 4]);
+  });
+});
+
 test("CandidateApp measures pages, navigates, appends tail, and commits only when selectable", async () => {
   await withApp({ uiConfig: { candidates_per_page: 2 } }, async ({ dom, mounted, primary }) => {
     await emit(dom, "candidate-snapshot", snapshotPayload());

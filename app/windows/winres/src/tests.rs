@@ -7,6 +7,7 @@ macro_rules! yivacy_tests {
             let script = render_rc_script(
                 &PackageMetadata {
                     target: ResourceTarget::Cdylib,
+                    icon: Some(Path::new("logo.ico")),
                     file_description: r#"Test "Quoted" \ Path"#,
                     file_name: "yivacy_tsf.dll",
                 },
@@ -17,6 +18,7 @@ macro_rules! yivacy_tests {
             assert!(script.contains("FILEVERSION 0, 25, 3, 0"));
             assert!(script.contains("PRODUCTVERSION 0, 25, 3, 0"));
             assert!(script.contains("FILETYPE 0x2"));
+            assert!(script.contains("1 ICON \"logo.ico\""));
             assert!(script.contains(r#"VALUE "FileDescription", "Test ""Quoted"" \\ Path""#));
             assert!(script.contains(r#"VALUE "OriginalFilename", "yivacy_tsf.dll""#));
             assert!(script.contains(r#"VALUE "FileVersion", "0.25.3""#));
@@ -50,6 +52,7 @@ macro_rules! yivacy_tests {
             let script = render_rc_script(
                 &PackageMetadata {
                     target: ResourceTarget::Binary("yivacy-test"),
+                    icon: None,
                     file_description: "Yivacy Test Binary",
                     file_name: "yivacy-test.exe",
                 },

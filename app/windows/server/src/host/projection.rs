@@ -12,7 +12,7 @@ use yivacy_ipc::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PresentationState {
     pub(super) anchor: ScreenRect,
-    pub(super) custom_ui: bool,
+    pub(super) renderer: yivacy_ipc::CandidatePresentation,
 }
 
 #[derive(Default)]
@@ -89,11 +89,13 @@ impl CandidateProjection {
     pub(super) fn to_ui_snapshot(
         &self,
         anchor: ScreenRect,
+        target: yivacy_ipc::CandidateTarget,
     ) -> CandidateSnapshot<Arc<[CandidateItem]>> {
         let selected_id = self
             .selected_id()
             .or_else(|| self.candidates.first().map(|item| item.id));
         CandidateSnapshot {
+            target: Some(target),
             revision: self.snapshot_revision,
             generation: self.generation,
             selected_id,

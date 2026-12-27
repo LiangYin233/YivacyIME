@@ -394,6 +394,7 @@ export function CandidateApp() {
     if (!frame || !presentation) return;
     const bounds = frame.getBoundingClientRect();
     const geometry: CandidateWindowGeometry = {
+      target: snapshot.target,
       width: Math.ceil(bounds.width),
       height: Math.ceil(bounds.height),
       anchor: snapshot.anchor,

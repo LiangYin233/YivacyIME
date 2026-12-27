@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_POINTER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FreeLibrary,
@@ -242,19 +242,13 @@ fn register_class_inner(dll_path: &Path, view: REG_SAM_FLAGS) -> Result<()> {
 }
 
 fn register_profile_and_categories_inner(dll_path: &Path) -> Result<()> {
-    let dll_path_str = dll_path.to_string_lossy();
     let profiles: ITfInputProcessorProfileMgr =
         step("create ITfInputProcessorProfileMgr", unsafe {
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
         })?;
     let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().collect();
-    let icon_file = dll_path.with_file_name("assets").join("logo.ico");
-    let icon_path = if icon_file.is_file() {
-        icon_file.to_string_lossy().into_owned()
-    } else {
-        dll_path_str.into_owned()
-    };
-    let icon_path: Vec<u16> = icon_path.encode_utf16().collect();
+    // The branding icon is the first icon group in both TSF DLLs.
+    let icon_path: Vec<u16> = dll_path.as_os_str().encode_wide().collect();
     step(
         "register language profile",
         ignore_already_exists(unsafe {

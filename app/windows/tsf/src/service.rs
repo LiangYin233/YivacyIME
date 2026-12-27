@@ -248,8 +248,8 @@ struct ContextState {
     attached: bool,
     /// Last composition edit applied on this TSF context.
     session: Option<TextEdit>,
-    /// Last `(anchor, custom_ui)` notification sent for this context.
-    last_presentation: Option<(ScreenRect, bool)>,
+    /// Last caret and renderer notification sent for this context.
+    last_presentation: Option<(ScreenRect, yivacy_ipc::CandidatePresentation)>,
     composition: Rc<RefCell<CompositionSlot>>,
     layout_source: ITfSource,
     layout_sink_cookie: u32,

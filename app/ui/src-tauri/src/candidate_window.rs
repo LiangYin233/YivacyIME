@@ -120,7 +120,7 @@ pub(crate) fn candidate_content_size(
     height: u32,
 ) -> Result<bool, UiError> {
     let window = candidate_window(&app)?;
-    let anchor = {
+    let (anchor, target) = {
         let routing = state
             .routing
             .lock()
@@ -133,7 +133,8 @@ pub(crate) fn candidate_content_size(
         ) {
             return Ok(false);
         }
-        routing.snapshot().expect("current visible snapshot").anchor
+        let snapshot = routing.snapshot().expect("current visible snapshot");
+        (snapshot.anchor, snapshot.target)
     };
     let display = candidate_display(&window, anchor)?;
     let size = candidate_physical_size(width, height, display);
@@ -141,6 +142,14 @@ pub(crate) fn candidate_content_size(
     let limits = candidate_window_limits_for_display(display);
     if update_display_limits(&state, limits)? {
         let _ = window.emit("candidate-display-changed", Some(limits));
+    }
+    #[cfg(windows)]
+    if let Some(target) = target
+        && let Err(error) = crate::candidate_native::bind(&window, target)
+    {
+        crate::candidate_menu::hide(&app);
+        let _ = set_candidate_window_visible(&window, false);
+        return Err(error);
     }
     show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
     Ok(true)
@@ -356,13 +365,19 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         let Ok(window) = candidate_window(&target) else {
                             return;
                         };
-                        let (limits, hide_generation) = candidate_visibility_options(
-                            &target,
-                            &window,
-                            &current,
-                            should_hide,
-                            state.anchor,
-                        );
+                        let (limits, hide_generation) = if should_hide && state.immediate {
+                            current.visibility_generation.fetch_add(1, Ordering::SeqCst);
+                            let _ = set_candidate_window_visible(&window, false);
+                            (None, None)
+                        } else {
+                            candidate_visibility_options(
+                                &target,
+                                &window,
+                                &current,
+                                should_hide,
+                                state.anchor,
+                            )
+                        };
                         let _ = window.emit(
                             "candidate-state",
                             CandidateStateEvent {
@@ -466,6 +481,9 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
 
 #[cfg(windows)]
 fn emit_candidate_hide_current(app: &AppHandle, state: &CandidateState) {
+    if let Ok(window) = candidate_window(app) {
+        let _ = set_candidate_window_visible(&window, false);
+    }
     let native_revision = state
         .routing
         .lock()
@@ -482,6 +500,7 @@ pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, nativ
             "candidate-state",
             CandidateStateEvent {
                 state: CandidateStateUpdate {
+                    immediate: false,
                     visible: false,
                     selectable: false,
                     anchor: ScreenRect::default(),
@@ -505,6 +524,10 @@ pub(crate) fn set_candidate_window_visible(
     // ShowWindow directly leaves Tao's cached state hidden, allowing a later
     // window update to hide the candidate surface again.
     let current = window.is_visible().ok();
+    #[cfg(windows)]
+    if !visible && let Ok(hwnd) = window.hwnd() {
+        crate::candidate_native::release_when_hidden(hwnd);
+    }
     if current == Some(visible) {
         return Ok(());
     }
@@ -529,6 +552,14 @@ fn render_candidate_snapshot(
     crate::candidate_menu::hide(app);
     let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
+    #[cfg(windows)]
+    if let Some(target) = snapshot.target
+        && let Ok(hwnd) = window.hwnd()
+        && !crate::candidate_native::matches_target(hwnd, target)
+    {
+        set_candidate_window_visible(&window, false)
+            .map_err(|_| UiError::new("candidate_hide_failed"))?;
+    }
     let should_hide = snapshot_should_hide(snapshot);
     let (limits, hide_generation) =
         candidate_visibility_options(app, &window, state, should_hide, snapshot.anchor);

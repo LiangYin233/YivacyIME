@@ -182,10 +182,10 @@ pub enum EngineRequest {
     },
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
-    /// One-way TSF update reporting caret anchor and whether custom UI is active (`request_id == 0`).
+    /// One-way TSF update reporting the caret and negotiated renderer.
     UpdatePresentation {
         anchor: ScreenRect,
-        custom_ui: bool,
+        presentation: crate::CandidatePresentation,
     },
     /// Language-bar request to open the Settings window.
     OpenSettings,
@@ -266,7 +266,7 @@ pub enum EngineResponse {
     KeyDecision(KeyDecisionResponse),
     /// Async document edit pushed to TSF when the UI commits a candidate (`request_id == 0`).
     PushEdit(TextEdit),
-    /// Async candidate list pushed to TSF only in UIless mode (`custom_ui == false`, `request_id == 0`).
+    /// Async candidate list pushed to TSF for host rendering (`request_id == 0`).
     PushHostCandidates(HostCandidateBatch),
     /// Async UI update pushed to the subscribed UI process (`request_id == 0`).
     UiPush(UiPush),

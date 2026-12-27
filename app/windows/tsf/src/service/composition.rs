@@ -7,6 +7,9 @@ use super::{SharedState, TextEdit, tsf_error, tsf_log};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::TextServices::ITfContext;
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
 use yivacy_ipc::ScreenRect;
 use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 
@@ -15,6 +18,21 @@ pub(super) enum EndSessionDisposition {
     TeardownCached,
     CancelComposition,
     ExplicitTeardown(TextEdit),
+}
+
+fn candidate_owner(context: &ITfContext) -> Option<u32> {
+    // SAFETY: on the owning TSF thread, both APIs return borrowed HWNDs.
+    // Only a top-level window can own a popup.
+    unsafe {
+        let owner = context
+            .GetActiveView()
+            .and_then(|view| view.GetWnd())
+            .ok()
+            .map(|hwnd| GetAncestor(hwnd, GA_ROOT))
+            .filter(|hwnd| !hwnd.0.is_null())
+            .unwrap_or_else(|| GetAncestor(GetFocus(), GA_ROOT));
+        (!owner.0.is_null()).then_some(owner.0 as u32)
+    }
 }
 
 fn screen_rect(rect: RECT) -> ScreenRect {
@@ -84,6 +102,11 @@ impl SharedState {
         };
         drop(cleared_state);
 
+        if let Some((_, true, ..)) = &target
+            && let Some(client) = self.engine.borrow().as_ref()
+        {
+            let _ = client.send_notification(&EngineRequest::Detach);
+        }
         self.presenter.clear();
         if clear_context {
             self.presenter.set_active_context(None);
@@ -103,10 +126,6 @@ impl SharedState {
         );
 
         composition.borrow_mut().anchor = RECT::default();
-
-        if attached && let Some(client) = self.engine.borrow().as_ref() {
-            let _ = client.send_notification(&EngineRequest::Detach);
-        }
 
         let kind = if matches!(disposition, EndSessionDisposition::CancelComposition) {
             edit_session::EditKind::CancelDisabled
@@ -309,17 +328,26 @@ impl SharedState {
     }
 
     pub(super) fn send_presentation_update(&self, key: usize, anchor: ScreenRect) {
-        let custom_ui = self.presenter.custom_ui();
+        let presentation = self.presenter.presentation(|| {
+            let context = self
+                .active_context
+                .borrow()
+                .as_ref()
+                .filter(|state| state.key == key)?
+                ._context
+                .clone();
+            candidate_owner(&context)
+        });
         let _ = self.presenter.take_presentation_dirty();
         let changed = {
             let mut active = self.active_context.borrow_mut();
             let Some(state) = active
                 .as_mut()
-                .filter(|state| state.key == key && state.attached)
+                .filter(|state| state.key == key && state.attached && state.composing())
             else {
                 return;
             };
-            let next = (anchor, custom_ui);
+            let next = (anchor, presentation);
             if state.last_presentation == Some(next) {
                 false
             } else {
@@ -328,8 +356,10 @@ impl SharedState {
             }
         };
         if changed && let Some(client) = self.engine.borrow().as_ref() {
-            let _ =
-                client.send_notification(&EngineRequest::UpdatePresentation { anchor, custom_ui });
+            let _ = client.send_notification(&EngineRequest::UpdatePresentation {
+                anchor,
+                presentation,
+            });
         }
     }
 
@@ -393,6 +423,7 @@ impl SharedState {
             return;
         }
         let _busy = self.enter_callback();
+        self.presenter.finish_hidden();
         self.reconcile();
         if !self.allow_input_context(self.focused_context().as_ref()) {
             self.drain_engine_pushes();

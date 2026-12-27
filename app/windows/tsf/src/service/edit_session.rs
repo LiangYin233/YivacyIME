@@ -493,10 +493,10 @@ impl EditKind {
     fn force_async(self) -> bool {
         matches!(self, Self::Teardown | Self::Update { force_async: true })
     }
+}
 
-    fn place_commit_caret(self, selection_inside: impl FnOnce() -> bool) -> bool {
-        !self.is_teardown() || selection_inside()
-    }
+fn should_place_caret(kind: EditKind, selection_inside: Option<bool>) -> bool {
+    selection_inside.unwrap_or(!kind.is_teardown())
 }
 
 pub(super) struct EditRequest {
@@ -799,6 +799,12 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
         return finish_composition(ec, request, &current, None);
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    // Check live selection before SetText mutates endpoints so an async update
+    // never drags a moved caret back into an existing composition.
+    let place_caret = should_place_caret(
+        request.kind,
+        selection_in_composition(context, ec, &range).ok(),
+    );
     let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
     tsf_result("Range.SetText(preedit)", unsafe {
         range.SetText(ec, 0, &preedit_utf16)
@@ -812,10 +818,12 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
         "Range.SetCaretPosition",
         composition_caret_range(ec, &current, cursor_offset),
     )?;
-    tsf_result(
-        "Context.SetSelection",
-        set_selection_range(context, ec, caret_range.clone()),
-    )?;
+    if place_caret {
+        tsf_result(
+            "Context.SetSelection",
+            set_selection_range(context, ec, caret_range.clone()),
+        )?;
+    }
     let previous = initial_anchor.unwrap_or_else(|| composition.borrow().anchor);
     if let Some(rect) =
         measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
@@ -833,29 +841,34 @@ fn finish_composition(
 ) -> windows::core::Result<()> {
     let context = &request.context;
     let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
-    // Teardown can run after the user has already moved the caret. Check the
-    // live selection before SetText changes the range endpoints.
+    // Check live selection before SetText mutates endpoints so a queued commit
+    // or teardown leaves a moved caret alone.
     let place_caret = commit.is_some()
-        && request.kind.place_commit_caret(|| {
-            matches!(selection_in_composition(context, ec, &range), Ok(true))
-        });
+        && should_place_caret(
+            request.kind,
+            selection_in_composition(context, ec, &range).ok(),
+        );
     clear_display_attribute(context, ec, &range);
-    unsafe {
-        range.SetText(ec, 0, commit.unwrap_or(&[]))?;
-    }
-    if place_caret {
-        tsf_result("Range.Collapse(commit)", unsafe {
+    let text_result = tsf_result("Range.SetText(finish)", unsafe {
+        range.SetText(ec, 0, commit.unwrap_or(&[]))
+    });
+    if text_result.is_ok() && place_caret {
+        let _ = tsf_result("Range.Collapse(commit)", unsafe {
             range.Collapse(ec, TF_ANCHOR_END)
-        })?;
-        tsf_result(
-            "Context.SetSelection(commit)",
-            set_selection_range(context, ec, range),
-        )?;
+        })
+        .and_then(|()| {
+            tsf_result(
+                "Context.SetSelection(commit)",
+                set_selection_range(context, ec, range),
+            )
+        });
     }
+    // Always end the composition even if SetText failed, preventing an orphan.
     request.composition.borrow_mut().composition = None;
-    tsf_result("Composition.EndComposition", unsafe {
+    let end_result = tsf_result("Composition.EndComposition", unsafe {
         current.EndComposition(ec)
-    })
+    });
+    text_result.and(end_result)
 }
 
 fn set_selection_range(

@@ -79,13 +79,11 @@ impl CandidateProjection {
     pub(super) fn to_ui_snapshot(
         &self,
         anchor: ScreenRect,
-        target: yivacy_ipc::CandidateTarget,
     ) -> CandidateSnapshot<Arc<[CandidateItem]>> {
         let selected_id = self
             .selected_id()
             .or_else(|| self.candidates.first().map(|item| item.id));
         CandidateSnapshot {
-            target: Some(target),
             revision: self.snapshot_revision,
             generation: self.generation,
             selected_id,

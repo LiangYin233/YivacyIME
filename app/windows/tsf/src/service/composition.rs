@@ -7,9 +7,6 @@ use super::{SharedState, TextEdit, tsf_error, tsf_log};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-use windows::Win32::UI::TextServices::ITfContext;
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
 use yivacy_ipc::ScreenRect;
 use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 
@@ -18,21 +15,6 @@ pub(super) enum EndSessionDisposition {
     TeardownCached,
     CancelComposition,
     ExplicitTeardown(TextEdit),
-}
-
-fn candidate_owner(context: &ITfContext) -> Option<u32> {
-    // SAFETY: on the owning TSF thread, both APIs return borrowed HWNDs.
-    // Only a top-level window can own a popup.
-    unsafe {
-        let owner = context
-            .GetActiveView()
-            .and_then(|view| view.GetWnd())
-            .ok()
-            .map(|hwnd| GetAncestor(hwnd, GA_ROOT))
-            .filter(|hwnd| !hwnd.0.is_null())
-            .unwrap_or_else(|| GetAncestor(GetFocus(), GA_ROOT));
-        (!owner.0.is_null()).then_some(owner.0 as u32)
-    }
 }
 
 fn screen_rect(rect: RECT) -> ScreenRect {
@@ -145,6 +127,10 @@ impl SharedState {
                 .map(TextEdit::teardown),
             EndSessionDisposition::ExplicitTeardown(edit) => Some(edit),
         };
+        if attached || cached_session.is_some() || teardown_edit.is_some() {
+            let mut slot = composition.borrow_mut();
+            slot.generation = slot.generation.wrapping_add(1);
+        }
         if let Some(edit) = teardown_edit {
             if kind != edit_session::EditKind::CancelDisabled {
                 tsf_log!(
@@ -328,16 +314,7 @@ impl SharedState {
     }
 
     pub(super) fn send_presentation_update(&self, key: usize, anchor: ScreenRect) {
-        let presentation = self.presenter.presentation(|| {
-            let context = self
-                .active_context
-                .borrow()
-                .as_ref()
-                .filter(|state| state.key == key)?
-                ._context
-                .clone();
-            candidate_owner(&context)
-        });
+        let presentation = self.presenter.presentation();
         let _ = self.presenter.take_presentation_dirty();
         let changed = {
             let mut active = self.active_context.borrow_mut();
@@ -423,7 +400,6 @@ impl SharedState {
             return;
         }
         let _busy = self.enter_callback();
-        self.presenter.finish_hidden();
         self.reconcile();
         if !self.allow_input_context(self.focused_context().as_ref()) {
             self.drain_engine_pushes();

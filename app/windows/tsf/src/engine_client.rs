@@ -26,7 +26,9 @@ use crate::notify::ThreadWaker;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
-const REQUEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
+const IDLE_READ_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const FIRST_SYNC_REQUEST_ID: u64 = 2;
 
@@ -118,12 +120,18 @@ impl SyncWaiter {
         }
     }
 
-    fn wait(&self) -> Result<EngineResponse, EngineClientError> {
+    fn wait(&self, timeout: Duration) -> Result<EngineResponse, EngineClientError> {
+        let deadline = Instant::now() + timeout;
         let mut guard = lock(&self.state);
         while guard.1.is_none() {
-            guard = self
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                guard.0 = None;
+                return Err(EngineClientError::Timeout);
+            }
+            (guard, _) = self
                 .ready
-                .wait(guard)
+                .wait_timeout(guard, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
         }
         guard
@@ -263,6 +271,14 @@ impl EngineClient {
     }
 
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+        self.request_with_timeout(request, REQUEST_TIMEOUT)
+    }
+
+    fn request_with_timeout(
+        &self,
+        request: &EngineRequest,
+        timeout: Duration,
+    ) -> Result<EngineResponse, EngineClientError> {
         let _call_guard = lock(&self.shared.sync_call_lock);
         let request_id = self.shared.next_request_id.fetch_add(1, Ordering::Relaxed);
         let request_id = request_id.max(FIRST_SYNC_REQUEST_ID);
@@ -275,7 +291,15 @@ impl EngineClient {
             }
         };
 
-        let response = self.shared.sync_waiter.wait()?;
+        let response = match self.shared.sync_waiter.wait(timeout) {
+            Ok(response) => response,
+            Err(error) => {
+                if matches!(error, EngineClientError::Timeout) {
+                    self.shared.shutdown_if_generation(generation);
+                }
+                return Err(error);
+            }
+        };
         if matches!(response, EngineResponse::Error { code } if code == error_code::HELLO_REQUIRED)
         {
             self.shared.shutdown_if_generation(generation);
@@ -300,7 +324,8 @@ fn write_frame(
     {
         return Err(EngineClientError::Contract(code.as_u32()));
     }
-    if let Err(error) = write_preframed_timeout(&mut active.stream, &active.write_buf, REQUEST_WAIT)
+    if let Err(error) =
+        write_preframed_timeout(&mut active.stream, &active.write_buf, WRITE_TIMEOUT)
     {
         let mapped = map_pipe_error(error);
         disconnect_locked(shared, &mut write_guard);
@@ -364,7 +389,7 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
     let mut frame = Vec::with_capacity(512);
     while !shared.stop.load(Ordering::Acquire) {
         frame.clear();
-        match read_frame_after_idle_into(stream, REQUEST_WAIT, &mut frame) {
+        match read_frame_after_idle_into(stream, IDLE_READ_WAIT, &mut frame) {
             Ok(true) => {}
             Ok(false) => {
                 debug::tsf_log!(Debug, "engine closed the pipe");

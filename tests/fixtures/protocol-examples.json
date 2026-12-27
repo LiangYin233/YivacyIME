@@ -204,7 +204,7 @@
             "right": 280,
             "bottom": 210
           },
-          "presentation": { "custom": { "owner": 42, "source": 100, "element": 7 } }
+          "presentation": "custom"
         }
       }
     },
@@ -286,7 +286,6 @@
         "payload": {
           "type": "snapshot",
           "payload": {
-            "target": { "owner": 42, "source": 100, "element": 7 },
             "revision": 1,
             "generation": 1,
             "selected_id": 1,

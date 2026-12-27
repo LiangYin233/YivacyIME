@@ -193,12 +193,14 @@ macro_rules! yivacy_tests {
             }
         }
 
-        const TARGET: CandidateTarget = CandidateTarget { owner: 42, source: 100, element: 7 };
-
         fn presentation(left: i32, top: i32, custom_ui: bool) -> EngineRequest {
             EngineRequest::UpdatePresentation {
                 anchor: anchor(left, top),
-                presentation: if custom_ui { CandidatePresentation::Custom(TARGET) } else { CandidatePresentation::Host },
+                presentation: if custom_ui {
+                    CandidatePresentation::Custom
+                } else {
+                    CandidatePresentation::Host
+                },
             }
         }
 
@@ -326,7 +328,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn hidden_presentation_sends_no_rows_and_owner_changes_republish_the_list() {
+        fn hidden_presentation_sends_no_rows_and_republishes_when_shown_again() {
             let mut host = ui_host("hidden");
             let update = |presentation| EngineRequest::UpdatePresentation {
                 anchor: anchor(10, 20),
@@ -336,15 +338,19 @@ macro_rules! yivacy_tests {
             let hidden = host.handle_with_step(1, update(CandidatePresentation::Hidden));
             assert!(hidden.pushes.is_empty());
             assert!(host.handle_with_step(1, route_text('i')).pushes.is_empty());
-            let first = host.handle_with_step(1, update(CandidatePresentation::Custom(TARGET)));
-            assert_eq!(ui_snapshot(&first.pushes).target, Some(TARGET));
-            let other = CandidateTarget { owner: 43, ..TARGET };
-            let moved = host.handle_with_step(1, update(CandidatePresentation::Custom(other)));
-            assert_eq!(ui_snapshot(&moved.pushes).target, Some(other));
+            let first = host.handle_with_step(1, update(CandidatePresentation::Custom));
+            assert!(ui_snapshot(&first.pushes).visible);
+            let moved = host.handle_with_step(1, EngineRequest::UpdatePresentation {
+                anchor: anchor(20, 30),
+                presentation: CandidatePresentation::Custom,
+            });
+            assert_eq!(ui_state(&moved.pushes).anchor, anchor(20, 30));
             let hidden = host.handle_with_step(1, update(CandidatePresentation::Hidden));
             assert_eq!(hidden.pushes.len(), 1);
             assert!(!ui_state(&hidden.pushes).visible);
             assert!(ui_state(&hidden.pushes).immediate);
+            let resumed = host.handle_with_step(1, update(CandidatePresentation::Custom));
+            assert!(ui_snapshot(&resumed.pushes).visible);
         }
 
         #[test]
@@ -405,7 +411,7 @@ macro_rules! yivacy_tests {
             // Flipping back clears the host list; a reconnecting UI closes the old one and replays the snapshot.
             let resumed = host.handle_with_step(1, presentation(50, 60, true));
             assert_eq!(resumed.pushes.len(), 1);
-            assert_eq!(ui_snapshot(&resumed.pushes).target, Some(TARGET));
+            assert!(ui_snapshot(&resumed.pushes).visible);
             let reconnect = host.handle_with_step(3, hello_ui());
             assert_eq!(reconnect.close_connections, vec![2]);
             let snapshot = ui_snapshot(&reconnect.pushes);
@@ -554,7 +560,7 @@ macro_rules! yivacy_tests {
                 route_text('i'),
                 EngineRequest::UpdatePresentation {
                     anchor: ScreenRect::default(),
-                    presentation: CandidatePresentation::Custom(TARGET),
+                    presentation: CandidatePresentation::Custom,
                 },
             ] {
                 assert_eq!(
@@ -1293,10 +1299,9 @@ macro_rules! yivacy_tests {
             active.query_in_flight = Some(InFlightQuery { id: 99, revision });
             active.presentation = Some(PresentationState {
                 anchor: anchor(10, 20),
-                renderer: CandidatePresentation::Custom(TARGET),
+                renderer: CandidatePresentation::Custom,
             });
             active.delivered_ui = Some(DeliveredUi {
-                target: TARGET,
                 snapshot_revision: 1,
                 selectable: true,
                 anchor: anchor(10, 20),

@@ -1,6 +1,8 @@
 //! Candidate routing, native geometry, and window visibility.
 
 use crate::application::launch_settings;
+#[cfg(windows)]
+use crate::candidate_geometry::candidate_surface_insets;
 use crate::candidate_geometry::{
     CandidateWindowLimits, apply_candidate_window_geometry, candidate_display,
     candidate_physical_size, candidate_window_limits_for_display,
@@ -125,7 +127,7 @@ pub(crate) fn candidate_content_size(
     height: u32,
 ) -> Result<bool, UiError> {
     let window = candidate_window(&app)?;
-    let (anchor, target) = {
+    let anchor = {
         let routing = state.routing()?;
         let Some(snapshot) = measured_snapshot(
             routing.snapshot(),
@@ -135,7 +137,7 @@ pub(crate) fn candidate_content_size(
         ) else {
             return Ok(false);
         };
-        (snapshot.anchor, snapshot.target)
+        snapshot.anchor
     };
     let display = candidate_display(&window, anchor)?;
     let size = candidate_physical_size(width, height, display);
@@ -145,12 +147,15 @@ pub(crate) fn candidate_content_size(
         let _ = window.emit("candidate-display-changed", Some(limits));
     }
     #[cfg(windows)]
-    if let Some(target) = target
-        && let Err(error) = crate::candidate_native::bind(&window, target)
     {
-        crate::candidate_menu::hide(&app);
-        let _ = hide_popup(&window);
-        return Err(error);
+        let (left, top, right, bottom) = candidate_surface_insets(display.scale_factor());
+        crate::candidate_native::set_surface_insets(
+            crate::candidate_native::Popup::Candidate,
+            left,
+            top,
+            right,
+            bottom,
+        );
     }
     show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
     Ok(true)
@@ -159,11 +164,11 @@ pub(crate) fn candidate_content_size(
 /// Returns the visible snapshot if this size report still measures its layout.
 ///
 /// A report stays current for as long as its revision falls inside the open
-/// layout generation. Replacing the candidates, changing presentation metadata
-/// or the anchor, and switching owners all open a new generation, so a report
-/// from a previous input is rejected. A tail append only extends the list, so
-/// the page measured before the tail arrived keeps its validity and the window
-/// opens while the bridge is still streaming the remaining rows.
+/// layout generation. Replacing the candidates or changing presentation
+/// metadata or the anchor opens a new generation, so a report from a previous
+/// input is rejected. A tail append only extends the list, so the page measured
+/// before the tail arrived keeps its validity and the window opens while the
+/// bridge is still streaming the remaining rows.
 fn measured_snapshot(
     current: Option<&CandidateSnapshot>,
     layout_revision: u64,
@@ -266,8 +271,12 @@ fn candidate_visibility_options(
     anchor: ScreenRect,
 ) -> (Option<CandidateWindowLimits>, Option<u64>) {
     if should_hide {
+        #[cfg(windows)]
+        crate::candidate_native::set_passthrough(crate::candidate_native::Popup::Candidate, true);
         (None, Some(arm_hide_fallback(app, state)))
     } else {
+        #[cfg(windows)]
+        crate::candidate_native::set_passthrough(crate::candidate_native::Popup::Candidate, false);
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
         (inline_limits(window, state, anchor), None)
     }
@@ -387,6 +396,8 @@ pub(crate) fn set_candidate_snapshot_inner(
 }
 
 fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(windows)]
+    crate::candidate_native::set_passthrough(crate::candidate_native::Popup::Candidate, false);
     state.visibility_generation.fetch_add(1, Ordering::SeqCst);
     show_popup(window)
 }
@@ -500,13 +511,6 @@ fn render_candidate_snapshot(
     crate::candidate_menu::hide(app);
     let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
-    #[cfg(windows)]
-    if let Some(target) = snapshot.target
-        && let Ok(hwnd) = window.hwnd()
-        && !crate::candidate_native::matches_target(hwnd, target)
-    {
-        hide_popup(&window).map_err(|_| UiError::new("candidate_hide_failed"))?;
-    }
     let should_hide = snapshot_should_hide(snapshot);
     let (limits, hide_generation) =
         candidate_visibility_options(app, &window, state, should_hide, snapshot.anchor);

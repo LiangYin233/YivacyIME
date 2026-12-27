@@ -251,8 +251,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             }
             self.presenter.activate(&manager);
             replace_slot(&self.thread_manager, Some(manager));
-            // Only the TSF apartment can edit its context. Its message window
-            // also identifies the current rendering permission to the UI.
+            // Only the TSF apartment can edit its context; the wake window lets
+            // background pipe pushes dispatch immediately on this thread.
             let state = Rc::clone(&self.state);
             match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
                 Some(notifier) => {
@@ -263,7 +263,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 }
                 None => tsf_log!(
                     Debug,
-                    "candidate wake window unavailable, custom UI disabled"
+                    "candidate wake window unavailable, clicks deferred until next key"
                 ),
             }
             self.reconcile();

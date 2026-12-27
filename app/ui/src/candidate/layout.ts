@@ -69,7 +69,6 @@ export function updateCandidateWindowLimits(
 }
 
 export type CandidateWindowGeometry = {
-  target: CandidateSnapshot["target"];
   width: number;
   height: number;
   anchor: ScreenRect;
@@ -82,9 +81,6 @@ export function sameCandidateWindowGeometry(
   right: CandidateWindowGeometry,
 ): boolean {
   return left !== null
-    && left.target?.owner === right.target?.owner
-    && left.target?.element === right.target?.element
-    && left.target?.source === right.target?.source
     && left.width === right.width
     && left.height === right.height
     && sameCandidateAnchor(left.anchor, right.anchor)

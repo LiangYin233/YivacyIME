@@ -345,7 +345,7 @@ impl SharedState {
                 .active_context
                 .borrow()
                 .as_ref()
-                .filter(|state| state.key == context_key)
+                .filter(|state| state.key == context_key && state.attached)
                 .is_some_and(|state| Rc::ptr_eq(&state.composition, composition));
         slot_is_current && active_slot_is_current
     }

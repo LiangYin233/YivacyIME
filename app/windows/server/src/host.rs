@@ -20,7 +20,7 @@ use yivacy_ipc::engine::{
     MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDictionaryDeleteRequest, error_code,
 };
 use yivacy_ipc::{
-    CandidateItem, CandidatePresentation, CandidateStateUpdate, CandidateTarget, CandidateViewport,
+    CandidateItem, CandidatePresentation, CandidateStateUpdate, CandidateViewport,
     ProtocolErrorCode, ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
@@ -160,7 +160,6 @@ impl HostStep {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DeliveredUi {
-    target: CandidateTarget,
     snapshot_revision: u64,
     selectable: bool,
     anchor: ScreenRect,
@@ -245,7 +244,7 @@ impl ActiveSession {
 
     fn custom_ui(&self) -> bool {
         self.presentation
-            .is_some_and(|pres| matches!(pres.renderer, CandidatePresentation::Custom(_)))
+            .is_some_and(|pres| pres.renderer == CandidatePresentation::Custom)
     }
 
     fn apply_text_update(
@@ -294,10 +293,9 @@ impl ActiveSession {
             return;
         };
         match renderer {
-            CandidatePresentation::Custom(target) => {
-                // Show(TRUE) clears the local host list without ending its UIElement.
+            CandidatePresentation::Custom => {
                 self.delivered_host = None;
-                self.sync_custom_ui(ui_connection, anchor, target, pushes);
+                self.sync_custom_ui(ui_connection, anchor, pushes);
             }
             CandidatePresentation::Host => {
                 self.hide_ui_if_delivered(ui_connection, anchor, true, pushes);
@@ -314,7 +312,6 @@ impl ActiveSession {
         &mut self,
         ui_connection: Option<ConnectionId>,
         anchor: ScreenRect,
-        target: CandidateTarget,
         pushes: &mut Vec<HostPush>,
     ) {
         if !self.projection.visible() {
@@ -326,16 +323,13 @@ impl ActiveSession {
             return;
         };
         let desired = DeliveredUi {
-            target,
             snapshot_revision: self.projection.snapshot_revision,
             selectable: self.projection.selectable,
             anchor,
         };
         let push = match self.delivered_ui {
             Some(prev) if prev == desired => return,
-            Some(prev)
-                if prev.target == target && prev.snapshot_revision == desired.snapshot_revision =>
-            {
+            Some(prev) if prev.snapshot_revision == desired.snapshot_revision => {
                 UiPush::State(CandidateStateUpdate {
                     immediate: false,
                     visible: true,
@@ -343,7 +337,7 @@ impl ActiveSession {
                     anchor,
                 })
             }
-            _ => UiPush::Snapshot(self.projection.to_ui_snapshot(anchor, target)),
+            _ => UiPush::Snapshot(self.projection.to_ui_snapshot(anchor)),
         };
         self.delivered_ui = Some(desired);
         pushes.push(HostPush::Ui { connection, push });

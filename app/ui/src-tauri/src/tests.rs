@@ -1,10 +1,13 @@
 macro_rules! yivacy_tests {
     (candidate_native) => {
         use super::*;
+        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CWP_SKIPDISABLED, ChildWindowFromPointEx, CreateWindowExW, DestroyWindow,
-            WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+            CWP_SKIPDISABLED, ChildWindowFromPointEx, CreateWindowExW, DestroyWindow, GW_HWNDPREV,
+            SW_SHOWNOACTIVATE, ShowWindow, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WS_CHILD,
+            WS_EX_TOPMOST, WS_VISIBLE,
         };
+        use windows::core::w;
 
         thread_local! {
             static ACTIVATED: Cell<bool> = const { Cell::new(false) };
@@ -89,11 +92,11 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn native_popup_emits_show_change_and_hide_in_order() {
+        fn native_popup_normalizes_styles_hittests_insets_and_emits_candidate_ime_events_only() {
             use windows::Win32::System::Threading::GetCurrentThreadId;
             use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
             use windows::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, HTCLIENT, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+                DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
                 WINEVENT_OUTOFCONTEXT,
             };
             thread_local! {
@@ -104,22 +107,44 @@ macro_rules! yivacy_tests {
             }
             ACTIVATED.set(false);
             LEAKED_INPUT.set(false);
-            // SAFETY: observe only this test thread and display a nonactivating, offscreen popup.
+            // SAFETY: observe only this test thread and display non-activating, offscreen popups.
             unsafe {
-                let window = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
-                    WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
+                // Start with Tao-like top-level styles so normalization is exercised end to end.
+                let tao_style = WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS;
+                let tao_ex = WS_EX_APPWINDOW | WS_EX_WINDOWEDGE;
+                let window = CreateWindowExW(tao_ex, w!("STATIC"), None,
+                    tao_style, -30000, -30000, 80, 60, None, None, None, None).unwrap();
                 observe_popup(window, Popup::Candidate);
-                let menu = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None,
-                    WS_POPUP, -30000, -30000, 8, 8, None, None, None, None).unwrap();
+                let menu = CreateWindowExW(tao_ex, w!("STATIC"), None,
+                    tao_style, -30000, -30000, 60, 40, None, None, None, None).unwrap();
                 set_owner(menu, window).unwrap();
                 observe_popup(menu, Popup::Menu);
+
+                for (name, hwnd) in [("candidate", window), ("menu", menu)] {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                    assert_eq!(style & (WS_POPUP.0 | WS_CLIPSIBLINGS.0), WS_POPUP.0 | WS_CLIPSIBLINGS.0, "{name} style={style:#x}");
+                    assert_eq!(style & (WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0), 0, "{name} style={style:#x}");
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                    let required_ex = WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0;
+                    assert_eq!(ex & required_ex, required_ex, "{name} ex={ex:#x} required={required_ex:#x}");
+                    assert_eq!(ex & (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0), 0, "{name} ex={ex:#x}");
+                }
+
+                // Children created later (e.g. WebView2 host recreation) are disabled immediately.
+                let late_child = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(), w!("STATIC"), None,
+                    WS_CHILD | WS_VISIBLE, 0, 0, 8, 8, Some(window), None, None, None,
+                ).unwrap();
+                assert!(!IsWindowEnabled(late_child).as_bool());
+
                 let hook = SetWinEventHook(EVENT_OBJECT_IME_SHOW, EVENT_OBJECT_IME_CHANGE,
                     None, Some(record), std::process::id(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
                 assert!(!hook.is_invalid());
                 for (popup, hwnd) in [(Popup::Candidate, window), (Popup::Menu, menu)] {
                     show(hwnd).unwrap();
                     assert!(IsWindowVisible(hwnd).as_bool());
-                    let point = windows::Win32::Foundation::POINT { x: 3, y: 5 };
+                    assert_ne!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
+                    let point = POINT { x: 3, y: 5 };
                     assert_eq!(ChildWindowFromPointEx(hwnd, point, CWP_SKIPDISABLED), hwnd);
                     for click in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
                         let hit = LPARAM(((click << 16) | HTCLIENT) as isize);
@@ -150,9 +175,23 @@ macro_rules! yivacy_tests {
                         (popup as usize, PopupPointer { kind, x: 3, y: 5 })
                     }));
                 }
+
+                // WM_NCHITTEST returns HTTRANSPARENT inside shadow insets and during passthrough.
+                let mut bounds = RECT::default();
+                GetWindowRect(window, &mut bounds).unwrap();
+                set_surface_insets(Popup::Candidate, 10, 8, 10, 12);
+                let pack = |x: i32, y: i32| LPARAM((((y as i16 as u16 as u32) << 16) | (x as i16 as u16 as u32)) as isize);
+                let hit_at = |x, y| SendMessageW(window, WM_NCHITTEST, None, Some(pack(x, y)));
+                assert_eq!(hit_at(bounds.left + 2, bounds.top + 2), LRESULT(HTTRANSPARENT as isize));
+                assert_eq!(hit_at(bounds.left + 15, bounds.top + 15), LRESULT(HTCLIENT as isize));
+                set_passthrough(Popup::Candidate, true);
+                assert_eq!(hit_at(bounds.left + 15, bounds.top + 15), LRESULT(HTTRANSPARENT as isize));
+                set_passthrough(Popup::Candidate, false);
+                assert_eq!(hit_at(bounds.left + 15, bounds.top + 15), LRESULT(HTCLIENT as isize));
+
                 for _ in 0..2 {
-                    SetWindowPos(window, None, -29999, -30000, 12, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
-                    SetWindowPos(menu, None, -29995, -30000, 10, 8, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+                    SetWindowPos(window, None, -29999, -30000, 84, 60, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+                    SetWindowPos(menu, None, -29995, -30000, 64, 40, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
                 }
                 POINTER_EVENTS.take();
                 hide(menu).unwrap();
@@ -168,16 +207,17 @@ macro_rules! yivacy_tests {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                         DispatchMessageW(&msg);
                     }
-                    if EVENTS.with_borrow(Vec::len) >= 6 { break; }
+                    if EVENTS.with_borrow(Vec::len) >= 3 { break; }
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 assert!(UnhookWinEvent(hook).as_bool());
                 assert!(!ACTIVATED.take(), "a popup activated during show, resize or hide");
                 assert!(!LEAKED_INPUT.take(), "a mouse button or context menu leaked to DefSubclassProc");
+                // Menu lifecycle never emits system IME window events.
                 assert_eq!(EVENTS.take(), [
-                    (window, EVENT_OBJECT_IME_SHOW), (menu, EVENT_OBJECT_IME_SHOW),
-                    (window, EVENT_OBJECT_IME_CHANGE), (menu, EVENT_OBJECT_IME_CHANGE),
-                    (menu, EVENT_OBJECT_IME_HIDE), (window, EVENT_OBJECT_IME_HIDE),
+                    (window, EVENT_OBJECT_IME_SHOW),
+                    (window, EVENT_OBJECT_IME_CHANGE),
+                    (window, EVENT_OBJECT_IME_HIDE),
                 ]);
                 DestroyWindow(menu).unwrap();
                 DestroyWindow(window).unwrap();
@@ -185,27 +225,19 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn popup_rebinds_and_releases_its_owner_and_registration_tag() {
-            use std::io::{BufRead, BufReader, Write};
-            use std::os::windows::process::CommandExt;
-            use std::process::{Command, Stdio};
-            use windows::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, GW_HWNDPREV, GetMessageW, HWND_BOTTOM, MSG, PostMessageW,
-                SW_SHOWNOACTIVATE, SetTimer, ShowWindow, WM_CLOSE, WM_TIMER,
-            };
-            const HOST: &str = "YIVACY_TEST_POPUP_HOST";
-            // SAFETY: each process creates and destroys its own offscreen windows.
+        fn topmost_popups_stay_above_normal_and_topmost_hosts_without_foreign_owner() {
+            // SAFETY: creates and destroys offscreen test windows on this thread.
             unsafe {
-                let create = || {
+                let create = |ex| {
                     CreateWindowExW(
-                        WINDOW_EX_STYLE::default(),
+                        ex,
                         w!("STATIC"),
                         None,
                         WS_POPUP,
                         -30000,
                         -30000,
-                        10,
-                        10,
+                        20,
+                        20,
                         None,
                         None,
                         None,
@@ -213,119 +245,87 @@ macro_rules! yivacy_tests {
                     )
                     .unwrap()
                 };
-                if std::env::var_os(HOST).is_some() {
-                    let host = create();
-                    let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
-                    println!("\nhwnd={}", host.0 as usize);
-                    std::io::stdout().flush().unwrap();
-                    let mut msg = MSG::default();
-                    assert_ne!(SetTimer(Some(host), 1, 10000, None), 0);
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                        if msg.message == WM_CLOSE || msg.message == WM_TIMER {
-                            break;
-                        }
-                        DispatchMessageW(&msg);
-                    }
-                    DestroyWindow(host).unwrap();
-                    return;
-                }
-                let mut child = Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "candidate_native::tests::popup_rebinds_and_releases_its_owner_and_registration_tag", "--nocapture"])
-                    .env(HOST, "1")
-                    .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
-                    .stdout(Stdio::piped())
-                    .spawn().unwrap();
-                let raw = BufReader::new(child.stdout.as_mut().unwrap()).lines()
-                    .find_map(|line| line.unwrap().strip_prefix("hwnd=")?.parse::<usize>().ok()).unwrap();
-                let first = HWND(raw as *mut _);
-                let second = create();
-                let window = create();
+                let normal_host = create(WINDOW_EX_STYLE::default());
+                let topmost_host = create(WS_EX_TOPMOST);
+                let _ = ShowWindow(normal_host, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(topmost_host, SW_SHOWNOACTIVATE);
+
+                let window = create(WINDOW_EX_STYLE::default());
                 observe_popup(window, Popup::Candidate);
-                let menu = create();
+                let menu = create(WINDOW_EX_STYLE::default());
                 set_owner(menu, window).unwrap();
                 observe_popup(menu, Popup::Menu);
-                let is_above = |popup, owner| {
-                    std::iter::successors(Some(owner), |&hwnd| GetWindow(hwnd, GW_HWNDPREV).ok())
+
+                let is_above = |popup, other| {
+                    std::iter::successors(Some(other), |&hwnd| GetWindow(hwnd, GW_HWNDPREV).ok())
                         .any(|hwnd| hwnd == popup)
                 };
-                let target = CandidateTarget {
-                    owner: first.0 as u32,
-                    source: second.0 as u32,
-                    element: 7,
-                };
-                assert!(!permitted(target));
-                SetPropW(second, w!("YivacyIME.Grant"), Some(HANDLE(7usize as *mut _))).unwrap();
-                SetPropW(second, w!("YivacyIME.Owner"), Some(HANDLE(first.0))).unwrap();
-                assert!(permitted(target));
                 ACTIVATED.set(false);
-                LEAKED_INPUT.set(false);
-                // A foreign owner links the two input queues. Exercise repeated
-                // compositions without transiently activating the popup.
-                for _ in 0..2 {
-                    // A reused popup can be behind the next host before binding.
-                    SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0,
-                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE).unwrap();
-                    attach(window, first, target).unwrap();
-                    show(window).unwrap();
-                    assert!(IsWindowVisible(window).as_bool());
-                    assert!(matches_target(window, target));
-                    assert!(is_above(window, first), "candidate is behind its host");
-                    show(menu).unwrap();
-                    assert!(is_above(menu, window), "menu is behind the candidate");
-                    hide(menu).unwrap();
-                    hide(window).unwrap();
-                    assert!(!IsWindowVisible(window).as_bool());
-                    assert!(GetWindow(window, GW_OWNER).is_err());
-                    assert!(!ACTIVATED.take(), "owned candidate stole focus");
-                }
-                // A topmost owner temporarily elevates owned popups; hiding must not
-                // leave permanent WS_EX_TOPMOST behind for later normal hosts.
-                let topmost = CreateWindowExW(
-                    WS_EX_TOPMOST, w!("STATIC"), None, WS_POPUP,
-                    -30000, -30000, 10, 10, None, None, None, None,
-                ).unwrap();
-                let _ = ShowWindow(topmost, SW_SHOWNOACTIVATE);
-                attach(window, topmost, CandidateTarget { owner: topmost.0 as u32, ..target }).unwrap();
+                assert!(GetWindow(window, GW_OWNER).is_err());
+                assert_eq!(GetWindow(menu, GW_OWNER).unwrap(), window);
+
                 show(window).unwrap();
                 show(menu).unwrap();
-                assert!(is_above(window, topmost), "candidate is behind topmost host");
-                assert!(is_above(menu, window), "menu is behind topmost candidate");
+                assert!(is_above(window, normal_host), "candidate is behind normal host");
+                assert!(is_above(window, topmost_host), "candidate is behind topmost host");
+                assert!(is_above(menu, window), "menu is behind candidate");
+
+                // Re-raising a topmost host and calling show() reasserts topmost ordering.
+                SetWindowPos(
+                    topmost_host,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                )
+                .unwrap();
+                show(window).unwrap();
+                show(menu).unwrap();
+                assert!(is_above(window, topmost_host), "candidate failed to reassert above topmost host");
+                assert!(is_above(menu, window), "menu is behind candidate after reassert");
+
                 hide(menu).unwrap();
                 hide(window).unwrap();
-                assert!(!is_topmost(window));
-                assert!(!is_topmost(menu));
-                DestroyWindow(topmost).unwrap();
-                attach(window, first, target).unwrap();
-                RemovePropW(second, w!("YivacyIME.Grant")).unwrap();
-                RemovePropW(second, w!("YivacyIME.Owner")).unwrap();
-                assert!(!permitted(target));
-                assert!(!matches_target(
-                    window,
-                    CandidateTarget {
-                        element: 8,
-                        ..target
-                    }
-                ));
-                attach(window, second, CandidateTarget { owner: second.0 as u32, element: 8, ..target }).unwrap();
-                PostMessageW(Some(first), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
-                assert!(child.wait().unwrap().success());
-                assert!(!matches_target(window, target));
-                assert!(matches_target(
-                    window,
-                    CandidateTarget {
-                        owner: second.0 as u32,
-                        element: 8,
-                        ..target
-                    }
-                ));
-                hide(window).unwrap();
+                assert!(!IsWindowVisible(menu).as_bool());
+                assert!(!IsWindowVisible(window).as_bool());
                 assert!(GetWindow(window, GW_OWNER).is_err());
-                assert!(GetPropW(window, ELEMENT).0.is_null());
-                assert!(GetPropW(window, SOURCE).0.is_null());
-                for hwnd in [menu, window, second] {
+                assert_eq!(GetWindow(menu, GW_OWNER).unwrap(), window);
+                assert!(!ACTIVATED.take(), "popup stole focus");
+
+                for hwnd in [menu, window, topmost_host, normal_host] {
                     DestroyWindow(hwnd).unwrap();
                 }
             }
+        }
+    };
+
+    (outside_click) => {
+        use super::*;
+
+        #[test]
+        fn dismiss_watcher_ignores_held_buttons_and_dismisses_on_outside_press_or_grace() {
+            let t0 = Instant::now();
+            let mut watcher = DismissWatcher::new(0b0000_0001);
+            // A button already held when the menu opened does not trigger dismissal.
+            assert!(!watcher.poll(0b0000_0001, false, t0));
+            // Releasing and pressing inside keeps the menu open and resets rest timing.
+            assert!(!watcher.poll(0, true, t0 + Duration::from_millis(200)));
+            assert!(!watcher.poll(0b0000_0001, true, t0 + Duration::from_millis(250)));
+            assert!(!watcher.poll(0, true, t0 + Duration::from_millis(300)));
+            // A fresh press outside dismisses immediately.
+            assert!(watcher.poll(0b0000_0010, false, t0 + Duration::from_millis(310)));
+
+            // Resting outside cancels if the pointer returns inside before OUTSIDE_GRACE.
+            let mut rest = DismissWatcher::new(0);
+            assert!(!rest.poll(0, false, t0));
+            assert!(!rest.poll(0, false, t0 + OUTSIDE_GRACE - Duration::from_millis(1)));
+            assert!(!rest.poll(0, true, t0 + OUTSIDE_GRACE));
+            let t1 = t0 + OUTSIDE_GRACE + Duration::from_millis(50);
+            assert!(!rest.poll(0, false, t1));
+            assert!(!rest.poll(0, false, t1 + OUTSIDE_GRACE - Duration::from_millis(1)));
+            assert!(rest.poll(0, false, t1 + OUTSIDE_GRACE));
         }
     };
     (candidate_geometry) => {
@@ -547,11 +547,6 @@ macro_rules! yivacy_tests {
 
         fn snapshot(revision: u64, visible: bool, selectable: bool) -> CandidateSnapshot {
             CandidateSnapshot {
-                target: Some(yivacy_ipc::CandidateTarget {
-                    owner: 42,
-                    source: 100,
-                    element: 7,
-                }),
                 revision,
                 generation: 1,
                 selected_id: Some(101),
@@ -572,9 +567,6 @@ macro_rules! yivacy_tests {
             let (sender_a, _rx_a) = test_sender(4);
             let (sender_b, _rx_b) = test_sender(4);
             assert_eq!(routing.set_server(Some(sender_a)), None);
-            let mut missing_target = snapshot(1, true, true);
-            missing_target.target = None;
-            assert!(routing.apply_snapshot(&missing_target).is_none());
             assert_eq!(routing.apply_snapshot(&snapshot(1, true, true)), Some(1));
             let (snap_rev, layout_rev) = (routing.snapshot_revision(), routing.layout_revision());
             // Tail append advances only the current revision.
@@ -705,7 +697,6 @@ macro_rules! yivacy_tests {
             candidates: Vec<CandidateItem>,
         ) -> CandidateSnapshot {
             CandidateSnapshot {
-                target: None,
                 revision: 5,
                 generation: 1,
                 selected_id: Some(1),

@@ -160,6 +160,43 @@ macro_rules! yivacy_tests {
             worker.join().unwrap();
             server_thread.join().unwrap();
         }
+
+        #[test]
+        fn engine_client_times_out_and_disconnects_stalled_request() {
+            let pipe = unique_pipe("timeout");
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let server_thread = std::thread::spawn({
+                let pipe = pipe.clone();
+                move || {
+                    let mut conn =
+                        PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
+                    let (hello_id, _) = read_request(&mut conn);
+                    respond(
+                        &mut conn,
+                        hello_id,
+                        EngineResponse::Hello(EngineHello {
+                            debug_logging: false,
+                            needs_dictionary_guide: false,
+                            key_preflight: Vec::new(),
+                        }),
+                    );
+                    let (_req_id, _req) = read_request(&mut conn);
+                    let _ = release_rx.recv_timeout(Duration::from_secs(3));
+                }
+            });
+            let mut client = EngineClient::start_on_pipe(pipe).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(3)));
+            let started = Instant::now();
+            let result = client.request_with_timeout(&EngineRequest::Attach, Duration::from_millis(60));
+            assert!(matches!(result, Err(EngineClientError::Timeout)));
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(client.active_generation(), 0);
+            let _ = release_tx.send(());
+            let worker = client.worker.take().unwrap();
+            drop(client);
+            worker.join().unwrap();
+            server_thread.join().unwrap();
+        }
     };
     (notify) => {
         use super::*;

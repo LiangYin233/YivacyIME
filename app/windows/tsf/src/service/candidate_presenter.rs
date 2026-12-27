@@ -10,20 +10,16 @@ use super::{ObjectLifetime, guard_com, tsf_error};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU32, Ordering};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, HANDLE, HWND, S_FALSE};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
     ITfCandidateListUIElement_Impl, ITfCandidateListUIElementBehavior,
     ITfCandidateListUIElementBehavior_Impl, ITfDocumentMgr, ITfThreadMgr, ITfUIElement_Impl,
     ITfUIElementMgr, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
     TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetPropW, IsWindowVisible, RemovePropW, SetPropW,
-};
-use windows::core::{BSTR, GUID, Interface, implement, w};
+use windows::core::{BSTR, GUID, Interface, implement};
 use yivacy_ipc::engine::KeyCandidateViewport;
-use yivacy_ipc::{CandidateNav, CandidatePresentation, CandidateTarget, HostCandidateBatch};
+use yivacy_ipc::{CandidateNav, CandidatePresentation, HostCandidateBatch};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LocalCandidateAction {
@@ -35,67 +31,15 @@ const VIEWPORT_UPDATED: u32 = TF_CLUIE_CURRENTPAGE | TF_CLUIE_PAGEINDEX | TF_CLU
 const UPDATED: u32 = TF_CLUIE_COUNT | TF_CLUIE_DOCUMENTMGR | TF_CLUIE_STRING | VIEWPORT_UPDATED;
 const ELEMENT_GUID: GUID = GUID::from_u128(0x0323629e_73a0_4905_8e8f_7c6f85df419a);
 
-static NEXT_ELEMENT: AtomicU32 = AtomicU32::new(1);
-
-#[derive(Clone, Copy)]
-struct PopupIdentity {
-    source: HWND,
-    element: u32,
-}
-
-impl PopupIdentity {
-    fn grant(self, owner: u32) -> bool {
-        // SAFETY: only the owning TSF thread writes to its own message window.
-        unsafe {
-            SetPropW(
-                self.source,
-                w!("YivacyIME.Owner"),
-                Some(HANDLE(owner as usize as *mut _)),
-            )
-            .is_ok()
-                && SetPropW(
-                    self.source,
-                    w!("YivacyIME.Grant"),
-                    Some(HANDLE(self.element as usize as *mut _)),
-                )
-                .is_ok()
-        }
-    }
-
-    fn revoke(self) {
-        // SAFETY: never remove a newer registration's permission.
-        unsafe {
-            if GetPropW(self.source, w!("YivacyIME.Grant")).0 as u32 == self.element {
-                let _ = RemovePropW(self.source, w!("YivacyIME.Grant"));
-                let _ = RemovePropW(self.source, w!("YivacyIME.Owner"));
-            }
-        }
-    }
-
-    fn is_shown(self) -> bool {
-        // Match the actual popup independently of the next requested owner.
-        // SAFETY: these queries only inspect borrowed native handles.
-        unsafe {
-            let mut after = None;
-            while let Ok(window) = FindWindowExW(None, after, w!("YivacyCandidateWindow"), None) {
-                if GetPropW(window, w!("YivacyIME.Source")).0 as u32 == self.source.0 as u32
-                    && GetPropW(window, w!("YivacyIME.Element")).0 as u32 == self.element
-                    && IsWindowVisible(window).as_bool()
-                {
-                    return true;
-                }
-                after = Some(window);
-            }
-        }
-        false
-    }
-}
-
 struct Registration {
     manager: ITfUIElementMgr,
+    /// Held alive until `EndUIElement` returns so the host never sees a dangling element.
+    _element: ITfCandidateListUIElementBehavior,
     id: u32,
-    popup: Option<PopupIdentity>,
-    custom_ui: bool,
+    /// Decided once by `BeginUIElement`'s `pbShow`; never rewritten by `Show`.
+    tip_draws: bool,
+    /// Visibility toggled by `ITfUIElement::Show`.
+    visible: bool,
 }
 
 /// Negotiates `ITfUIElementMgr` visibility and serves UIless candidate rows.
@@ -105,7 +49,6 @@ pub(super) struct CandidatePresenter {
     ui_element_mgr: RefCell<Option<ITfUIElementMgr>>,
     document_manager: RefCell<Option<ITfDocumentMgr>>,
     registration: RefCell<Option<Registration>>,
-    closing: RefCell<Vec<Registration>>,
     updated_flags: Cell<u32>,
     epoch: Cell<u64>,
     lifetime_id: Cell<u64>,
@@ -116,7 +59,6 @@ pub(super) struct CandidatePresenter {
 
 #[implement(ITfCandidateListUIElementBehavior)]
 struct CandidateElement {
-    popup: Option<PopupIdentity>,
     owner: Weak<CandidatePresenter>,
     lifetime_id: u64,
     _lifetime: ObjectLifetime,
@@ -144,14 +86,14 @@ impl ITfUIElement_Impl for CandidateElement_Impl {
 
     fn Show(&self, show: windows::core::BOOL) -> windows::core::Result<()> {
         guard_com("CandidateElement::Show", || {
-            self.owner()?.show_host_ui(show.as_bool());
+            self.owner()?.set_ui_visible(show.as_bool());
             Ok(())
         })
     }
 
     fn IsShown(&self) -> windows::core::Result<windows::core::BOOL> {
         guard_com("CandidateElement::IsShown", || {
-            Ok(self.popup.is_some_and(PopupIdentity::is_shown).into())
+            Ok(self.owner().is_ok_and(|owner| owner.is_shown()).into())
         })
     }
 }
@@ -305,7 +247,6 @@ impl CandidatePresenter {
             ui_element_mgr: RefCell::new(None),
             document_manager: RefCell::new(None),
             registration: RefCell::new(None),
-            closing: RefCell::new(Vec::new()),
             updated_flags: Cell::new(0),
             epoch: Cell::new(0),
             lifetime_id: Cell::new(0),
@@ -320,19 +261,12 @@ impl CandidatePresenter {
     }
 
     pub(super) fn set_waker(&self, waker: Option<ThreadWaker>) {
-        if waker.is_none()
-            && let Some(reg) = self.registration.borrow_mut().as_mut()
-            && let Some(popup) = reg.popup.take()
-        {
-            popup.revoke();
-        }
         self.waker.set(waker);
     }
 
     pub(super) fn deactivate(&self) {
         self.set_waker(None);
         self.clear();
-        self.finish_hidden();
         super::clear_slot(&self.ui_element_mgr);
         self.set_active_context(None);
     }
@@ -345,43 +279,23 @@ impl CandidatePresenter {
         self.registration
             .borrow()
             .as_ref()
-            .is_some_and(|reg| !reg.custom_ui)
+            .is_some_and(|reg| !reg.tip_draws)
     }
 
-    pub(super) fn presentation(
-        &self,
-        owner: impl FnOnce() -> Option<u32>,
-    ) -> CandidatePresentation {
-        let lifetime = self.lifetime_id.get();
+    fn is_shown(&self) -> bool {
+        self.registration
+            .borrow()
+            .as_ref()
+            .is_some_and(|reg| reg.visible && (reg.tip_draws || self.host.borrow().count() > 0))
+    }
+
+    pub(super) fn presentation(&self) -> CandidatePresentation {
         match self.registration.borrow().as_ref() {
-            None => return CandidatePresentation::Hidden,
-            Some(reg) if !reg.custom_ui => return CandidatePresentation::Host,
-            Some(_) => {}
+            None => CandidatePresentation::Hidden,
+            Some(reg) if !reg.visible => CandidatePresentation::Hidden,
+            Some(reg) if reg.tip_draws => CandidatePresentation::Custom,
+            Some(_) => CandidatePresentation::Host,
         }
-        // GetWnd can reenter TSF. Do not hold a registration borrow across it.
-        let owner = owner();
-        let slot = self.registration.borrow();
-        let Some(reg) = slot.as_ref().filter(|_| self.lifetime_id.get() == lifetime) else {
-            return CandidatePresentation::Hidden;
-        };
-        if !reg.custom_ui {
-            return CandidatePresentation::Host;
-        }
-        // A pair of Show calls may coalesce before the next wake. Keep the
-        // host's list until we actually switch away from host rendering.
-        self.host.borrow_mut().clear();
-        let Some(popup) = reg.popup else {
-            return CandidatePresentation::Hidden;
-        };
-        let Some(owner) = owner.filter(|&owner| popup.grant(owner)) else {
-            popup.revoke();
-            return CandidatePresentation::Hidden;
-        };
-        CandidatePresentation::Custom(CandidateTarget {
-            owner,
-            element: popup.element,
-            source: popup.source.0 as u32,
-        })
     }
 
     pub(super) fn take_presentation_dirty(&self) -> bool {
@@ -449,63 +363,46 @@ impl CandidatePresenter {
         let registration = self.registration.borrow_mut().take();
         self.actions.borrow_mut().clear();
         if let Some(reg) = registration {
-            if let Some(popup) = reg.popup {
-                popup.revoke();
-            }
-            self.closing.borrow_mut().push(reg);
-            self.finish_hidden();
-        }
-    }
-
-    pub(super) fn finish_hidden(&self) {
-        // Never block the input thread on the separate UI process. Keep the
-        // COM registration live through native hide, up to apartment teardown.
-        let pending = self.closing.take();
-        for reg in pending {
-            if reg.popup.is_some_and(PopupIdentity::is_shown)
-                && self.waker.get().is_some_and(ThreadWaker::wake_after_frame)
-            {
-                self.closing.borrow_mut().push(reg);
-                continue;
-            }
-            // SAFETY: the matching successful Begin belongs to this apartment.
+            // SAFETY: `reg.id` came from `BeginUIElement` on this apartment, and
+            // `reg._element` stays alive until after `EndUIElement` returns.
             let _ = unsafe { reg.manager.EndUIElement(reg.id) };
+            drop(reg);
         }
     }
 
     fn begin_ui(&self, manager: ITfUIElementMgr) {
+        if self.registration.borrow().is_some() {
+            self.end_ui();
+        }
         self.updated_flags.set(UPDATED);
         let lifetime_id = self.lifetime_id.get();
-        let popup = self.waker.get().map(|waker| PopupIdentity {
-            source: waker.hwnd(),
-            element: NEXT_ELEMENT.fetch_add(1, Ordering::Relaxed),
-        });
         let element: ITfCandidateListUIElementBehavior = CandidateElement {
-            popup,
             owner: self.self_weak.clone(),
             lifetime_id,
             _lifetime: ObjectLifetime::new(),
         }
         .into();
-        // pbShow is in/out. Request the normal UI, but publish no permission
-        // unless Begin succeeds and leaves the request enabled.
+        // pbShow is in/out: true lets the TIP draw its own popup; false hands
+        // candidate rendering to the host (UIless mode).
         let mut show = true.into();
         let mut id = 0;
         // SAFETY: `element` is a live COM object and out pointers are stack-allocated.
         match unsafe { manager.BeginUIElement(&element, &mut show, &mut id) } {
             Ok(()) => {
                 if self.lifetime_id.get() != lifetime_id {
-                    // SAFETY: `id` was returned by `BeginUIElement`.
+                    // SAFETY: `id` was returned by `BeginUIElement`, and `element` stays alive across the call.
                     let _ = unsafe { manager.EndUIElement(id) };
+                    drop(element);
                     return;
                 }
                 super::replace_slot(
                     &self.registration,
                     Some(Registration {
                         manager,
+                        _element: element,
                         id,
-                        custom_ui: show.as_bool(),
-                        popup,
+                        tip_draws: show.as_bool(),
+                        visible: true,
                     }),
                 );
                 self.presentation_dirty.set(true);
@@ -535,22 +432,17 @@ impl CandidatePresenter {
         }
     }
 
-    fn show_host_ui(&self, show: bool) {
+    fn set_ui_visible(&self, visible: bool) {
         // Release the registration borrow before UpdateUIElement can reenter.
-        let popup = {
+        let tip_draws = {
             let mut slot = self.registration.borrow_mut();
-            let Some(reg) = slot.as_mut().filter(|reg| reg.custom_ui != show) else {
+            let Some(reg) = slot.as_mut().filter(|reg| reg.visible != visible) else {
                 return;
             };
-            reg.custom_ui = show;
-            reg.popup
+            reg.visible = visible;
+            reg.tip_draws
         };
-        if show {
-            self.epoch.set(self.epoch.get().wrapping_add(1));
-        } else {
-            if let Some(popup) = popup {
-                popup.revoke();
-            }
+        if !tip_draws {
             self.notify_ui(UPDATED);
         }
         self.presentation_dirty.set(true);

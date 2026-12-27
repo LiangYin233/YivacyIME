@@ -31,22 +31,25 @@ pub(super) fn area_height(area: ScreenRect) -> u32 {
     (i64::from(area.bottom) - i64::from(area.top)).clamp(0, i64::from(u32::MAX)) as u32
 }
 
+/// Transparent shadow padding around the visible candidate surface, in physical pixels.
+pub(super) fn candidate_surface_insets(scale_factor: f64) -> (i32, i32, i32, i32) {
+    let scale = |value: u32| (f64::from(value) * scale_factor).round() as i32;
+    (
+        scale(CANDIDATE_SHADOW_PADDING_X_PX),
+        scale(CANDIDATE_SHADOW_PADDING_TOP_PX),
+        scale(CANDIDATE_SHADOW_PADDING_X_PX),
+        scale(CANDIDATE_SHADOW_PADDING_BOTTOM_PX),
+    )
+}
+
 /// Visible surface of a candidate window, without its shadow padding.
 pub(super) fn candidate_surface_rect(rect: ScreenRect, scale_factor: f64) -> ScreenRect {
-    let scale = |value: u32| (f64::from(value) * scale_factor).round() as i32;
+    let (left, top, right, bottom) = candidate_surface_insets(scale_factor);
     ScreenRect {
-        left: rect
-            .left
-            .saturating_add(scale(CANDIDATE_SHADOW_PADDING_X_PX)),
-        top: rect
-            .top
-            .saturating_add(scale(CANDIDATE_SHADOW_PADDING_TOP_PX)),
-        right: rect
-            .right
-            .saturating_sub(scale(CANDIDATE_SHADOW_PADDING_X_PX)),
-        bottom: rect
-            .bottom
-            .saturating_sub(scale(CANDIDATE_SHADOW_PADDING_BOTTOM_PX)),
+        left: rect.left.saturating_add(left),
+        top: rect.top.saturating_add(top),
+        right: rect.right.saturating_sub(right),
+        bottom: rect.bottom.saturating_sub(bottom),
     }
 }
 
@@ -55,6 +58,13 @@ pub(super) struct CandidateDisplay {
     work_area: ScreenRect,
     scale_factor: f64,
     anchor: ScreenRect,
+}
+
+impl CandidateDisplay {
+    #[cfg(windows)]
+    pub(super) fn scale_factor(self) -> f64 {
+        self.scale_factor
+    }
 }
 
 fn candidate_window_width(width: u32, max_width: u32) -> u32 {

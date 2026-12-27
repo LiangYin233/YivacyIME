@@ -111,23 +111,13 @@ pub struct HostCandidateBatch {
     pub candidates: Vec<HostCandidateItem>,
 }
 
-/// Win32 user handles are interoperable across x86 and x64 via their low 32 bits.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CandidateTarget {
-    pub owner: u32,
-    /// TSF apartment's message-only HWND. Its property authorizes the current grant.
-    pub source: u32,
-    /// Identifies one successful BeginUIElement registration within the source.
-    pub element: u32,
-}
-
 /// Only a successful UIElement negotiation can select a renderer.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidatePresentation {
     Hidden,
     Host,
-    Custom(CandidateTarget),
+    Custom,
 }
 
 /// Immutable candidate state for the current composition.
@@ -136,8 +126,6 @@ pub enum CandidatePresentation {
 /// frame supplies remaining rows; the window owns display pagination and the highlight.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot<C = Vec<CandidateItem>> {
-    /// Local previews have no TSF owner.
-    pub target: Option<CandidateTarget>,
     /// Candidate list revision assigned by the engine server.
     pub revision: u64,
     /// Candidate batch the rows belong to, as published by the engine.
@@ -155,7 +143,6 @@ pub struct CandidateSnapshot<C = Vec<CandidateItem>> {
 impl<C> CandidateSnapshot<C> {
     pub(crate) fn with_candidates<T>(&self, candidates: T) -> CandidateSnapshot<T> {
         CandidateSnapshot {
-            target: self.target,
             revision: self.revision,
             generation: self.generation,
             selected_id: self.selected_id,

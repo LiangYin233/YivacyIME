@@ -30,7 +30,6 @@ use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 fn preview_snapshot() -> CandidateSnapshot {
     CandidateSnapshot {
-        target: None,
         revision: 0,
         generation: 0,
         selected_id: Some(1),
@@ -188,7 +187,7 @@ fn main() {
 
                     window.set_focusable(preview_mode)?;
                     window.set_decorations(false)?;
-                    window.set_always_on_top(preview_mode)?;
+                    window.set_always_on_top(true)?;
                     #[cfg(windows)]
                     if !preview_mode {
                         candidate_native::install(&window, candidate_native::Popup::Candidate)?;
@@ -223,7 +222,7 @@ fn main() {
                 }
                 if let Some(window) = app.get_webview_window("candidate-menu") {
                     window.set_focusable(false)?;
-                    window.set_always_on_top(preview_mode)?;
+                    window.set_always_on_top(true)?;
                     #[cfg(windows)]
                     if !preview_mode {
                         let candidate = app

@@ -2,8 +2,8 @@
 //!
 //! The candidate window is exactly as large as its measured page, so the menu
 //! lives in its own non-focusable window placed beside it. It never takes
-//! focus: an outside click is observed with a low-level mouse hook instead of
-//! a focus change, and the click still reaches the host application.
+//! focus: an outside click or pointer rest is observed by polling mouse state
+//! while open, and the click still reaches the host application.
 //!
 //! The menu page registers its event listener asynchronously, so an opening
 //! that arrives earlier waits in `MenuDispatch` and is delivered when the page
@@ -153,23 +153,13 @@ fn can_open(app: &AppHandle, candidate: &WebviewWindow, target: &CandidateMenuTa
     let Ok(routing) = state.routing() else {
         return false;
     };
-    let Ok(snapshot) =
-        routing.active_candidate_snapshot(target.candidate_id, target.snapshot_revision)
-    else {
-        return false;
-    };
-    #[cfg(windows)]
-    let popup = snapshot.target;
-    drop(routing);
-    #[cfg(windows)]
-    if let Some(popup) = popup
-        && !candidate.hwnd().is_ok_and(|hwnd| {
-            crate::candidate_native::matches_target(hwnd, popup)
-                && crate::candidate_native::permitted(popup)
-        })
+    if routing
+        .active_candidate_snapshot(target.candidate_id, target.snapshot_revision)
+        .is_err()
     {
         return false;
     }
+    drop(routing);
     candidate.is_visible().unwrap_or(false)
 }
 
@@ -262,6 +252,17 @@ pub(crate) fn candidate_menu_size(
     )?;
     if !can_open(&app, &candidate, &target) {
         return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let pad = (f64::from(MENU_FRAME_PADDING_PX) * scale).round() as i32;
+        crate::candidate_native::set_surface_insets(
+            crate::candidate_native::Popup::Menu,
+            pad,
+            pad,
+            pad,
+            pad,
+        );
     }
     show_popup(&window).map_err(|_| UiError::new("candidate_menu_show_failed"))?;
     #[cfg(windows)]

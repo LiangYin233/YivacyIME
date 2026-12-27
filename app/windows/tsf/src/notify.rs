@@ -10,9 +10,8 @@ use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, HWND_MESSAGE, KillTimer,
-    PostMessageW, RegisterClassW, SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY,
-    WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, HWND_MESSAGE, PostMessageW,
+    RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
 };
 use windows::core::PCWSTR;
 
@@ -70,15 +69,6 @@ unsafe impl Send for ThreadWaker {}
 unsafe impl Sync for ThreadWaker {}
 
 impl ThreadWaker {
-    pub(crate) fn hwnd(self) -> HWND {
-        self.window
-    }
-
-    pub(crate) fn wake_after_frame(self) -> bool {
-        // SAFETY: a single one-shot timer on the apartment's message window.
-        unsafe { SetTimer(Some(self.window), 1, 16, None) != 0 }
-    }
-
     /// Posts one wake message; false when the window is gone.
     pub fn wake(&self) -> bool {
         // SAFETY: the handle belongs to this process and the message needs no marshaled arguments.
@@ -185,12 +175,7 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let timer = message == WM_TIMER && wparam.0 == 1;
-        if timer {
-            // SAFETY: cancel the timer before a callback can schedule another.
-            let _ = unsafe { KillTimer(Some(window), 1) };
-        }
-        if message == WAKE_MESSAGE || timer {
+        if message == WAKE_MESSAGE {
             let state = unsafe { get_user_data_ptr(window) } as *const WindowState;
             if let Some(state) = unsafe { state.as_ref() } {
                 (state.0)();

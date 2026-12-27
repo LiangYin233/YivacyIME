@@ -1,136 +1,127 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::time::Duration;
+//! Lightweight pointer polling to dismiss the open candidate menu without hooks.
+
+use crate::candidate_native::{self, Popup};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::WebviewWindow;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetWindowRect, HHOOK, MSLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WM_CLOSE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    GetCursorPos, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
+/// Polling cadence while the candidate menu is visible.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How long the pointer may rest outside both popups before the menu closes.
 const OUTSIDE_GRACE: Duration = Duration::from_millis(500);
 
-/// Raw menu window handle while the menu is open.
-static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
-/// Raw candidate window handle while the menu is open.
-static CANDIDATE_HWND: AtomicIsize = AtomicIsize::new(0);
-/// Raw hook handle while the hook is installed.
-static HOOK: AtomicIsize = AtomicIsize::new(0);
-/// Whether the pointer was last seen over one of the two popups.
-static INSIDE: AtomicBool = AtomicBool::new(true);
-/// Bumped on every pointer transition, which cancels a pending close.
+const MOUSE_BUTTONS: [VIRTUAL_KEY; 5] =
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
+
+/// Bumped on every open or close to cancel any prior watcher task.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Watches for the click or the pointer rest that dismisses the menu.
+#[derive(Clone, Copy, Debug)]
+struct DismissWatcher {
+    previous_buttons: u8,
+    outside_since: Option<Instant>,
+}
+
+impl DismissWatcher {
+    fn new(initial_buttons: u8) -> Self {
+        Self {
+            previous_buttons: initial_buttons,
+            outside_since: None,
+        }
+    }
+
+    fn poll(&mut self, buttons: u8, inside: bool, now: Instant) -> bool {
+        let fresh_press = (buttons & !self.previous_buttons) != 0;
+        self.previous_buttons = buttons;
+        if fresh_press && !inside {
+            return true;
+        }
+        if inside {
+            self.outside_since = None;
+            return false;
+        }
+        let since = *self.outside_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= OUTSIDE_GRACE
+    }
+}
+
+/// Watches for an outside click or pointer rest that dismisses the open menu.
 ///
-/// The hook belongs to the thread that installs it, which is the main
-/// thread for every caller.
+/// Polls `GetAsyncKeyState` and `GetCursorPos` while open so outside clicks work
+/// across elevated hosts (UIPI) without installing a global input hook.
 pub(super) fn watch(menu: &WebviewWindow, candidate: &WebviewWindow) {
     let (Ok(menu_hwnd), Ok(candidate_hwnd)) = (menu.hwnd(), candidate.hwnd()) else {
         return;
     };
-    MENU_HWND.store(menu_hwnd.0 as isize, Ordering::Relaxed);
-    CANDIDATE_HWND.store(candidate_hwnd.0 as isize, Ordering::Relaxed);
-    // The menu opens while the pointer rests on a candidate.
-    INSIDE.store(true, Ordering::Relaxed);
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    if HOOK.load(Ordering::Relaxed) != 0 {
-        return;
-    }
-    // SAFETY: `hook_proc` matches `HOOKPROC` and the calling thread runs the
-    // Tauri message loop that dispatches low-level mouse events.
-    if let Ok(hook) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), None, 0) } {
-        HOOK.store(hook.0 as isize, Ordering::Relaxed);
-    }
-}
-
-pub(super) fn unwatch() {
-    MENU_HWND.store(0, Ordering::Relaxed);
-    CANDIDATE_HWND.store(0, Ordering::Relaxed);
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    let raw = HOOK.swap(0, Ordering::Relaxed);
-    if raw != 0 {
-        // SAFETY: the handle was returned by `SetWindowsHookExW` on this thread.
-        let _ = unsafe { UnhookWindowsHookEx(HHOOK(raw as *mut std::ffi::c_void)) };
-    }
-}
-
-fn is_button_down(message: u32) -> bool {
-    matches!(
-        message,
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-    )
-}
-
-fn contains(rect: RECT, point: POINT) -> bool {
-    point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
-}
-
-fn over_window(raw: isize, point: POINT) -> bool {
-    if raw == 0 {
-        return false;
-    }
-    let mut rect = RECT::default();
-    // SAFETY: `raw` is a live window handle stored while the menu is open.
-    let measured = unsafe { GetWindowRect(HWND(raw as *mut std::ffi::c_void), &mut rect).is_ok() };
-    measured && contains(rect, point)
-}
-
-fn over_popups(point: POINT) -> bool {
-    over_window(MENU_HWND.load(Ordering::Relaxed), point)
-        || over_window(CANDIDATE_HWND.load(Ordering::Relaxed), point)
-}
-
-fn close_menu() {
-    let raw = MENU_HWND.load(Ordering::Relaxed);
-    if raw == 0 {
-        return;
-    }
-    // SAFETY: posting `WM_CLOSE` to a live window handle; the menu window
-    // turns it into its own hide.
-    let _ = unsafe {
-        PostMessageW(
-            Some(HWND(raw as *mut std::ffi::c_void)),
-            WM_CLOSE,
-            WPARAM(0),
-            LPARAM(0),
-        )
-    };
-}
-
-/// Closes the menu once the pointer has stayed outside both popups.
-fn track_pointer(point: POINT) {
-    let inside = over_popups(point);
-    if inside == INSIDE.swap(inside, Ordering::Relaxed) {
-        return;
-    }
+    let menu_raw = menu_hwnd.0 as isize;
+    let candidate_raw = candidate_hwnd.0 as isize;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    if inside {
-        return;
-    }
+    let mut watcher = DismissWatcher::new(pressed_buttons());
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(OUTSIDE_GRACE).await;
-        if GENERATION.load(Ordering::Relaxed) == generation {
-            close_menu();
+        loop {
+            tokio::time::sleep(POLL_INTERVAL).await;
+            if GENERATION.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let menu_hwnd = HWND(menu_raw as *mut std::ffi::c_void);
+            // SAFETY: both popup HWNDs are created once at UI startup and live until exit.
+            if !unsafe { IsWindowVisible(menu_hwnd).as_bool() } {
+                return;
+            }
+            let buttons = pressed_buttons();
+            let Some(point) = cursor_position() else {
+                watcher.previous_buttons = buttons;
+                continue;
+            };
+            let candidate_hwnd = HWND(candidate_raw as *mut std::ffi::c_void);
+            let inside = over_popups(menu_hwnd, candidate_hwnd, point);
+            if watcher.poll(buttons, inside, Instant::now()) {
+                close_menu(menu_hwnd);
+                return;
+            }
         }
     });
 }
 
-unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && MENU_HWND.load(Ordering::Relaxed) != 0 {
-        let message = wparam.0 as u32;
-        // SAFETY: `lparam` points at the `MSLLHOOKSTRUCT` the system passes
-        // for `WH_MOUSE_LL`.
-        let point = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
-        if is_button_down(message) {
-            if !over_popups(point) {
-                close_menu();
-            }
-        } else if message == WM_MOUSEMOVE {
-            track_pointer(point);
+pub(super) fn unwatch() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn pressed_buttons() -> u8 {
+    let mut mask = 0u8;
+    for (bit, vk) in MOUSE_BUTTONS.into_iter().enumerate() {
+        // SAFETY: querying instantaneous physical mouse button state has no side effects.
+        if unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0 {
+            mask |= 1 << bit;
         }
     }
-    // SAFETY: forwarding the event to the rest of the hook chain.
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    mask
+}
+
+fn cursor_position() -> Option<POINT> {
+    let mut point = POINT::default();
+    // SAFETY: writes screen coordinates into a valid stack `POINT`.
+    unsafe { GetCursorPos(&mut point) }.ok().map(|()| point)
+}
+
+fn over_popups(menu: HWND, candidate: HWND, point: POINT) -> bool {
+    candidate_native::hit_visible_surface(menu, Popup::Menu, point)
+        || candidate_native::hit_visible_surface(candidate, Popup::Candidate, point)
+}
+
+fn close_menu(menu: HWND) {
+    // SAFETY: posting `WM_CLOSE` to our own menu window turns into a clean hide.
+    let _ = unsafe { PostMessageW(Some(menu), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(outside_click);
 }

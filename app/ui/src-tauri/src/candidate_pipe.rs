@@ -170,7 +170,6 @@ impl CandidateRouting {
 
     pub fn apply_snapshot(&mut self, snapshot: &CandidateSnapshot) -> Option<u64> {
         self.server.as_ref()?;
-        snapshot.target?;
         Some(self.publish_snapshot(snapshot))
     }
 

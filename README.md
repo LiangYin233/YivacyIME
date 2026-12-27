@@ -5,6 +5,8 @@
 <h1 align="center">Yivacy IME 字在输入法</h1>
 <p align="center">字在本地 拼的自在</p>
 
+<p align="center"><a href="https://yivacy.imly.ink">官网链接</a></p>
+
 <p align="center">
   <a href="https://github.com/LiangYin233/YivacyIME/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiangYin233/YivacyIME/ci.yml?branch=main&label=CI" alt="CI"></a>
   <a href="https://github.com/LiangYin233/YivacyIME/releases/latest"><img src="https://img.shields.io/github/v/release/LiangYin233/YivacyIME?label=release" alt="Release"></a>
@@ -13,12 +15,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 
-Yivacy IME 是使用 Rust 开发的为全拼输入而设计的中文输入法。隐私优先、输入准确。
+Yivacy IME 是使用 Rust 开发的中文输入法。**为全拼输入而设计**。隐私优先、输入准确。
 
 ## 特色
 
 - **隐私优先**：完全离线，不连接任何远程服务器。
-- **YivacyIME Language Model**：内置的端侧轻量级神经语言模型，结合上下文优化候选排序，同时提供下一字预测的能力。
+- **YivacyIME Language Model**：内置端侧的高智能轻量神经语言模型，结合上下文优化候选排序，同时提供下一字预测的能力。
 - **Octagram**：兼容 Rime 词语搭配模型，利用词语间的搭配关系优化整句输入。
 - **Rime 词库兼容**：支持导入 Rime `.dict.yaml` 格式的全拼、带调拼音、无编码及中英混合词库。
 - **本地自学习**：根据你的输入习惯调整候选，学习数据只保存在本机。

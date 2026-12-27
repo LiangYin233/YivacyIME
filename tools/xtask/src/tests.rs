@@ -463,6 +463,52 @@ serde = { package = "windows", version = "0.62" }
         }
 
         #[test]
+        fn sync_frontend_dist_preserves_unchanged_files_and_prunes_stale_entries() {
+            let root = TempDir::new("sync-dist");
+            let source = root.0.join("staging");
+            let destination = root.0.join("dist");
+            fs::create_dir_all(source.join("assets")).unwrap();
+            fs::write(source.join("index.html"), b"<html>same</html>").unwrap();
+            fs::write(source.join("assets/app.js"), b"console.log(1);").unwrap();
+
+            sync_frontend_dist(&source, &destination).unwrap();
+            assert_eq!(
+                fs::read(destination.join("index.html")).unwrap(),
+                b"<html>same</html>"
+            );
+            assert_eq!(
+                fs::read(destination.join("assets/app.js")).unwrap(),
+                b"console.log(1);"
+            );
+
+            // Seed a stale file and backdate an unchanged file to verify its mtime is untouched.
+            fs::write(destination.join("assets/stale.js"), b"stale").unwrap();
+            let untouched_path = destination.join("index.html");
+            let older_mtime = std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_600_000_000);
+            let untouched_file = fs::OpenOptions::new()
+                .write(true)
+                .open(&untouched_path)
+                .unwrap();
+            untouched_file.set_modified(older_mtime).unwrap();
+            drop(untouched_file);
+            let recorded_mtime = fs::metadata(&untouched_path).unwrap().modified().unwrap();
+
+            fs::write(source.join("assets/app.js"), b"console.log(2);").unwrap();
+            sync_frontend_dist(&source, &destination).unwrap();
+
+            assert_eq!(
+                fs::metadata(&untouched_path).unwrap().modified().unwrap(),
+                recorded_mtime
+            );
+            assert_eq!(
+                fs::read(destination.join("assets/app.js")).unwrap(),
+                b"console.log(2);"
+            );
+            assert!(!destination.join("assets/stale.js").exists());
+        }
+
+        #[test]
         fn inno_setup_script_stages_every_required_runtime_file() {
             let root = crate::tests::repo_root();
             let iss = std::fs::read_to_string(root.join("tools/packaging/yivacyime.iss"))

@@ -219,12 +219,17 @@ fn prepare_artifacts_dir(root: &Path) -> io::Result<PathBuf> {
 }
 
 fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
-    let jobs = parallel_jobs(3)?;
-    println!("building server, TSF and UI in parallel ({jobs} Cargo jobs each)");
+    let jobs = parallel_jobs(2)?;
+    println!("building app binaries and UI in parallel ({jobs} Cargo jobs each)");
     run_parallel_branches(vec![
-        Box::new(|| build_rust(root, APP_MANIFEST, debug, &jobs, &["-p", "yivacy-server"])),
         Box::new(|| {
-            let code = build_rust(root, APP_MANIFEST, debug, &jobs, &["-p", "yivacy-tsf"])?;
+            let code = build_rust(
+                root,
+                APP_MANIFEST,
+                debug,
+                &jobs,
+                &["-p", "yivacy-server", "-p", "yivacy-tsf"],
+            )?;
             if code != 0 {
                 return Ok(code);
             }
@@ -255,6 +260,36 @@ fn build_rust(
     run_cargo_for_manifest(root, manifest, &arguments)
 }
 
+/// Builds the frontend bundle into a staging directory and refreshes `app/ui/dist`
+/// without updating mtimes of unchanged files.
+pub(super) fn build_frontend_dist(root: &Path) -> Result<i32, String> {
+    let frontend = root.join(FRONTEND_DIR);
+    let build_dir = root.join("target/xtask/frontend-dist");
+    let build_dir_arg = build_dir.to_string_lossy();
+    // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
+    let code = run_in(
+        &frontend,
+        npm_command(),
+        &[
+            "run",
+            "build",
+            "--",
+            "--outDir",
+            &build_dir_arg,
+            "--emptyOutDir",
+        ],
+    )
+    .map_err(|error| {
+        format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
+    })?;
+    if code != 0 {
+        return Ok(code);
+    }
+    sync_frontend_dist(&build_dir, &frontend.join("dist"))
+        .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
+    Ok(0)
+}
+
 fn build_frontend(
     root: &Path,
     debug: bool,
@@ -263,30 +298,10 @@ fn build_frontend(
 ) -> Result<i32, String> {
     if build_frontend_assets {
         // The window embeds `app/ui/dist`, so the page bundle has to exist first.
-        let frontend = root.join(FRONTEND_DIR);
-        let build_dir = root.join("target/xtask/frontend-dist");
-        let build_dir_arg = build_dir.to_string_lossy();
-        // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
-        let code = run_in(
-            &frontend,
-            npm_command(),
-            &[
-                "run",
-                "build",
-                "--",
-                "--outDir",
-                &build_dir_arg,
-                "--emptyOutDir",
-            ],
-        )
-        .map_err(|error| {
-            format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
-        })?;
+        let code = build_frontend_dist(root)?;
         if code != 0 {
             return Ok(code);
         }
-        sync_frontend_dist(&build_dir, &frontend.join("dist"))
-            .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
     }
     build_rust(
         root,

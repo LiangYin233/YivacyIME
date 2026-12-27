@@ -78,7 +78,7 @@ fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
     let code = run_parallel_branches(vec![
         Box::new(|| run_in(&frontend, npm, &["run", "typecheck"])),
         Box::new(|| run_in(&frontend, npm, &["run", "test"])),
-        Box::new(|| run_in(&frontend, npm, &["run", "build"])),
+        Box::new(|| package::build_frontend_dist(root)),
     ])?;
     if code != 0 {
         return Ok(code);

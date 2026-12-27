@@ -41,9 +41,16 @@ jobs:
           cache: npm
           cache-dependency-path: app/ui/package-lock.json
 
+      - name: Cache frontend node_modules
+        uses: actions/cache@v5
+        with:
+          path: app/ui/node_modules
+          key: ui-node-modules-win-x64-${{ hashFiles('.node-version', 'app/ui/package.json', 'app/ui/package-lock.json') }}
+
       - name: Cache Cargo workspaces
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "windows-x64-rust"
           workspaces: |
             .
             engine

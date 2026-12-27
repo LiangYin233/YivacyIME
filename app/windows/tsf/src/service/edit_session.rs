@@ -502,10 +502,29 @@ fn should_place_caret(kind: EditKind, selection_inside: Option<bool>) -> bool {
 pub(super) struct EditRequest {
     pub(super) context: ITfContext,
     pub(super) edit: TextEdit,
+    pub(super) symbol: Option<char>,
     pub(super) composition: Rc<RefCell<CompositionSlot>>,
     pub(super) kind: EditKind,
     pub(super) state: Weak<SharedState>,
     pub(super) context_key: usize,
+}
+
+fn track_pending_edit(state: &Weak<SharedState>) -> (u32, impl Drop + 'static) {
+    let thread_id = if let Some(shared) = state.upgrade() {
+        shared.begin_pending_edit();
+        shared.thread_id.get()
+    } else {
+        0
+    };
+    let state = state.clone();
+    (
+        thread_id,
+        ScopeGuard::new(move || {
+            if let Some(shared) = state.upgrade() {
+                shared.finish_pending_edit();
+            }
+        }),
+    )
 }
 
 pub(super) fn request_update(request: EditRequest) -> windows::core::Result<UpdateOutcome> {
@@ -531,20 +550,7 @@ pub(super) fn request_update(request: EditRequest) -> windows::core::Result<Upda
     let context = request.context.clone();
     let state = &request.state;
     let composition_generation = composition.borrow().generation;
-    let thread_id = if let Some(shared) = state.upgrade() {
-        shared.begin_pending_edit();
-        shared.thread_id.get()
-    } else {
-        0
-    };
-    let pending_guard = ScopeGuard::new({
-        let state = state.clone();
-        move || {
-            if let Some(shared) = state.upgrade() {
-                shared.finish_pending_edit();
-            }
-        }
-    });
+    let (thread_id, pending_guard) = track_pending_edit(state);
     let sync_in_flight = Rc::new(Cell::new(true));
     let session = ClosureEditSession::into_interface({
         let sync_in_flight = Rc::clone(&sync_in_flight);
@@ -750,9 +756,17 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
         kind,
         state,
         context_key,
+        ..
     } = request;
     let existing = composition.borrow().composition.clone();
     if kind.is_teardown() && existing.is_none() {
+        return Ok(());
+    }
+    if existing.is_none()
+        && let Some(symbol) = request.symbol
+        && edit.commit.is_some()
+        && wrap_selection(context, ec, symbol)?
+    {
         return Ok(());
     }
     let mut initial_anchor = None;
@@ -793,7 +807,7 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
 
     if let Some(commit) = &edit.commit {
         let commit_utf16: Vec<u16> = commit.encode_utf16().collect();
-        return finish_composition(ec, request, &current, Some(&commit_utf16));
+        return finish_composition(ec, request, &current, Some(commit_utf16));
     }
     if edit.end_composition {
         return finish_composition(ec, request, &current, None);
@@ -833,11 +847,257 @@ fn apply_update(ec: u32, request: &EditRequest) -> windows::core::Result<()> {
     Ok(())
 }
 
+// All supported delimiters occupy a single UTF-16 code unit.
+const PAIRS: [(char, char); 6] = [
+    ('（', '）'),
+    ('【', '】'),
+    ('「', '」'),
+    ('《', '》'),
+    ('‘', '’'),
+    ('“', '”'),
+];
+
+fn closing_symbol(open: char) -> Option<u16> {
+    PAIRS
+        .iter()
+        .find(|(left, _)| *left == open)
+        .map(|(_, right)| *right as u16)
+}
+
+/// Return the caret displacement from the end of the replacement. The
+/// engine may have prefixed the symbol with a committed candidate.
+fn adjust_symbol_commit(
+    text: &mut Vec<u16>,
+    symbol: char,
+    next: impl FnOnce() -> Option<u16>,
+) -> i32 {
+    if let Some(close) = closing_symbol(symbol) {
+        if !matches!(symbol, '‘' | '“') || next() != Some(close) {
+            text.push(close);
+            return -1;
+        }
+    } else if next() != Some(symbol as u16) {
+        return 0;
+    }
+    text.pop();
+    1
+}
+
+fn next_unit(ec: u32, range: &ITfRange) -> Option<u16> {
+    let mut shifted = 0;
+    let mut unit = [0];
+    let mut read = 0;
+    // Work on an independent range so probing the closing character cannot
+    // enlarge the range that will be replaced by the composition commit.
+    unsafe {
+        let probe = range.Clone().ok()?;
+        probe.Collapse(ec, TF_ANCHOR_END).ok()?;
+        probe.ShiftEnd(ec, 1, &mut shifted, std::ptr::null()).ok()?;
+        if shifted != 1 {
+            return None;
+        }
+        probe.GetText(ec, 0, &mut unit, &mut read).ok()?;
+    }
+    (read == 1).then_some(unit[0])
+}
+
+fn wrap_selection(context: &ITfContext, ec: u32, symbol: char) -> windows::core::Result<bool> {
+    let Some(close) = closing_symbol(symbol) else {
+        return Ok(false);
+    };
+    let (selection, interim) = default_selection(context, ec)?;
+    if interim || unsafe { selection.IsEmpty(ec)? }.as_bool() {
+        return Ok(false);
+    }
+    // Insert only at the boundaries. The selected text and its formatting
+    // stay in the application, including selections containing objects.
+    unsafe {
+        let end = selection.Clone()?;
+        end.Collapse(ec, TF_ANCHOR_END)?;
+        selection.Collapse(ec, TF_ANCHOR_START)?;
+        write_wrapped_selection(
+            close,
+            |text| end.SetText(ec, 0, text),
+            || selection.SetText(ec, 0, &[symbol as u16]),
+            || {
+                end.Collapse(ec, TF_ANCHOR_START)?;
+                set_selection_range(context, ec, end.clone())
+            },
+        )?;
+    }
+    Ok(true)
+}
+
+// Keep the end range covering the inserted closer until the opener
+// succeeds so rollback touches only the newly inserted character.
+fn write_wrapped_selection(
+    close: u16,
+    write_end: impl Fn(&[u16]) -> windows::core::Result<()>,
+    write_start: impl FnOnce() -> windows::core::Result<()>,
+    place_caret: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    write_end(&[close])?;
+    if let Err(error) = write_start() {
+        if let Err(rollback) = write_end(&[]) {
+            tsf_error("undo closing symbol", &rollback);
+        }
+        return Err(error);
+    }
+    // The text is committed. Returning a failure here could replay the key.
+    let _ = tsf_result("place caret after wrapping", place_caret());
+    Ok(())
+}
+
+fn is_empty_pair(units: [u16; 2]) -> bool {
+    PAIRS
+        .iter()
+        .any(|&(left, right)| units == [left as u16, right as u16])
+}
+
+pub(super) struct EmptyPair {
+    range: ITfRange,
+    units: [u16; 2],
+}
+
+fn empty_pair_range(context: &ITfContext, ec: u32) -> windows::core::Result<Option<EmptyPair>> {
+    let (range, interim) = default_selection(context, ec)?;
+    let mut shifted = 0;
+    let mut units = [0; 2];
+    let mut read = 0;
+    unsafe {
+        if interim || !range.IsEmpty(ec)?.as_bool() {
+            return Ok(None);
+        }
+        range.ShiftStart(ec, -1, &mut shifted, std::ptr::null())?;
+        if shifted != -1 {
+            return Ok(None);
+        }
+        range.ShiftEnd(ec, 1, &mut shifted, std::ptr::null())?;
+        if shifted != 1 {
+            return Ok(None);
+        }
+        range.GetText(ec, 0, &mut units, &mut read)?;
+    }
+    Ok((read == 2 && is_empty_pair(units)).then_some(EmptyPair { range, units }))
+}
+
+// Check write access before claiming Backspace, but only inspect a detached
+// range. TestKeyDown alone must never change the document or its selection.
+pub(super) fn probe_empty_pair(state: &SharedState, context: &ITfContext) -> Option<EmptyPair> {
+    if state.has_pending_edits() {
+        return None;
+    }
+    let found = Rc::new(Cell::new(None));
+    let session = ClosureEditSession::into_interface({
+        let context = context.clone();
+        let found = Rc::clone(&found);
+        move |ec| {
+            found.set(empty_pair_range(&context, ec)?);
+            Ok(())
+        }
+    });
+    let status = unsafe {
+        context.RequestEditSession(
+            state.thread_id.get(),
+            &session,
+            TF_ES_READWRITE | TF_ES_SYNC,
+        )
+    }
+    .ok()?;
+    if status != S_OK {
+        return None;
+    }
+    found.take()
+}
+
+fn erase_matching_pair(
+    context: &ITfContext,
+    ec: u32,
+    expected: &EmptyPair,
+) -> windows::core::Result<bool> {
+    let Some(live) = empty_pair_range(context, ec)? else {
+        return Ok(false);
+    };
+    // Compare both endpoints under this edit cookie. A different pair at
+    // another caret position can have exactly the same two characters.
+    unsafe {
+        if live.units != expected.units
+            || expected
+                .range
+                .CompareStart(ec, &live.range, TF_ANCHOR_START)?
+                != 0
+            || expected.range.CompareEnd(ec, &live.range, TF_ANCHOR_END)? != 0
+        {
+            return Ok(false);
+        }
+        live.range.SetText(ec, 0, &[])?;
+    }
+    Ok(true)
+}
+
+pub(super) fn delete_empty_pair(
+    state: &SharedState,
+    context: &ITfContext,
+    pair: EmptyPair,
+) -> bool {
+    if state.has_pending_edits() {
+        return false;
+    }
+    let removed = Rc::new(Cell::new(false));
+    let synchronous = Rc::new(Cell::new(true));
+    let generation = state.generation.get();
+    let mode_generation = state.mode.generation();
+    let (thread_id, pending) = track_pending_edit(&state.self_weak);
+    let session = ClosureEditSession::into_interface({
+        let context = context.clone();
+        let state = state.self_weak.clone();
+        let removed = Rc::clone(&removed);
+        let synchronous = Rc::clone(&synchronous);
+        move |ec| {
+            let _pending = pending;
+            if !synchronous.get() {
+                let Some(state) = state.upgrade() else {
+                    return Ok(());
+                };
+                if state
+                    .focused_context()
+                    .is_none_or(|focus| com_identity(&focus) != com_identity(&context))
+                    || state.generation.get() != generation
+                    || state.mode.generation() != mode_generation
+                    || state.is_context_disabled(&context)
+                {
+                    return Ok(());
+                }
+            }
+            removed.set(tsf_result(
+                "delete empty symbol pair",
+                erase_matching_pair(&context, ec, &pair),
+            )?);
+            Ok(())
+        }
+    });
+    // TSF can queue the actual edit if a synchronous write lock is temporarily
+    // busy. Later edits observe the same pending-edit ordering as composition.
+    let result = unsafe {
+        context.RequestEditSession(thread_id, &session, TF_ES_READWRITE | TF_ES_ASYNCDONTCARE)
+    };
+    synchronous.set(false);
+    matches!(result, Ok(TF_S_ASYNC)) || (matches!(result, Ok(S_OK)) && removed.get())
+}
+
+fn checked_caret_shift(requested: i32, shifted: i32) -> windows::core::Result<()> {
+    if shifted == requested {
+        Ok(())
+    } else {
+        Err(E_FAIL.into())
+    }
+}
+
 fn finish_composition(
     ec: u32,
     request: &EditRequest,
     current: &ITfComposition,
-    commit: Option<&[u16]>,
+    mut commit: Option<Vec<u16>>,
 ) -> windows::core::Result<()> {
     let context = &request.context;
     let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
@@ -848,13 +1108,30 @@ fn finish_composition(
             request.kind,
             selection_in_composition(context, ec, &range).ok(),
         );
+    let caret_delta =
+        if place_caret && let (Some(symbol), Some(text)) = (request.symbol, &mut commit) {
+            adjust_symbol_commit(text, symbol, || next_unit(ec, &range))
+        } else {
+            0
+        };
     clear_display_attribute(context, ec, &range);
     let text_result = tsf_result("Range.SetText(finish)", unsafe {
-        range.SetText(ec, 0, commit.unwrap_or(&[]))
+        range.SetText(ec, 0, commit.as_deref().unwrap_or(&[]))
     });
     if text_result.is_ok() && place_caret {
         let _ = tsf_result("Range.Collapse(commit)", unsafe {
-            range.Collapse(ec, TF_ANCHOR_END)
+            range.Collapse(ec, TF_ANCHOR_END)?;
+            let mut shifted = 0;
+            if caret_delta < 0 {
+                range.ShiftStart(ec, caret_delta, &mut shifted, std::ptr::null())?;
+                checked_caret_shift(caret_delta, shifted)?;
+                range.Collapse(ec, TF_ANCHOR_START)?;
+            } else if caret_delta > 0 {
+                range.ShiftEnd(ec, caret_delta, &mut shifted, std::ptr::null())?;
+                checked_caret_shift(caret_delta, shifted)?;
+                range.Collapse(ec, TF_ANCHOR_END)?;
+            }
+            Ok(())
         })
         .and_then(|()| {
             tsf_result(

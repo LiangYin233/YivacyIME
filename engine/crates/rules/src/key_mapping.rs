@@ -77,9 +77,12 @@ impl KeyStroke {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyRoutingContext {
     pub input_mode: InputMode,
-    /// Present when the host or server projects a visible candidate page.
+    /// The current selection survives a renderer temporarily hiding its page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<KeyCandidateViewport>,
+    /// Derived by the server from presentation and delivery, never from the wire.
+    #[serde(skip)]
+    pub candidate_page_visible: bool,
     /// True when the host saw another key press while awaiting this tap release.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tap_chorded: bool,
@@ -166,6 +169,7 @@ fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
 pub enum KeyPreflightConsume {
     Always,
     WhenComposing,
+    PairedSymbol(char),
     TapToggle,
 }
 
@@ -173,7 +177,7 @@ impl KeyPreflightConsume {
     /// Returns true when a key matching this rule should be claimed by the bridge.
     pub const fn consumes(self, composing: bool) -> bool {
         match self {
-            Self::Always => true,
+            Self::Always | Self::PairedSymbol(_) => true,
             Self::WhenComposing => composing,
             Self::TapToggle => false,
         }
@@ -208,6 +212,14 @@ impl KeyMapping {
         let consume = match (self.trigger, &self.output) {
             (KeyMappingTrigger::Tap, KeyOutput::ToggleInputMode) => KeyPreflightConsume::TapToggle,
             (KeyMappingTrigger::Tap, _) => KeyPreflightConsume::Always,
+            (
+                KeyMappingTrigger::Down,
+                KeyOutput::Symbol {
+                    symbol,
+                    paired: true,
+                    ..
+                },
+            ) => KeyPreflightConsume::PairedSymbol(*symbol),
             (KeyMappingTrigger::Down, output) => {
                 if output.consumes_key_down_when_idle() {
                     KeyPreflightConsume::Always
@@ -226,18 +238,39 @@ impl KeyMapping {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyOutput {
-    InsertCode { text: String },
-    CommitText { text: String },
-    CommitTextAfterComposition { text: String },
-    AlternateTextAfterComposition { first: String, second: String },
-    MoveCursor { delta: i32 },
+    InsertCode {
+        text: String,
+    },
+    CommitText {
+        text: String,
+    },
+    CommitTextAfterComposition {
+        text: String,
+    },
+    /// A punctuation key that can also page through selectable candidates.
+    Symbol {
+        symbol: char,
+        paired: bool,
+        page_delta: Option<i8>,
+    },
+    AlternateTextAfterComposition {
+        first: String,
+        second: String,
+    },
+    MoveCursor {
+        delta: i32,
+    },
     Backspace,
     Delete,
     Cancel,
     Commit,
     SelectCandidate,
-    SelectCandidateAt { ordinal: u8 },
-    Navigate { nav: CandidateNav },
+    SelectCandidateAt {
+        ordinal: u8,
+    },
+    Navigate {
+        nav: CandidateNav,
+    },
     ToggleInputMode,
     Consume,
     PassThrough,
@@ -249,6 +282,7 @@ impl KeyOutput {
         match self {
             Self::InsertCode { .. }
             | Self::CommitText { .. }
+            | Self::Symbol { .. }
             | Self::CommitTextAfterComposition { .. }
             | Self::AlternateTextAfterComposition { .. }
             | Self::Consume

@@ -1375,6 +1375,17 @@ fn prepare_route_key(
             active.session.candidates_current(),
         );
     }
+    // Visibility controls only dual-purpose punctuation. Keep the viewport
+    // intact for ordinal selection and committing the highlighted candidate.
+    route.context.candidate_page_visible = match active.presentation.map(|state| state.renderer) {
+        Some(CandidatePresentation::Custom) => active.delivered_ui.is_some_and(|ui| {
+            ui.selectable && ui.snapshot_revision == active.projection.snapshot_revision
+        }),
+        Some(CandidatePresentation::Host) => active
+            .delivered_host
+            .is_some_and(|host| host.selectable && host.generation == active.projection.generation),
+        Some(CandidatePresentation::Hidden) | None => false,
+    };
     let event = KeyInputEvent {
         phase: route.phase,
         stroke: route.stroke,

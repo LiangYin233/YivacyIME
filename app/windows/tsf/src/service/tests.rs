@@ -313,6 +313,28 @@ macro_rules! yivacy_tests {
             }
         }
     };
+    (service_interfaces) => {
+        use super::*;
+        use yivacy_ipc::engine::key_codes::VK_CONTROL;
+
+        #[test]
+        fn ctrl_tap_finishes_once_and_mouse_or_key_chords_cancel_it() {
+            let state = SharedState::new();
+            let key = WPARAM(usize::from(VK_CONTROL));
+            let scan = LPARAM(0x1d << 16);
+            let ctrl = key_identity(key, scan);
+            state.arm_local_toggle(ctrl);
+            assert!(state.take_local_toggle_release(key, scan));
+            assert!(!state.take_local_toggle_release(key, scan));
+            state.arm_local_toggle(ctrl);
+            MOUSE_CHORDED.set(true);
+            assert!(!state.take_local_toggle_release(key, scan));
+            state.arm_local_toggle(ctrl);
+            state.mark_tap_chorded(key_identity(WPARAM(0x43), LPARAM(0)), false);
+            assert!(!state.take_local_toggle_release(key, scan));
+            assert!(state.ctrl_mouse.take().is_none());
+        }
+    };
     (service) => {
         use super::composition::EndSessionDisposition;
         use super::*;
@@ -347,14 +369,15 @@ macro_rules! yivacy_tests {
             state.prepared_key.set(Some(PreparedKey {
                 identity: a_id,
                 context_key: 0x1234,
-                stroke: None,
+                action: None,
             }));
             end_cached(Some(0x1234), true, "stale");
             assert!(state.tap_release.get().is_some());
-            assert!(state.prepared_key.get().is_some());
+            let retained = state.prepared_key.take().expect("unrelated context preserved");
+            state.prepared_key.set(Some(retained));
             end_cached(None, false, "test");
             assert!(state.tap_release.get().is_none());
-            assert!(state.prepared_key.get().is_none());
+            assert!(state.prepared_key.take().is_none());
             // Disconnects compare as generation zero; reconnects compare by generation.
             assert_eq!(state.generation.get(), 0);
             let slot = Rc::new(RefCell::new(CompositionSlot::default()));
@@ -494,6 +517,226 @@ macro_rules! yivacy_tests {
                 || cursor,
                 is_valid_anchor_rect,
             )
+        }
+
+        mod backspace {
+            use super::*;
+            use windows::core::{BOOL, PCWSTR, PWSTR, Result};
+            use windows::Win32::System::Com::IDataObject;
+            use windows::Win32::UI::TextServices::{
+                IEnumTfContextViews, IEnumTfProperties, ITfContext_Impl, ITfRange_Impl, ITfRangeBackup,
+                ITfReadOnlyProperty, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_E_SYNCHRONOUS, TF_HALTCOND,
+                TS_STATUS, TfAnchor, TfGravity, TfShiftDir,
+            };
+
+            #[derive(Default)]
+            struct Trace {
+                deny_lock: Cell<bool>,
+                selected: Cell<bool>,
+                requests: RefCell<Vec<TF_CONTEXT_EDIT_CONTEXT_FLAGS>>,
+                selections: Cell<u32>,
+                deletions: Cell<u32>,
+                moved: Cell<bool>,
+                changed: Cell<bool>,
+                defer: Cell<bool>,
+                queued: RefCell<Option<ITfEditSession>>,
+            }
+
+            #[implement(ITfContext)]
+            struct Context(Rc<Trace>);
+
+            impl ITfContext_Impl for Context_Impl {
+                fn RequestEditSession(&self, _: u32, session: Ref<ITfEditSession>, flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> {
+                    self.0.requests.borrow_mut().push(flags);
+                    if self.0.deny_lock.get() { return Ok(TF_E_SYNCHRONOUS); }
+                    if self.0.defer.get() {
+                        self.0.queued.replace(Some(session.ok()?.clone()));
+                        return Ok(TF_S_ASYNC);
+                    }
+                    // The test session runs synchronously with one cookie for all range operations.
+                    unsafe { session.ok()?.DoEditSession(1)? };
+                    Ok(S_OK)
+                }
+                fn GetSelection(&self, _: u32, _: u32, count: u32, out: *mut TF_SELECTION, fetched: *mut u32) -> Result<()> {
+                    if count != 1 { return Err(E_FAIL.into()); }
+                    // The caller supplied space for one selection and its count.
+                    unsafe {
+                        *out = TF_SELECTION {
+                            range: std::mem::ManuallyDrop::new(Some(Range(Rc::clone(&self.0)).into())),
+                            style: TF_SELECTIONSTYLE { ase: TF_AE_NONE, fInterimChar: false.into() },
+                        };
+                        *fetched = 1;
+                    }
+                    Ok(())
+                }
+                fn SetSelection(&self, _: u32, _: u32, _: *const TF_SELECTION) -> Result<()> {
+                    self.0.selections.set(self.0.selections.get() + 1);
+                    Ok(())
+                }
+                fn InWriteSession(&self, _: u32) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn GetStart(&self, _: u32) -> Result<ITfRange> { Err(E_FAIL.into()) }
+                fn GetEnd(&self, _: u32) -> Result<ITfRange> { Err(E_FAIL.into()) }
+                fn GetActiveView(&self) -> Result<ITfContextView> { Err(E_FAIL.into()) }
+                fn EnumViews(&self) -> Result<IEnumTfContextViews> { Err(E_FAIL.into()) }
+                fn GetStatus(&self) -> Result<TS_STATUS> { Err(E_FAIL.into()) }
+                fn GetProperty(&self, _: *const GUID) -> Result<ITfProperty> { Err(E_FAIL.into()) }
+                fn GetAppProperty(&self, _: *const GUID) -> Result<ITfReadOnlyProperty> { Err(E_FAIL.into()) }
+                fn TrackProperties(&self, _: *const *const GUID, _: u32, _: *const *const GUID, _: u32) -> Result<ITfReadOnlyProperty> { Err(E_FAIL.into()) }
+                fn EnumProperties(&self) -> Result<IEnumTfProperties> { Err(E_FAIL.into()) }
+                fn GetDocumentMgr(&self) -> Result<ITfDocumentMgr> { Err(E_FAIL.into()) }
+                fn CreateRangeBackup(&self, _: u32, _: Ref<ITfRange>) -> Result<ITfRangeBackup> { Err(E_FAIL.into()) }
+            }
+
+            #[implement(ITfRange)]
+            struct Range(Rc<Trace>);
+
+            impl ITfRange_Impl for Range_Impl {
+                fn IsEmpty(&self, _: u32) -> Result<BOOL> { Ok((!self.0.selected.get()).into()) }
+                fn ShiftStart(&self, _: u32, delta: i32, shifted: *mut i32, _: *const TF_HALTCOND) -> Result<()> {
+                    // Both callers supply a writable shift count.
+                    unsafe { *shifted = delta; }
+                    Ok(())
+                }
+                fn ShiftEnd(&self, ec: u32, delta: i32, shifted: *mut i32, halt: *const TF_HALTCOND) -> Result<()> {
+                    self.ShiftStart(ec, delta, shifted, halt)
+                }
+                fn GetText(&self, _: u32, _: u32, text: PWSTR, count: u32, read: *mut u32) -> Result<()> {
+                    if count != 2 { return Err(E_FAIL.into()); }
+                    // The caller passed a two-unit buffer and the output length.
+                    unsafe {
+                        let (open, close) = if self.0.changed.get() { ('「', '」') } else { ('【', '】') };
+                        text.0.write(open as u16);
+                        text.0.add(1).write(close as u16);
+                        *read = 2;
+                    }
+                    Ok(())
+                }
+                fn SetText(&self, _: u32, _: u32, _: &PCWSTR, count: i32) -> Result<()> {
+                    if count != 0 { return Err(E_FAIL.into()); }
+                    self.0.deletions.set(self.0.deletions.get() + 1);
+                    Ok(())
+                }
+                fn GetFormattedText(&self, _: u32) -> Result<IDataObject> { Err(E_FAIL.into()) }
+                fn GetEmbedded(&self, _: u32, _: *const GUID, _: *const GUID) -> Result<IUnknown> { Err(E_FAIL.into()) }
+                fn InsertEmbedded(&self, _: u32, _: u32, _: Ref<IDataObject>) -> Result<()> { Err(E_FAIL.into()) }
+                fn ShiftStartToRange(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<()> { Err(E_FAIL.into()) }
+                fn ShiftEndToRange(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<()> { Err(E_FAIL.into()) }
+                fn ShiftStartRegion(&self, _: u32, _: TfShiftDir) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn ShiftEndRegion(&self, _: u32, _: TfShiftDir) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn Collapse(&self, _: u32, _: TfAnchor) -> Result<()> { Err(E_FAIL.into()) }
+                fn IsEqualStart(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn IsEqualEnd(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn CompareStart(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<i32> { Ok(i32::from(self.0.moved.get())) }
+                fn CompareEnd(&self, _: u32, _: Ref<ITfRange>, _: TfAnchor) -> Result<i32> { Ok(i32::from(self.0.moved.get())) }
+                fn AdjustForInsert(&self, _: u32, _: u32) -> Result<BOOL> { Err(E_FAIL.into()) }
+                fn GetGravity(&self, _: *mut TfGravity, _: *mut TfGravity) -> Result<()> { Err(E_FAIL.into()) }
+                fn SetGravity(&self, _: u32, _: TfGravity, _: TfGravity) -> Result<()> { Err(E_FAIL.into()) }
+                fn Clone(&self) -> Result<ITfRange> { Err(E_FAIL.into()) }
+                fn GetContext(&self) -> Result<ITfContext> { Err(E_FAIL.into()) }
+            }
+
+            #[test]
+            fn probing_alone_never_selects_or_deletes_and_refused_keys_stay_with_host() {
+                let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let state = SharedState::new();
+                let trace = Rc::new(Trace::default());
+                let context: ITfContext = Context(Rc::clone(&trace)).into();
+                for (deny, selected, claimed) in [(true, false, false), (false, true, false), (false, false, true)] {
+                    trace.deny_lock.set(deny);
+                    trace.selected.set(selected);
+                    assert_eq!(probe_empty_pair(&state, &context).is_some(), claimed);
+                    assert_eq!(trace.requests.take(), [TF_ES_READWRITE | TF_ES_SYNC]);
+                    assert_eq!((trace.selections.get(), trace.deletions.get()), (0, 0));
+                }
+                state.begin_pending_edit();
+                assert!(probe_empty_pair(&state, &context).is_none());
+                state.finish_pending_edit();
+                assert!(trace.requests.borrow().is_empty());
+            }
+
+            #[test]
+            fn actual_backspace_requires_the_same_pair_and_caret_and_deletes_once() {
+                let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let state = SharedState::new();
+                let trace = Rc::new(Trace::default());
+                let context: ITfContext = Context(Rc::clone(&trace)).into();
+                for change in [&trace.selected, &trace.moved, &trace.changed, &trace.deny_lock] {
+                    let pair = probe_empty_pair(&state, &context).unwrap();
+                    change.set(true);
+                    assert!(!delete_empty_pair(&state, &context, pair));
+                    assert_eq!((trace.selections.get(), trace.deletions.get()), (0, 0));
+                    assert!(!state.has_pending_edits());
+                    change.set(false);
+                }
+                let pair = probe_empty_pair(&state, &context).unwrap();
+                assert!(delete_empty_pair(&state, &context, pair));
+                assert_eq!((trace.selections.get(), trace.deletions.get()), (0, 1));
+                assert!(!state.has_pending_edits());
+
+                let pair = probe_empty_pair(&state, &context).unwrap();
+                trace.defer.set(true);
+                assert!(delete_empty_pair(&state, &context, pair));
+                assert!(state.has_pending_edits());
+                // This mock has no focused document. A delayed write must not
+                // touch the old context after focus is lost.
+                let queued = trace.queued.take().unwrap();
+                unsafe { queued.DoEditSession(2) }.unwrap();
+                assert!(!state.has_pending_edits());
+                assert_eq!(trace.deletions.get(), 1);
+            }
+        }
+
+        #[test]
+        fn wrapping_rolls_back_only_an_inserted_closer_and_never_replays_on_caret_failure() {
+            let close = '】' as u16;
+            let writes = RefCell::new(Vec::new());
+            let write_end = |text: &[u16]| {
+                writes.borrow_mut().push(text.to_vec());
+                Ok(())
+            };
+            let result = write_wrapped_selection(close, |_| Err(E_FAIL.into()),
+                || panic!("must not insert opener"), || panic!("must not move caret"));
+            assert_eq!(result.unwrap_err().code(), E_FAIL);
+
+            let result = write_wrapped_selection(close, write_end, || Err(E_FAIL.into()),
+                || panic!("must not move caret after rollback"));
+            assert_eq!(result.unwrap_err().code(), E_FAIL);
+            assert_eq!(writes.take(), [vec![close], vec![]]);
+
+            write_wrapped_selection(close, write_end, || Ok(()), || Err(E_FAIL.into())).unwrap();
+            assert_eq!(writes.take(), [vec![close]]);
+        }
+
+        #[test]
+        fn caret_moves_require_the_requested_distance_in_both_directions() {
+            for delta in [-1, 1] {
+                assert!(checked_caret_shift(delta, delta).is_ok());
+                assert!(checked_caret_shift(delta, 0).is_err());
+                assert!(checked_caret_shift(delta, -delta).is_err());
+            }
+        }
+
+        #[test]
+        fn paired_symbols_distinguish_openers_closers_and_symmetric_keys() {
+            for (open, close) in PAIRS {
+                let check = |symbol: char, next: Option<char>, expected: &str, delta| {
+                    let mut text = format!("𠮷{symbol}").encode_utf16().collect();
+                    assert_eq!(adjust_symbol_commit(&mut text, symbol, || next.map(|c| c as u16)), delta);
+                    assert_eq!(String::from_utf16(&text).unwrap(), expected);
+                };
+                let pair = format!("𠮷{open}{close}");
+                check(open, None, &pair, -1);
+                check(close, Some(close), "𠮷", 1);
+                check(close, None, &format!("𠮷{close}"), 0);
+                if matches!(open, '‘' | '“') {
+                    check(open, Some(close), "𠮷", 1);
+                } else {
+                    check(open, Some(close), &pair, -1);
+                }
+                assert!(is_empty_pair([open as u16, close as u16]));
+                assert!(!is_empty_pair([open as u16, '字' as u16]));
+                assert!(!is_empty_pair([close as u16, open as u16]));
+            }
         }
 
         #[test]
@@ -787,11 +1030,40 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn grouped_modifier_taps_and_paired_symbols_follow_settings() {
+            use yivacy_host::key_mappings::{ToggleModifier, build_key_mappings};
+            use yivacy_ipc::engine::key_codes::{
+                VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_OEM_4, VK_OEM_7,
+            };
+            let rules = preflight_from(build_key_mappings(&ToggleModifier::Ctrl.keys(), &[], true));
+            let classify = |stroke, composing| classify_preflight(&rules, &stroke, InputMode::Chinese, composing, false);
+            for vk in [VK_CONTROL, VK_LCONTROL, VK_RCONTROL] {
+                let tap = stroke(vk, None, KeyModifiers::CONTROL);
+                assert_eq!(classify(tap, false), Action::TapToggle);
+                assert_eq!(classify_preflight(&rules, &tap, InputMode::English, false, false), Action::TapToggle);
+            }
+            assert_eq!(classify(stroke(VK_SHIFT, None, KeyModifiers::SHIFT), false), Action::PassThrough);
+            assert_eq!(classify(stroke(VK_A, None, KeyModifiers::CONTROL), true), Action::PassThrough);
+            let back = stroke(VK_BACK, None, 0);
+            assert_eq!(classify(back, false), Action::ProbeEmptyPair);
+            assert_eq!(classify(back, true), Action::Consume);
+            assert_eq!(classify(stroke(VK_BACK, None, KeyModifiers::CONTROL), false), Action::PassThrough);
+            assert_eq!(classify_preflight(&rules, &back, InputMode::English, false, false), Action::PassThrough);
+            let quote = stroke(VK_OEM_7, Some('\''), 0);
+            assert_eq!(classify(quote, false), Action::PairedSymbol('‘'));
+            assert_eq!(classify(quote, true), Action::Consume);
+            let bracket = stroke(VK_OEM_4, Some('['), 0);
+            assert_eq!(classify(bracket, false), Action::PairedSymbol('【'));
+            assert_eq!(classify_preflight(&rules, &bracket, InputMode::English, false, false), Action::PassThrough);
+        }
+
+        #[test]
         fn default_and_first_matching_rules_keep_common_paths() {
             let config = yivacy_host::RuntimeConfig::default();
             let preflight = preflight_from(yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
                 &config.paging_shortcuts,
+                config.paired_symbols,
             ));
             let (consume, pass) = (Action::Consume, Action::PassThrough);
             let (chinese, english) = (InputMode::Chinese, InputMode::English);

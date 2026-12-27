@@ -95,7 +95,8 @@ const defaultSettings: SettingsState = {
     { file: "jichu.dict.yaml", name: "jichu", rows: 1555343, stale: true },
   ],
   octagram_model: PREVIEW_OCTAGRAM_MODEL,
-  toggle_input_shortcuts: ["left_shift", "right_shift"],
+  toggle_input_shortcuts: ["shift"],
+  paired_symbols: false,
   paging_shortcuts: ["page_up_down", "minus_equals"],
 };
 
@@ -146,7 +147,7 @@ function persistPreviewSettings(settings: SettingsState) {
   }
 }
 
-const PAGING_SHORTCUT_ORDER: readonly PagingShortcutId[] = ["page_up_down", "minus_equals"];
+const PAGING_SHORTCUT_ORDER: readonly PagingShortcutId[] = ["page_up_down", "minus_equals", "brackets"];
 
 let previewSettings: SettingsState | null = null;
 
@@ -175,6 +176,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       break;
     case "toggle_shortcuts":
       draft.toggle_input_shortcuts = change.keys;
+      break;
+    case "paired_symbols":
+      draft.paired_symbols = change.enabled;
       break;
     case "paging_shortcut":
       draft.paging_shortcuts = PAGING_SHORTCUT_ORDER.filter((id) =>

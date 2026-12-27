@@ -30,6 +30,8 @@ pub struct RuntimeConfig {
     /// Candidate paging shortcuts enabled in settings.
     #[serde(default = "default_paging_shortcuts")]
     pub paging_shortcuts: Vec<PagingShortcut>,
+    #[serde(default)]
+    pub paired_symbols: bool,
     /// Candidate output extensions, persisted in config.json.
     #[serde(default)]
     pub extensions: ExtensionConfig,
@@ -55,6 +57,7 @@ impl Default for RuntimeConfig {
             log_level: "warn".to_owned(),
             toggle_input_shortcuts: default_toggle_input_shortcuts(),
             paging_shortcuts: default_paging_shortcuts(),
+            paired_symbols: false,
             extensions: ExtensionConfig::default(),
         }
     }

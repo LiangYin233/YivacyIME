@@ -14,13 +14,14 @@ const OPENCC_OPTIONS: { value: OpenCcProfile; label: string }[] = [
 ];
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
-  { id: "left_shift", label: "左 Shift" },
-  { id: "right_shift", label: "右 Shift" },
+  { id: "shift", label: "Shift" },
+  { id: "ctrl", label: "Ctrl" },
 ];
 
 const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [
   { id: "page_up_down", label: "Page Up / Page Down" },
   { id: "minus_equals", label: "- / =" },
+  { id: "brackets", label: "[ / ]" },
 ];
 
 const FUZZY_PINYIN_OPTIONS: { id: keyof FuzzyPinyinConfig; label: string }[] = [
@@ -105,7 +106,7 @@ export function OverviewPage() {
         <div className="panel-heading"><div><h2>快捷键</h2></div></div>
         <div className="setting-list">
           <div className="setting-line shortcut-setting">
-            <span><strong>切换中英文模式</strong><small>点按所选按键切换，也可点击 Windows 语言栏图标</small></span>
+            <span><strong>切换中英文模式</strong><small>可使用语言栏按钮切换。</small></span>
             <ShortcutToggleGroup
               catalog={TOGGLE_SHORTCUTS}
               idPrefix="toggle-shortcut"
@@ -119,7 +120,7 @@ export function OverviewPage() {
             />
           </div>
           <div className="setting-line shortcut-setting">
-            <span><strong>候选翻页</strong><small>中文输入时使用</small></span>
+            <span><strong>候选翻页</strong><small>显示候选时使用</small></span>
             <ShortcutToggleGroup
               catalog={PAGING_SHORTCUTS}
               idPrefix="paging-shortcut"
@@ -129,6 +130,14 @@ export function OverviewPage() {
               onChange={(id, enabled) => void saveInputPreference({ type: "paging_shortcut", id, enabled }, "翻页快捷键已保存")}
             />
           </div>
+          <ToggleLine
+            id="paired-symbols"
+            label="符号成对输入"
+            hint="中文输入时自动补齐括号、引号和书名号，光标停在中间"
+            checked={settings.paired_symbols}
+            disabled={savingInputPreference}
+            onChange={(enabled) => void saveInputPreference({ type: "paired_symbols", enabled }, "符号成对输入设置已保存")}
+          />
         </div>
       </section>
 

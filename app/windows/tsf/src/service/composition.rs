@@ -56,7 +56,7 @@ impl SharedState {
             return;
         }
 
-        self.tap_release.set(None);
+        self.cancel_local_toggle();
         self.prepared_key.set(None);
         self.last_key_was_digit.set(false);
 
@@ -151,6 +151,7 @@ impl SharedState {
                 kind,
                 state: self.self_weak.clone(),
                 context_key: target_key,
+                symbol: None,
             }) {
                 let stage = if kind == edit_session::EditKind::CancelDisabled {
                     "disabled context cancelling composition"
@@ -213,7 +214,13 @@ impl SharedState {
     }
 
     /// Applies one minimal `TextEdit` to the host document and reports presentation changes.
-    pub(super) fn apply_edit(&self, key: usize, edit: TextEdit, force_async: bool) -> bool {
+    pub(super) fn apply_edit(
+        &self,
+        key: usize,
+        edit: TextEdit,
+        force_async: bool,
+        symbol: Option<char>,
+    ) -> bool {
         let prepared = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
@@ -237,6 +244,7 @@ impl SharedState {
                 edit: edit.clone(),
                 composition: Rc::clone(&composition),
                 kind: edit_session::EditKind::Update { force_async },
+                symbol,
                 state: self.self_weak.clone(),
                 context_key: key,
             })
@@ -358,7 +366,7 @@ impl SharedState {
                         .filter(|state| state.attached && state.session.is_some())
                         .map(|state| state.key);
                     if let Some(key) = key {
-                        self.apply_edit(key, edit, true);
+                        self.apply_edit(key, edit, true, None);
                     }
                 }
                 TsfPush::HostCandidates(batch) => {
@@ -439,7 +447,7 @@ impl SharedState {
         };
         match response {
             Ok(EngineResponse::Update(edit)) => {
-                self.apply_edit(key, edit, true);
+                self.apply_edit(key, edit, true, None);
             }
             Ok(EngineResponse::Error { code }) => {
                 tsf_log!(Warn, "engine rejected candidate action code={code}");

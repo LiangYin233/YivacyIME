@@ -12,6 +12,32 @@ use yivacy_rules::{
 pub enum ToggleShortcutKey {
     LeftShift,
     RightShift,
+    LeftCtrl,
+    RightCtrl,
+}
+
+/// Settings group the two physical keys of each modifier.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleModifier {
+    Shift,
+    Ctrl,
+}
+
+impl ToggleModifier {
+    pub const ALL: [Self; 2] = [Self::Shift, Self::Ctrl];
+
+    pub const fn keys(self) -> [ToggleShortcutKey; 2] {
+        use ToggleShortcutKey::*;
+        match self {
+            Self::Shift => [LeftShift, RightShift],
+            Self::Ctrl => [LeftCtrl, RightCtrl],
+        }
+    }
+
+    pub fn enabled(self, keys: &[ToggleShortcutKey]) -> bool {
+        self.keys().iter().any(|key| keys.contains(key))
+    }
 }
 
 /// Preset shortcuts that page through candidate lists while composing.
@@ -20,6 +46,7 @@ pub enum ToggleShortcutKey {
 pub enum PagingShortcut {
     PageUpDown,
     MinusEquals,
+    Brackets,
 }
 
 /// Default input-mode toggle shortcuts.
@@ -74,18 +101,6 @@ fn default_composing_key_mapping(
     mapping
 }
 
-fn default_toggle_mappings() -> [KeyMapping; 3] {
-    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT].map(|virtual_key| {
-        default_key_mapping(
-            virtual_key,
-            KeyModifiers::SHIFT,
-            None,
-            KeyMappingTrigger::Tap,
-            KeyOutput::ToggleInputMode,
-        )
-    })
-}
-
 fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> KeyMapping {
     default_composing_key_mapping(
         virtual_key,
@@ -112,6 +127,7 @@ fn default_paging_mappings() -> [KeyMapping; 4] {
 pub fn build_key_mappings(
     toggle_shortcuts: &[ToggleShortcutKey],
     paging_shortcuts: &[PagingShortcut],
+    paired_symbols: bool,
 ) -> Vec<KeyMapping> {
     use CandidateNav::Move;
     use KeyMappingTrigger::Down;
@@ -128,30 +144,41 @@ pub fn build_key_mappings(
         },
     );
     separator.key.unicode = Some('\'');
-    let mut single_quote = default_key_mapping(
-        VK_OEM_7,
-        0,
-        chinese,
-        Down,
-        AlternateTextAfterComposition {
-            first: "‘".to_owned(),
-            second: "’".to_owned(),
-        },
-    );
+    let quote = |first: char, second: char| {
+        if paired_symbols {
+            Symbol {
+                symbol: first,
+                paired: true,
+                page_delta: None,
+            }
+        } else {
+            AlternateTextAfterComposition {
+                first: first.to_string(),
+                second: second.to_string(),
+            }
+        }
+    };
+    let mut single_quote = default_key_mapping(VK_OEM_7, 0, chinese, Down, quote('‘', '’'));
     single_quote.key.when_composing = Some(false);
 
-    let toggle_canonical = default_toggle_mappings();
-    let left_shift = toggle_shortcuts.contains(&ToggleShortcutKey::LeftShift);
-    let right_shift = toggle_shortcuts.contains(&ToggleShortcutKey::RightShift);
     let mut mappings = Vec::new();
-    if left_shift && right_shift {
-        mappings.push(toggle_canonical[0].clone());
-    }
-    if left_shift {
-        mappings.push(toggle_canonical[1].clone());
-    }
-    if right_shift {
-        mappings.push(toggle_canonical[2].clone());
+    for (group, modifier, keys) in [
+        (
+            ToggleModifier::Shift,
+            KeyModifiers::SHIFT,
+            [VK_SHIFT, VK_LSHIFT, VK_RSHIFT],
+        ),
+        (
+            ToggleModifier::Ctrl,
+            KeyModifiers::CONTROL,
+            [VK_CONTROL, VK_LCONTROL, VK_RCONTROL],
+        ),
+    ] {
+        if group.enabled(toggle_shortcuts) {
+            mappings.extend(keys.map(|key| {
+                default_key_mapping(key, modifier, None, KeyMappingTrigger::Tap, ToggleInputMode)
+            }));
+        }
     }
 
     mappings.extend([
@@ -184,9 +211,7 @@ pub fn build_key_mappings(
     }));
     for (virtual_key, modifiers, text) in [
         (VK_OEM_COMMA, 0, "，"),
-        (VK_OEM_COMMA, KeyModifiers::SHIFT, "《"),
         (VK_OEM_PERIOD, 0, "。"),
-        (VK_OEM_PERIOD, KeyModifiers::SHIFT, "》"),
         (VK_OEM_2, 0, "/"),
         (VK_OEM_2, KeyModifiers::SHIFT, "？"),
         (VK_OEM_1, 0, "；"),
@@ -195,12 +220,6 @@ pub fn build_key_mappings(
         (VK_1, KeyModifiers::SHIFT, "！"),
         (VK_4, KeyModifiers::SHIFT, "￥"),
         (VK_6, KeyModifiers::SHIFT, "……"),
-        (VK_9, KeyModifiers::SHIFT, "（"),
-        (VK_0, KeyModifiers::SHIFT, "）"),
-        (VK_OEM_4, 0, "【"),
-        (VK_OEM_4, KeyModifiers::SHIFT, "「"),
-        (VK_OEM_6, 0, "】"),
-        (VK_OEM_6, KeyModifiers::SHIFT, "」"),
         (VK_OEM_5, 0, "、"),
     ] {
         mappings.push(default_key_mapping(
@@ -213,16 +232,36 @@ pub fn build_key_mappings(
             },
         ));
     }
+    let brackets = paging_shortcuts.contains(&PagingShortcut::Brackets);
+    for (key, modifiers, symbol, page_delta) in [
+        (VK_OEM_COMMA, KeyModifiers::SHIFT, '《', None),
+        (VK_OEM_PERIOD, KeyModifiers::SHIFT, '》', None),
+        (VK_9, KeyModifiers::SHIFT, '（', None),
+        (VK_0, KeyModifiers::SHIFT, '）', None),
+        (VK_OEM_4, 0, '【', brackets.then_some(-1)),
+        (VK_OEM_6, 0, '】', brackets.then_some(1)),
+        (VK_OEM_4, KeyModifiers::SHIFT, '「', None),
+        (VK_OEM_6, KeyModifiers::SHIFT, '」', None),
+    ] {
+        mappings.push(default_key_mapping(
+            key,
+            modifiers,
+            chinese,
+            Down,
+            Symbol {
+                symbol,
+                paired: paired_symbols,
+                page_delta,
+            },
+        ));
+    }
     mappings.extend([separator, single_quote]);
     mappings.push(default_key_mapping(
         VK_OEM_7,
         KeyModifiers::SHIFT,
         chinese,
         Down,
-        AlternateTextAfterComposition {
-            first: "“".to_owned(),
-            second: "”".to_owned(),
-        },
+        quote('“', '”'),
     ));
     for (virtual_key, output) in [
         (VK_BACK, Backspace),

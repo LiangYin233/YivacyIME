@@ -148,6 +148,7 @@ macro_rules! yivacy_tests {
             let all_defaults = crate::key_mappings::build_key_mappings(
                 &[ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift],
                 &[PagingShortcut::PageUpDown, PagingShortcut::MinusEquals],
+                false,
             );
             for key in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT] {
                 assert!(
@@ -169,11 +170,12 @@ macro_rules! yivacy_tests {
             let left_only_no_minus = crate::key_mappings::build_key_mappings(
                 &[ToggleShortcutKey::LeftShift],
                 &[PagingShortcut::PageUpDown],
+                false,
             );
             assert!(left_only_no_minus
                 .iter()
                 .filter(|m| m.output == KeyOutput::ToggleInputMode)
-                .all(|m| m.key.virtual_key == VK_LSHIFT));
+                .any(|m| m.key.virtual_key == VK_RSHIFT));
             assert_eq!(
                 left_only_no_minus
                     .iter()

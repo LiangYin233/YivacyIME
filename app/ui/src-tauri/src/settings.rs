@@ -4,7 +4,7 @@ use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
 use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig};
 use serde::{Deserialize, Serialize};
-use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
+use yivacy_host::key_mappings::{PagingShortcut, ToggleModifier};
 use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
 
 pub(crate) mod abbreviations;
@@ -82,7 +82,10 @@ pub(crate) enum SettingsChange {
         level: String,
     },
     ToggleShortcuts {
-        keys: Vec<ToggleShortcutKey>,
+        keys: Vec<ToggleModifier>,
+    },
+    PairedSymbols {
+        enabled: bool,
     },
     PagingShortcut {
         id: PagingShortcut,
@@ -138,6 +141,7 @@ pub(crate) struct SettingsState {
     dictionaries: Option<Vec<DictionaryItem>>,
     octagram_model: Option<OctagramModelItem>,
     /// Enabled input-mode toggle preset key ids from config.json.
-    toggle_input_shortcuts: Vec<ToggleShortcutKey>,
+    toggle_input_shortcuts: Vec<ToggleModifier>,
     paging_shortcuts: Vec<PagingShortcut>,
+    paired_symbols: bool,
 }

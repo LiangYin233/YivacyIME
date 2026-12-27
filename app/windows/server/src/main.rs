@@ -204,6 +204,7 @@ fn run(options: Options) -> ExitCode {
             host_options.key_mappings = yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
                 &config.paging_shortcuts,
+                config.paired_symbols,
             );
             host_options.extensions = config.extensions;
         }

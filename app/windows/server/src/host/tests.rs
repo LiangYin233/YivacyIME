@@ -242,6 +242,7 @@ macro_rules! yivacy_tests {
             yivacy_host::key_mappings::build_key_mappings(
                 &yivacy_host::key_mappings::default_toggle_input_shortcuts(),
                 &yivacy_host::key_mappings::default_paging_shortcuts(),
+                false,
             )
         }
 
@@ -325,6 +326,128 @@ macro_rules! yivacy_tests {
                 panic!("expected exactly one row");
             };
             (entry.code.clone(), entry.text.clone(), entry.frequency)
+        }
+
+        #[test]
+        fn brackets_page_only_with_candidates_and_preserve_quoted_pinyin() {
+            use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
+            use yivacy_ipc::engine::key_codes::{VK_OEM_4, VK_OEM_6, VK_OEM_7};
+            use yivacy_ipc::engine::KeyModifiers;
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "brackets")
+                .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], true));
+            attach_tsf(&mut host);
+            let key = |vk| EngineRequest::RouteKeyEvent(key_event(vk, None));
+            let response = host.handle(1, key(VK_OEM_4));
+            assert_eq!(decision(&response).edit.as_ref().unwrap().commit.as_deref(), Some("【"));
+            host.handle(1, route_text('n'));
+            host.handle(1, route_text('i'));
+            let step = host.handle_with_step(1, presentation(1, 2, false));
+            let [HostPush::Tsf { response: EngineResponse::PushHostCandidates(batch), .. }] =
+                step.pushes.as_slice() else { panic!("expected a visible host page") };
+            let page = yivacy_ipc::candidate::key_candidate_viewport(
+                &[0], batch.candidates.len(), batch.generation, 0, Some(0),
+            ).unwrap();
+            for (vk, delta) in [(VK_OEM_4, -1), (VK_OEM_6, 1)] {
+                let mut route = key_event(vk, None);
+                route.context.viewport = Some(page);
+                let response = host.handle(1, EngineRequest::RouteKeyEvent(route));
+                assert_eq!(decision(&response).effect,
+                    Some(KeyEffect::Navigate { nav: CandidateNav::Page { delta } }));
+                assert!(decision(&response).edit.is_none());
+            }
+            let mut shifted = key_event(VK_OEM_4, Some('{'));
+            shifted.stroke.modifiers = KeyModifiers(KeyModifiers::SHIFT);
+            let response = host.handle(1, EngineRequest::RouteKeyEvent(shifted));
+            assert_eq!(decision(&response).edit.as_ref().unwrap().commit.as_deref(), Some("你「"));
+            host.handle(1, route_text('n'));
+            host.handle(1, route_text('i'));
+            let response = host.handle(1, EngineRequest::RouteKeyEvent(key_event(VK_OEM_7, Some('\''))));
+            assert!(decision(&response).edit.as_ref().unwrap().composing);
+        }
+
+        #[test]
+        fn brackets_commit_without_a_visible_current_page() {
+            use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
+            use yivacy_ipc::engine::key_codes::VK_OEM_4;
+            for renderer in [None, Some(CandidatePresentation::Hidden),
+                Some(CandidatePresentation::Custom), Some(CandidatePresentation::Host)] {
+                let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "hidden-brackets")
+                    .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], true));
+                attach_tsf(&mut host);
+                host.handle(1, route_text('n'));
+                host.handle(1, route_text('i'));
+                let mut route = key_event(VK_OEM_4, Some('['));
+                if let Some(presentation) = renderer {
+                    host.handle(1, EngineRequest::UpdatePresentation { anchor: anchor(1, 2), presentation });
+                }
+                if renderer == Some(CandidatePresentation::Hidden) {
+                    // A hidden host can retain its last page for when it is shown again.
+                    let active = host.session.as_ref().unwrap();
+                    route.context.viewport = active.projection.key_context(active.session.snapshot(), true);
+                    assert!(route.context.viewport.is_some());
+                }
+                let reply = host.handle(1, EngineRequest::RouteKeyEvent(route));
+                let result = decision(&reply);
+                assert!(result.effect.is_none(), "{renderer:?}");
+                assert_eq!(result.edit.as_ref().unwrap().commit.as_deref(), Some("你【"), "{renderer:?}");
+            }
+        }
+
+        #[test]
+        fn hidden_host_page_keeps_ordinal_and_highlight_for_commits() {
+            use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
+            use yivacy_ipc::engine::key_codes::{VK_1, VK_OEM_4, VK_OEM_COMMA, VK_SPACE};
+            for shortcuts in [&[][..], &[PagingShortcut::Brackets][..]] {
+                for (key, suffix) in [(VK_1, ""), (VK_SPACE, ""), (VK_OEM_COMMA, "，"), (VK_OEM_4, "【")] {
+                    let dict = MemoryDictionary::new([
+                        DictionaryEntry::from_syllables("你", ["ni"], 2000),
+                        DictionaryEntry::from_syllables("拟", ["ni"], 1000),
+                    ]);
+                    let mut host = EngineHost::new(Engine::with_dictionary(dict), None, "hidden-selection")
+                        .with_key_mappings(build_key_mappings(&[], shortcuts, false));
+                    attach_tsf(&mut host);
+                    host.handle(1, route_text('n'));
+                    host.handle(1, route_text('i'));
+                    let shown = host.handle_with_step(1, presentation(1, 2, false));
+                    let [HostPush::Tsf { response: EngineResponse::PushHostCandidates(batch), .. }] =
+                        shown.pushes.as_slice() else { panic!("missing host candidates") };
+                    let mut route = key_event(key, None);
+                    route.context.viewport = yivacy_ipc::candidate::key_candidate_viewport(
+                        &[0, 1], batch.candidates.len(), batch.generation, 1, Some(1),
+                    );
+                    let expected = format!("{}{suffix}", batch.candidates[1].text);
+                    host.handle(1, EngineRequest::UpdatePresentation {
+                        anchor: anchor(1, 2), presentation: CandidatePresentation::Hidden,
+                    });
+                    let response = host.handle(1, EngineRequest::RouteKeyEvent(route));
+                    let result = decision(&response);
+                    assert!(result.effect.is_none());
+                    assert_eq!(result.edit.as_ref().unwrap().commit.as_ref(), Some(&expected),
+                        "key={key} shortcuts={shortcuts:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn brackets_page_in_the_custom_window_only_while_visible() {
+            use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
+            use yivacy_ipc::engine::key_codes::VK_OEM_6;
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "ui-brackets")
+                .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], false));
+            attach_tsf(&mut host);
+            host.handle(2, hello_ui());
+            host.handle(1, route_text('n'));
+            host.handle(1, route_text('i'));
+            host.handle(1, presentation(1, 2, true));
+            let press = || EngineRequest::RouteKeyEvent(key_event(VK_OEM_6, Some(']')));
+            let step = host.handle_with_step(1, press());
+            assert!(key_decision(&step.replies).edit.is_none());
+            assert!(matches!(step.pushes.as_slice(), [HostPush::Ui { push: UiPush::Intent(_), .. }]));
+            host.handle(1, EngineRequest::UpdatePresentation {
+                anchor: anchor(1, 2), presentation: CandidatePresentation::Hidden,
+            });
+            let result = host.handle(1, press());
+            assert_eq!(decision(&result).edit.as_ref().unwrap().commit.as_deref(), Some("你】"));
         }
 
         #[test]

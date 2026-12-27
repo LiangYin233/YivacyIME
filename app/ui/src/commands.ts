@@ -18,6 +18,7 @@ export type SettingsChange =
   | { type: "candidate_tags"; candidate_tags: CandidateTagConfig }
   | { type: "log_level"; level: string }
   | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
+  | { type: "paired_symbols"; enabled: boolean }
   | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
   | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
   | { type: "fuzzy_pinyin"; fuzzy_pinyin: FuzzyPinyinConfig }

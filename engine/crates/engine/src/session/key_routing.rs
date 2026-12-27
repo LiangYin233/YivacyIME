@@ -314,6 +314,36 @@ impl Session {
             return Ok(self.pass_through(identity));
         }
         match output {
+            ConfigKeyOutput::Symbol {
+                symbol,
+                paired,
+                page_delta,
+            } => {
+                if let Some(delta) = page_delta
+                    && context.candidate_page_visible
+                    && self.is_composing()
+                    && context.viewport.as_ref().is_some_and(|page| {
+                        page.generation == self.snapshot.generation
+                            && page.page_len != 0
+                            && (page.page_start as usize) < self.snapshot.candidates.len()
+                    })
+                    && self.active_candidate(context).is_some()
+                {
+                    let nav = yivacy_rules::CandidateNav::Page { delta };
+                    return Ok(self.decision(
+                        identity,
+                        KeyDisposition::Consume,
+                        Some(KeyEffect::Navigate { nav }),
+                        None,
+                        false,
+                    ));
+                }
+                if paired && stroke.repeat {
+                    return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
+                }
+                let outcome = self.execute_mapped_text(identity, symbol.to_string(), context);
+                self.or_consume_on_limit(identity, outcome)
+            }
             ConfigKeyOutput::CommitTextAfterComposition { text } => {
                 let outcome = self.execute_mapped_text(identity, text, context);
                 self.or_consume_on_limit(identity, outcome)
@@ -681,6 +711,7 @@ fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {
         ConfigKeyOutput::Commit
             | ConfigKeyOutput::SelectCandidate
             | ConfigKeyOutput::SelectCandidateAt { .. }
+            | ConfigKeyOutput::Symbol { .. }
             | ConfigKeyOutput::CommitTextAfterComposition { .. }
             | ConfigKeyOutput::AlternateTextAfterComposition { .. }
     )

@@ -354,6 +354,21 @@ macro_rules! yivacy_tests {
             let apply_err = |change| store.apply(change).unwrap_err();
             let persisted = || store.get().unwrap();
             let initial = persisted();
+            assert_eq!(initial.toggle_input_shortcuts, [ToggleModifier::Shift]);
+            assert!(!initial.paired_symbols);
+            assert!(!initial.paging_shortcuts.contains(&PagingShortcut::Brackets));
+            apply(SettingsChange::ToggleShortcuts {
+                keys: vec![ToggleModifier::Ctrl],
+            });
+            apply(SettingsChange::PagingShortcut {
+                id: PagingShortcut::Brackets,
+                enabled: true,
+            });
+            apply(SettingsChange::PairedSymbols { enabled: true });
+            let updated = persisted();
+            assert_eq!(updated.toggle_input_shortcuts, [ToggleModifier::Ctrl]);
+            assert!(updated.paging_shortcuts.contains(&PagingShortcut::Brackets));
+            assert!(updated.paired_symbols);
             // Invalid log levels are rejected before touching the runtime config.
             let error = apply_err(SettingsChange::LogLevel {
                 level: "trace".into(),

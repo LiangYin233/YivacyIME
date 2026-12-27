@@ -65,7 +65,8 @@ export function createSampleSettings(overrides = {}) {
     log_level: "warn",
     dictionaries: [],
     octagram_model: null,
-    toggle_input_shortcuts: ["left_shift", "right_shift"],
+    toggle_input_shortcuts: ["shift"],
+    paired_symbols: false,
     paging_shortcuts: ["page_up_down", "minus_equals"],
     ...overrides,
   };

@@ -173,6 +173,7 @@ impl SharedState {
         context: &ITfContext,
         key: usize,
         stroke: KeyStroke,
+        symbol: Option<char>,
     ) -> bool {
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, "attach_failed");
@@ -202,6 +203,7 @@ impl SharedState {
         .then(|| super::edit_session::read_surrounding_prefix(self, context, key));
         let consumed = self.route_key_event(
             key,
+            symbol,
             KeyRouteRequest {
                 stroke,
                 phase: KeyEventPhase::Down,
@@ -211,6 +213,7 @@ impl SharedState {
                     viewport,
                     tap_chorded: false,
                     preceded_by_digit,
+                    ..Default::default()
                 },
             },
         );
@@ -222,7 +225,7 @@ impl SharedState {
         consumed
     }
 
-    fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
+    fn route_key_event(&self, key: usize, symbol: Option<char>, route: KeyRouteRequest) -> bool {
         let request = EngineRequest::RouteKeyEvent(route);
         let response = self
             .engine
@@ -232,7 +235,7 @@ impl SharedState {
         self.drain_engine_pushes();
         let reason = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
-                return self.apply_key_decision(key, decision);
+                return self.apply_key_decision(key, symbol, decision);
             }
             Some(Ok(EngineResponse::Error { code }))
                 if code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
@@ -268,12 +271,17 @@ impl SharedState {
         }
     }
 
-    pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
+    fn apply_key_decision(
+        &self,
+        key: usize,
+        symbol: Option<char>,
+        decision: KeyDecisionResponse,
+    ) -> bool {
         if decision.guide_triggered {
             self.needs_dictionary_guide.set(false);
         }
         if let Some(edit) = decision.edit
-            && !self.apply_edit(key, edit, false)
+            && !self.apply_edit(key, edit, false, symbol)
         {
             return false;
         }

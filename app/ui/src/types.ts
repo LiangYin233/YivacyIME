@@ -228,8 +228,8 @@ export type CandidateTagConfig = {
   correction: boolean;
 };
 
-export type ToggleShortcutKeyId = "left_shift" | "right_shift";
-export type PagingShortcutId = "page_up_down" | "minus_equals";
+export type ToggleShortcutKeyId = "shift" | "ctrl";
+export type PagingShortcutId = "page_up_down" | "minus_equals" | "brackets";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
 export type FuzzyPinyinConfig = {
   zh_z: boolean;
@@ -260,6 +260,7 @@ export type SettingsState = {
   /** Enabled input-mode toggle preset key ids from config.json. */
   toggle_input_shortcuts: ToggleShortcutKeyId[];
   paging_shortcuts: PagingShortcutId[];
+  paired_symbols: boolean;
 };
 
 export type GuideExternalLink = "rime_ice" | "rime_wanxiang" | "rime_wanxiang_data";

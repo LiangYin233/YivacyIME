@@ -232,6 +232,7 @@ macro_rules! yivacy_tests {
             let mappings = yivacy_host::key_mappings::build_key_mappings(
                 &yivacy_host::key_mappings::default_toggle_input_shortcuts(),
                 &yivacy_host::key_mappings::default_paging_shortcuts(),
+                false,
             );
             let preflight_len = mappings.len();
             let host_dropped = Arc::new(AtomicBool::new(false));

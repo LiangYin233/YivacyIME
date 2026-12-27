@@ -137,11 +137,18 @@ impl Drop for ObjectLifetime {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PreparedKey {
     identity: KeyIdentity,
     context_key: usize,
-    stroke: Option<yivacy_ipc::engine::KeyStroke>,
+    action: Option<PreparedAction>,
+}
+
+enum PreparedAction {
+    Engine {
+        stroke: yivacy_ipc::engine::KeyStroke,
+        symbol: Option<char>,
+    },
+    DeletePair(edit_session::EmptyPair),
 }
 
 #[derive(Default)]
@@ -211,6 +218,7 @@ struct SharedState {
     prepared_key: Cell<Option<PreparedKey>>,
     /// The key whose release completes an armed local toggle.
     tap_release: Cell<Option<KeyIdentity>>,
+    ctrl_mouse: Cell<Option<service_interfaces::CtrlMouseWatch>>,
     /// True when the immediately preceding non-modifier host key-down was an
     /// unmodified ASCII digit while not composing.
     last_key_was_digit: Cell<bool>,
@@ -293,6 +301,7 @@ impl SharedState {
             needs_dictionary_guide: Cell::new(false),
             prepared_key: Cell::new(None),
             tap_release: Cell::new(None),
+            ctrl_mouse: Cell::new(None),
             last_key_was_digit: Cell::new(false),
             pending_edit_sessions: Cell::new(0),
         })

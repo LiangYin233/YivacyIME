@@ -2,6 +2,55 @@ use super::*;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use yivacy_ipc::engine::{KeyStroke, TeardownPolicy};
 
+// A Ctrl+click or Ctrl+wheel may finish before Ctrl is released. Watch only
+// the current host thread, and only for the duration of an armed Ctrl tap.
+thread_local! {
+    static MOUSE_CHORDED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) struct CtrlMouseWatch(windows::Win32::UI::WindowsAndMessaging::HHOOK);
+
+impl CtrlMouseWatch {
+    fn start() -> windows::core::Result<Self> {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_MOUSE};
+        MOUSE_CHORDED.set(false);
+        unsafe { SetWindowsHookExW(WH_MOUSE, Some(mouse_event), None, GetCurrentThreadId()) }
+            .map(Self)
+    }
+}
+
+impl Drop for CtrlMouseWatch {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(self.0) };
+    }
+}
+
+unsafe extern "system" fn mouse_event(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+        WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    };
+    if code >= 0
+        && matches!(
+            wparam.0 as u32,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_XBUTTONDOWN
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        )
+    {
+        MOUSE_CHORDED.set(true);
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
 impl SharedState {
     fn ensure_connections(&self) {
         if self.engine.borrow().is_none() {
@@ -36,8 +85,27 @@ impl SharedState {
         if self.tap_release.get() != Some(key_identity(wparam, lparam)) {
             return false;
         }
+        let chorded = self.ctrl_mouse.take().is_some() && MOUSE_CHORDED.get();
         self.tap_release.set(None);
-        true
+        !chorded
+    }
+
+    pub(super) fn cancel_local_toggle(&self) {
+        self.ctrl_mouse.set(None);
+        self.tap_release.set(None);
+    }
+
+    fn arm_local_toggle(&self, identity: KeyIdentity) {
+        if own_modifier_mask(identity.virtual_key) == yivacy_ipc::engine::KeyModifiers::CONTROL {
+            match CtrlMouseWatch::start() {
+                Ok(watch) => self.ctrl_mouse.set(Some(watch)),
+                Err(error) => {
+                    tsf_error("Ctrl mouse watch", &error);
+                    return;
+                }
+            }
+        }
+        self.tap_release.set(Some(identity));
     }
 
     /// Cancels an armed local toggle on repeat or another key.
@@ -47,7 +115,7 @@ impl SharedState {
             .get()
             .is_some_and(|armed| armed != identity || repeat)
         {
-            self.tap_release.set(None);
+            self.cancel_local_toggle();
         }
     }
 
@@ -62,20 +130,35 @@ impl SharedState {
         let context_key = edit_session::com_identity(context);
         let stroke = normalize_key(wparam, lparam);
         let identity = KeyIdentity::from(&stroke);
-        let action = self.classify_key_for_engine(context_key, &stroke);
-        let offer = action == KeyPreflightAction::Consume;
-        match action {
+        let action = match self.classify_key_for_engine(context_key, &stroke) {
             KeyPreflightAction::TapToggle => {
                 let other_modifiers =
                     (stroke.modifiers.0 & !own_modifier_mask(stroke.virtual_key)) != 0;
                 if !stroke.repeat && !other_modifiers && self.tap_release.get().is_none() {
-                    self.tap_release.set(Some(identity));
+                    self.arm_local_toggle(identity);
                 } else {
                     self.mark_tap_chorded(identity, stroke.repeat);
                 }
+                None
+            }
+            KeyPreflightAction::ProbeEmptyPair => {
+                self.mark_tap_chorded(identity, stroke.repeat);
+                self.note_unclaimed_key_down(&stroke, false);
+                edit_session::probe_empty_pair(self, context).map(PreparedAction::DeletePair)
             }
             KeyPreflightAction::Consume => {
                 self.mark_tap_chorded(identity, stroke.repeat);
+                Some(PreparedAction::Engine {
+                    stroke,
+                    symbol: None,
+                })
+            }
+            KeyPreflightAction::PairedSymbol(symbol) => {
+                self.mark_tap_chorded(identity, stroke.repeat);
+                Some(PreparedAction::Engine {
+                    stroke,
+                    symbol: Some(symbol),
+                })
             }
             KeyPreflightAction::PassThrough => {
                 let composing = self
@@ -86,12 +169,13 @@ impl SharedState {
                     .is_some_and(ContextState::composing);
                 self.note_unclaimed_key_down(&stroke, composing);
                 self.mark_tap_chorded(identity, stroke.repeat);
+                None
             }
-        }
+        };
         PreparedKey {
             identity,
             context_key,
-            stroke: offer.then_some(stroke),
+            action,
         }
     }
 
@@ -162,7 +246,7 @@ impl TextService_Impl {
         let manager = self.thread_manager.borrow_mut().take();
         let thread_id = self.thread_id.replace(0);
         self.reset_context();
-        self.tap_release.set(None);
+        self.cancel_local_toggle();
         self.preflight.replace(Arc::from([]));
         self.needs_dictionary_guide.set(false);
         self.generation.set(0);
@@ -198,6 +282,13 @@ impl TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
+        // The host may have tested a key without dispatching it. Release
+        // its tracked range when the corresponding physical key is released.
+        if let Some(prepared) = self.prepared_key.take()
+            && prepared.identity != key_identity(wparam, lparam)
+        {
+            self.prepared_key.set(Some(prepared));
+        }
         if self.take_local_toggle_release(wparam, lparam) {
             self.complete_local_toggle(&context);
         }
@@ -328,7 +419,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(false.into());
             };
             let prepared = self.test_key_down(raw_context, wparam, lparam);
-            let offer = prepared.stroke.is_some();
+            let offer = prepared.action.is_some();
             self.prepared_key.set(Some(prepared));
             Ok(offer.into())
         })
@@ -363,22 +454,25 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 self.prepared_key.set(None);
                 return Ok(false.into());
             };
-            let stroke =
+            let prepared =
                 match self.prepared_key.take().filter(|prepared| {
                     prepared.identity == identity && prepared.context_key == ctx_key
                 }) {
-                    Some(prepared) => prepared.stroke,
+                    Some(prepared) => prepared,
                     // Some hosts deliver a key without testing it first.
-                    None => self.test_key_down(raw_context, wparam, lparam).stroke,
+                    None => self.test_key_down(raw_context, wparam, lparam),
                 };
-            let Some(stroke) = stroke else {
-                return Ok(false.into());
+            let handled = match prepared.action {
+                None => false,
+                Some(PreparedAction::DeletePair(pair)) => {
+                    edit_session::delete_empty_pair(self, raw_context, pair)
+                }
+                Some(PreparedAction::Engine { stroke, symbol }) => {
+                    self.apply_pending_candidate_actions();
+                    self.apply_engine_key(raw_context, ctx_key, stroke, symbol)
+                }
             };
-            self.apply_pending_candidate_actions();
-            let owned_context = raw_context.clone();
-            Ok(self
-                .apply_engine_key(&owned_context, ctx_key, stroke)
-                .into())
+            Ok(handled.into())
         })
     }
 
@@ -451,4 +545,10 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             Ok(())
         })
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(service_interfaces);
 }

@@ -8,7 +8,7 @@ use crate::settings::{SettingsChange, SettingsState, dictionaries, octagram};
 use crate::ui_preferences::{
     self, CandidateLayout, CandidateTagConfig, CandidateUiConfig, UiPreferences,
 };
-use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
+use yivacy_host::key_mappings::{PagingShortcut, ToggleModifier};
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineConfig, RuntimeConfig as StoredRuntimeConfig,
 };
@@ -125,6 +125,10 @@ impl SettingsStateStore {
                 Ok(())
             }),
             ToggleShortcuts { keys } => self.set_toggle_shortcuts(keys),
+            PairedSymbols { enabled } => self.update_runtime_config(|config| {
+                config.paired_symbols = enabled;
+                Ok(())
+            }),
             PagingShortcut { id, enabled } => self.set_paging_shortcut(id, enabled),
             Abbreviation { id, enabled } => self.set_abbreviation(id, enabled),
             FuzzyPinyin { fuzzy_pinyin } => self.update_engine_parameters(|engine| {
@@ -244,13 +248,13 @@ impl SettingsStateStore {
         })
     }
 
-    fn set_toggle_shortcuts(&self, keys: Vec<ToggleShortcutKey>) -> Result<SettingsState, UiError> {
+    fn set_toggle_shortcuts(&self, keys: Vec<ToggleModifier>) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
-            config.toggle_input_shortcuts =
-                [ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
-                    .into_iter()
-                    .filter(|preset| keys.contains(preset))
-                    .collect();
+            config.toggle_input_shortcuts = ToggleModifier::ALL
+                .into_iter()
+                .filter(|preset| keys.contains(preset))
+                .flat_map(ToggleModifier::keys)
+                .collect();
             Ok(())
         })
     }
@@ -261,16 +265,20 @@ impl SettingsStateStore {
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
-            config.paging_shortcuts = [PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
-                .into_iter()
-                .filter(|preset| {
-                    if *preset == id {
-                        enabled
-                    } else {
-                        config.paging_shortcuts.contains(preset)
-                    }
-                })
-                .collect();
+            config.paging_shortcuts = [
+                PagingShortcut::PageUpDown,
+                PagingShortcut::MinusEquals,
+                PagingShortcut::Brackets,
+            ]
+            .into_iter()
+            .filter(|preset| {
+                if *preset == id {
+                    enabled
+                } else {
+                    config.paging_shortcuts.contains(preset)
+                }
+            })
+            .collect();
             Ok(())
         })
     }
@@ -353,7 +361,11 @@ fn settings_from_parts(
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
     let mut settings = SettingsState {
-        toggle_input_shortcuts: config.toggle_input_shortcuts.clone(),
+        toggle_input_shortcuts: ToggleModifier::ALL
+            .into_iter()
+            .filter(|group| group.enabled(&config.toggle_input_shortcuts))
+            .collect(),
+        paired_symbols: config.paired_symbols,
         candidate_ui: ui_preferences.candidate_ui,
         extensions: config.extensions,
         candidate_tags: ui_preferences.candidate_tags,

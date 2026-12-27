@@ -4,12 +4,14 @@
 //! it back when `OnKeyDown` later declines it, so the bridge must decide at
 //! test time and claim only the keys the engine will consume.
 
-use yivacy_ipc::engine::key_codes::{VK_DECIMAL, VK_NUMPAD0, VK_NUMPAD9, VK_SUBTRACT};
+use yivacy_ipc::engine::key_codes::{VK_BACK, VK_DECIMAL, VK_NUMPAD0, VK_NUMPAD9, VK_SUBTRACT};
 use yivacy_ipc::engine::{InputMode, KeyPreflightConsume, KeyPreflightRule, KeyStroke};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum KeyPreflightAction {
     Consume,
+    PairedSymbol(char),
+    ProbeEmptyPair,
     TapToggle,
     PassThrough,
 }
@@ -36,9 +38,22 @@ pub(super) fn classify_preflight(
     {
         return KeyPreflightAction::Consume;
     }
+    if !composing
+        && mode == InputMode::Chinese
+        && stroke.virtual_key == VK_BACK
+        && stroke.modifiers.0 == 0
+        && rules
+            .iter()
+            .any(|rule| matches!(rule.consume, KeyPreflightConsume::PairedSymbol(_)))
+    {
+        return KeyPreflightAction::ProbeEmptyPair;
+    }
     let matched = rules
         .iter()
         .find(|rule| rule.key.matches(stroke, mode, composing));
+    if let Some(KeyPreflightConsume::PairedSymbol(symbol)) = matched.map(|rule| rule.consume) {
+        return KeyPreflightAction::PairedSymbol(symbol);
+    }
     if matched.is_some_and(|rule| rule.consume == KeyPreflightConsume::TapToggle) {
         return KeyPreflightAction::TapToggle;
     }

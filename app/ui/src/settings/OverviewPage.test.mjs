@@ -19,6 +19,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
       if (cmd === "settings_update") {
         const { change } = args;
         if (change.type === "toggle_shortcuts") state = { ...state, toggle_input_shortcuts: change.keys };
+        if (change.type === "paired_symbols") state = { ...state, paired_symbols: change.enabled };
         if (change.type === "paging_shortcut") {
           state = {
             ...state,
@@ -51,7 +52,10 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     );
     try {
       await flushUi();
-      await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
+      await clickElement(mounted.container.querySelector("#toggle-shortcut-ctrl"));
+      await clickElement(mounted.container.querySelector("#toggle-shortcut-shift"));
+      await clickElement(mounted.container.querySelector("#paging-shortcut-brackets"));
+      await clickElement(mounted.container.querySelector("#paired-symbols"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));
       await clickElement(mounted.container.querySelector("#retroflex-abbreviation"));
       await clickElement(mounted.container.querySelector("#fuzzy-pinyin-zh_z"));
@@ -62,7 +66,10 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         .filter((call) => call.cmd === "settings_update")
         .map((call) => call.args.change);
       assert.deepEqual(updates, [
-        { type: "toggle_shortcuts", keys: ["right_shift"] },
+        { type: "toggle_shortcuts", keys: ["shift", "ctrl"] },
+        { type: "toggle_shortcuts", keys: ["ctrl"] },
+        { type: "paging_shortcut", id: "brackets", enabled: true },
+        { type: "paired_symbols", enabled: true },
         { type: "paging_shortcut", id: "minus_equals", enabled: false },
         { type: "abbreviation", id: "retroflex", enabled: false },
         {

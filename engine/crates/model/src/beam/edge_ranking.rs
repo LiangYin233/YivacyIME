@@ -6,12 +6,14 @@ use super::path::ScoredBeamEntry;
 use crate::defaults::{cache_defaults, decoder_defaults, ranking_defaults};
 use crate::scoring::{
     BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
-    BeamEntry, BeamModelSettings, BeamScoreCache, PathScoringContext,
+    BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext, PathScoringContext,
+    PreparedBeamBucketData, PreparedEntryMetadata, StaticRearScores,
     octagram_miss_boundary_penalty_q16, octagram_net_score_q16, raw_boundary_penalty_q16,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
+use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CollocationUpperQ16, OctagramModel, PreparedOctagramContext, octagram_defaults};
 use yivacy_types::{is_cancelled, retain_top_sorted};
 
@@ -202,25 +204,10 @@ pub(super) fn resolve_default_max_edge_entries(
     prepared: &PreparedBeamEdgeData,
     settings: &BeamModelSettings,
 ) -> usize {
-    if settings.max_edge_entries != decoder_defaults::MAX_EDGE_ENTRIES
-        || edge.learned_bucket.is_some()
-    {
-        return settings.max_edge_entries;
+    if edge.learned_bucket.is_some() {
+        return settings.max_edge_entries();
     }
-    let entries = &prepared.dictionary_entries.entries;
-    if entries.len() <= settings.max_edge_entries {
-        return settings.max_edge_entries;
-    }
-    let rank16_score = entries[settings.max_edge_entries - 1].metadata.score_q16();
-    let tail_index = decoder_defaults::EXTENDED_EDGE_ENTRIES
-        .min(entries.len())
-        .saturating_sub(1);
-    let tail_score = entries[tail_index].metadata.score_q16();
-    if rank16_score.saturating_sub(tail_score) <= decoder_defaults::EDGE_ENTRY_EXTENSION_GAP_Q16 {
-        decoder_defaults::EXTENDED_EDGE_ENTRIES.min(entries.len())
-    } else {
-        settings.max_edge_entries
-    }
+    prepared.dictionary_entries.default_max_edge_entries
 }
 
 struct ScoreEdgeOutcome {
@@ -316,7 +303,7 @@ pub(super) fn edge_can_reach_floor(
             .is_zero_octagram(path.edge_count, ends_input, prepared_context);
     let use_rear = !is_zero_octagram && ends_input;
     let rear_upper_q16 = if use_rear {
-        match rank_cache.cached_rear_upper_q16(prepared, edge, has_octagram) {
+        match rank_cache.cached_rear_upper_q16(prepared, edge) {
             Some(rear) => rear,
             None => return true,
         }
@@ -377,9 +364,155 @@ fn insert_top_sorted<'a>(
     }
 }
 
+enum BucketView<'a, 'b> {
+    Plain(&'b PreparedBeamBucketData),
+    Overlay(&'b mut StaticRankBucket<'a>),
+}
+
+impl<'a> BucketView<'a, '_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Plain(bucket) => bucket.entries.len(),
+            Self::Overlay(bucket) => bucket.entries.len(),
+        }
+    }
+
+    #[inline]
+    fn all_same_ascii(&self) -> bool {
+        match self {
+            Self::Plain(bucket) => bucket.all_same_ascii(),
+            Self::Overlay(bucket) => bucket.all_same_ascii(),
+        }
+    }
+
+    #[inline]
+    fn has_nonzero_phrase_bonus(&self) -> bool {
+        match self {
+            Self::Plain(bucket) => bucket.has_nonzero_phrase_bonus,
+            Self::Overlay(bucket) => bucket.has_nonzero_phrase_bonus,
+        }
+    }
+
+    #[inline]
+    fn sorted_by_base_score(&self) -> bool {
+        match self {
+            Self::Plain(_) => true,
+            Self::Overlay(bucket) => bucket.sorted_by_base_score,
+        }
+    }
+
+    #[inline]
+    fn max_function_word_bonus_q16(&self) -> i32 {
+        match self {
+            Self::Plain(bucket) => bucket.max_function_word_bonus_q16,
+            Self::Overlay(bucket) => bucket.max_function_word_bonus_q16,
+        }
+    }
+
+    #[inline]
+    fn max_edge_entries(
+        &self,
+        scoring: &BeamScoringContext<'_>,
+        edge_count: u16,
+        settings: &BeamModelSettings,
+    ) -> usize {
+        match self {
+            Self::Plain(bucket) => {
+                if scoring.octagram.is_some()
+                    && !scoring.has_initial_octagram_context()
+                    && edge_count == 0
+                {
+                    settings
+                        .octagram_start_edge_entries()
+                        .max(settings.max_edge_entries())
+                } else {
+                    bucket.default_max_edge_entries
+                }
+            }
+            Self::Overlay(bucket) => bucket.max_edge_entries(scoring, edge_count, settings),
+        }
+    }
+
+    #[inline]
+    fn ensure_rear_scores(&mut self, model: &OctagramModel, prepared: &PreparedBeamEdgeData) {
+        match self {
+            Self::Plain(bucket) => {
+                bucket.ensure_rear_scores(model);
+            }
+            Self::Overlay(bucket) => {
+                bucket.ensure_rear_scores(model, prepared);
+            }
+        }
+    }
+
+    #[inline]
+    fn rear_scores(&self) -> Option<&StaticRearScores> {
+        match self {
+            Self::Plain(bucket) => bucket.cached_rear_scores(),
+            Self::Overlay(bucket) => bucket.rear.as_ref(),
+        }
+    }
+
+    #[inline]
+    fn suffix_bounds(&self, row_index: usize) -> (i32, i32, i32, u8) {
+        match self {
+            Self::Plain(bucket) => (
+                bucket.entries[row_index].metadata.score_q16(),
+                bucket.suffix_max_function_word_bonus_q16[row_index],
+                bucket.suffix_max_phrase_bonus_q16[row_index],
+                bucket.suffix_shape_flags[row_index],
+            ),
+            Self::Overlay(bucket) => (
+                bucket.suffix_max_base_q16[row_index],
+                bucket.suffix_max_function_word_bonus_q16[row_index],
+                bucket.suffix_max_phrase_bonus_q16[row_index],
+                bucket.suffix_shape_flags[row_index],
+            ),
+        }
+    }
+
+    #[inline]
+    fn row<'b, 'dictionary>(
+        &'b self,
+        row_index: usize,
+        prepared: &'b PreparedBeamEdgeData,
+        dictionary: &'dictionary MemoryDictionary,
+    ) -> (StaticRankEntry<'a>, &'b PreparedEntryMetadata)
+    where
+        'dictionary: 'a,
+    {
+        match self {
+            Self::Plain(bucket) => {
+                let row = &bucket.entries[row_index];
+                let meta = &row.metadata;
+                (
+                    StaticRankEntry {
+                        entry: BeamEntry::Image(dictionary.entry_view(bucket.key_id, row.row_id)),
+                        base_q16: meta.score_q16(),
+                        function_word_bonus_q16: meta.function_word_bonus_q16(),
+                        phrase_bonus_q16: meta.phrase_bonus_q16(),
+                        shape_flags: meta.shape_flags(),
+                    },
+                    meta,
+                )
+            }
+            Self::Overlay(bucket) => {
+                let dict_len = prepared.dictionary_entries.entries.len();
+                let meta = if row_index < dict_len {
+                    &prepared.dictionary_entries.entries[row_index].metadata
+                } else {
+                    prepared.learned_metadata[row_index - dict_len].as_ref()
+                };
+                (bucket.entries[row_index], meta)
+            }
+        }
+    }
+}
+
 fn score_edge_entries<'data, 'dictionary, 'user, const PRUNE: bool>(
     request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
-    static_bucket: &mut StaticRankBucket<'data>,
+    bucket: &mut BucketView<'data, '_>,
     max_entries: usize,
     prior_word_is_ascii: bool,
     ctx_bounds: Option<(i32, i32)>,
@@ -402,14 +535,14 @@ where
     if let Some(model) = octagram_model
         && use_rear
     {
-        static_bucket.ensure_rear_scores(model, request.prepared);
+        bucket.ensure_rear_scores(model, request.prepared);
     }
     let has_live_context = octagram_model.is_some()
         && request
             .prepared_context
             .is_some_and(PreparedOctagramContext::has_live_context);
     let rear_scores = use_rear
-        .then_some(static_bucket.rear.as_ref())
+        .then(|| bucket.rear_scores())
         .flatten()
         .filter(|rear| rear.max_q16 > 0);
     let is_zero_octagram = !has_live_context && rear_scores.is_none();
@@ -428,30 +561,31 @@ where
     );
     let all_same_constant_boundary = !has_octagram
         || boundaries.miss_ascii == boundaries.miss_non_ascii
-        || static_bucket.all_same_ascii();
+        || bucket.all_same_ascii();
     let user_context = request.env.scoring.user_context;
     let weight_percent = request.env.settings.user_context_weight_percent();
     let ctx_identically_zero = ctx_bounds == Some((0, 0));
     let weighted_ctx_upper =
         ctx_bounds.map(|(_, hi)| hi.max(0).saturating_mul(i32::from(weight_percent)) / 100);
     let user_zero_for_edge =
-        user_context.is_none() || (ctx_identically_zero && !static_bucket.has_nonzero_phrase_bonus);
+        user_context.is_none() || (ctx_identically_zero && !bucket.has_nonzero_phrase_bonus());
     let user_bounded_for_edge =
         user_context.is_none() || is_correction_edge || weighted_ctx_upper.is_some();
+    let bucket_len = bucket.len();
     let early_stop_on_limit = PRUNE
         && is_zero_octagram
         && user_zero_for_edge
-        && static_bucket.sorted_by_base_score
+        && bucket.sorted_by_base_score()
         && (!has_prior_edge
-            || (static_bucket.max_function_word_bonus_q16 == 0 && all_same_constant_boundary))
+            || (bucket.max_function_word_bonus_q16() == 0 && all_same_constant_boundary))
         && max_entries > 0
-        && static_bucket.entries.len() > max_entries;
+        && bucket_len > max_entries;
     let can_prune_by_upper_bound = PRUNE
         && !early_stop_on_limit
         && user_bounded_for_edge
         && request.edge.learned_bucket.is_none()
         && max_entries > 0
-        && static_bucket.entries.len() > max_entries;
+        && bucket_len > max_entries;
     let collocation_bounds = if has_live_context {
         request
             .prepared_context
@@ -476,25 +610,23 @@ where
     let reserve_rows = if early_stop_on_limit || can_prune_by_upper_bound {
         max_entries
     } else {
-        static_bucket.entries.len()
+        bucket_len
     };
     all_parts.reserve(reserve_rows.saturating_sub(all_parts.len()));
     let mut scanned_rows = 0usize;
     let mut dynamic_score_evals = 0usize;
     let mut top_k_sorted = false;
     let mut threshold = i64::MIN;
-    let dict_entries = &request.prepared.dictionary_entries.entries;
-    let dict_only = request.edge.learned_bucket.is_none();
 
-    for row_index in 0..static_bucket.entries.len() {
+    for row_index in 0..bucket_len {
         if is_cancelled(request.env.cancellation) {
             return None;
         }
-        let static_entry = &static_bucket.entries[row_index];
+        let (static_entry, metadata) =
+            bucket.row(row_index, request.prepared, request.env.dictionary);
         if can_prune_by_upper_bound && top_k_sorted {
-            let suffix_base = static_bucket.suffix_max_base_q16[row_index];
-            let suffix_bonus = static_bucket.suffix_max_function_word_bonus_q16[row_index];
-            let suffix_flags = static_bucket.suffix_shape_flags[row_index];
+            let (suffix_base, suffix_bonus, suffix_phrase_bonus, suffix_flags) =
+                bucket.suffix_bounds(row_index);
             let suffix_miss = boundaries.min_miss_for_flags(suffix_flags);
             let row_miss = boundaries.min_miss_for_flags(static_entry.shape_flags);
             let (suffix_coll, row_coll, suffix_rear, row_rear) = if is_zero_octagram {
@@ -516,7 +648,7 @@ where
                 } else {
                     let ctx_hi = weighted_ctx_upper.unwrap_or(0);
                     (
-                        ctx_hi.saturating_add(static_bucket.suffix_max_phrase_bonus_q16[row_index]),
+                        ctx_hi.saturating_add(suffix_phrase_bonus),
                         ctx_hi.saturating_add(static_entry.phrase_bonus_q16.max(0)),
                     )
                 };
@@ -546,11 +678,6 @@ where
                 continue;
             }
         }
-        let metadata = if dict_only || row_index < dict_entries.len() {
-            &dict_entries[row_index].metadata
-        } else {
-            request.prepared.learned_metadata[row_index - dict_entries.len()].as_ref()
-        };
         scanned_rows += 1;
         let octagram_score = if is_zero_octagram {
             0
@@ -646,7 +773,7 @@ where
     }
     Some(ScoreEdgeOutcome {
         scanned_rows,
-        pruned_rows: static_bucket.entries.len().saturating_sub(scanned_rows),
+        pruned_rows: bucket_len.saturating_sub(scanned_rows),
         dynamic_score_evals,
         top_k_sorted,
     })
@@ -663,7 +790,6 @@ where
     'user: 'data,
 {
     scratch.ranked_entries.clear();
-    let has_octagram = request.env.scoring.octagram.is_some();
     let prior_word_is_ascii = request.path.edge_count > 0 && request.path.last_word.is_ascii();
     let key = beam_rank_cache_key_with_ascii(
         request.env.scoring,
@@ -693,32 +819,40 @@ where
         );
         return Some(status);
     }
-    let static_key = StaticRankCacheKey::new(request.prepared, request.edge, has_octagram);
-    status.static_cache_lookup = true;
-    let can_insert_static = rank_cache.static_buckets.len() < cache_defaults::MAX_STATIC_BEAM_RANKS;
+    let needs_overlay =
+        request.edge.learned_bucket.is_some() || request.edge.edge.penalize_embedded_ascii;
     let mut uncached_static = None;
-    let static_bucket = match rank_cache.static_buckets.entry(static_key) {
-        Entry::Occupied(entry) => {
-            status.static_cache_hit = true;
-            entry.into_mut()
-        }
-        Entry::Vacant(entry) => {
-            let bucket = StaticRankBucket::build(
-                request.env.dictionary,
-                request.edge,
-                request.prepared,
-                request.env.settings,
-                request.edge.edge.penalize_embedded_ascii,
-                &mut scratch.text_indices,
-            );
-            if can_insert_static {
-                entry.insert(bucket)
-            } else {
-                uncached_static.insert(bucket)
+    let mut bucket = if needs_overlay {
+        let static_key = StaticRankCacheKey::new(request.prepared, request.edge);
+        status.static_cache_lookup = true;
+        let can_insert_static =
+            rank_cache.static_buckets.len() < cache_defaults::MAX_STATIC_BEAM_RANKS;
+        let static_bucket = match rank_cache.static_buckets.entry(static_key) {
+            Entry::Occupied(entry) => {
+                status.static_cache_hit = true;
+                entry.into_mut()
             }
-        }
+            Entry::Vacant(entry) => {
+                let bucket = StaticRankBucket::build(
+                    request.env.dictionary,
+                    request.edge,
+                    request.prepared,
+                    request.env.settings,
+                    request.edge.edge.penalize_embedded_ascii,
+                    &mut scratch.text_indices,
+                );
+                if can_insert_static {
+                    entry.insert(bucket)
+                } else {
+                    uncached_static.insert(bucket)
+                }
+            }
+        };
+        BucketView::Overlay(static_bucket)
+    } else {
+        BucketView::Plain(&request.prepared.dictionary_entries)
     };
-    let max_entries = static_bucket.max_edge_entries(
+    let max_entries = bucket.max_edge_entries(
         request.env.scoring,
         request.path.edge_count,
         request.env.settings,
@@ -729,7 +863,7 @@ where
     });
     let outcome = score_edge_entries::<PRUNE>(
         request,
-        static_bucket,
+        &mut bucket,
         max_entries,
         prior_word_is_ascii,
         ctx_bounds,
@@ -739,27 +873,41 @@ where
     status.scanned_rows = outcome.scanned_rows;
     status.pruned_rows = outcome.pruned_rows;
     status.dynamic_score_evals = outcome.dynamic_score_evals;
-    let selected = if request.edge.learned_bucket.is_none() {
-        if !outcome.top_k_sorted {
-            retain_top_sorted(
-                &mut scratch.all_parts,
-                max_entries,
-                relative_scored_entry_order,
-            );
+    let selected = match &bucket {
+        BucketView::Plain(_) => {
+            if !outcome.top_k_sorted {
+                retain_top_sorted(
+                    &mut scratch.all_parts,
+                    max_entries,
+                    relative_scored_entry_order,
+                );
+            }
+            &scratch.all_parts
         }
-        &scratch.all_parts
-    } else {
-        static_bucket
-            .text_groups
-            .as_ref()
-            .expect("learned bucket prepares text groups")
-            .select_relative(&scratch.all_parts, &mut scratch.relative_entries);
-        retain_top_sorted(
-            &mut scratch.relative_entries,
-            max_entries,
-            relative_scored_entry_order,
-        );
-        &scratch.relative_entries
+        BucketView::Overlay(static_bucket) => {
+            if request.edge.learned_bucket.is_none() {
+                if !outcome.top_k_sorted {
+                    retain_top_sorted(
+                        &mut scratch.all_parts,
+                        max_entries,
+                        relative_scored_entry_order,
+                    );
+                }
+                &scratch.all_parts
+            } else {
+                static_bucket
+                    .text_groups
+                    .as_ref()
+                    .expect("learned bucket prepares text groups")
+                    .select_relative(&scratch.all_parts, &mut scratch.relative_entries);
+                retain_top_sorted(
+                    &mut scratch.relative_entries,
+                    max_entries,
+                    relative_scored_entry_order,
+                );
+                &scratch.relative_entries
+            }
+        }
     };
     if let Some(key) = key
         && rank_cache.buckets.len() < cache_defaults::MAX_BEAM_RANKS

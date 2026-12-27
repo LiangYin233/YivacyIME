@@ -54,7 +54,6 @@ macro_rules! yivacy_tests {
                         &mut conn,
                         hello_id,
                         EngineResponse::Hello(EngineHello {
-                            debug_logging: false,
                             needs_dictionary_guide: true,
                             key_preflight: vec![KeyPreflightRule {
                                 key: KeyPattern {
@@ -110,7 +109,6 @@ macro_rules! yivacy_tests {
                             disposition: KeyDisposition::PassThrough,
                             effect: None,
                             edit: None,
-                            awaits_release: false,
                             guide_triggered: false,
                         }),
                     );
@@ -129,7 +127,6 @@ macro_rules! yivacy_tests {
                 .unwrap();
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 left_context: None,
-                phase: yivacy_ipc::engine::KeyEventPhase::Down,
                 stroke: yivacy_ipc::engine::KeyStroke {
                     unicode: Some('a'),
                     ..Default::default()
@@ -175,7 +172,6 @@ macro_rules! yivacy_tests {
                         &mut conn,
                         hello_id,
                         EngineResponse::Hello(EngineHello {
-                            debug_logging: false,
                             needs_dictionary_guide: false,
                             key_preflight: Vec::new(),
                         }),

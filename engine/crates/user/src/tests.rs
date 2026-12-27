@@ -44,7 +44,7 @@ macro_rules! yivacy_tests {
                         reading: r.iter().map(|s| (*s).to_owned()).collect(),
                     })
                     .collect(),
-                selection_signals: Vec::new(),
+                changed_default: false,
                 phrase_mode: PhraseLearningMode::FrequencyOnly,
                 previous_word: None,
             }
@@ -55,8 +55,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::policy::{preference_q16, Counters};
         use crate::learning_defaults;
-        use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
-        use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
+        use yivacy_rules::CandidateOverrideKind;
+        use yivacy_types::ContextScoreSnapshot;
 
         #[test]
         fn predictions_use_longest_suffix_and_rank_active_transitions() {
@@ -128,10 +128,7 @@ macro_rules! yivacy_tests {
             assert!((overlay.ranked_frequency("shu", "数") - 2.0).abs() < 1e-12);
 
             let mut changed = path_event("shu", "数", &[("a", "甲", &[]), ("b", "乙", &[])]);
-            changed.selection_signals.push(LearningSelectionSignal {
-                rank: 2,
-                changed_default: true,
-            });
+            changed.changed_default = true;
             overlay.increment(&changed);
             assert_eq!(overlay.frequency("shu", "数"), 3);
             assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
@@ -204,7 +201,7 @@ macro_rules! yivacy_tests {
 
             // Candidate overrides round-trip through the same overlay without contributing
             // to prefix score bounds, and clear alongside learned data.
-            let pinned = CandidateOverride::new(CandidateOverrideKind::Pinned);
+            let pinned = CandidateOverrideKind::Pinned;
             overlay.insert_loaded_override(
                 "nihao".to_owned(),
                 "你好".to_owned(),
@@ -252,27 +249,28 @@ macro_rules! yivacy_tests {
             use super::super::learned_index::LearnedWordIndex;
             use yivacy_types::{LearnedWord, LearnedWordLayer, MAX_ENTRY_CHARS};
 
-            let word = |code: &str, text: &str, reading: &[&str], preference_q16: i32, permanent: bool| {
-                LearnedWord {
-                    code: code.to_owned(),
-                    text: text.to_owned(),
-                    reading: reading.iter().map(|s| (*s).to_owned()).collect(),
-                    preference_q16,
-                    permanent,
-                }
+            let word = |code: &str, text: &str, reading: &[&str], preference_q16: i32| {
+                (
+                    reading.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                    LearnedWord {
+                        code: code.to_owned(),
+                        text: text.to_owned(),
+                        preference_q16,
+                    },
+                )
             };
             let max_text = "😀".repeat(MAX_ENTRY_CHARS);
             let oversized_text = "😀".repeat(MAX_ENTRY_CHARS + 1);
             let mut index = LearnedWordIndex::new(vec![
-                word("ni", "你", &["ni"], 10, false),
-                word("ni", "妮", &["ni"], 20, false),
-                word("ni", "泥", &["ni"], 20, false),
-                word("nihao", "你好", &["ni", "hao"], 5, true),
-                word("legacy", "旧词", &[], 50, true),
-                word("", "空码", &["kong"], 100, true),
-                word("ci", "", &["ci"], 100, true),
-                word("ci", &max_text, &["ci"], 1, true),
-                word("ci", &oversized_text, &["ci"], 999, true),
+                word("ni", "你", &["ni"], 10),
+                word("ni", "妮", &["ni"], 20),
+                word("ni", "泥", &["ni"], 20),
+                word("nihao", "你好", &["ni", "hao"], 5),
+                word("legacy", "旧词", &[], 50),
+                word("", "空码", &["kong"], 100),
+                word("ci", "", &["ci"], 100),
+                word("ci", &max_text, &["ci"], 1),
+                word("ci", &oversized_text, &["ci"], 999),
             ]);
 
             let trie = index.reading_trie();
@@ -284,7 +282,8 @@ macro_rules! yivacy_tests {
             assert_eq!(trie.subtree_max_priority(ni_node), 20);
             assert!(index.group(999).is_none());
 
-            index.upsert(word("nihao", "您好", &["ni", "hao"], 45, true));
+            let (reading, upserted) = word("nihao", "您好", &["ni", "hao"], 45);
+            index.upsert(&reading, upserted);
             assert_eq!(index.reading_trie().subtree_max_priority(ni_node), 45);
 
             // Invalid phrases are rejected as they enter the overlay, so they can
@@ -417,7 +416,7 @@ macro_rules! yivacy_tests {
             export_json, load_overlay, open_connection, parse_user_export, upsert_override,
         };
         use crate::writer::publish_event_batch;
-        use yivacy_rules::{CandidateOverride, CandidateOverrideKind, CandidateOverrideRow};
+        use yivacy_rules::{CandidateOverrideKind, CandidateOverrideRow};
         use yivacy_types::ContextScoreSnapshot;
         yivacy_tests!(temp_db);
 
@@ -429,8 +428,8 @@ macro_rules! yivacy_tests {
                 ..StoreLimits::DEFAULT
             };
             let mut conn = open_connection(&limits, db.path()).unwrap();
-            let blocked = CandidateOverride::new(CandidateOverrideKind::Blocked);
-            upsert_override(&mut conn, limits, "nihao", "你好", blocked).unwrap();
+            let blocked = CandidateOverrideKind::Blocked;
+            upsert_override(&mut conn, "nihao", "你好", blocked).unwrap();
             let published = crate::overlay::PublishedIndex::default();
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
@@ -635,14 +634,7 @@ macro_rules! yivacy_tests {
             let limits = StoreLimits::DEFAULT;
             let mut conn = open_connection(&limits, db.path()).unwrap();
             let upsert = |conn: &mut rusqlite::Connection, text: &str, kind| {
-                upsert_override(
-                    conn,
-                    limits,
-                    "nihao",
-                    text,
-                    CandidateOverride::new(kind),
-                )
-                .unwrap();
+                upsert_override(conn, "nihao", text, kind).unwrap();
             };
             upsert(&mut conn, "你好", CandidateOverrideKind::Pinned);
             upsert(&mut conn, "你号", CandidateOverrideKind::Blocked);
@@ -670,15 +662,9 @@ macro_rules! yivacy_tests {
 
             // A malformed key never reaches the table.
             assert_eq!(
-                upsert_override(
-                    &mut conn,
-                    limits,
-                    "",
-                    "你好",
-                    CandidateOverride::new(CandidateOverrideKind::Blocked)
-                )
-                .unwrap_err()
-                .code(),
+                upsert_override(&mut conn, "", "你好", CandidateOverrideKind::Blocked)
+                    .unwrap_err()
+                    .code(),
                 ErrorCode::InvalidInput
             );
 
@@ -686,13 +672,13 @@ macro_rules! yivacy_tests {
             let export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
             assert_eq!(export.overrides.len(), 2);
             let reloaded = load_overlay(&conn, limits).unwrap();
-            assert_eq!(reloaded.candidate_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
-            assert_eq!(reloaded.candidate_override("nihao", "你号"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
+            assert_eq!(reloaded.candidate_override("nihao", "你好"), Some(CandidateOverrideKind::Blocked));
+            assert_eq!(reloaded.candidate_override("nihao", "你号"), Some(CandidateOverrideKind::Blocked));
 
-            delete_override(&mut conn, limits, "nihao", "你号").unwrap();
+            delete_override(&mut conn, "nihao", "你号").unwrap();
             assert_eq!(read_override_page(&conn, 0, 8).unwrap().total_count, 1);
 
-            clear_user_rows(&mut conn, limits, UserDictionaryClearScope::All).unwrap();
+            clear_user_rows(&mut conn, UserDictionaryClearScope::All).unwrap();
             let cleared = read_override_page(&conn, 0, 8).unwrap();
             assert_eq!(cleared.total_count, 0);
             assert!(cleared.entries.is_empty());
@@ -705,7 +691,7 @@ macro_rules! yivacy_tests {
                 ..StoreLimits::DEFAULT
             };
             let mut conn = open_connection(&limits, zero_db.path()).unwrap();
-            let overlay = adjust_dictionary_frequency(
+            let adjusted = adjust_dictionary_frequency(
                 &mut conn,
                 limits,
                 UserDictionaryLayer::Frequency,
@@ -714,7 +700,7 @@ macro_rules! yivacy_tests {
                 3,
             )
             .unwrap();
-            assert!(!overlay.has_learned_phrase("nihao", "你好"));
+            assert!(adjusted.is_none());
             let page = read_dictionary_page(
                 &conn,
                 UserDictionaryLayer::Frequency,
@@ -909,9 +895,9 @@ macro_rules! yivacy_tests {
             let mut event = plain_event("p", "永久");
             event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             assert!(store.record(event));
-            store.set_override("x".into(), "One".into(), CandidateOverride {
-                kind: crate::CandidateOverrideKind::Pinned, weight: 0,
-            }).unwrap();
+            store
+                .set_override("x".into(), "One".into(), crate::CandidateOverrideKind::Pinned)
+                .unwrap();
             let page = |sort, search: &str| store.bigram_page(0, 1, sort, search.into()).unwrap();
             assert_eq!(page(Insertion, "").entries[0].previous_word, "Zoo");
             assert_eq!(page(Alphabetical, "").entries[0].previous_word, "Alpha");
@@ -1072,18 +1058,18 @@ macro_rules! yivacy_tests {
                     .candidate_override(code, text)
             };
             let set = |code: &str, text: &str, kind| {
-                store
-                    .set_override(code.into(), text.into(), CandidateOverride::new(kind))
-                    .unwrap();
+                store.set_override(code.into(), text.into(), kind).unwrap();
             };
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
+            let initial_owner = store.context_score_snapshot().unwrap().owner_id();
             set("nihao", "你好", CandidateOverrideKind::Pinned);
             set("shijie", "世界", CandidateOverrideKind::Blocked);
 
             let snapshot = store.context_score_snapshot().unwrap();
+            assert_ne!(snapshot.owner_id(), initial_owner);
             assert!(snapshot.has_ranking_data());
-            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Pinned)));
-            assert_eq!(snapshot_override("shijie", "世界"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
+            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverrideKind::Pinned));
+            assert_eq!(snapshot_override("shijie", "世界"), Some(CandidateOverrideKind::Blocked));
 
             let page = store.override_page(0, 8).unwrap();
             assert_eq!(page.total_count, 2);
@@ -1092,11 +1078,15 @@ macro_rules! yivacy_tests {
             // Re-writing a key keeps one row and republishes the new kind.
             set("nihao", "你好", CandidateOverrideKind::Blocked);
             assert_eq!(store.override_page(0, 8).unwrap().total_count, 2);
-            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverride::new(CandidateOverrideKind::Blocked)));
+            assert_eq!(snapshot_override("nihao", "你好"), Some(CandidateOverrideKind::Blocked));
 
+            let before_clear = store.context_score_snapshot().unwrap().owner_id();
             store.clear_override("nihao".into(), "你好".into()).unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), before_clear);
             assert_eq!(store.override_page(0, 8).unwrap().total_count, 1);
+            let before_clear_all = store.context_score_snapshot().unwrap().owner_id();
             store.clear_all_overrides().unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), before_clear_all);
             assert!(store.override_page(0, 8).unwrap().entries.is_empty());
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
         }
@@ -1414,6 +1404,96 @@ macro_rules! yivacy_tests {
 
             let reopened = LearningStore::open_with_limits(db.path(), limits).unwrap();
             assert_state(&reopened.overlay());
+        }
+
+        #[test]
+        fn incremental_control_mutations_match_fresh_reload_and_preserve_decay_counter() {
+            use yivacy_rules::CandidateOverrideKind;
+
+            let db = TempDb::new("incremental-parity");
+            let limits = StoreLimits {
+                max_context_entries: 3,
+                decay_interval_events: 10,
+                ..StoreLimits::DEFAULT
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            for (code, text, prev) in [
+                ("a", "甲", None),
+                ("b", "乙", Some("甲")),
+                ("c", "丙", Some("乙")),
+            ] {
+                let mut event = plain_event(code, text);
+                event.previous_word = prev.map(str::to_owned);
+                assert!(store.record(event));
+            }
+            let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(store.record(perm.clone()));
+            assert!(store.record(perm));
+            store.flush().unwrap();
+
+            let decay_before = store.overlay().events_since_decay;
+            assert!(decay_before > 0);
+
+            let assert_matches_reload = |store: &LearningStore| {
+                let live = store.overlay();
+                let conn = crate::storage::open_connection(&limits, db.path()).unwrap();
+                let reloaded = crate::storage::load_overlay(&conn, limits).unwrap();
+                assert_eq!(live.phrases, reloaded.phrases);
+                assert_eq!(live.word_unigrams, reloaded.word_unigrams);
+                assert_eq!(live.frequency_count, reloaded.frequency_count);
+                assert_eq!(live.outgoing, reloaded.outgoing);
+                assert_eq!(live.bigram_count, reloaded.bigram_count);
+                assert_eq!(live.overrides, reloaded.overrides);
+                assert_eq!(live.learned_word_index, reloaded.learned_word_index);
+            };
+
+            let owner_before = store.context_score_snapshot().unwrap().owner_id();
+            store
+                .adjust_dictionary_frequency(UserDictionaryLayer::Frequency, "d".into(), "丁".into(), 5)
+                .unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), owner_before);
+            assert_eq!(store.overlay().events_since_decay, decay_before);
+            assert_matches_reload(&store);
+
+            let owner_before = store.context_score_snapshot().unwrap().owner_id();
+            store
+                .set_override("d".into(), "丁".into(), CandidateOverrideKind::Pinned)
+                .unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), owner_before);
+            assert_eq!(store.overlay().events_since_decay, decay_before);
+            assert_matches_reload(&store);
+
+            let owner_before = store.context_score_snapshot().unwrap().owner_id();
+            store.delete_bigram("甲".into(), "乙".into()).unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), owner_before);
+            assert_eq!(store.overlay().events_since_decay, decay_before);
+            assert_matches_reload(&store);
+
+            let owner_before = store.context_score_snapshot().unwrap().owner_id();
+            store
+                .delete_dictionary_entry(UserDictionaryLayer::Frequency, "d".into(), "丁".into())
+                .unwrap();
+            assert_ne!(store.context_score_snapshot().unwrap().owner_id(), owner_before);
+            assert_eq!(store.overlay().events_since_decay, decay_before);
+            assert_matches_reload(&store);
+
+            for scope in [
+                UserDictionaryClearScope::Frequency,
+                UserDictionaryClearScope::Permanent,
+                UserDictionaryClearScope::ContextBigram,
+                UserDictionaryClearScope::All,
+            ] {
+                let owner_before = store.context_score_snapshot().unwrap().owner_id();
+                store.clear_dictionary(scope).unwrap();
+                assert_ne!(store.context_score_snapshot().unwrap().owner_id(), owner_before);
+                if scope != UserDictionaryClearScope::All {
+                    assert_eq!(store.overlay().events_since_decay, decay_before);
+                } else {
+                    assert_eq!(store.overlay().events_since_decay, 0);
+                }
+                assert_matches_reload(&store);
+            }
         }
     };
 }

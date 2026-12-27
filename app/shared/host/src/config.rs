@@ -1,12 +1,12 @@
 //! Persisted engine configuration and its defaults.
 
 use crate::Validate;
+use crate::data_root::validate_identifier;
 use crate::key_mappings::{
     PagingShortcut, ToggleShortcutKey, default_paging_shortcuts, default_toggle_input_shortcuts,
     has_unique_items,
 };
 use serde::{Deserialize, Serialize};
-use yivacy_ipc::validate_identifier;
 use yivacy_rules::{
     EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
     RerankerParameters,

@@ -191,7 +191,6 @@ macro_rules! yivacy_tests {
                 let element = trace.element.borrow().clone().unwrap();
                 assert_eq!(presenter.presentation(), CandidatePresentation::Custom);
                 assert!(trace.flags.borrow().is_empty());
-                assert!(presenter.take_presentation_dirty());
                 // SAFETY: `element` is the live registered COM interface.
                 unsafe {
                     assert!(element.IsShown().unwrap().as_bool());
@@ -201,7 +200,6 @@ macro_rules! yivacy_tests {
                     assert!(!element.IsShown().unwrap().as_bool());
                     assert!(!presenter.host_ui());
                     assert!(trace.flags.borrow().is_empty());
-                    assert!(presenter.take_presentation_dirty());
                     element.Show(true).unwrap();
                     assert_eq!(presenter.presentation(), CandidatePresentation::Custom);
                     assert!(element.IsShown().unwrap().as_bool());
@@ -237,8 +235,6 @@ macro_rules! yivacy_tests {
             unsafe {
                 assert!(!element.IsShown().unwrap().as_bool());
             }
-            assert!(presenter.take_presentation_dirty());
-            assert!(!presenter.take_presentation_dirty());
             presenter.apply_host_candidates(HostCandidateBatch::default());
             assert_eq!(presenter.lifetime_id.get(), lifetime);
             presenter.apply_host_candidates(HostCandidateBatch {

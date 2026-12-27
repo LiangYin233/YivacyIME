@@ -13,7 +13,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn diagnostics_locate_a_blocked_match_between_merge_and_quota() {
             use yivacy_lm::diagnostics;
-            use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
+            use yivacy_rules::CandidateOverrideKind;
 
             let dict = make_dict(&[("ni", "你", 900, &["ni"]), ("ni", "泥", 300, &["ni"])]);
             let mut user = crate::tests::TestUserContext {
@@ -22,7 +22,7 @@ macro_rules! yivacy_tests {
             };
             user.overrides.insert(
                 ("ni".into(), "你".into()),
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
+                CandidateOverrideKind::Blocked,
             );
             diagnostics::enable(true);
             diagnostics::begin("blocked", "ni", "你");
@@ -425,7 +425,6 @@ macro_rules! yivacy_tests {
                 Some(7),
                 CandidateMatchKind::FullSpelling,
             );
-            incumbent.lookup_code = Some("jia-alt".to_owned());
             incumbent.token_path = vec![tok("jia", "甲乙", &["jia"])];
             incumbent.is_prefix_completion = true;
             let incoming = RankedEntry::decoded(
@@ -440,7 +439,6 @@ macro_rules! yivacy_tests {
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 500);
             assert_eq!(entry.key_id, Some(7));
-            assert_eq!(entry.lookup_code.as_deref(), Some("jia-alt"));
             assert_eq!(entry.match_kind, CandidateMatchKind::FullSpelling);
             assert_eq!(entry.token_path[0].code, "jia");
             assert!(!entry.uses_penalized_embedded_literal);
@@ -459,7 +457,6 @@ macro_rules! yivacy_tests {
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 900);
             assert_eq!(entry.key_id, None);
-            assert_eq!(entry.lookup_code, None);
             assert_eq!(entry.match_kind, CandidateMatchKind::Abbreviation);
             assert_eq!(entry.token_path[0].code, "yi");
             assert!(entry.uses_penalized_embedded_literal);
@@ -505,7 +502,6 @@ macro_rules! yivacy_tests {
             assert_eq!(entry.candidate.score_q16, 500);
             assert_eq!(entry.match_kind, CandidateMatchKind::FullSpelling);
             assert_eq!(entry.key_id, Some(key_id));
-            assert_eq!(entry.lookup_code, None);
             assert_eq!(entry.token_path.len(), 2);
             assert_eq!(
                 entry.token_path[1].reading,
@@ -707,7 +703,7 @@ macro_rules! yivacy_tests {
             assert_eq!(merged[1].candidate.annotation.as_deref(), Some("注"));
             assert!(!merged[1].candidate.has_attribute(CandidateAttribute::Gram));
 
-            // Equal-score abbreviation lookup_code is only captured when candidate.code is overwritten.
+            // Equal-score abbreviation overwrites candidate.code; lookup code stays recoverable from key_id.
             let abbr_entry = RankedEntry::recalled(
                 Candidate {
                     id: 0,
@@ -733,7 +729,7 @@ macro_rules! yivacy_tests {
             );
             let abbr_merged = gather_entries(abbr_entries, abbr_heads);
             assert_eq!(abbr_merged[0].candidate.code, "nh");
-            assert_eq!(abbr_merged[0].lookup_code.as_deref(), Some("nihao"));
+            assert_eq!(abbr_merged[0].key_id, Some(9));
 
             // Long-sentence stem dedup keeps at most MAX_SENTENCES_PER_STEM and mixed dedup caps case/tail variants.
             let dict = make_dict(&[
@@ -1845,7 +1841,7 @@ macro_rules! yivacy_tests {
                     segment_count: 1,
                     single_char_tokens: 0,
                     is_exact_word: true,
-                    reading: None,
+                    reading: &[],
                 })
                 .collect();
             let cancelled = AtomicBool::new(true);

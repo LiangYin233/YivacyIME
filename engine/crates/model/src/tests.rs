@@ -3,10 +3,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::refresh::CandidateInput;
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{ReadingTrie, SyllableTrie};
-use yivacy_rules::EngineParameters;
+use yivacy_rules::{CandidateOverrideKind, EngineParameters};
 use yivacy_types::{
-    CandidateOverride, ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer,
-    LearningToken,
+    ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer, LearningToken,
 };
 
 #[derive(Clone, Default)]
@@ -16,11 +15,11 @@ pub(crate) struct TestLearnedLayer {
 }
 
 impl TestLearnedLayer {
-    pub(crate) fn new(words: Vec<LearnedWord>) -> Self {
+    pub(crate) fn new(words: Vec<(Vec<String>, LearnedWord)>) -> Self {
         let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
-        for word in words {
-            if !word.reading.is_empty() {
-                grouped.entry(word.reading.clone()).or_default().push(word);
+        for (reading, word) in words {
+            if !reading.is_empty() {
+                grouped.entry(reading).or_default().push(word);
             }
         }
         let mut groups = Vec::with_capacity(grouped.len());
@@ -77,7 +76,7 @@ pub(crate) struct TestUserContext {
     pub(crate) history_window: Option<usize>,
     pub(crate) phrase_bonuses: BTreeMap<(String, String), i32>,
     pub(crate) permanent: BTreeMap<(String, String), bool>,
-    pub(crate) overrides: BTreeMap<(String, String), CandidateOverride>,
+    pub(crate) overrides: BTreeMap<(String, String), CandidateOverrideKind>,
     pub(crate) learned_words: Option<TestLearnedLayer>,
     pub(crate) active: bool,
 }
@@ -218,7 +217,7 @@ impl ContextScoreSnapshot for TestUserContext {
             .unwrap_or(false)
     }
 
-    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverride> {
+    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverrideKind> {
         self.overrides
             .get(&(code.to_owned(), text.to_owned()))
             .copied()
@@ -330,13 +329,14 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
             let ctx = TestUserContext {
                 active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "nihao".into(),
-                    text: "泥嚎".into(),
-                    reading: vec!["ni".into(), "hao".into()],
-                    preference_q16: 12_000,
-                    permanent: false,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["ni".into(), "hao".into()],
+                    LearnedWord {
+                        code: "nihao".into(),
+                        text: "泥嚎".into(),
+                        preference_q16: 12_000,
+                    },
+                )])),
                 ..Default::default()
             };
             let sink = TestSnapshot(Arc::new(ctx));
@@ -649,12 +649,15 @@ macro_rules! yivacy_tests {
             assert_eq!(make_item.1.token_path.len(), 1);
             assert_eq!(make_item.1.token_path[0].reading, ["make"]);
 
-            let learned = |code: &str, text: &str, reading: &[&str], permanent: bool| LearnedWord {
-                code: code.into(),
-                text: text.into(),
-                reading: reading.iter().map(|s| (*s).to_owned()).collect(),
-                preference_q16: 12_000,
-                permanent,
+            let learned = |code: &str, text: &str, reading: &[&str]| {
+                (
+                    reading.iter().map(|s| (*s).to_owned()).collect(),
+                    LearnedWord {
+                        code: code.into(),
+                        text: text.into(),
+                        preference_q16: 12_000,
+                    },
+                )
             };
             let ctx = TestUserContext {
                 active: true,
@@ -663,10 +666,9 @@ macro_rules! yivacy_tests {
                         "adgainaizhenhaohe",
                         "AD钙奶真好喝",
                         &["ad", "gai", "nai", "zhen", "hao", "he"],
-                        false,
                     ),
-                    learned("makexiangmu", "make项目", &["make", "xiang", "mu"], true),
-                    learned("woyaowug", "我要5G", &["wo", "yao", "wug"], false),
+                    learned("makexiangmu", "make项目", &["make", "xiang", "mu"]),
+                    learned("woyaowug", "我要5G", &["wo", "yao", "wug"]),
                 ])),
                 ..Default::default()
             };
@@ -1018,13 +1020,14 @@ macro_rules! yivacy_tests {
             let learned = TestSnapshot(Arc::new(TestUserContext {
                 active: true,
                 phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "woshuo".into(),
-                    text: "我说".into(),
-                    reading: vec!["wo".into(), "shuo".into()],
-                    preference_q16: 24_000,
-                    permanent: false,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["wo".into(), "shuo".into()],
+                    LearnedWord {
+                        code: "woshuo".into(),
+                        text: "我说".into(),
+                        preference_q16: 24_000,
+                    },
+                )])),
                 ..Default::default()
             }));
             let wo = run("wo", Some(learned.snapshot()));

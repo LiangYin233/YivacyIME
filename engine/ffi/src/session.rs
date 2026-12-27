@@ -4,10 +4,9 @@ use crate::engine::YivacyEngine;
 use crate::snapshot::{YivacySnapshot, to_cstring_lossy};
 use crate::{
     YIVACY_CANDIDATE_ACTION_BLOCK, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
-    YIVACY_CANDIDATE_ACTION_PIN, ffi_guard, required_utf8_str,
+    YIVACY_CANDIDATE_ACTION_PIN, clear_out, ffi_guard, required_utf8_str, write_optional_boxed_out,
 };
 use std::ffi::{CString, c_char};
-use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_engine::{
@@ -74,32 +73,6 @@ fn parse_candidate_action(action: u32) -> Result<CandidateAction, YivacyError> {
 
 /// # Safety
 ///
-/// `out_snapshot` must be null or a valid writable pointer.
-unsafe fn write_snapshot(out_snapshot: *mut *mut YivacySnapshot, snapshot: YivacySnapshot) {
-    if out_snapshot.is_null() {
-        return;
-    }
-    let raw = Box::into_raw(Box::new(snapshot));
-    // SAFETY: Caller guarantees `out_snapshot` is writable when non-null.
-    unsafe {
-        *out_snapshot = raw;
-    }
-}
-
-/// # Safety
-///
-/// `out_snapshot` must be null or a valid writable pointer.
-unsafe fn clear_snapshot_out(out_snapshot: *mut *mut YivacySnapshot) {
-    if !out_snapshot.is_null() {
-        // SAFETY: Caller guarantees `out_snapshot` is writable when non-null.
-        unsafe {
-            *out_snapshot = null_mut();
-        }
-    }
-}
-
-/// # Safety
-///
 /// `session` must be valid, and `out_snapshot` must be null or writable.
 unsafe fn session_mut<'a>(
     session: *mut YivacySession,
@@ -107,7 +80,7 @@ unsafe fn session_mut<'a>(
 ) -> Result<&'a mut YivacySession, YivacyError> {
     // SAFETY: Caller guarantees `out_snapshot` is null or writable.
     unsafe {
-        clear_snapshot_out(out_snapshot);
+        clear_out(out_snapshot);
     }
     if session.is_null() {
         return Err(YivacyError::new(ErrorCode::InvalidHandle));
@@ -161,7 +134,7 @@ unsafe fn run_session_op(
         let projected = build_handle_snapshot(&session.inner, &snapshot, changed);
         // SAFETY: `out_snapshot` is null or writable.
         unsafe {
-            write_snapshot(out_snapshot, projected);
+            write_optional_boxed_out(out_snapshot, projected);
         }
         Ok(())
     })
@@ -551,7 +524,7 @@ pub unsafe extern "C" fn yivacy_query_run(
         }
         // SAFETY: `out_result` is non-null and writable.
         unsafe {
-            *out_result = null_mut();
+            clear_out(out_result);
         }
         if query.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
@@ -559,10 +532,9 @@ pub unsafe extern "C" fn yivacy_query_run(
         // SAFETY: `query` is uniquely owned and transferred into Rust for execution.
         let boxed = unsafe { Box::from_raw(query) };
         if let Some(result) = boxed.inner.run()? {
-            let result_box = Box::new(YivacyCandidateQueryResult { inner: result });
             // SAFETY: `out_result` is valid and writable.
             unsafe {
-                *out_result = Box::into_raw(result_box);
+                write_optional_boxed_out(out_result, YivacyCandidateQueryResult { inner: result });
             }
         }
         Ok(())
@@ -602,7 +574,7 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
         }
         // SAFETY: Caller guarantees `out_snapshot` is null or writable.
         unsafe {
-            clear_snapshot_out(out_snapshot);
+            clear_out(out_snapshot);
         }
 
         let boxed_result = if result.is_null() {
@@ -631,7 +603,7 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
             let projected = build_handle_snapshot(&session.inner, &snapshot, true);
             // SAFETY: `out_snapshot` is null or writable.
             unsafe {
-                write_snapshot(out_snapshot, projected);
+                write_optional_boxed_out(out_snapshot, projected);
             }
         }
         Ok(())
@@ -670,11 +642,9 @@ unsafe fn run_candidate_action(
     parse: impl FnOnce() -> Result<CandidateAction, YivacyError>,
 ) -> u32 {
     ffi_guard(|| {
-        if !out_result.is_null() {
-            // SAFETY: `out_result` is non-null and writable per contract.
-            unsafe {
-                *out_result = null_mut();
-            }
+        // SAFETY: `out_result` is null or writable per contract.
+        unsafe {
+            clear_out(out_result);
         }
         if session.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
@@ -683,12 +653,9 @@ unsafe fn run_candidate_action(
         // SAFETY: `session` is non-null and uniquely borrowed for this call.
         let session = unsafe { &mut *session };
         let outcome = session.inner.apply_candidate_action(candidate_id, action)?;
-        if !out_result.is_null() {
-            let boxed = Box::into_raw(Box::new(YivacyCandidateActionResult::new(outcome)));
-            // SAFETY: `out_result` is non-null and writable per contract.
-            unsafe {
-                *out_result = boxed;
-            }
+        // SAFETY: `out_result` is null or writable per contract.
+        unsafe {
+            write_optional_boxed_out(out_result, YivacyCandidateActionResult::new(outcome));
         }
         Ok(())
     })

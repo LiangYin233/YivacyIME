@@ -59,10 +59,23 @@ pub struct YivacySnapshotView {
 /// Opaque snapshot handle keeping all string and array buffers alive until destroyed.
 pub struct YivacySnapshot {
     view: YivacySnapshotView,
-    _preedit: CString,
-    _committed_text: Option<CString>,
-    _candidate_strings: Box<[(CString, CString, Option<CString>)]>,
+    _strings: Box<[u8]>,
     _candidates: Box<[YivacyCandidateView]>,
+}
+
+fn push_sanitized_cstr(arena: &mut Vec<u8>, value: &str) -> usize {
+    let offset = arena.len();
+    if value.as_bytes().contains(&0) {
+        for &byte in value.as_bytes() {
+            if byte != 0 {
+                arena.push(byte);
+            }
+        }
+    } else {
+        arena.extend_from_slice(value.as_bytes());
+    }
+    arena.push(0);
+    offset
 }
 
 pub(crate) fn to_cstring_lossy(value: &str) -> CString {
@@ -134,16 +147,43 @@ impl YivacySnapshot {
         candidates_changed: bool,
         teardown_policy: TeardownPolicy,
     ) -> Self {
-        let preedit_cstr = to_cstring_lossy(&snapshot.preedit);
-        let preedit_ptr = preedit_cstr.as_ptr();
-        let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
-
         let committed = snapshot.committed.as_ref();
-        let committed_cstr = committed.map(|c| to_cstring_lossy(&c.text));
-        let committed_view = match (committed, committed_cstr.as_ref()) {
-            (Some(c), Some(cstr)) => YivacyCommitView {
+        let mut total_bytes = snapshot.preedit.len() + 1;
+        if let Some(c) = committed {
+            total_bytes += c.text.len() + 1;
+        }
+        for candidate in &snapshot.candidates {
+            total_bytes += candidate.text.len() + 1 + candidate.code.len() + 1;
+            if let Some(annotation) = candidate.annotation.as_deref() {
+                total_bytes += annotation.len() + 1;
+            }
+        }
+        let mut arena = Vec::with_capacity(total_bytes);
+        let preedit_offset = push_sanitized_cstr(&mut arena, &snapshot.preedit);
+        let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
+        let committed_offset = committed.map(|c| push_sanitized_cstr(&mut arena, &c.text));
+
+        let mut candidate_offsets = Vec::with_capacity(snapshot.candidates.len());
+        for candidate in &snapshot.candidates {
+            let text_offset = push_sanitized_cstr(&mut arena, &candidate.text);
+            let code_offset = push_sanitized_cstr(&mut arena, &candidate.code);
+            let annotation_offset = candidate
+                .annotation
+                .as_deref()
+                .map(|value| push_sanitized_cstr(&mut arena, value));
+            candidate_offsets.push((text_offset, code_offset, annotation_offset));
+        }
+
+        let strings = arena.into_boxed_slice();
+        let base = strings.as_ptr();
+        // SAFETY: Every recorded offset lies strictly inside `strings` (ending with a NUL byte),
+        // and `Box<[u8]>` keeps the heap allocation at a stable address until drop.
+        let ptr_at = |offset: usize| unsafe { base.add(offset).cast::<c_char>() };
+
+        let committed_view = match (committed, committed_offset) {
+            (Some(c), Some(offset)) => YivacyCommitView {
                 has_commit: true,
-                text: cstr.as_ptr(),
+                text: ptr_at(offset),
                 source: source_to_u32(c.source),
                 candidate_id: c.candidate_id,
             },
@@ -155,35 +195,23 @@ impl YivacySnapshot {
             },
         };
 
-        let mut candidate_strings = Vec::with_capacity(snapshot.candidates.len());
-        let mut candidate_views = Vec::with_capacity(snapshot.candidates.len());
-        for candidate in &snapshot.candidates {
-            let text_cstr = to_cstring_lossy(&candidate.text);
-            let code_cstr = to_cstring_lossy(&candidate.code);
-            let annotation_cstr = candidate.annotation.as_deref().map(to_cstring_lossy);
-
-            let text_ptr = text_cstr.as_ptr();
-            let code_ptr = code_cstr.as_ptr();
-            let annotation_ptr = annotation_cstr.as_ref().map_or(null(), |c| c.as_ptr());
-
-            candidate_views.push(YivacyCandidateView {
-                id: candidate.id,
-                text: text_ptr,
-                code: code_ptr,
-                annotation: annotation_ptr,
-                consumed_code_len: candidate.consumed_code_len,
-                source: source_to_u32(candidate.source),
-                score_q16: candidate.score_q16,
-                attributes_mask: attributes_mask(&candidate.attributes),
-            });
-            candidate_strings.push((text_cstr, code_cstr, annotation_cstr));
-        }
-
-        // SAFETY: `Box<[T]>` and `CString` keep heap allocations at stable addresses
-        // until `YivacySnapshot` is dropped, and none of the backing buffers are mutated
-        // after construction.
-        let candidate_strings = candidate_strings.into_boxed_slice();
-        let candidates = candidate_views.into_boxed_slice();
+        let candidates: Box<[YivacyCandidateView]> = snapshot
+            .candidates
+            .iter()
+            .zip(candidate_offsets)
+            .map(
+                |(candidate, (text_offset, code_offset, annotation_offset))| YivacyCandidateView {
+                    id: candidate.id,
+                    text: ptr_at(text_offset),
+                    code: ptr_at(code_offset),
+                    annotation: annotation_offset.map_or(null(), ptr_at),
+                    consumed_code_len: candidate.consumed_code_len,
+                    source: source_to_u32(candidate.source),
+                    score_q16: candidate.score_q16,
+                    attributes_mask: attributes_mask(&candidate.attributes),
+                },
+            )
+            .collect();
         let candidates_ptr = if candidates.is_empty() {
             null()
         } else {
@@ -191,7 +219,7 @@ impl YivacySnapshot {
         };
 
         let view = YivacySnapshotView {
-            preedit: preedit_ptr,
+            preedit: ptr_at(preedit_offset),
             cursor_utf8_bytes,
             cursor_utf16: snapshot.cursor_utf16,
             status: status_to_u32(snapshot.status),
@@ -206,9 +234,7 @@ impl YivacySnapshot {
 
         Self {
             view,
-            _preedit: preedit_cstr,
-            _committed_text: committed_cstr,
-            _candidate_strings: candidate_strings,
+            _strings: strings,
             _candidates: candidates,
         }
     }

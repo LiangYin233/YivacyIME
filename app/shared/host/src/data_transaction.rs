@@ -1,5 +1,6 @@
 //! Transactions for persistent state in a product data root.
 
+use crate::data_root::validate_identifier;
 use crate::{
     ConfigError, DataError, DataRoot, EngineConfig, RuntimeConfig, config_file, database_identity,
     files,
@@ -12,7 +13,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
-use yivacy_ipc::validate_identifier;
 
 /// Display metadata published beside a staged Octagram model payload.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

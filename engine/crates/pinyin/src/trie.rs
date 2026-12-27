@@ -1,12 +1,13 @@
 //! Syllable trie for joint pinyin-graph matching of multiple readings.
 
 use crate::is_pinyin_syllable;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 pub use yivacy_types::ReadingTrie;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SyllableTrieNode {
-    children: BTreeMap<String, usize>,
+    children: BTreeMap<Cow<'static, str>, usize>,
     non_pinyin_children: Vec<(String, usize)>,
     group_index: Option<usize>,
     max_priority: i32,
@@ -49,12 +50,14 @@ impl SyllableTrie {
         let mut node = 0usize;
         self.nodes[node].max_priority = self.nodes[node].max_priority.max(priority);
         for syllable in reading {
-            let child = if let Some(&existing) = self.nodes[node].children.get(syllable) {
+            let child = if let Some(&existing) = self.nodes[node].children.get(syllable.as_str()) {
                 existing
             } else {
                 let child = self.nodes.len();
                 self.nodes.push(SyllableTrieNode::default());
-                self.nodes[node].children.insert(syllable.clone(), child);
+                let key = crate::intern_syllable(syllable)
+                    .map_or_else(|| Cow::Owned(syllable.clone()), Cow::Borrowed);
+                self.nodes[node].children.insert(key, child);
                 if !is_pinyin_syllable(syllable) {
                     self.nodes[node]
                         .non_pinyin_children
@@ -76,7 +79,7 @@ impl SyllableTrie {
         let mut node = 0usize;
         self.nodes[node].max_priority = self.nodes[node].max_priority.max(priority);
         for syllable in reading {
-            let Some(&child) = self.nodes[node].children.get(syllable) else {
+            let Some(&child) = self.nodes[node].children.get(syllable.as_str()) else {
                 return;
             };
             self.nodes[child].max_priority = self.nodes[child].max_priority.max(priority);

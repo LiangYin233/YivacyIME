@@ -1080,7 +1080,6 @@ name = "yivacy-lm"
 version = "0.0.0"
 dependencies = [
  "ort",
- "pinyin",
  "rustc-hash",
  "serde",
  "serde_json",

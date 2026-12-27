@@ -12,7 +12,7 @@ use crate::analysis::SegmentationAnalysis;
 use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
-use crate::defaults::{cache_defaults, decoder_defaults, ranking_defaults};
+use crate::defaults::{cache_defaults, decoder_defaults};
 use crate::ranking::CandidateRanker;
 #[cfg(feature = "evaluation-diagnostics")]
 use crate::ranking::diagnostics;
@@ -195,11 +195,6 @@ pub fn refresh(
         return Ok(None);
     }
     let user_context_for_ranking = user_context.filter(|snapshot| snapshot.has_ranking_data());
-    let beam_boundary_penalty_units = if octagram.is_some() {
-        ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
-    } else {
-        ranking_defaults::BOUNDARY_PENALTY_UNITS
-    };
     let beam_settings = BeamSearchSettings::new(
         decoder_defaults::beam_width_for_code_len(analysis.code().chars().count()),
         if analysis.correction_graph.is_none() {
@@ -208,11 +203,7 @@ pub fn refresh(
             decoder_defaults::MAX_BEAM_CANDIDATES + decoder_defaults::MAX_BEAM_CORRECTION_CANDIDATES
         },
     );
-    let beam_model_settings = BeamModelSettings::for_dictionary(
-        dictionary,
-        ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-        beam_boundary_penalty_units,
-    );
+    let beam_model_settings = BeamModelSettings::for_decode(dictionary, octagram.is_some());
     let scoring = BeamScoringContext {
         octagram,
         initial_context: input.context,

@@ -28,16 +28,15 @@ pub use engine::{
 pub use session::{EditResult, LeftContext, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateNav as ConfigCandidateNav, CandidateOverride, CandidateOverrideKind, CandidateSource,
-    CommitResult, ContextScoreSnapshot, DictImageError, ErrorCode, ErrorDetail,
-    InputMode as ConfigInputMode, IoErrorKind, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
-    KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers as ConfigKeyModifiers,
-    KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext,
-    KeyRoutingDecision, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
-    LearningToken, OctagramError, PhraseLearningMode, RerankerError, ResourceKind, Snapshot,
-    SnapshotStatus, UserStoreError, YivacyError, is_valid_entry_text, valid_entry_code,
-    valid_reading,
+    CandidateNav as ConfigCandidateNav, CandidateOverrideKind, CandidateSource, CommitResult,
+    ContextScoreSnapshot, DictImageError, ErrorCode, ErrorDetail, InputMode as ConfigInputMode,
+    IoErrorKind, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
+    KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
+    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
+    LearningEvent, LearningSink, LearningToken, OctagramError, PhraseLearningMode, RerankerError,
+    ResourceKind, Snapshot, SnapshotStatus, UserStoreError, YivacyError, is_valid_entry_text,
+    valid_entry_code, valid_reading,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

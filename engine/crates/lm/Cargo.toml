@@ -10,7 +10,6 @@ evaluation-diagnostics = []
 
 [dependencies]
 ort.workspace = true
-pinyin.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

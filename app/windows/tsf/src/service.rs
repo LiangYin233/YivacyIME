@@ -250,8 +250,6 @@ struct ContextState {
     key: usize,
     _context: ITfContext,
     document_manager: Option<ITfDocumentMgr>,
-    /// True while the backend holds a live session for this context.
-    attached: bool,
     /// Last composition edit applied on this TSF context.
     session: Option<TextEdit>,
     /// Last caret and renderer notification sent for this context.
@@ -263,6 +261,10 @@ struct ContextState {
 }
 
 impl ContextState {
+    fn is_attached(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn composing(&self) -> bool {
         self.session.as_ref().is_some_and(|edit| edit.composing)
     }
@@ -354,7 +356,7 @@ impl SharedState {
                 .active_context
                 .borrow()
                 .as_ref()
-                .filter(|state| state.key == context_key && state.attached)
+                .filter(|state| state.key == context_key && state.is_attached())
                 .is_some_and(|state| Rc::ptr_eq(&state.composition, composition));
         slot_is_current && active_slot_is_current
     }

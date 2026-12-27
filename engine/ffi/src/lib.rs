@@ -132,6 +132,30 @@ pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {
 
 /// # Safety
 ///
+/// `out` must be null or a valid writable pointer.
+pub(crate) unsafe fn clear_out<T>(out: *mut *mut T) {
+    if !out.is_null() {
+        // SAFETY: Caller guarantees `out` is writable when non-null.
+        unsafe {
+            *out = std::ptr::null_mut();
+        }
+    }
+}
+
+/// # Safety
+///
+/// `out` must be null or a valid writable pointer.
+pub(crate) unsafe fn write_optional_boxed_out<T>(out: *mut *mut T, value: T) {
+    if !out.is_null() {
+        // SAFETY: Caller guarantees `out` is writable when non-null.
+        unsafe {
+            *out = Box::into_raw(Box::new(value));
+        }
+    }
+}
+
+/// # Safety
+///
 /// `out` must be a valid writable pointer when non-null.
 pub(crate) unsafe fn write_boxed_out<T>(
     out: *mut *mut T,
@@ -142,12 +166,12 @@ pub(crate) unsafe fn write_boxed_out<T>(
     }
     // SAFETY: `out` is non-null and writable per caller contract.
     unsafe {
-        *out = std::ptr::null_mut();
+        clear_out(out);
     }
     let value = build()?;
     // SAFETY: `out` remains valid and writable per caller contract.
     unsafe {
-        *out = Box::into_raw(Box::new(value));
+        write_optional_boxed_out(out, value);
     }
     Ok(())
 }

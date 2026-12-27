@@ -4,7 +4,6 @@
 //! connections directly on the host thread, offloading candidate computation.
 
 use crate::host::{ConnectionId, EngineHost, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
-use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -12,15 +11,13 @@ use std::thread;
 use std::time::Duration;
 use yivacy_ipc::ProtocolErrorCode;
 use yivacy_ipc::engine::{
-    ClientRole, ENGINE_PIPE_NAME, EngineRequest, EngineResponse, decode_engine_request_frame,
-    encode_framed_engine_response_into, encode_ui_push_frames_into, error_code,
+    ENGINE_PIPE_NAME, EngineResponse, decode_engine_request_frame,
+    encode_framed_engine_response_into, encode_ui_push_frames_into,
 };
+use yivacy_winpipe::PipeError;
 use yivacy_winpipe::iocp::{
     PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
 };
-#[cfg(not(test))]
-use yivacy_winpipe::process_image_path;
-use yivacy_winpipe::{PipeError, is_process_app_container};
 
 /// Flattens one [`PipeError`] into the `io::Error` reported by [`serve`].
 fn pipe_to_io(error: PipeError) -> io::Error {
@@ -177,43 +174,10 @@ impl QueryWorker {
     }
 }
 
-fn verify_ui_client_identity(pid: u32) -> bool {
-    if !matches!(is_process_app_container(pid), Ok(false)) {
-        return false;
-    }
-    #[cfg(not(test))]
-    {
-        let Ok(client_path) = process_image_path(pid) else {
-            return false;
-        };
-        let Some(expected) = crate::sibling_ui_executable() else {
-            return false;
-        };
-        paths_match(&client_path, &expected)
-    }
-    #[cfg(test)]
-    true
-}
-
-#[cfg(not(test))]
-fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
-    let left_canon = std::fs::canonicalize(left);
-    let right_canon = std::fs::canonicalize(right);
-    match (left_canon, right_canon) {
-        (Ok(a), Ok(b)) => a
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy()),
-        _ => left
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy()),
-    }
-}
-
 struct ServerCore {
     shutdown_ack_timeout: Duration,
     host: Option<EngineHost>,
     query_worker: Arc<QueryWorker>,
-    connections: HashMap<ConnectionId, u32>,
     encode_buf: Vec<u8>,
 }
 
@@ -229,7 +193,6 @@ impl ServerCore {
             shutdown_ack_timeout,
             host: Some(host),
             query_worker,
-            connections: HashMap::new(),
             encode_buf: Vec::with_capacity(2048),
         })
     }
@@ -263,19 +226,10 @@ impl ServerCore {
         response: &EngineResponse,
         control: &mut ReactorControl<'_>,
     ) {
-        let close_after_response = matches!(
-            response,
-            EngineResponse::Error {
-                code: error_code::HELLO_REQUIRED,
-            }
-        );
-        if self.send_encoded(connection, control, "response", |out| {
+        self.send_encoded(connection, control, "response", |out| {
             out.clear();
             encode_framed_engine_response_into(wire_request_id, response, out)
-        }) && close_after_response
-        {
-            control.close_after_write(connection);
-        }
+        });
     }
 
     fn send_pushes(&mut self, pushes: Vec<HostPush>, control: &mut ReactorControl<'_>) {
@@ -326,8 +280,11 @@ impl ServerCore {
         self.send_pushes(step.pushes, control);
         for conn in step.close_connections {
             self.query_worker.cancel_pending_for(conn);
-            self.connections.remove(&conn);
             control.close(conn);
+        }
+        for conn in step.close_after_write {
+            self.query_worker.cancel_pending_for(conn);
+            control.close_after_write(conn);
         }
         if let Some(target) = step.spawn_ui {
             crate::spawn_ui_process(Some(target));
@@ -350,7 +307,9 @@ impl ServerCore {
 impl ReactorHandler for ServerCore {
     fn on_connect(&mut self, connection: u64, client_pid: u32, control: &mut ReactorControl<'_>) {
         self.query_worker.init_waker(|| control.waker());
-        self.connections.insert(connection, client_pid);
+        if let Some(host) = self.host.as_mut() {
+            host.connect(connection, client_pid);
+        }
         log::debug!("client connected connection={connection} client_pid={client_pid}");
     }
 
@@ -366,39 +325,16 @@ impl ReactorHandler for ServerCore {
                 return;
             }
         };
-        let Some(&process_id) = self.connections.get(&connection) else {
-            control.close(connection);
-            return;
-        };
-        if matches!(
-            request,
-            EngineRequest::Hello {
-                role: ClientRole::Ui,
-            }
-        ) && !verify_ui_client_identity(process_id)
-        {
-            log::warn!("rejected UI handshake connection={connection} client_pid={process_id}");
-            let response = EngineResponse::Error {
-                code: ProtocolErrorCode::InvalidPayload.as_u32(),
-            };
-            if wire_request_id != 0 {
-                self.send_response(connection, wire_request_id, &response, control);
-            }
-            self.connections.remove(&connection);
-            control.close_after_write(connection);
-            return;
-        }
         let Some(host) = self.host.as_mut() else {
             control.close(connection);
             return;
         };
-        let step = host.handle_request(wire_request_id, connection, process_id, request);
+        let step = host.handle_request(wire_request_id, connection, request);
         self.dispatch_step(step, control);
     }
 
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
         self.query_worker.cancel_pending_for(connection);
-        self.connections.remove(&connection);
         log::debug!("client disconnected connection={connection}");
         if let Some(host) = self.host.as_mut() {
             let step = host.disconnect(connection);

@@ -250,10 +250,6 @@ export function invokePreviewSettings<K extends SettingsCommand>(
   switch (command) {
     case "settings_get_state":
       return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
-    case "candidate_get_ui_config":
-      return structuredClone(ensurePreviewSettings().candidate_ui) as CommandResult<K>;
-    case "candidate_get_tags":
-      return structuredClone(ensurePreviewSettings().candidate_tags) as CommandResult<K>;
     case "settings_get_engine_status":
       return null as CommandResult<K>;
     case "settings_window_visible":

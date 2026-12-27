@@ -202,8 +202,15 @@ impl BpeTokenizer {
             (interned, table)
         };
 
+        let mut vocab = HashMap::default();
+        for (token, raw_id) in raw.model.vocab {
+            let mut chars = token.chars();
+            if !matches!((chars.next(), chars.next()), (Some(_), None)) {
+                vocab.insert(token, raw_id);
+            }
+        }
         Ok(Self {
-            vocab: raw.model.vocab,
+            vocab,
             ascii_ids,
             char_ids,
             merge_token_ids,
@@ -421,12 +428,8 @@ impl BpeTokenizer {
             }
         }
         for sym in symbols.iter() {
-            out.push(
-                self.vocab
-                    .get(&segment[sym.start..sym.end])
-                    .copied()
-                    .unwrap_or(self.unk_id),
-            );
+            let piece = &segment[sym.start..sym.end];
+            out.push(self.token_id(piece).map_or(self.unk_id, |id| id as i64));
         }
     }
 }

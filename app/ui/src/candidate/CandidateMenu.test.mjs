@@ -25,7 +25,10 @@ const labels = (container) =>
 
 async function mountMenu() {
   const dom = installUiDom({
-    invokeHandler: async (cmd) => (cmd === "candidate_get_ui_config" ? createDefaultCandidateUi() : undefined),
+    invokeHandler: async (cmd) => (cmd === "candidate_get_preferences" ? {
+      candidate_ui: createDefaultCandidateUi(),
+      candidate_tags: { gram: true, user: true, onnx: true, correction: true },
+    } : undefined),
   });
   const React = await import("react");
   const { CandidateMenu } = await loadUiModule("src/candidate/CandidateMenu.tsx");
@@ -64,7 +67,10 @@ test("CandidateMenu reports readiness after installing its listener and forwards
   const installed = Promise.withResolvers();
   let registered = () => {};
   const dom = installUiDom({
-    invokeHandler: async (cmd) => (cmd === "candidate_get_ui_config" ? createDefaultCandidateUi() : undefined),
+    invokeHandler: async (cmd) => (cmd === "candidate_get_preferences" ? {
+      candidate_ui: createDefaultCandidateUi(),
+      candidate_tags: { gram: true, user: true, onnx: true, correction: true },
+    } : undefined),
   });
   const listen = dom.bridge.listen;
   dom.bridge.listen = (name, handler) => {

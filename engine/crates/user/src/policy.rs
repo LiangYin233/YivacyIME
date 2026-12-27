@@ -170,14 +170,7 @@ impl<'a> EventPlan<'a> {
 }
 
 pub(super) fn event_observation_weight(event: &LearningEvent) -> f64 {
-    if event.selection_signals.is_empty() {
-        return learning_defaults::DEFAULT_SELECTION_WEIGHT;
-    }
-    if event
-        .selection_signals
-        .iter()
-        .any(|signal| signal.changed_default)
-    {
+    if event.changed_default {
         learning_defaults::CHANGED_DEFAULT_SELECTION_WEIGHT
     } else {
         learning_defaults::DEFAULT_SELECTION_WEIGHT

@@ -6,10 +6,7 @@ use crate::engine_client::{
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
-use crate::settings::{
-    PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore, UiPreferencesCache,
-};
-use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig};
+use crate::settings::{PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore};
 use serde::Deserialize;
 use std::process::Command;
 use tauri::State;
@@ -171,18 +168,6 @@ pub(crate) async fn settings_update(
 #[tauri::command]
 pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
     super::run_blocking("engine_restart_task_failed", restart_engine).await?
-}
-
-#[tauri::command]
-pub(crate) fn candidate_get_ui_config(
-    preferences: State<'_, UiPreferencesCache>,
-) -> CandidateUiConfig {
-    preferences.candidate_ui()
-}
-
-#[tauri::command]
-pub(crate) fn candidate_get_tags(preferences: State<'_, UiPreferencesCache>) -> CandidateTagConfig {
-    preferences.candidate_tags()
 }
 
 async fn send_user_request(

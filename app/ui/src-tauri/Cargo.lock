@@ -4376,7 +4376,6 @@ dependencies = [
  "tempfile",
  "windows",
  "yivacy-dict",
- "yivacy-ipc",
  "yivacy-rules",
 ]
 

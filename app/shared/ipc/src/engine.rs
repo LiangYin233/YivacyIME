@@ -60,7 +60,6 @@ pub enum ClientRole {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyRouteRequest {
     pub stroke: KeyStroke,
-    pub phase: KeyEventPhase,
     pub context: KeyRoutingContext,
     /// A fresh host prefix at composition start. Empty means no usable prefix;
     /// absent means this key does not provide a host context update.
@@ -73,7 +72,6 @@ impl std::fmt::Debug for KeyRouteRequest {
         formatter
             .debug_struct("KeyRouteRequest")
             .field("stroke", &self.stroke)
-            .field("phase", &self.phase)
             .field("context", &self.context)
             .field("has_left_context", &self.left_context.is_some())
             .finish()
@@ -248,8 +246,6 @@ pub enum EngineRequest {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EngineHello {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub debug_logging: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_dictionary_guide: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_preflight: Vec<KeyPreflightRule>,
@@ -301,10 +297,6 @@ pub struct KeyDecisionResponse {
     pub effect: Option<KeyEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<TextEdit>,
-    /// True when the engine waits for this key's release (a tap mapping), so
-    /// the host routes that release with `KeyEventPhase::Up`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub awaits_release: bool,
     /// True when this keystroke triggered the empty-dictionary usage guide.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guide_triggered: bool,
@@ -314,13 +306,7 @@ pub struct KeyDecisionResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EngineStatus {
     pub engine_version: String,
-    pub engine_commit: String,
-    pub learning_available: bool,
-    pub learning_accepted: u64,
-    pub learning_persisted: u64,
-    pub learning_pending: u64,
     pub dictionary_size: usize,
-    pub session_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_pid: Option<u32>,
 }

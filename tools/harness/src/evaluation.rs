@@ -11,10 +11,9 @@ use std::time::Instant;
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
-    ExtensionConfig, ExtensionResources, LearningEvent, LearningSelectionSignal, LearningSink,
-    LearningToken, LeftContext, LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel,
-    PhraseLearningMode, Session, SnapshotStatus, is_valid_entry_text, valid_entry_code,
-    valid_reading,
+    ExtensionConfig, ExtensionResources, LearningEvent, LearningSink, LearningToken, LeftContext,
+    LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
+    SnapshotStatus, is_valid_entry_text, valid_entry_code, valid_reading,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_user::{UserOverlay, learning_defaults};
@@ -1000,10 +999,7 @@ pub(crate) fn build_case_overlay(learning_events: &[EvaluationLearningEvent]) ->
             text: event.text.clone(),
             source: CandidateSource::Dictionary,
             token_path,
-            selection_signals: vec![LearningSelectionSignal {
-                rank: if event.changed_default { 2 } else { 1 },
-                changed_default: event.changed_default,
-            }],
+            changed_default: event.changed_default,
             phrase_mode: event.phrase_mode,
             previous_word: event.previous_word.clone(),
         };

@@ -74,9 +74,7 @@ macro_rules! yivacy_tests {
             let learned = LearnedWord {
                 code: "yi".into(),
                 text: "一".into(),
-                reading: vec!["yi".into()],
                 preference_q16: 0,
-                permanent: false,
             };
             let learned_meta = PreparedEntryMetadata::new(
                 BeamEntry::Learned(&learned),

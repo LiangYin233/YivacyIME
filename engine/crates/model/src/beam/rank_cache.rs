@@ -7,14 +7,12 @@ use super::learned::{BeamEdge, PreparedBeamEdgeData};
 use crate::defaults::ranking_defaults;
 use crate::scoring::{
     BUCKET_HAS_ASCII, BUCKET_HAS_NON_ASCII, BeamEntry, BeamModelSettings, BeamScoringContext,
-    HistoryRankKey, PathScoringContext, PreparedBeamBucket, octagram_net_score_q16,
+    HistoryRankKey, PathScoringContext, PreparedBeamBucket, StaticRearScores,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_lm::{
-    OctagramModel, OctagramScoringContextKey, PreparedOctagramContext, octagram_defaults,
-};
+use yivacy_lm::{OctagramModel, OctagramScoringContextKey, PreparedOctagramContext};
 
 #[derive(Hash, Eq, PartialEq)]
 pub(super) struct BeamRankCacheKey {
@@ -35,20 +33,14 @@ pub(super) struct StaticRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     penalize_embedded_ascii: bool,
-    has_octagram: bool,
 }
 
 impl StaticRankCacheKey {
-    pub(super) fn new(
-        prepared: &PreparedBeamEdgeData,
-        edge: &BeamEdge<'_>,
-        has_octagram: bool,
-    ) -> Self {
+    pub(super) fn new(prepared: &PreparedBeamEdgeData, edge: &BeamEdge<'_>) -> Self {
         Self {
             dictionary_bucket_identity: prepared.dictionary_bucket_identity(),
             learned_bucket_identity: PreparedBeamEdgeData::learned_bucket_identity(edge),
             penalize_embedded_ascii: edge.edge.penalize_embedded_ascii,
-            has_octagram,
         }
     }
 }
@@ -67,14 +59,6 @@ impl StaticRankEntry<'_> {
     pub(super) fn is_ascii(self) -> bool {
         self.shape_flags & BUCKET_HAS_ASCII != 0
     }
-}
-
-pub(super) struct StaticRearScores {
-    /// Stores `NON_COLLOCATION_PENALTY` when absent or `<= baseline` for branchless `.max(...)`.
-    pub(super) raw: Box<[f64]>,
-    pub(super) q16: Box<[i32]>,
-    pub(super) suffix_max_q16: Box<[i32]>,
-    pub(super) max_q16: i32,
 }
 
 pub(super) struct StaticRankBucket<'a> {
@@ -195,8 +179,8 @@ impl<'a> StaticRankBucket<'a> {
         if scoring.octagram.is_some() && !scoring.has_initial_octagram_context() && edge_count == 0
         {
             settings
-                .octagram_start_edge_entries
-                .max(settings.max_edge_entries)
+                .octagram_start_edge_entries()
+                .max(settings.max_edge_entries())
         } else {
             self.default_max_edge_entries
         }
@@ -210,31 +194,7 @@ impl<'a> StaticRankBucket<'a> {
         if self.rear.is_some() {
             return;
         }
-        let baseline = octagram_defaults::NON_COLLOCATION_PENALTY;
-        let mut raw = Vec::with_capacity(self.entries.len());
-        let mut q16 = Vec::with_capacity(self.entries.len());
-        for metadata in prepared.prepared_metadata() {
-            let rear_raw = metadata
-                .octagram_word()
-                .and_then(|word| model.rear_score_raw(word))
-                .filter(|&value| value > baseline);
-            let net_q16 = rear_raw.map_or(0, |value| octagram_net_score_q16(value).max(0));
-            raw.push(rear_raw.unwrap_or(baseline));
-            q16.push(net_q16);
-        }
-        let mut suffix_max_q16 = vec![0i32; q16.len()];
-        let mut running_rear = 0i32;
-        for index in (0..q16.len()).rev() {
-            running_rear = running_rear.max(q16[index]);
-            suffix_max_q16[index] = running_rear;
-        }
-        let max_q16 = suffix_max_q16.first().copied().unwrap_or(0);
-        self.rear = Some(StaticRearScores {
-            raw: raw.into_boxed_slice(),
-            q16: q16.into_boxed_slice(),
-            suffix_max_q16: suffix_max_q16.into_boxed_slice(),
-            max_q16,
-        });
+        self.rear = Some(StaticRearScores::build(model, prepared.prepared_metadata()));
     }
 }
 
@@ -255,9 +215,11 @@ impl BeamRankCache<'_> {
         &self,
         prepared: &PreparedBeamEdgeData,
         edge: &BeamEdge<'_>,
-        has_octagram: bool,
     ) -> Option<i32> {
-        let key = StaticRankCacheKey::new(prepared, edge, has_octagram);
+        if edge.learned_bucket.is_none() && !edge.edge.penalize_embedded_ascii {
+            return prepared.dictionary_entries.cached_rear_max_q16();
+        }
+        let key = StaticRankCacheKey::new(prepared, edge);
         let bucket = self.static_buckets.get(&key)?;
         bucket.rear.as_ref().map(|rear| rear.max_q16)
     }

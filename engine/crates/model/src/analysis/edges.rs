@@ -481,7 +481,6 @@ pub(super) fn append_cross_boundary_transposition_edges(
                 kind: SegmentKind::Exact,
                 penalty_q16,
                 correction_edits: 1,
-                correction_syllables: 1,
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
@@ -569,7 +568,6 @@ pub(super) fn pinyin_code_edges_with_graph(
                     .saturating_mul(edit_penalty_q16)
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
-                correction_syllables: matched.correction_syllables,
                 is_abbreviation: matched.is_abbreviation,
                 is_fuzzy: matched.is_fuzzy,
                 penalize_embedded_ascii: false,

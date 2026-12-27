@@ -461,15 +461,10 @@ pub(crate) fn install_candidate_wakeup(app: &AppHandle) -> Result<(), &'static s
 #[cfg(windows)]
 fn reload_preferences(app: &AppHandle) {
     let cache = app.state::<crate::settings::UiPreferencesCache>();
-    let Some((previous, next)) = cache.reload() else {
+    let Some(next) = cache.reload() else {
         return;
     };
-    if previous.candidate_ui != next.candidate_ui {
-        let _ = app.emit("candidate-ui-changed", &next.candidate_ui);
-    }
-    if previous.candidate_tags != next.candidate_tags {
-        let _ = app.emit("candidate-tags-changed", &next.candidate_tags);
-    }
+    let _ = app.emit("candidate-preferences-changed", &next);
 }
 
 #[cfg(test)]

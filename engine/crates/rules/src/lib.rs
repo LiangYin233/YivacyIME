@@ -16,8 +16,7 @@ mod time;
 mod user_data;
 
 pub use candidate_override::{
-    CandidateAction, CandidateOverride, CandidateOverrideKind, CandidateOverridePage,
-    CandidateOverrideRow,
+    CandidateAction, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
 };
 pub use error::ErrorCode;
 pub use extensions::{ExtensionConfig, OpenCcProfile, TeardownPolicy};

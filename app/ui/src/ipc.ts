@@ -9,7 +9,7 @@ import type {
   TauriEvents,
 } from "./commands";
 import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
-import type { CandidateSnapshot } from "./types";
+import type { CandidatePreferences, CandidateSnapshot } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
 export const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -121,6 +121,11 @@ export function invokeCandidate<K extends CandidateCommand>(
   if (!hasTauri) return;
   void invoke(command, args)
     .catch((error) => uiDebug(`${command} failed: ${String(error)}`));
+}
+
+export function getCandidatePreferences(): Promise<CandidatePreferences | undefined> {
+  if (!hasTauri) return Promise.resolve(undefined);
+  return invoke<CandidatePreferences>("candidate_get_preferences");
 }
 
 export type SubscribeEventOptions = {

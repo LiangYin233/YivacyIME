@@ -299,7 +299,7 @@ impl SharedState {
             .active_context
             .borrow()
             .as_ref()
-            .is_some_and(|state| state.attached)
+            .is_some_and(super::ContextState::is_attached)
         {
             return true;
         }
@@ -360,7 +360,6 @@ impl SharedState {
             key,
             _context: context.clone(),
             document_manager: document_manager.clone(),
-            attached: false,
             session: None,
             last_presentation: None,
             composition,

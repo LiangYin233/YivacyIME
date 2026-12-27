@@ -24,6 +24,9 @@ use yivacy_ipc::{
     ProtocolErrorCode, ScreenRect, UiPush,
 };
 use yivacy_user::LearningStore;
+use yivacy_winpipe::is_process_app_container;
+#[cfg(not(test))]
+use yivacy_winpipe::process_image_path;
 
 mod projection;
 mod view;
@@ -48,10 +51,8 @@ pub struct HostOptions {
     pub reranker_paths: Option<RerankerFilePaths>,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     pub key_mappings: Vec<ConfigKeyMapping>,
-    pub debug_logging: bool,
     pub extensions: ExtensionConfig,
     pub extension_resources: Option<Arc<ExtensionResources>>,
-    pub engine_commit: String,
 }
 
 impl Default for HostOptions {
@@ -64,10 +65,8 @@ impl Default for HostOptions {
             reranker_paths: None,
             parameters: Arc::clone(yivacy_engine::default_engine_parameters()),
             key_mappings: Vec::new(),
-            debug_logging: false,
             extensions: ExtensionConfig::default(),
             extension_resources: None,
-            engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
     }
 }
@@ -128,6 +127,7 @@ pub(crate) struct HostStep {
     pub(crate) replies: Vec<(ReplyTarget, EngineResponse)>,
     pub(crate) pushes: Vec<HostPush>,
     pub(crate) close_connections: Vec<ConnectionId>,
+    pub(crate) close_after_write: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
     pub(crate) shutdown: bool,
     pub(crate) spawn_ui: Option<UiOpenTarget>,
@@ -371,28 +371,28 @@ impl Drop for ActiveSession {
     }
 }
 
-struct Client {
-    process_id: u32,
+struct ClientAuth {
     role: ClientRole,
     is_app_container: bool,
+}
+
+struct Connection {
+    pid: u32,
+    auth: Option<ClientAuth>,
 }
 
 /// Single-threaded owner of the engine, active session, UI state, learning store, and query lifecycle.
 pub struct EngineHost {
     engine: Engine,
-    pack_id: Option<String>,
-    engine_commit: String,
     session: Option<ActiveSession>,
-    clients: HashMap<ConnectionId, Client>,
+    connections: HashMap<ConnectionId, Connection>,
     ui_connection: Option<ConnectionId>,
     pending_ui_target: Option<UiOpenTarget>,
     needs_dictionary_guide: bool,
     guide_prompted: bool,
     key_mappings: Vec<ConfigKeyMapping>,
     key_preflight: Vec<KeyPreflightRule>,
-    debug_logging: bool,
     learning: Option<Arc<LearningStore>>,
-    learning_enabled: bool,
     next_query_id: QueryId,
     next_snapshot_revision: u64,
 }
@@ -420,9 +420,6 @@ impl EngineHost {
         let dictionary_path = options
             .dictionary
             .unwrap_or_else(|| transaction.dictionary_cache());
-        let pack_id = dictionary_path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned());
         let dictionary_bytes = match mmap_file(&dictionary_path) {
             Ok(bytes) => Some(bytes),
             Err(error)
@@ -491,26 +488,35 @@ impl EngineHost {
             .collect();
         Ok(Self {
             engine,
-            pack_id,
-            engine_commit: options.engine_commit,
             session: None,
-            clients: HashMap::new(),
+            connections: HashMap::new(),
             ui_connection: None,
             pending_ui_target: None,
             needs_dictionary_guide,
             guide_prompted: false,
             key_mappings: options.key_mappings,
             key_preflight,
-            debug_logging: options.debug_logging,
             learning,
-            learning_enabled: options.parameters.learning.enabled,
             next_query_id: 1,
             next_snapshot_revision: 1,
         })
     }
 
-    pub fn pack_id(&self) -> Option<&str> {
-        self.pack_id.as_deref()
+    pub fn learning_available(&self) -> bool {
+        self.learning
+            .as_ref()
+            .is_some_and(|store| store.is_available())
+    }
+
+    pub fn learning_pending(&self) -> u64 {
+        self.learning
+            .as_ref()
+            .map_or(0, |store| store.stats().pending)
+    }
+
+    pub(crate) fn connect(&mut self, connection: ConnectionId, pid: u32) {
+        self.connections
+            .insert(connection, Connection { pid, auth: None });
     }
 
     fn allocate_query_id(&mut self) -> QueryId {
@@ -524,36 +530,44 @@ impl EngineHost {
     }
 
     fn client_role(&self, connection: ConnectionId) -> Option<ClientRole> {
-        self.clients.get(&connection).map(|client| client.role)
+        self.connections
+            .get(&connection)
+            .and_then(|conn| conn.auth.as_ref())
+            .map(|auth| auth.role)
     }
 
     fn ui_pid(&self) -> Option<u32> {
         self.ui_connection
-            .and_then(|connection| self.clients.get(&connection))
-            .map(|client| client.process_id)
+            .and_then(|connection| self.connections.get(&connection))
+            .map(|conn| conn.pid)
     }
 
-    /// Applies one IPC request or notification on a connection with its transport PID.
+    /// Applies one IPC request or notification on a connected client.
     pub(crate) fn handle_request(
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        process_id: u32,
         request: EngineRequest,
     ) -> HostStep {
         if let EngineRequest::Hello { role } = request {
-            return self.hello(request_id, connection, process_id, role);
+            return self.hello(request_id, connection, role);
         }
 
-        let Some(client) = self.clients.get(&connection) else {
-            return HostStep::reply(
+        let Some(auth) = self
+            .connections
+            .get(&connection)
+            .and_then(|conn| conn.auth.as_ref())
+        else {
+            let mut step = HostStep::reply(
                 connection,
                 request_id,
                 error_response(error_code::HELLO_REQUIRED),
             );
+            step.close_after_write.push(connection);
+            return step;
         };
-        let role = client.role;
-        let is_app_container = client.is_app_container;
+        let role = auth.role;
+        let is_app_container = auth.is_app_container;
 
         if matches!(
             request,
@@ -787,41 +801,29 @@ impl EngineHost {
 
     /// Releases the client and any session or UI role owned by `connection`.
     pub(crate) fn disconnect(&mut self, connection: ConnectionId) -> HostStep {
-        self.clients.remove(&connection);
+        self.connections.remove(&connection);
         let mut step = HostStep::default();
+        self.release_connection_ownership(connection, &mut step);
+        step
+    }
+
+    fn release_connection_ownership(&mut self, connection: ConnectionId, step: &mut HostStep) {
         if self.ui_connection == Some(connection) {
             self.ui_connection = None;
             if let Some(active) = self.session.as_mut() {
                 active.delivered_ui = None;
             }
         }
-        self.clear_session_if_owned(connection, &mut step);
-        step
+        self.clear_session_if_owned(connection, step);
     }
 
     /// Reports engine identity and health without exposing user text.
     pub fn status(&self) -> EngineStatus {
-        let mut status = EngineStatus {
+        EngineStatus {
             engine_version: yivacy_engine::VERSION.to_owned(),
-            engine_commit: self.engine_commit.clone(),
-            learning_available: false,
-            learning_accepted: 0,
-            learning_persisted: 0,
-            learning_pending: 0,
             dictionary_size: self.engine.dictionary_size(),
-            session_count: self.session_count(),
             ui_pid: self.ui_pid(),
-        };
-        if self.learning_enabled
-            && let Some(learning) = &self.learning
-        {
-            status.learning_available = learning.is_available();
-            let stats = learning.stats();
-            status.learning_accepted = stats.accepted;
-            status.learning_persisted = stats.persisted;
-            status.learning_pending = stats.pending;
         }
-        status
     }
 
     pub fn shutdown(self) -> HostShutdown {
@@ -839,32 +841,41 @@ impl EngineHost {
         }
     }
 
-    fn hello(
-        &mut self,
-        request_id: u64,
-        connection: ConnectionId,
-        process_id: u32,
-        role: ClientRole,
-    ) -> HostStep {
-        let mut step = self.disconnect(connection);
-        let is_app_container = role == ClientRole::Control
-            && !matches!(
-                yivacy_winpipe::is_process_app_container(process_id),
-                Ok(false)
+    fn hello(&mut self, request_id: u64, connection: ConnectionId, role: ClientRole) -> HostStep {
+        let Some(process_id) = self.connections.get(&connection).map(|conn| conn.pid) else {
+            let mut step = HostStep::reply(
+                connection,
+                request_id,
+                error_response(error_code::HELLO_REQUIRED),
             );
-        self.clients.insert(
-            connection,
-            Client {
-                process_id,
+            step.close_after_write.push(connection);
+            return step;
+        };
+        if role == ClientRole::Ui && !verify_ui_client_identity(process_id) {
+            log::warn!("rejected UI handshake connection={connection} client_pid={process_id}");
+            let mut step = self.disconnect(connection);
+            step.push_reply(
+                connection,
+                request_id,
+                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
+            );
+            step.close_after_write.push(connection);
+            return step;
+        }
+        let mut step = HostStep::default();
+        self.release_connection_ownership(connection, &mut step);
+        let is_app_container = role == ClientRole::Control
+            && !matches!(is_process_app_container(process_id), Ok(false));
+        if let Some(conn) = self.connections.get_mut(&connection) {
+            conn.auth = Some(ClientAuth {
                 role,
                 is_app_container,
-            },
-        );
+            });
+        }
         step.push_reply(
             connection,
             request_id,
             EngineResponse::Hello(EngineHello {
-                debug_logging: self.debug_logging,
                 key_preflight: self.key_preflight.clone(),
                 needs_dictionary_guide: self.needs_dictionary_guide && !self.guide_prompted,
             }),
@@ -873,7 +884,7 @@ impl EngineHost {
             if let Some(old_ui) = self.ui_connection.replace(connection)
                 && old_ui != connection
             {
-                self.clients.remove(&old_ui);
+                self.connections.remove(&old_ui);
                 step.close_connections.push(old_ui);
             }
             if let Some(active) = self.session.as_mut() {
@@ -1073,11 +1084,10 @@ impl EngineHost {
 
         let custom_ui = active.custom_ui();
         let was_composing = !active.session.snapshot().preedit.is_empty();
-        if let Some(text) = left_context.as_deref().filter(|_| {
-            !was_composing
-                && route.phase == KeyEventPhase::Down
-                && route.context.input_mode == InputMode::Chinese
-        }) {
+        if let Some(text) = left_context
+            .as_deref()
+            .filter(|_| !was_composing && route.context.input_mode == InputMode::Chinese)
+        {
             let text = if text
                 .encode_utf16()
                 .take(MAX_HOST_LEFT_CONTEXT_UTF16 + 1)
@@ -1138,7 +1148,6 @@ impl EngineHost {
                     disposition: decision.disposition,
                     effect: None,
                     edit: Some(edit),
-                    awaits_release: decision.awaits_release,
                     guide_triggered: true,
                 }),
             );
@@ -1387,7 +1396,7 @@ fn prepare_route_key(
         Some(CandidatePresentation::Hidden) | None => false,
     };
     let event = KeyInputEvent {
-        phase: route.phase,
+        phase: KeyEventPhase::Down,
         stroke: route.stroke,
     };
     (left_context, event)
@@ -1411,7 +1420,6 @@ fn key_decision_response(
             .snapshot
             .as_deref()
             .map(|snapshot| view::text_edit(snapshot, session.teardown_policy())),
-        awaits_release: decision.awaits_release,
         guide_triggered: false,
     }
 }
@@ -1442,6 +1450,38 @@ fn open_io_error(
 
 fn error_response(code: u32) -> EngineResponse {
     EngineResponse::Error { code }
+}
+
+fn verify_ui_client_identity(pid: u32) -> bool {
+    if !matches!(is_process_app_container(pid), Ok(false)) {
+        return false;
+    }
+    #[cfg(not(test))]
+    {
+        let Ok(client_path) = process_image_path(pid) else {
+            return false;
+        };
+        let Some(expected) = crate::sibling_ui_executable() else {
+            return false;
+        };
+        paths_match(&client_path, &expected)
+    }
+    #[cfg(test)]
+    true
+}
+
+#[cfg(not(test))]
+fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
+    let left_canon = std::fs::canonicalize(left);
+    let right_canon = std::fs::canonicalize(right);
+    match (left_canon, right_canon) {
+        (Ok(a), Ok(b)) => a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy()),
+        _ => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+    }
 }
 
 fn open_learning(root: &DataRoot) -> Option<Arc<LearningStore>> {

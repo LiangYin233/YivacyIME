@@ -17,12 +17,12 @@ use crate::candidate_window::{hide_popup, show_popup};
 use crate::error::UiError;
 use crate::settings::UiPreferencesCache;
 use crate::ui_preferences::CandidateLayout;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize, WebviewWindow};
 use yivacy_host::ui_contracts::MENU_FRAME_PADDING_PX;
-use yivacy_ipc::ScreenRect;
+use yivacy_ipc::{CandidateTag, ScreenRect};
 
 const MENU_WINDOW_LABEL: &str = "candidate-menu";
 const CANDIDATE_WINDOW_LABEL: &str = "candidate";
@@ -31,8 +31,8 @@ const MENU_EVENT: &str = "candidate-menu-open";
 /// Visible space kept between the candidate surface and the menu box, in CSS pixels.
 const MENU_GAP_PX: f64 = 6.0;
 
-/// The candidate the open menu acts on.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The candidate payload pushed to the menu window.
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct CandidateMenuTarget {
     pub(crate) candidate_id: u32,
     pub(crate) text: String,
@@ -42,19 +42,18 @@ pub(crate) struct CandidateMenuTarget {
     pub(crate) user_entry: bool,
     /// True while the candidate is pinned to the front of every list.
     pub(crate) pinned: bool,
-    /// Center of the candidate card, in the candidate window's CSS pixels.
-    pub(crate) anchor_x: f64,
-    pub(crate) anchor_y: f64,
     /// Longest side the menu may use, in the menu page's CSS pixels.
-    ///
-    /// Filled by the native side; zero keeps the measured size.
-    #[serde(default)]
     pub(crate) max_width: f64,
-    #[serde(default)]
     pub(crate) max_height: f64,
     /// Identifies this opening, so a late size report cannot show a stale menu.
-    #[serde(default)]
     pub(crate) menu_id: u64,
+}
+
+struct PendingMenu {
+    target: CandidateMenuTarget,
+    /// Center of the candidate card, in the candidate window's CSS pixels.
+    anchor_x: f64,
+    anchor_y: f64,
 }
 
 static NEXT_MENU_ID: AtomicU64 = AtomicU64::new(0);
@@ -64,7 +63,7 @@ struct MenuDispatch {
     /// True once the page registered its listener.
     ready: bool,
     /// Newest opening the page has not measured and shown yet.
-    pending: Option<CandidateMenuTarget>,
+    pending: Option<PendingMenu>,
 }
 
 impl MenuDispatch {
@@ -76,21 +75,21 @@ impl MenuDispatch {
     }
 
     /// Stores the newest opening; returns it when the page can receive it now.
-    fn open(&mut self, target: CandidateMenuTarget) -> Option<CandidateMenuTarget> {
-        let deliver = self.ready.then(|| target.clone());
-        self.pending = Some(target);
+    fn open(&mut self, pending: PendingMenu) -> Option<CandidateMenuTarget> {
+        let deliver = self.ready.then(|| pending.target.clone());
+        self.pending = Some(pending);
         deliver
     }
 
     /// Marks the page listening and returns the opening it still needs.
     fn listener_ready(&mut self) -> Option<CandidateMenuTarget> {
         self.ready = true;
-        self.pending.clone()
+        self.pending.as_ref().map(|pending| pending.target.clone())
     }
 
     /// Takes the opening whose measured size arrived; stale reports change nothing.
-    fn claim_display(&mut self, menu_id: u64) -> Option<CandidateMenuTarget> {
-        if self.pending.as_ref().map(|target| target.menu_id) != Some(menu_id) {
+    fn claim_display(&mut self, menu_id: u64) -> Option<PendingMenu> {
+        if self.pending.as_ref().map(|pending| pending.target.menu_id) != Some(menu_id) {
             return None;
         }
         self.pending.take()
@@ -148,13 +147,18 @@ fn window_scale(window: &WebviewWindow) -> f64 {
     }
 }
 
-fn can_open(app: &AppHandle, candidate: &WebviewWindow, target: &CandidateMenuTarget) -> bool {
+fn can_open(
+    app: &AppHandle,
+    candidate: &WebviewWindow,
+    candidate_id: u32,
+    snapshot_revision: u64,
+) -> bool {
     let state = app.state::<crate::candidate_window::CandidateState>();
     let Ok(routing) = state.routing() else {
         return false;
     };
     if routing
-        .active_candidate_snapshot(target.candidate_id, target.snapshot_revision)
+        .active_candidate_snapshot(candidate_id, snapshot_revision)
         .is_err()
     {
         return false;
@@ -167,21 +171,47 @@ fn can_open(app: &AppHandle, candidate: &WebviewWindow, target: &CandidateMenuTa
 #[tauri::command]
 pub(crate) fn candidate_menu_open(
     app: AppHandle,
-    mut target: CandidateMenuTarget,
+    candidate_id: u32,
+    snapshot_revision: u64,
+    anchor_x: f64,
+    anchor_y: f64,
 ) -> Result<(), UiError> {
     menu_window(&app)?;
     let candidate = candidate_window(&app)?;
-    if !can_open(&app, &candidate, &target) {
+    let state = app.state::<crate::candidate_window::CandidateState>();
+    let item = {
+        let Ok(routing) = state.routing() else {
+            return Ok(());
+        };
+        let Ok((_, item)) = routing.active_candidate_snapshot(candidate_id, snapshot_revision)
+        else {
+            return Ok(());
+        };
+        item.clone()
+    };
+    if !candidate.is_visible().unwrap_or(false) {
         return Ok(());
     }
     let scale = window_scale(&candidate);
     let rect = window_rect(&candidate)?;
     // The menu page bounds its layout with the candidate window's size, so the
     // measured menu already fits before the window is clamped to the same size.
-    target.max_width = f64::from(area_width(rect)) / scale;
-    target.max_height = f64::from(area_height(rect)) / scale;
-    target.menu_id = NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed) + 1;
-    let delivered = dispatch().open(target);
+    let target = CandidateMenuTarget {
+        candidate_id: item.id,
+        text: item.text,
+        snapshot_revision,
+        actionable: item.actionable,
+        user_entry: item.tags.contains(&CandidateTag::User),
+        pinned: item.pinned,
+        max_width: f64::from(area_width(rect)) / scale,
+        max_height: f64::from(area_height(rect)) / scale,
+        menu_id: NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed) + 1,
+    };
+    let delivered = dispatch().open(PendingMenu {
+        target,
+        anchor_x,
+        anchor_y,
+    });
     if let Some(delivered) = delivered {
         emit_target(&app, &delivered)?;
     }
@@ -210,7 +240,7 @@ pub(crate) fn candidate_menu_size(
     width: u32,
     height: u32,
 ) -> Result<(), UiError> {
-    let Some(target) = dispatch().claim_display(menu_id) else {
+    let Some(pending) = dispatch().claim_display(menu_id) else {
         return Ok(());
     };
     let window = menu_window(&app)?;
@@ -230,9 +260,9 @@ pub(crate) fn candidate_menu_size(
     );
     let anchor = (
         rect.left
-            .saturating_add((target.anchor_x * scale).round() as i32),
+            .saturating_add((pending.anchor_x * scale).round() as i32),
         rect.top
-            .saturating_add((target.anchor_y * scale).round() as i32),
+            .saturating_add((pending.anchor_y * scale).round() as i32),
     );
     let work_area = work_area_for_rect(&window, rect)?;
     // The menu window carries transparent padding, so the surface-relative gap
@@ -250,7 +280,12 @@ pub(crate) fn candidate_menu_size(
         ),
         size,
     )?;
-    if !can_open(&app, &candidate, &target) {
+    if !can_open(
+        &app,
+        &candidate,
+        pending.target.candidate_id,
+        pending.target.snapshot_revision,
+    ) {
         return Ok(());
     }
     #[cfg(windows)]

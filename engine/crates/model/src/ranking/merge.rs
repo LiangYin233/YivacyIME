@@ -93,7 +93,6 @@ fn merge_entry_winner(
         std::mem::swap(&mut current.candidate, &mut incoming.candidate);
         current.key_id = incoming.key_id;
         current.match_kind = incoming.match_kind;
-        current.lookup_code = std::mem::take(&mut incoming.lookup_code);
         current.token_path = std::mem::take(&mut incoming.token_path);
         current.uses_penalized_embedded_literal = incoming.uses_penalized_embedded_literal;
         current.has_reservable_embedded_ascii = incoming.has_reservable_embedded_ascii;
@@ -141,10 +140,7 @@ fn finalize_merged_entry(
     input_code: &str,
 ) {
     if can_commit && current.candidate.code != input_code {
-        let old_code = std::mem::replace(&mut current.candidate.code, input_code.to_owned());
-        if current.token_path.is_empty() && current.lookup_code.is_none() {
-            current.lookup_code = Some(old_code);
-        }
+        current.candidate.code = input_code.to_owned();
     }
     if gram_score.is_some_and(|score| score >= current.candidate.score_q16) {
         append_attribute(&mut current.candidate.attributes, CandidateAttribute::Gram);

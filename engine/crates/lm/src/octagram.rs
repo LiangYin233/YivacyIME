@@ -226,8 +226,17 @@ pub struct CollocationUpperQ16 {
     pub single_char: i32,
     /// Upper bound for multi-character candidate words.
     pub multi_char: i32,
+}
+
+impl CollocationUpperQ16 {
     /// Conservative upper bound covering words of any length.
-    pub any: i32,
+    pub const fn any(self) -> i32 {
+        if self.single_char >= self.multi_char {
+            self.single_char
+        } else {
+            self.multi_char
+        }
+    }
 }
 
 /// Bounded memoization for prepared Octagram contexts across beam refreshes.
@@ -365,7 +374,7 @@ impl OctagramModel {
         if context.live_count == 0 {
             return rear_upper;
         }
-        context.collocation_bounds_q16.any.max(rear_upper)
+        context.collocation_bounds_q16.any().max(rear_upper)
     }
 
     /// Computes exact collocation upper bounds split by candidate word length.
@@ -395,7 +404,6 @@ impl OctagramModel {
         CollocationUpperQ16 {
             single_char,
             multi_char: strong_q,
-            any: strong_q,
         }
     }
 

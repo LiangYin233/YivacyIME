@@ -1,12 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import {
-  hasTauri,
-  invokeSettings,
-  subscribeEvent,
-  type SubscribeEventOptions,
-} from "../ipc";
-import type { CandidateTagConfig, CandidateUiConfig } from "../types";
+import { getCandidatePreferences, hasTauri, subscribeEvent } from "../ipc";
+import type { CandidatePreferences } from "../types";
 import { DEFAULT_CANDIDATE_TAGS, DEFAULT_CANDIDATE_UI, type CandidateColorMode } from "./appearance";
+
+const DEFAULT_CANDIDATE_PREFERENCES: CandidatePreferences = {
+  candidate_ui: DEFAULT_CANDIDATE_UI,
+  candidate_tags: DEFAULT_CANDIDATE_TAGS,
+};
 
 const colorScheme = "(prefers-color-scheme: dark)";
 
@@ -24,59 +24,41 @@ export function useSystemColorMode(): CandidateColorMode {
   return useSyncExternalStore(subscribeColorMode, systemColorMode);
 }
 
-const readAppearance = () => invokeSettings("candidate_get_ui_config", undefined);
-const readTags = () => invokeSettings("candidate_get_tags", undefined);
-const subscribeAppearance = (
-  handler: (payload: CandidateUiConfig) => void,
-  options?: SubscribeEventOptions,
-) => subscribeEvent("candidate-ui-changed", handler, options);
-const subscribeTags = (
-  handler: (payload: CandidateTagConfig) => void,
-  options?: SubscribeEventOptions,
-) => subscribeEvent("candidate-tags-changed", handler, options);
-
 /**
- * Subscribes the candidate window to appearance changes.
+ * Subscribes the candidate window to appearance and tag-annotation changes.
  *
  * Kept out of `appearance.ts` so the style helpers stay leaf imports: the
  * preview data imports `DEFAULT_CANDIDATE_UI`, and importing IPC here would
  * close a module cycle through the preview bridge.
  */
-export function useCandidateAppearance(): CandidateUiConfig | null {
-  return useCandidateSetting(DEFAULT_CANDIDATE_UI, subscribeAppearance, readAppearance, "候选框外观订阅失败", hasTauri);
-}
-
-export function useCandidateTags(): CandidateTagConfig {
-  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, subscribeTags, readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
-}
-
-function useCandidateSetting<T extends object>(
-  initialValue: T,
-  subscribe: (handler: (payload: T) => void, options?: SubscribeEventOptions) => () => void,
-  read: () => Promise<T | undefined>, errorMessage: string,
-  waitForInitialRead = false,
-): T | null {
-  const [value, setValue] = useState<T | null>(waitForInitialRead ? null : initialValue);
+export function useCandidatePreferences(): CandidatePreferences | null {
+  const [value, setValue] = useState<CandidatePreferences | null>(
+    hasTauri ? null : DEFAULT_CANDIDATE_PREFERENCES,
+  );
   useEffect(() => {
     if (!hasTauri) return;
     let disposed = false;
     let receivedChange = false;
     const fail = (error: unknown) => {
-      console.error(errorMessage, error);
-      if (!disposed && !receivedChange) setValue(initialValue);
+      console.error("候选框偏好订阅失败", error);
+      if (!disposed && !receivedChange) setValue(DEFAULT_CANDIDATE_PREFERENCES);
     };
-    const unsubscribe = subscribe((payload) => {
-      receivedChange = true;
-      setValue(payload);
-    }, {
-      onReady: () => {
-        void read().then((saved) => {
-          if (!disposed && !receivedChange) setValue(saved ?? initialValue);
-        }).catch(fail);
+    const unsubscribe = subscribeEvent(
+      "candidate-preferences-changed",
+      (payload) => {
+        receivedChange = true;
+        setValue(payload);
       },
-      onError: fail,
-    });
+      {
+        onReady: () => {
+          void getCandidatePreferences().then((saved) => {
+            if (!disposed && !receivedChange) setValue(saved ?? DEFAULT_CANDIDATE_PREFERENCES);
+          }).catch(fail);
+        },
+        onError: fail,
+      },
+    );
     return () => { disposed = true; unsubscribe(); };
-  }, [subscribe, read, errorMessage, initialValue]);
+  }, []);
   return value;
 }

@@ -62,7 +62,7 @@ impl<'a> CandidateRanker<'a> {
                 &entry.candidate.text,
                 token_path,
             )
-            .map(|(_, stored)| stored.kind)
+            .map(|(_, kind)| kind)
         })
     }
 
@@ -120,7 +120,6 @@ impl<'a> CandidateRanker<'a> {
             },
             key_id: None,
             match_kind: CandidateMatchKind::PartialSelection,
-            lookup_code: None,
             token_path: prefix_tokens.to_vec(),
             uses_penalized_embedded_literal: false,
             has_reservable_embedded_ascii: false,
@@ -240,10 +239,13 @@ impl<'a> CandidateRanker<'a> {
         Some(())
     }
 
-    pub(super) fn fallback_reading<'b>(&self, entry: &'b RankedEntry) -> (&'b str, Vec<String>) {
+    pub(super) fn fallback_reading<'b>(&self, entry: &'b RankedEntry) -> (&'b str, Vec<String>)
+    where
+        'a: 'b,
+    {
         let lookup_code = entry
-            .lookup_code
-            .as_deref()
+            .key_id
+            .map(|key_id| self.dictionary.key_code(key_id))
             .unwrap_or(entry.candidate.code.as_str());
         let reading = match entry.key_id {
             Some(key_id) if self.dictionary.key_is_authoritative(key_id) => self

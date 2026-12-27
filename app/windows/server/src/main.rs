@@ -199,7 +199,6 @@ fn run(options: Options) -> ExitCode {
         Ok(config) => {
             let level = config.log_level.parse().expect("validated log level");
             log::set_max_level(level);
-            host_options.debug_logging = level == log::LevelFilter::Debug;
             host_options.octagram_model_id = config.active_octagram_model_id().map(str::to_owned);
             host_options.key_mappings = yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
@@ -222,6 +221,13 @@ fn run(options: Options) -> ExitCode {
             Ok(config) => config.into_parts(),
             Err(error) => return runtime_settings_error(error),
         };
+    let image_path = host_options
+        .dictionary
+        .clone()
+        .unwrap_or_else(|| root.dictionary_cache());
+    let image = image_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned());
     if engine_parameters.reranker.enabled {
         host_options.reranker_paths = resolve_bundled_reranker_paths();
     }
@@ -238,11 +244,11 @@ fn run(options: Options) -> ExitCode {
     log::info!(
         "engine ready version={} commit={} dictionary_entries={} image={} learning_available={} learning_pending={}",
         status.engine_version,
-        status.engine_commit,
+        env!("YIVACY_ENGINE_COMMIT"),
         status.dictionary_size,
-        host.pack_id().unwrap_or("none"),
-        status.learning_available,
-        status.learning_pending
+        image.as_deref().unwrap_or("none"),
+        host.learning_available(),
+        host.learning_pending()
     );
     if !test_dictionary && !ProcessMutex::exists(UI_MUTEX_NAME) {
         spawn_ui_process(None);

@@ -24,7 +24,7 @@ pub struct RerankCandidate<'a> {
     pub segment_count: usize,
     pub single_char_tokens: usize,
     pub is_exact_word: bool,
-    pub reading: Option<&'a [&'a str]>,
+    pub reading: &'a [&'a str],
 }
 
 /// Trailing committed characters conditioned on by the neural reranker.

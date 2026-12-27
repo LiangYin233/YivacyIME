@@ -153,6 +153,7 @@ macro_rules! yivacy_tests {
         yivacy_tests!(temp_dir);
         use yivacy_ipc::engine::{
             decode_engine_response_frame, encode_framed_engine_request_into, ClientRole,
+            EngineRequest,
         };
         use yivacy_ipc::{ScreenRect, UiPush};
         use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
@@ -212,9 +213,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn iocp_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
             use std::sync::atomic::AtomicBool;
-            use yivacy_engine::{
-                ConfigInputMode as InputMode, KeyEventPhase, LearningEvent, LearningSink,
-            };
+            use yivacy_engine::{ConfigInputMode as InputMode, LearningEvent, LearningSink};
             use yivacy_ipc::engine::{KeyRouteRequest, KeyRoutingContext, KeyStroke};
 
             struct DropSentinelSink(Arc<AtomicBool>);
@@ -241,7 +240,7 @@ macro_rules! yivacy_tests {
             ]);
             let engine = yivacy_engine::Engine::with_dictionary(dict)
                 .with_learning_sink(Arc::new(DropSentinelSink(Arc::clone(&host_dropped))));
-            let host = EngineHost::new(engine, None, "test-commit").with_key_mappings(mappings);
+            let host = EngineHost::new(engine).with_key_mappings(mappings);
             let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvIocp.{}", std::process::id());
             let mut core = ServerCore::new(
                 Duration::from_millis(
@@ -290,7 +289,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 recv(&mut tsf),
                 (1, EngineResponse::Hello(ref hello))
-                    if !hello.debug_logging && hello.key_preflight.len() == preflight_len
+                    if hello.key_preflight.len() == preflight_len
             ));
 
             send(&mut tsf, 2, &EngineRequest::Attach);
@@ -315,7 +314,6 @@ macro_rules! yivacy_tests {
                     req_id,
                     &EngineRequest::RouteKeyEvent(KeyRouteRequest {
                         left_context: (req_id == 3).then(|| "host prefix".into()),
-                        phase: KeyEventPhase::Down,
                         stroke: KeyStroke {
                             virtual_key: vk,
                             unicode: Some(ch),

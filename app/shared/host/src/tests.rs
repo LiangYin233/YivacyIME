@@ -82,6 +82,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn runtime_and_engine_configs_validate_and_round_trip() {
+            assert!(validate_identifier("tsf-2a_1"));
+            assert!(!validate_identifier("UPPER"));
             let runtime = RuntimeConfig::default();
             runtime.validate().unwrap();
             assert_eq!(runtime.active_octagram_model_id(), None);

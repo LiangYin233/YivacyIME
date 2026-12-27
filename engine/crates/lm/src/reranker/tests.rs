@@ -54,7 +54,7 @@ macro_rules! yivacy_tests {
                 segment_count: 1,
                 single_char_tokens: 0,
                 is_exact_word: true,
-                reading: None,
+                reading: &[],
             }
         }
 
@@ -314,7 +314,7 @@ macro_rules! yivacy_tests {
                 segment_count: 1,
                 single_char_tokens: 0,
                 is_exact_word: false,
-                reading: Some(&reading),
+                reading: &reading,
             }];
             let rows = features::build_feature_rows(
                 "ceshi",
@@ -538,11 +538,11 @@ macro_rules! yivacy_tests {
                 "yin'hang",
                 &[
                     RerankCandidate {
-                        reading: Some(&["yin", "xing"]),
+                        reading: &["yin", "xing"],
                         ..input(&candidate)
                     },
                     RerankCandidate {
-                        reading: Some(&["yin", "hang"]),
+                        reading: &["yin", "hang"],
                         ..input(&candidate)
                     },
                 ],
@@ -562,9 +562,9 @@ macro_rules! yivacy_tests {
 
             let default_fuzzy = yivacy_rules::FuzzyPinyinConfig::default();
             assert_eq!(
-                features::resolve_syllables_for_code(
+                features::align_syllables(
                     "nvshilvxinggonglve",
-                    "女士旅行攻略",
+                    &["nv", "shi", "lv", "xing", "gong", "lve"],
                     default_fuzzy,
                 ),
                 features::SyllableAlignment {
@@ -588,6 +588,7 @@ macro_rules! yivacy_tests {
                 -110_000,
                 Vec::new(),
             );
+            let reading = ["jin", "tian", "tian", "qi", "zhen", "hao"];
             let rows = features::build_feature_rows(
                 "jintiantianqizhenhao",
                 &[
@@ -595,11 +596,13 @@ macro_rules! yivacy_tests {
                         segment_count: 4,
                         single_char_tokens: 2,
                         is_exact_word: false,
+                        reading: &reading,
                         ..input(&cand_bad)
                     },
                     RerankCandidate {
                         segment_count: 3,
                         is_exact_word: false,
+                        reading: &reading,
                         ..input(&cand_good)
                     },
                 ],
@@ -626,15 +629,26 @@ macro_rules! yivacy_tests {
             assert_close(weights.score(&rows[0]).unwrap(), -1.5004782, 1e-3, "score0");
             assert_close(weights.score(&rows[1]).unwrap(), -0.3855612, 1e-3, "score1");
 
-            // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
-            for (code, text) in [
-                ("zhongguorenminyinhang", "中国人民银行"),
-                ("zhoumoxiangqukanchangchengwenwuzhan", "周末想去看长城文物展"),
+            // Explicit canonical readings align exact matches with full_pinyin_match/seg_match = 1.0.
+            for (code, text, parts) in [
+                (
+                    "zhongguorenminyinhang",
+                    "中国人民银行",
+                    &["zhong", "guo", "ren", "min", "yin", "hang"][..],
+                ),
+                (
+                    "zhoumoxiangqukanchangchengwenwuzhan",
+                    "周末想去看长城文物展",
+                    &["zhou", "mo", "xiang", "qu", "kan", "chang", "cheng", "wen", "wu", "zhan"][..],
+                ),
             ] {
                 let cand = make_candidate(1, text, code, -100_000, Vec::new());
                 let poly_rows = features::build_feature_rows(
                     code,
-                    &[input(&cand)],
+                    &[RerankCandidate {
+                        reading: parts,
+                        ..input(&cand)
+                    }],
                     &[LmTextScore {
                         mean_nll: 4.0,
                         sum_nll: 20.0,
@@ -651,9 +665,9 @@ macro_rules! yivacy_tests {
             // Fuzzy pinyin alignment resolves typed fuzzy syllables when enabled.
             let mut fuzzy_zh_z = default_fuzzy;
             fuzzy_zh_z.zh_z = true;
-            let alignment = features::resolve_syllables_for_code(
+            let alignment = features::align_syllables(
                 "woxihuanzongguo",
-                "我喜欢中国",
+                &["wo", "xi", "huan", "zhong", "guo"],
                 fuzzy_zh_z,
             );
             assert_eq!(alignment.syllable_count, 5);

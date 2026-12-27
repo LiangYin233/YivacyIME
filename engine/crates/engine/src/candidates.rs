@@ -3,14 +3,14 @@
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_extensions::ExtensionTrigger;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode,
-    LearningSelectionSignal, LearningToken, YivacyError, is_cancelled,
+    Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode, LearningToken,
+    YivacyError, is_cancelled,
 };
 
 pub(super) struct CandidateInput {
@@ -111,10 +111,17 @@ impl CandidateQuery {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+enum CandidatePayloads {
+    Empty,
+    Dictionary(Vec<Option<CandidateMetadata>>),
+    ModeOptions(Vec<String>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateLearning {
-    pub(super) by_id: BTreeMap<u32, CandidateMetadata>,
-    pub(super) mode_options: BTreeMap<u32, String>,
-    pub(super) next_id: u32,
+    base_id: u32,
+    next_id: u32,
+    payloads: CandidatePayloads,
 }
 
 fn assign_ids<T>(
@@ -136,9 +143,9 @@ fn assign_ids<T>(
 impl CandidateLearning {
     pub(super) fn new(next_id: u32) -> Self {
         Self {
-            by_id: BTreeMap::new(),
-            mode_options: BTreeMap::new(),
+            base_id: next_id,
             next_id,
+            payloads: CandidatePayloads::Empty,
         }
     }
 
@@ -146,9 +153,24 @@ impl CandidateLearning {
         self.next_id
     }
 
+    fn slot(&self, candidate_id: u32) -> Option<usize> {
+        usize::try_from(candidate_id.checked_sub(self.base_id)?).ok()
+    }
+
     /// Returns the decoded metadata recorded for `candidate_id`.
     pub(super) fn metadata(&self, candidate_id: u32) -> Option<&CandidateMetadata> {
-        self.by_id.get(&candidate_id)
+        let CandidatePayloads::Dictionary(entries) = &self.payloads else {
+            return None;
+        };
+        entries.get(self.slot(candidate_id)?)?.as_ref()
+    }
+
+    /// Returns the extension mode selector recorded for `candidate_id`.
+    pub(super) fn mode_option(&self, candidate_id: u32) -> Option<&str> {
+        let CandidatePayloads::ModeOptions(options) = &self.payloads else {
+            return None;
+        };
+        options.get(self.slot(candidate_id)?).map(String::as_str)
     }
 
     fn finalize_candidates(
@@ -157,6 +179,7 @@ impl CandidateLearning {
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<(Vec<Candidate>, Self)>, YivacyError> {
         let mut learning = Self::new(next_id);
+        let mut entries = Vec::with_capacity(pending.len());
         let mut candidates = Vec::with_capacity(pending.len());
         if !assign_ids(
             &mut learning.next_id,
@@ -164,20 +187,18 @@ impl CandidateLearning {
             cancellation,
             |(mut candidate, metadata), id| {
                 candidate.id = id;
-                if let Some(metadata) = metadata {
-                    learning.by_id.insert(id, metadata);
-                }
+                entries.push(metadata);
                 candidates.push(candidate);
             },
         )? {
             return Ok(None);
         }
+        learning.payloads = CandidatePayloads::Dictionary(entries);
         Ok(Some((candidates, learning)))
     }
 
     pub(super) fn clear(&mut self) {
-        self.by_id.clear();
-        self.mode_options.clear();
+        self.payloads = CandidatePayloads::Empty;
     }
 
     pub(super) fn selection_learning(
@@ -185,10 +206,10 @@ impl CandidateLearning {
         candidates: &[Candidate],
         candidate_id: u32,
         input_code_len: usize,
-    ) -> Result<(Option<&CandidateMetadata>, LearningSelectionSignal), YivacyError> {
-        let signal = candidate_selection_signal(candidates, candidate_id, input_code_len)
+    ) -> Result<(Option<&CandidateMetadata>, bool), YivacyError> {
+        let changed_default = selection_changed_default(candidates, candidate_id, input_code_len)
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        Ok((self.by_id.get(&candidate_id), signal))
+        Ok((self.metadata(candidate_id), changed_default))
     }
 }
 
@@ -221,15 +242,17 @@ pub(super) fn default_commit_candidate(
     })
 }
 
-pub(super) fn candidate_selection_signal(
+pub(super) fn selection_changed_default(
     candidates: &[Candidate],
     candidate_id: u32,
     input_code_len: usize,
-) -> Option<LearningSelectionSignal> {
-    let rank = candidates
+) -> Option<bool> {
+    if !candidates
         .iter()
-        .position(|candidate| candidate.id == candidate_id)?
-        .saturating_add(1);
+        .any(|candidate| candidate.id == candidate_id)
+    {
+        return None;
+    }
     let default_candidate_id = default_commit_candidate(candidates, input_code_len)
         .or_else(|| {
             candidates
@@ -237,31 +260,18 @@ pub(super) fn candidate_selection_signal(
                 .find(|candidate| !candidate.is_correction())
         })
         .map(|candidate| candidate.id);
-    Some(LearningSelectionSignal {
-        rank: u16::try_from(rank).unwrap_or(u16::MAX),
-        changed_default: default_candidate_id != Some(candidate_id),
-    })
+    Some(default_candidate_id != Some(candidate_id))
 }
 
 /// Stably moves every pinned candidate to the front, leaving the rest in order.
-fn promote_pinned(candidates: &mut Vec<Candidate>) {
+fn promote_pinned(candidates: &mut [Candidate]) {
     if !candidates
         .iter()
         .any(|candidate| candidate.has_attribute(CandidateAttribute::Pinned))
     {
         return;
     }
-    let mut pinned = Vec::new();
-    let mut rest = Vec::with_capacity(candidates.len());
-    for candidate in candidates.drain(..) {
-        if candidate.has_attribute(CandidateAttribute::Pinned) {
-            pinned.push(candidate);
-        } else {
-            rest.push(candidate);
-        }
-    }
-    pinned.append(&mut rest);
-    *candidates = pinned;
+    candidates.sort_by_key(|candidate| !candidate.has_attribute(CandidateAttribute::Pinned));
 }
 
 impl Engine {
@@ -346,6 +356,7 @@ impl Engine {
             return Ok(None);
         };
         let mut learning = CandidateLearning::new(next_candidate_id);
+        let mut selectors = Vec::with_capacity(options.len());
         let mut candidates = Vec::with_capacity(options.len());
         if !assign_ids(
             &mut learning.next_id,
@@ -353,12 +364,13 @@ impl Engine {
             cancellation,
             |(mut candidate, selector), id| {
                 candidate.id = id;
-                learning.mode_options.insert(id, selector);
+                selectors.push(selector);
                 candidates.push(candidate);
             },
         )? {
             return Ok(None);
         }
+        learning.payloads = CandidatePayloads::ModeOptions(selectors);
         Ok(Some(CandidateComputation {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
@@ -477,6 +489,9 @@ impl Engine {
         selected_utf16: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Result<bool, YivacyError> {
+        if !self.extension_config.emoji_enabled && !self.extension_config.symbol_enabled {
+            return Ok(true);
+        }
         let input_code_len = code.chars().count();
         let consumed_code_len = u16::try_from(input_code_len)
             .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
@@ -509,9 +524,8 @@ impl Engine {
             None => (true, None),
         };
 
-        let mut existing_regular: HashSet<String> =
-            pending.iter().map(|(c, _)| c.text.clone()).collect();
         let mut presentation = Vec::new();
+        let mut existing_regular: Option<HashSet<&str>> = None;
 
         for query_code in std::iter::once(code).chain(linked_code.as_deref()) {
             let Some(items) = self.extension_resources.presentation_candidates(
@@ -523,14 +537,22 @@ impl Engine {
             else {
                 return Ok(false);
             };
+            if items.is_empty() {
+                continue;
+            }
+            let seen = existing_regular
+                .get_or_insert_with(|| pending.iter().map(|(c, _)| c.text.as_str()).collect());
             for mut item in items {
                 if query_code != code {
                     item.consumed_code_len = consumed_code_len;
                     item.code = code.to_owned();
                 }
-                if existing_regular.insert(item.text.clone()) {
-                    presentation.push(item);
+                if seen.contains(item.text.as_str())
+                    || presentation.iter().any(|p: &Candidate| p.text == item.text)
+                {
+                    continue;
                 }
+                presentation.push(item);
             }
         }
 

@@ -10,7 +10,8 @@ use super::storage::{
     upsert_override,
 };
 use super::writer::{
-    WriterMessage, WriterSync, enqueue_learning_event, replace_published, writer_loop,
+    WriterMessage, WriterSync, enqueue_learning_event, mutate_published, replace_published,
+    writer_loop,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use std::sync::mpsc;
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::thread::JoinHandle;
-use yivacy_rules::{CandidateOverride, CandidateOverridePage, UserDictionarySort};
+use yivacy_rules::{CandidateOverrideKind, CandidateOverridePage, UserDictionarySort};
 use yivacy_types::{
     ContextScoreSnapshot, ErrorCode, ErrorDetail, LearningEvent, LearningSink, UserStoreError,
     YivacyError,
@@ -64,9 +65,9 @@ impl LearningSink for LearningStore {
         &self,
         code: &str,
         text: &str,
-        candidate_override: CandidateOverride,
+        kind: CandidateOverrideKind,
     ) -> Result<(), YivacyError> {
-        self.set_override(code.to_owned(), text.to_owned(), candidate_override)
+        self.set_override(code.to_owned(), text.to_owned(), kind)
     }
 
     fn clear_candidate_override(&self, code: &str, text: &str) -> Result<(), YivacyError> {
@@ -224,8 +225,13 @@ impl LearningStore {
         previous_word: String,
         next_word: String,
     ) -> Result<u64, YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            super::storage::delete_bigram(sync.connection, sync.limits, &previous_word, &next_word)
+        self.sync(ErrorCode::Internal, move |sync| {
+            let deleted =
+                super::storage::delete_bigram(sync.connection, &previous_word, &next_word)?;
+            mutate_published(sync.published, |overlay| {
+                overlay.delete_bigram(&previous_word, &next_word);
+            });
+            Ok(deleted)
         })
     }
 
@@ -249,8 +255,12 @@ impl LearningStore {
         code: String,
         text: String,
     ) -> Result<u64, YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            delete_dictionary_entry(sync.connection, sync.limits, layer, &code, &text)
+        self.sync(ErrorCode::Internal, move |sync| {
+            let deleted = delete_dictionary_entry(sync.connection, layer, &code, &text)?;
+            mutate_published(sync.published, |overlay| {
+                overlay.delete_phrase(layer, &code, &text);
+            });
+            Ok(deleted)
         })
     }
 
@@ -262,8 +272,26 @@ impl LearningStore {
         text: String,
         delta: i64,
     ) -> Result<(), YivacyError> {
-        self.sync_reload(move |sync| {
-            adjust_dictionary_frequency(sync.connection, sync.limits, layer, &code, &text, delta)
+        self.sync(ErrorCode::Internal, move |sync| {
+            if let Some(adjusted) = adjust_dictionary_frequency(
+                sync.connection,
+                sync.limits,
+                layer,
+                &code,
+                &text,
+                delta,
+            )? {
+                mutate_published(sync.published, |overlay| {
+                    overlay.apply_frequency_adjustment(
+                        layer,
+                        code,
+                        text,
+                        adjusted.counters,
+                        &adjusted.evicted,
+                    );
+                });
+            }
+            Ok(())
         })
     }
 
@@ -272,27 +300,35 @@ impl LearningStore {
         &self,
         code: String,
         text: String,
-        candidate_override: CandidateOverride,
+        kind: CandidateOverrideKind,
     ) -> Result<(), YivacyError> {
-        self.sync_reload(move |sync| {
-            upsert_override(
-                sync.connection,
-                sync.limits,
-                &code,
-                &text,
-                candidate_override,
-            )
+        self.sync(ErrorCode::Internal, move |sync| {
+            upsert_override(sync.connection, &code, &text, kind)?;
+            mutate_published(sync.published, |overlay| {
+                overlay.set_override(code, text, kind);
+            });
+            Ok(())
         })
     }
 
     /// Removes the override stored for one canonical reading and text.
     pub fn clear_override(&self, code: String, text: String) -> Result<(), YivacyError> {
-        self.sync_reload(move |sync| delete_override(sync.connection, sync.limits, &code, &text))
+        self.sync(ErrorCode::Internal, move |sync| {
+            delete_override(sync.connection, &code, &text)?;
+            mutate_published(sync.published, |overlay| {
+                overlay.remove_override(&code, &text);
+            });
+            Ok(())
+        })
     }
 
     /// Removes every stored candidate override.
     pub fn clear_all_overrides(&self) -> Result<(), YivacyError> {
-        self.sync_reload(move |sync| clear_overrides(sync.connection, sync.limits))
+        self.sync(ErrorCode::Internal, move |sync| {
+            clear_overrides(sync.connection)?;
+            mutate_published(sync.published, UserOverlay::clear_overrides);
+            Ok(())
+        })
     }
 
     /// Lists one bounded page of stored candidate overrides.
@@ -307,7 +343,13 @@ impl LearningStore {
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        self.sync_reload(move |sync| clear_user_rows(sync.connection, sync.limits, scope))
+        self.sync(ErrorCode::Internal, move |sync| {
+            clear_user_rows(sync.connection, scope)?;
+            mutate_published(sync.published, |overlay| {
+                overlay.clear_scope(scope);
+            });
+            Ok(())
+        })
     }
 
     /// Atomically unions a validated backup with the committed local data.
@@ -316,15 +358,6 @@ impl LearningStore {
         export.validate_with_limits(&self.limits)?;
         self.sync_and_reload(ErrorCode::Io, move |sync| {
             merge_export(sync.connection, export, &sync.limits)
-        })
-    }
-
-    fn sync_reload(
-        &self,
-        op: impl FnOnce(&mut WriterSync<'_>) -> Result<UserOverlay, YivacyError> + Send + 'static,
-    ) -> Result<(), YivacyError> {
-        self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            op(sync).map(|reloaded| ((), reloaded))
         })
     }
 

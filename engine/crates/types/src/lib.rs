@@ -15,10 +15,9 @@ pub use error::{
 };
 pub use learning::{
     ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer, LearningEvent,
-    LearningSelectionSignal, LearningSink, LearningToken, PhraseLearningMode, ReadingTrie,
-    SHORT_PHRASE_PROMOTION_MAX_CHARS, authoritative_reading, candidate_override_code,
-    learning_phrase_code, lookup_candidate_override, valid_entry_code, valid_reading,
-    with_candidate_code,
+    LearningSink, LearningToken, PhraseLearningMode, ReadingTrie, SHORT_PHRASE_PROMOTION_MAX_CHARS,
+    authoritative_reading, candidate_override_code, learning_phrase_code,
+    lookup_candidate_override, valid_entry_code, valid_reading, with_candidate_code,
 };
 pub use session::{
     Action, Candidate, CandidateActionOutcome, CandidateAttribute, CandidateMetadata,
@@ -28,10 +27,9 @@ pub use session::{
     single_candidate_char, text_unit_len,
 };
 pub use yivacy_rules::{
-    CandidateAction, CandidateNav, CandidateOverride, CandidateOverrideKind, InputMode,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyRoutingContext, KeyStroke,
-    key_codes,
+    CandidateAction, CandidateNav, CandidateOverrideKind, InputMode, KeyCandidateViewport,
+    KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger,
+    KeyModifiers, KeyOutput, KeyPattern, KeyRoutingContext, KeyStroke, key_codes,
 };
 
 #[cfg(test)]

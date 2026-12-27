@@ -16,16 +16,12 @@ use yivacy_rules::PinyinParameters;
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PinyinGraphEdge {
-    /// Inclusive input offset in Unicode scalar values.
-    pub start: usize,
     /// Exclusive input offset in Unicode scalar values.
     pub end: usize,
     /// Canonical target syllable; `None` marks a hard apostrophe boundary.
     pub syllable: Option<&'static str>,
     /// Number of spelling corrections used to produce this syllable.
     pub correction_edits: u8,
-    /// Number of syllables whose spelling was corrected.
-    pub correction_syllables: u8,
     /// Fixed abbreviation, fuzzy, or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True only for a strict syllable prefix at the end of the input.
@@ -39,12 +35,7 @@ pub struct PinyinGraphEdge {
 }
 
 impl PinyinGraphEdge {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal graph edge constructor mirrors edge fields directly"
-    )]
     fn new(
-        start: usize,
         end: usize,
         syllable: Option<&'static str>,
         correction_edits: u8,
@@ -54,11 +45,9 @@ impl PinyinGraphEdge {
         is_abbreviation: bool,
     ) -> Self {
         Self {
-            start,
             end,
             syllable,
             correction_edits,
-            correction_syllables: u8::from(correction_edits > 0),
             match_penalty,
             is_partial,
             is_fuzzy,
@@ -377,7 +366,7 @@ impl PinyinGraph {
                         continue;
                     }
                     let next_corrected_syllables =
-                        corrected_syllables.saturating_add(edge.correction_syllables);
+                        corrected_syllables.saturating_add(u8::from(edge.correction_edits > 0));
                     let next_penalty = penalty.saturating_add(edge.match_penalty);
                     let Some(syllable) = edge.syllable else {
                         if next_edits >= min_edits
@@ -538,7 +527,6 @@ fn build_graph_edges_for_start(
     let mut abbreviation_edges = Vec::new();
     if chars[start] == PINYIN_RULES.syllable_separator {
         edges.push(PinyinGraphEdge::new(
-            start,
             start + 1,
             None,
             0,
@@ -585,7 +573,6 @@ fn build_graph_edges_for_start(
             };
             if let Some(syllable) = intern_syllable(canonical) {
                 edges.push(PinyinGraphEdge::new(
-                    start,
                     end,
                     Some(syllable),
                     correction_edits,
@@ -597,11 +584,10 @@ fn build_graph_edges_for_start(
                 if correction_edits == 0 && rules.fuzzy.is_any_enabled() {
                     for &fuzzy_target in rules.fuzzy_equivalents(syllable) {
                         edges.push(PinyinGraphEdge::new(
-                            start,
                             end,
                             Some(fuzzy_target),
                             0,
-                            rules.fuzzy_penalty_q16,
+                            SpellingRules::FUZZY_PENALTY_Q16,
                             false,
                             true,
                             false,
@@ -615,7 +601,6 @@ fn build_graph_edges_for_start(
             {
                 for &target in targets {
                     abbreviation_edges.push(PinyinGraphEdge::new(
-                        start,
                         end,
                         Some(target),
                         correction_edits,
@@ -633,7 +618,6 @@ fn build_graph_edges_for_start(
             {
                 for &target in targets {
                     edges.push(PinyinGraphEdge::new(
-                        start,
                         end,
                         Some(target),
                         correction_edits,

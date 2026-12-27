@@ -5,7 +5,6 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping, KeyDisposition,
-            KeyEventPhase,
         };
         use yivacy_ipc::engine::{
             CandidateAction, CandidateActionRequest, CandidateOverrideKind,
@@ -26,26 +25,18 @@ macro_rules! yivacy_tests {
         }
 
         impl EngineHost {
-            pub fn new(
-                engine: Engine,
-                pack_id: Option<String>,
-                engine_commit: impl Into<String>,
-            ) -> Self {
+            pub fn new(engine: Engine) -> Self {
                 Self {
                     engine,
-                    pack_id,
-                    engine_commit: engine_commit.into(),
                     session: None,
-                    clients: HashMap::new(),
+                    connections: HashMap::new(),
                     ui_connection: None,
                     pending_ui_target: None,
                     needs_dictionary_guide: false,
                     guide_prompted: false,
                     key_mappings: Vec::new(),
                     key_preflight: Vec::new(),
-                    debug_logging: false,
                     learning: None,
-                    learning_enabled: false,
                     next_query_id: 1,
                     next_snapshot_revision: 1,
                 }
@@ -90,7 +81,11 @@ macro_rules! yivacy_tests {
                 connection: ConnectionId,
                 request: EngineRequest,
             ) -> HostStep {
-                let mut step = self.handle_request(1, connection, pid(), request);
+                self.connections.entry(connection).or_insert(Connection {
+                    pid: pid(),
+                    auth: None,
+                });
+                let mut step = self.handle_request(1, connection, request);
                 let mut all_pushes = std::mem::take(&mut step.pushes);
                 let mut all_closes = std::mem::take(&mut step.close_connections);
                 let mut spawn_ui = step.spawn_ui;
@@ -207,7 +202,6 @@ macro_rules! yivacy_tests {
         fn key_event(virtual_key: u16, unicode: Option<char>) -> KeyRouteRequest {
             KeyRouteRequest {
                 left_context: None,
-                phase: KeyEventPhase::Down,
                 stroke: KeyStroke {
                     virtual_key,
                     unicode,
@@ -251,15 +245,15 @@ macro_rules! yivacy_tests {
             let _ = host.handle(1, EngineRequest::Attach);
         }
 
-        fn attached_host(label: &str) -> EngineHost {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, label)
+        fn attached_host(_label: &str) -> EngineHost {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                 .with_key_mappings(test_key_mappings());
             attach_tsf(&mut host);
             host
         }
 
-        fn ui_host(label: &str) -> EngineHost {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, label)
+        fn ui_host(_label: &str) -> EngineHost {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                 .with_key_mappings(test_key_mappings());
             let _ = host.handle(2, hello_ui());
             attach_tsf(&mut host);
@@ -333,7 +327,7 @@ macro_rules! yivacy_tests {
             use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
             use yivacy_ipc::engine::key_codes::{VK_OEM_4, VK_OEM_6, VK_OEM_7};
             use yivacy_ipc::engine::KeyModifiers;
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "brackets")
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                 .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], true));
             attach_tsf(&mut host);
             let key = |vk| EngineRequest::RouteKeyEvent(key_event(vk, None));
@@ -371,7 +365,7 @@ macro_rules! yivacy_tests {
             use yivacy_ipc::engine::key_codes::VK_OEM_4;
             for renderer in [None, Some(CandidatePresentation::Hidden),
                 Some(CandidatePresentation::Custom), Some(CandidatePresentation::Host)] {
-                let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "hidden-brackets")
+                let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                     .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], true));
                 attach_tsf(&mut host);
                 host.handle(1, route_text('n'));
@@ -403,7 +397,7 @@ macro_rules! yivacy_tests {
                         DictionaryEntry::from_syllables("你", ["ni"], 2000),
                         DictionaryEntry::from_syllables("拟", ["ni"], 1000),
                     ]);
-                    let mut host = EngineHost::new(Engine::with_dictionary(dict), None, "hidden-selection")
+                    let mut host = EngineHost::new(Engine::with_dictionary(dict))
                         .with_key_mappings(build_key_mappings(&[], shortcuts, false));
                     attach_tsf(&mut host);
                     host.handle(1, route_text('n'));
@@ -432,7 +426,7 @@ macro_rules! yivacy_tests {
         fn brackets_page_in_the_custom_window_only_while_visible() {
             use yivacy_host::key_mappings::{PagingShortcut, build_key_mappings};
             use yivacy_ipc::engine::key_codes::VK_OEM_6;
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "ui-brackets")
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                 .with_key_mappings(build_key_mappings(&[], &[PagingShortcut::Brackets], false));
             attach_tsf(&mut host);
             host.handle(2, hello_ui());
@@ -548,10 +542,10 @@ macro_rules! yivacy_tests {
             let _ = host.handle(1, presentation(10, 20, true));
 
             // First key starts a query; the next key does not queue a concurrent job.
-            let mut step = host.handle_request(10, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(10, 1, route_text('n'));
             let work1 = step.work.take().expect("first query scheduled");
             assert!(host
-                .handle_request(11, 1, pid(), route_text('i'))
+                .handle_request(11, 1, route_text('i'))
                 .work
                 .is_none());
 
@@ -568,7 +562,6 @@ macro_rules! yivacy_tests {
             let select = host.handle_request(
                 0,
                 2,
-                pid(),
                 EngineRequest::UiSelect {
                     candidate_id: cand_id,
                     snapshot_revision: rev,
@@ -590,7 +583,6 @@ macro_rules! yivacy_tests {
             let stale = host.handle_request(
                 0,
                 2,
-                pid(),
                 EngineRequest::UiSelect {
                     candidate_id: cand_id,
                     snapshot_revision: rev,
@@ -631,10 +623,10 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn hello_gate_session_takeover_open_settings_and_shutdown_work() {
-            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "commit-1")
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()))
                 .with_key_mappings(test_key_mappings());
-            host.debug_logging = true;
 
+            host.connect(1, pid());
             assert_eq!(
                 host.handle(1, EngineRequest::Attach),
                 error(error_code::HELLO_REQUIRED)
@@ -642,7 +634,6 @@ macro_rules! yivacy_tests {
             let EngineResponse::Hello(hello) = host.handle(1, hello_tsf()) else {
                 panic!("expected Hello");
             };
-            assert!(hello.debug_logging);
             assert_eq!(hello.key_preflight.len(), test_key_mappings().len());
             assert!(matches!(host.handle(2, hello_tsf()), EngineResponse::Hello(_)));
 
@@ -699,7 +690,6 @@ macro_rules! yivacy_tests {
             let restart_only = host.handle_request(
                 10,
                 3,
-                pid(),
                 EngineRequest::Shutdown { include_ui: false },
             );
             assert!(restart_only.shutdown);
@@ -712,7 +702,6 @@ macro_rules! yivacy_tests {
             let full_stop = host.handle_request(
                 0,
                 1,
-                pid(),
                 EngineRequest::Shutdown { include_ui: true },
             );
             assert!(full_stop.shutdown && full_stop.replies.is_empty());
@@ -935,7 +924,6 @@ macro_rules! yivacy_tests {
                 host.handle_request(
                     0,
                     2,
-                    pid(),
                     EngineRequest::UiCandidateAction(CandidateActionRequest {
                         candidate_id,
                         snapshot_revision,
@@ -1013,7 +1001,6 @@ macro_rules! yivacy_tests {
             let from_tsf = host.handle_request(
                 0,
                 1,
-                pid(),
                 EngineRequest::UiCandidateAction(CandidateActionRequest {
                     candidate_id: candidate.id,
                     snapshot_revision: adjusted.revision,
@@ -1090,21 +1077,20 @@ macro_rules! yivacy_tests {
             let mut step = host.handle_request(
                 10,
                 1,
-                pid(),
                 EngineRequest::RouteKeyEvent(first_key),
             );
             let work1 = step.work.take().expect("first query scheduled");
 
             // A rapid second key cancels work1 and advances the session revision.
             assert!(host
-                .handle_request(11, 1, pid(), route_text('i'))
+                .handle_request(11, 1, route_text('i'))
                 .work
                 .is_none());
 
             // Space while stale work1 is in flight defers instead of computing sync and drops host context.
             let mut space = key_event(VK_SPACE, Some(' '));
             space.left_context = Some("must not survive deferral".into());
-            let step = host.handle_request(12, 1, pid(), EngineRequest::RouteKeyEvent(space));
+            let step = host.handle_request(12, 1, EngineRequest::RouteKeyEvent(space));
             assert!(step.replies.is_empty() && step.work.is_none());
             let Some(DeferredRequest::Key { route: deferred, .. }) =
                 host.session.as_ref().unwrap().deferred_keys.front()
@@ -1130,12 +1116,11 @@ macro_rules! yivacy_tests {
 
             // A deferred key still replies when the current-revision query fails.
             attach_tsf(&mut host);
-            let mut step = host.handle_request(20, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(20, 1, route_text('n'));
             let work = step.work.take().expect("query scheduled");
             let step = host.handle_request(
                 21,
                 1,
-                pid(),
                 EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             assert!(step.replies.is_empty());
@@ -1151,12 +1136,11 @@ macro_rules! yivacy_tests {
 
             // Disconnect fails a deferred key with NO_ACTIVE_SESSION.
             attach_tsf(&mut host);
-            let mut step = host.handle_request(30, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(30, 1, route_text('n'));
             let _ = step.work.take().expect("query scheduled");
             let deferred = host.handle_request(
                 31,
                 1,
-                pid(),
                 EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             assert!(deferred.replies.is_empty());
@@ -1168,15 +1152,14 @@ macro_rules! yivacy_tests {
 
             // Detach fails the deferred key and still acknowledges the detach.
             attach_tsf(&mut host);
-            let mut step = host.handle_request(40, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(40, 1, route_text('n'));
             let _ = step.work.take().expect("query scheduled");
             let _ = host.handle_request(
                 41,
                 1,
-                pid(),
                 EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
-            let detached = host.handle_request(42, 1, pid(), EngineRequest::Detach);
+            let detached = host.handle_request(42, 1, EngineRequest::Detach);
             assert_eq!(
                 detached.replies,
                 [
@@ -1192,26 +1175,26 @@ macro_rules! yivacy_tests {
             let _ = host.handle(1, presentation(10, 20, true));
 
             // Type "ni": work1 starts for "n", "i" cancels work1 and stays coalesced.
-            let mut step = host.handle_request(10, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(10, 1, route_text('n'));
             let work1 = step.work.take().expect("query for n");
             let rev_n = work1.query.revision();
-            let step_i = host.handle_request(11, 1, pid(), route_text('i'));
+            let step_i = host.handle_request(11, 1, route_text('i'));
             assert!(step_i.work.is_none());
             assert!(work1.query.is_cancelled());
 
             // Press Space, then immediately type "hao" and a second Space.
             // Every subsequent key MUST wait behind the first Space in FIFO order.
             assert!(host
-                .handle_request(12, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .handle_request(12, 1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
                 .replies
                 .is_empty());
             for (req_id, ch) in [(13, 'h'), (14, 'a'), (15, 'o')] {
-                let queued = host.handle_request(req_id, 1, pid(), route_text(ch));
+                let queued = host.handle_request(req_id, 1, route_text(ch));
                 assert!(queued.replies.is_empty(), "key {ch} jumped ahead of Space");
                 assert!(queued.work.is_none());
             }
             assert!(host
-                .handle_request(16, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .handle_request(16, 1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
                 .replies
                 .is_empty());
 
@@ -1252,10 +1235,10 @@ macro_rules! yivacy_tests {
             let _ = host.handle(1, presentation(10, 20, true));
 
             // Rapid typing "nihao" followed by continuous backspaces to "ni".
-            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(1, 1, route_text('n'));
             let stale_n = step.work.take().expect("initial query");
             for (req_id, ch) in [(2, 'i'), (3, 'h'), (4, 'a'), (5, 'o')] {
-                let s = host.handle_request(req_id, 1, pid(), route_text(ch));
+                let s = host.handle_request(req_id, 1, route_text(ch));
                 assert!(s.work.is_none());
                 assert_eq!(s.replies.len(), 1);
             }
@@ -1263,7 +1246,6 @@ macro_rules! yivacy_tests {
                 let s = host.handle_request(
                     req_id,
                     1,
-                    pid(),
                     EngineRequest::RouteKeyEvent(key_event(0x08, None)),
                 );
                 assert!(s.work.is_none());
@@ -1274,14 +1256,14 @@ macro_rules! yivacy_tests {
             }
 
             // Cancel and immediately retype "hao" before stale_n finishes.
-            let cancel_step = host.handle_request(9, 1, pid(), EngineRequest::Cancel);
+            let cancel_step = host.handle_request(9, 1, EngineRequest::Cancel);
             assert!(matches!(
                 cancel_step.replies.as_slice(),
                 [(_, EngineResponse::Update(edit))] if edit.end_composition
             ));
             let _ = host.handle(1, presentation(10, 20, true));
             for (req_id, ch) in [(10, 'h'), (11, 'a'), (12, 'o')] {
-                let s = host.handle_request(req_id, 1, pid(), route_text(ch));
+                let s = host.handle_request(req_id, 1, route_text(ch));
                 assert!(s.work.is_none());
             }
 
@@ -1294,15 +1276,15 @@ macro_rules! yivacy_tests {
             assert_eq!(snapshot.candidates[0].text, "好");
 
             // Deferred Space followed by Cancel must execute Space first, then Cancel.
-            let _ = host.handle_request(19, 1, pid(), EngineRequest::Cancel);
-            let mut s = host.handle_request(20, 1, pid(), route_text('n'));
+            let _ = host.handle_request(19, 1, EngineRequest::Cancel);
+            let mut s = host.handle_request(20, 1, route_text('n'));
             let work_n = s.work.take().expect("query for n");
             assert!(host
-                .handle_request(21, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .handle_request(21, 1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
                 .replies
                 .is_empty());
             assert!(host
-                .handle_request(22, 1, pid(), EngineRequest::Cancel)
+                .handle_request(22, 1, EngineRequest::Cancel)
                 .replies
                 .is_empty());
             let done = host.finish_query(work_n.owner, work_n.query_id, work_n.query.run());
@@ -1320,10 +1302,10 @@ macro_rules! yivacy_tests {
         #[test]
         fn deferred_space_retries_same_revision_cancel_once_without_looping() {
             let mut host = attached_host("retry-once");
-            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(1, 1, route_text('n'));
             let work1 = step.work.take().expect("initial query");
             assert!(host
-                .handle_request(2, 1, pid(), EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
+                .handle_request(2, 1, EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))))
                 .replies
                 .is_empty());
 
@@ -1343,15 +1325,14 @@ macro_rules! yivacy_tests {
         #[test]
         fn commit_candidate_respects_deferred_fifo_order_and_disconnect() {
             let mut host = attached_host("commit-fifo");
-            let mut step = host.handle_request(1, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(1, 1, route_text('n'));
             let work1 = step.work.take().expect("initial query");
-            let stale_id = host.handle_request(2, 1, pid(), route_text('i'));
+            let stale_id = host.handle_request(2, 1, route_text('i'));
             assert!(stale_id.work.is_none());
             assert!(host
                 .handle_request(
                     3,
                     1,
-                    pid(),
                     EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
                 )
                 .replies
@@ -1361,7 +1342,6 @@ macro_rules! yivacy_tests {
             let commit_step = host.handle_request(
                 4,
                 1,
-                pid(),
                 EngineRequest::CommitCandidate { candidate_id: 1 },
             );
             assert!(commit_step.replies.is_empty());
@@ -1385,18 +1365,16 @@ macro_rules! yivacy_tests {
             );
 
             // Disconnect fails a deferred CommitCandidate with NO_ACTIVE_SESSION.
-            let mut step = host.handle_request(10, 1, pid(), route_text('n'));
+            let mut step = host.handle_request(10, 1, route_text('n'));
             let _ = step.work.take().expect("query scheduled");
             let _ = host.handle_request(
                 11,
                 1,
-                pid(),
                 EngineRequest::RouteKeyEvent(key_event(VK_SPACE, Some(' '))),
             );
             let _ = host.handle_request(
                 12,
                 1,
-                pid(),
                 EngineRequest::CommitCandidate { candidate_id: 1 },
             );
             let disconnected = host.disconnect(1);
@@ -1441,7 +1419,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn prepare_query_failure_marks_revision_failed_and_drains_deferred_keys() {
             let mut host = attached_host("prepare-fail");
-            let _ = host.handle_request(1, 1, pid(), route_text('n'));
+            let _ = host.handle_request(1, 1, route_text('n'));
             let active = host.session.as_mut().unwrap();
             let rev = active.session.revision();
             active.query_in_flight = None;

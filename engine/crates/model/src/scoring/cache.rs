@@ -2,15 +2,16 @@
 
 use super::{
     BeamModelSettings, HistoryRankKey, entry_shape_flags, function_word_bonus_q16,
-    weighted_user_score_q16,
+    octagram_net_score_q16, weighted_user_score_q16,
 };
 use crate::analysis::SegmentEdge;
 use crate::defaults::{cache_defaults, decoder_defaults};
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_lm::{
     OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
+    octagram_defaults,
 };
 use yivacy_types::{ContextScoreSnapshot, LearnedWord};
 
@@ -61,13 +62,82 @@ pub(crate) const BUCKET_HAS_NON_ASCII: u8 = 1 << 1;
 pub(crate) const BUCKET_HAS_SINGLE_CHAR: u8 = 1 << 2;
 pub(crate) const BUCKET_HAS_MULTI_CHAR: u8 = 1 << 3;
 
+pub(crate) struct StaticRearScores {
+    /// Stores `NON_COLLOCATION_PENALTY` when absent or `<= baseline` for branchless `.max(...)`.
+    pub(crate) raw: Box<[f64]>,
+    pub(crate) q16: Box<[i32]>,
+    pub(crate) suffix_max_q16: Box<[i32]>,
+    pub(crate) max_q16: i32,
+}
+
+impl StaticRearScores {
+    pub(crate) fn build<'a>(
+        model: &OctagramModel,
+        metadata: impl Iterator<Item = &'a PreparedEntryMetadata>,
+    ) -> Self {
+        let baseline = octagram_defaults::NON_COLLOCATION_PENALTY;
+        let (capacity, _) = metadata.size_hint();
+        let mut raw = Vec::with_capacity(capacity);
+        let mut q16 = Vec::with_capacity(capacity);
+        for entry in metadata {
+            let rear_raw = entry
+                .octagram_word()
+                .and_then(|word| model.rear_score_raw(word))
+                .filter(|&value| value > baseline);
+            let net_q16 = rear_raw.map_or(0, |value| octagram_net_score_q16(value).max(0));
+            raw.push(rear_raw.unwrap_or(baseline));
+            q16.push(net_q16);
+        }
+        let mut suffix_max_q16 = vec![0i32; q16.len()];
+        let mut running_rear = 0i32;
+        for index in (0..q16.len()).rev() {
+            running_rear = running_rear.max(q16[index]);
+            suffix_max_q16[index] = running_rear;
+        }
+        let max_q16 = suffix_max_q16.first().copied().unwrap_or(0);
+        Self {
+            raw: raw.into_boxed_slice(),
+            q16: q16.into_boxed_slice(),
+            suffix_max_q16: suffix_max_q16.into_boxed_slice(),
+            max_q16,
+        }
+    }
+}
+
 pub(crate) struct PreparedBeamBucketData {
     pub(crate) key_id: u32,
     pub(crate) entries: Box<[PreparedBeamEntry]>,
+    pub(crate) suffix_max_function_word_bonus_q16: Box<[i32]>,
+    pub(crate) suffix_max_phrase_bonus_q16: Box<[i32]>,
+    pub(crate) suffix_shape_flags: Box<[u8]>,
     pub(crate) max_score_q16: i32,
     pub(crate) max_function_word_bonus_q16: i32,
     pub(crate) max_phrase_bonus_q16: i32,
     pub(crate) shape_flags: u8,
+    pub(crate) has_nonzero_phrase_bonus: bool,
+    pub(crate) default_max_edge_entries: usize,
+    rear: OnceLock<StaticRearScores>,
+}
+
+impl PreparedBeamBucketData {
+    pub(crate) fn ensure_rear_scores(&self, model: &OctagramModel) -> &StaticRearScores {
+        self.rear.get_or_init(|| {
+            StaticRearScores::build(model, self.entries.iter().map(|e| &e.metadata))
+        })
+    }
+
+    pub(crate) fn cached_rear_scores(&self) -> Option<&StaticRearScores> {
+        self.rear.get()
+    }
+
+    pub(crate) fn cached_rear_max_q16(&self) -> Option<i32> {
+        self.rear.get().map(|rear| rear.max_q16)
+    }
+
+    pub(crate) fn all_same_ascii(&self) -> bool {
+        (self.shape_flags & (BUCKET_HAS_ASCII | BUCKET_HAS_NON_ASCII))
+            != (BUCKET_HAS_ASCII | BUCKET_HAS_NON_ASCII)
+    }
 }
 
 pub(crate) type PreparedBeamBucket = Arc<PreparedBeamBucketData>;
@@ -277,10 +347,16 @@ impl PreparedEntryCache {
                     Arc::new(PreparedBeamBucketData {
                         key_id: 0,
                         entries: Box::default(),
+                        suffix_max_function_word_bonus_q16: Box::default(),
+                        suffix_max_phrase_bonus_q16: Box::default(),
+                        suffix_shape_flags: Box::default(),
                         max_score_q16: i32::MIN,
                         max_function_word_bonus_q16: 0,
                         max_phrase_bonus_q16: 0,
                         shape_flags: 0,
+                        has_nonzero_phrase_bonus: false,
+                        default_max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
+                        rear: OnceLock::new(),
                     })
                 });
             return Arc::clone(&EMPTY);
@@ -295,28 +371,53 @@ impl PreparedEntryCache {
 
         let entries =
             prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
-        let mut max_score_q16 = i32::MIN;
-        let mut max_function_word_bonus_q16 = 0i32;
-        let mut max_phrase_bonus_q16 = 0i32;
-        let mut shape_flags = 0u8;
-        for row in &entries {
-            max_score_q16 = max_score_q16.max(row.metadata.score_q16());
-            max_function_word_bonus_q16 =
-                max_function_word_bonus_q16.max(row.metadata.function_word_bonus_q16());
-            max_phrase_bonus_q16 = max_phrase_bonus_q16.max(row.metadata.phrase_bonus_q16());
-            shape_flags |= row.metadata.shape_flags();
+        let len = entries.len();
+        let mut suffix_max_function_word_bonus_q16 = vec![0i32; len];
+        let mut suffix_max_phrase_bonus_q16 = vec![0i32; len];
+        let mut suffix_shape_flags = vec![0u8; len];
+        let mut running_bonus = 0i32;
+        let mut running_phrase_bonus = 0i32;
+        let mut running_flags = 0u8;
+        let mut has_nonzero_phrase_bonus = false;
+        for index in (0..len).rev() {
+            let meta = &entries[index].metadata;
+            let phrase_bonus_q16 = meta.phrase_bonus_q16();
+            has_nonzero_phrase_bonus |= phrase_bonus_q16 != 0;
+            running_bonus = running_bonus.max(meta.function_word_bonus_q16());
+            running_phrase_bonus = running_phrase_bonus.max(phrase_bonus_q16.max(0));
+            running_flags |= meta.shape_flags();
+            suffix_max_function_word_bonus_q16[index] = running_bonus;
+            suffix_max_phrase_bonus_q16[index] = running_phrase_bonus;
+            suffix_shape_flags[index] = running_flags;
         }
+        let max_score_q16 = entries
+            .first()
+            .map_or(i32::MIN, |row| row.metadata.score_q16());
+        let max_function_word_bonus_q16 = suffix_max_function_word_bonus_q16
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let max_phrase_bonus_q16 = suffix_max_phrase_bonus_q16.first().copied().unwrap_or(0);
+        let shape_flags = suffix_shape_flags.first().copied().unwrap_or(0);
+        let default_max_edge_entries = resolve_plain_max_edge_entries(&entries, settings);
         #[cfg(feature = "benchmark-timings")]
         {
-            self.prepared_rows += entries.len();
+            self.prepared_rows += len;
         }
         let bucket: PreparedBeamBucket = Arc::new(PreparedBeamBucketData {
             key_id: key,
             entries: entries.into_boxed_slice(),
+            suffix_max_function_word_bonus_q16: suffix_max_function_word_bonus_q16
+                .into_boxed_slice(),
+            suffix_max_phrase_bonus_q16: suffix_max_phrase_bonus_q16.into_boxed_slice(),
+            suffix_shape_flags: suffix_shape_flags.into_boxed_slice(),
             max_score_q16,
             max_function_word_bonus_q16,
             max_phrase_bonus_q16,
             shape_flags,
+            has_nonzero_phrase_bonus,
+            default_max_edge_entries,
+            rear: OnceLock::new(),
         });
         if self.buckets.len() < cache_defaults::MAX_PREPARED_BUCKETS {
             self.buckets.insert(key, Arc::clone(&bucket));
@@ -325,14 +426,34 @@ impl PreparedEntryCache {
     }
 }
 
+fn resolve_plain_max_edge_entries(
+    entries: &[PreparedBeamEntry],
+    settings: &BeamModelSettings,
+) -> usize {
+    let max_edge_entries = settings.max_edge_entries();
+    if max_edge_entries != decoder_defaults::MAX_EDGE_ENTRIES || entries.len() <= max_edge_entries {
+        return max_edge_entries;
+    }
+    let rank16_score = entries[max_edge_entries - 1].metadata.score_q16();
+    let tail_index = decoder_defaults::EXTENDED_EDGE_ENTRIES
+        .min(entries.len())
+        .saturating_sub(1);
+    let tail_score = entries[tail_index].metadata.score_q16();
+    if rank16_score.saturating_sub(tail_score) <= decoder_defaults::EDGE_ENTRY_EXTENSION_GAP_Q16 {
+        decoder_defaults::EXTENDED_EDGE_ENTRIES.min(entries.len())
+    } else {
+        max_edge_entries
+    }
+}
+
 fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
     let is_multi_syllable = edge.syllable_len().is_some_and(|len| len > 1);
     let limit = if is_multi_syllable {
-        settings.max_octagram_multi_syllable_entries
+        settings.max_octagram_multi_syllable_entries()
     } else {
-        settings.max_octagram_single_syllable_entries
+        settings.max_octagram_single_syllable_entries()
     };
-    limit.max(settings.max_edge_entries)
+    limit.max(settings.max_edge_entries())
 }
 
 fn static_entry_order(
@@ -354,10 +475,11 @@ fn prepare_bucket_entries(
     octagram: Option<&OctagramModel>,
     user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> Vec<PreparedBeamEntry> {
-    let plain_bucket_limit = if settings.max_edge_entries == decoder_defaults::MAX_EDGE_ENTRIES {
+    let max_edge_entries = settings.max_edge_entries();
+    let plain_bucket_limit = if max_edge_entries == decoder_defaults::MAX_EDGE_ENTRIES {
         decoder_defaults::EXTENDED_EDGE_ENTRIES
     } else {
-        settings.max_edge_entries
+        max_edge_entries
     };
     let limit = if octagram.is_some() {
         Some(octagram_bucket_limit(edge, settings))

@@ -13,6 +13,7 @@ use crate::candidate_pipe::CandidatePipeEvent;
 use crate::candidate_pipe::{CandidateRouting, RoutingError};
 use crate::error::UiError;
 use crate::settings::UiPreferencesCache;
+use crate::ui_preferences::UiPreferences;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -259,8 +260,15 @@ fn inline_limits(
     Some(limits)
 }
 
+#[tauri::command]
+pub(crate) fn candidate_get_preferences(
+    preferences: State<'_, UiPreferencesCache>,
+) -> UiPreferences {
+    preferences.snapshot()
+}
+
 fn snapshot_should_hide(snapshot: &CandidateSnapshot) -> bool {
-    !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty())
+    !snapshot.visible || snapshot.candidates.is_empty()
 }
 
 fn candidate_visibility_options(
@@ -311,10 +319,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 .and_then(|mut routing| routing.set_server(sender));
             if let Some(revision) = revision {
                 log::debug!("candidate window hidden reason={reason}");
-                if let Ok(window) = candidate_window(&target) {
-                    let _ = hide_popup(&window);
-                }
-                emit_candidate_hide(&target, &current, revision);
+                emit_candidate_hide(&target, &current, revision, true);
             }
         }
         CandidatePipeEvent::Push(push) => route_candidate_push(&target, &current, push),
@@ -437,9 +442,14 @@ fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
     generation
 }
 
-pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
+pub(crate) fn emit_candidate_hide(
+    app: &AppHandle,
+    state: &CandidateState,
+    native_revision: u64,
+    immediate: bool,
+) {
     let update = CandidateStateUpdate {
-        immediate: false,
+        immediate,
         visible: false,
         selectable: false,
         anchor: ScreenRect::default(),

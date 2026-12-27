@@ -5,7 +5,18 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
 };
-use yivacy_ipc::validate_identifier;
+
+/// Maximum length of a bounded identifier.
+pub(crate) const MAX_IDENTIFIER_BYTES: usize = 64;
+
+/// Returns true when an opaque identifier is bounded and path-safe.
+pub(crate) fn validate_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_IDENTIFIER_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DataRoot {

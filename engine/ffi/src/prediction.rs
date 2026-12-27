@@ -1,7 +1,7 @@
 //! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
 use crate::{YivacyEngine, ffi_guard, optional_utf8_str};
-use std::ffi::{CString, c_char};
+use std::ffi::c_char;
 use std::ptr::null;
 use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
 
@@ -26,25 +26,32 @@ pub struct YivacyPredictionListView {
 /// Opaque prediction handle keeping all string and array buffers alive until destroyed.
 pub struct YivacyPrediction {
     view: YivacyPredictionListView,
-    _texts: Box<[CString]>,
+    _strings: Box<[u8]>,
     _items: Box<[YivacyPredictionView]>,
 }
 
 impl YivacyPrediction {
     fn from_predictions(predictions: &[NextPrediction]) -> Result<Self, YivacyError> {
-        let texts: Box<[CString]> = predictions
-            .iter()
-            .map(|prediction| CString::new(prediction.text.as_str()))
-            .collect::<Result<_, _>>()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        // SAFETY: `Box<[T]>` and `CString` keep heap allocations at stable addresses
-        // until `YivacyPrediction` is dropped, and none of the backing buffers are
-        // mutated after construction.
-        let items: Box<[YivacyPredictionView]> = texts
-            .iter()
+        let total_bytes: usize = predictions.iter().map(|p| p.text.len() + 1).sum();
+        let mut arena = Vec::with_capacity(total_bytes);
+        let mut offsets = Vec::with_capacity(predictions.len());
+        for prediction in predictions {
+            if prediction.text.as_bytes().contains(&0) {
+                return Err(YivacyError::new(ErrorCode::Internal));
+            }
+            offsets.push(arena.len());
+            arena.extend_from_slice(prediction.text.as_bytes());
+            arena.push(0);
+        }
+        let strings = arena.into_boxed_slice();
+        let base = strings.as_ptr();
+        // SAFETY: Every recorded offset lies strictly inside `strings` (ending with a NUL byte),
+        // and `Box<[u8]>` keeps the heap allocation at a stable address until drop.
+        let items: Box<[YivacyPredictionView]> = offsets
+            .into_iter()
             .zip(predictions)
-            .map(|(text, prediction)| YivacyPredictionView {
-                text: text.as_ptr(),
+            .map(|(offset, prediction)| YivacyPredictionView {
+                text: unsafe { base.add(offset).cast::<c_char>() },
                 logit: prediction.logit,
             })
             .collect();
@@ -58,7 +65,7 @@ impl YivacyPrediction {
                 predictions: predictions_ptr,
                 count: items.len(),
             },
-            _texts: texts,
+            _strings: strings,
             _items: items,
         })
     }

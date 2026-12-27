@@ -314,6 +314,7 @@ macro_rules! yivacy_tests {
     };
     (store) => {
         use super::*;
+        use crate::ui_preferences::CandidateTagConfig;
 
         #[test]
         fn candidate_store_reloads_published_changes_from_an_independent_writer() {
@@ -337,11 +338,10 @@ macro_rules! yivacy_tests {
                 })
                 .unwrap();
             assert_eq!(reader.snapshot(), initial);
-            let (old, new) = reader.reload().unwrap();
-            assert_eq!(old, initial);
-            assert_eq!(new, ui_preferences::load(&root));
-            assert_eq!(reader.candidate_ui(), ui);
-            assert_eq!(reader.candidate_tags(), tags);
+            let next = reader.reload().unwrap();
+            assert_eq!(next, ui_preferences::load(&root));
+            assert_eq!(next.candidate_ui, ui);
+            assert_eq!(next.candidate_tags, tags);
             assert!(reader.reload().is_none());
         }
 

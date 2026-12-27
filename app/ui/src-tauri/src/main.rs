@@ -174,8 +174,7 @@ fn main() {
                 candidate_menu::candidate_menu_ready,
                 candidate_menu::candidate_menu_size,
                 candidate_window::candidate_finish_exit,
-                settings::commands::candidate_get_ui_config,
-                settings::commands::candidate_get_tags,
+                candidate_window::candidate_get_preferences,
             ])
             .setup(move |app| {
                 #[cfg(windows)]
@@ -215,6 +214,7 @@ fn main() {
                                     &candidate_app,
                                     &candidate_state,
                                     revision,
+                                    false,
                                 );
                             }
                         }

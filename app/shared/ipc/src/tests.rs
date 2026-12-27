@@ -244,7 +244,6 @@ macro_rules! yivacy_tests {
         fn route_key_host_context_round_trips_without_entering_debug_output() {
             let mut route = KeyRouteRequest {
                 stroke: KeyStroke::default(),
-                phase: KeyEventPhase::Down,
                 context: KeyRoutingContext::default(),
                 left_context: None,
             };
@@ -327,11 +326,9 @@ macro_rules! yivacy_tests {
                 disposition: KeyDisposition::PassThrough,
                 effect: None,
                 edit: Some(edit),
-                awaits_release: true,
                 guide_triggered: true,
             }));
             round_trip(EngineResponse::Hello(EngineHello {
-                debug_logging: true,
                 needs_dictionary_guide: true,
                 key_preflight: vec![KeyPreflightRule {
                     key: KeyPattern {
@@ -368,8 +365,6 @@ macro_rules! yivacy_tests {
                 decode_engine_request(&vec![0u8; crate::MAX_REQUEST_BYTES + 1]).unwrap_err(),
                 ProtocolErrorCode::RequestTooLarge
             );
-            assert!(crate::validate_identifier("tsf-2a_1"));
-            assert!(!crate::validate_identifier("UPPER"));
 
             for action in [
                 CandidateAction::Block,

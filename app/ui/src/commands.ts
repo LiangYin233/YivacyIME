@@ -1,10 +1,11 @@
 import type {
   AbbreviationPresetId, CandidateActionKind, CandidateAppendEvent, CandidateIntent,
-  CandidateMenuTarget, CandidateOverridePage, CandidateSnapshot, CandidateStateEvent,
-  CandidateTagConfig, CandidateUiConfig, CandidateViewport, CandidateWindowLimits, ConfigIssue,
-  EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId,
-  SettingsSection, SettingsState, ToggleShortcutKeyId, UserDictionaryLayer,
-  UserContextBigramPage, UserDataMergeReport, UserDictionaryPage, UserDictionarySort,
+  CandidateMenuTarget, CandidateOverridePage, CandidatePreferences, CandidateSnapshot,
+  CandidateStateEvent, CandidateTagConfig, CandidateUiConfig, CandidateViewport,
+  CandidateWindowLimits, ConfigIssue, EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig,
+  GuideExternalLink, PagingShortcutId, SettingsSection, SettingsState, ToggleShortcutKeyId,
+  UserContextBigramPage, UserDataMergeReport, UserDictionaryLayer, UserDictionaryPage,
+  UserDictionarySort,
 } from "./types";
 
 type SettingsUpdate = Omit<SettingsState, "dictionaries">
@@ -52,14 +53,12 @@ type SettingsCommands = {
   settings_open_data_directory: Command<undefined, string>;
   settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;
   settings_take_pending_section: Command<undefined, SettingsSection | null>;
-  candidate_get_ui_config: Command<undefined, CandidateUiConfig>;
-  candidate_get_tags: Command<undefined, CandidateTagConfig>;
   settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;
 };
 
 export type CandidateCommands = {
   candidate_select: { candidateId: number; snapshotRevision: number };
-  candidate_menu_open: { target: CandidateMenuTarget };
+  candidate_menu_open: { candidateId: number; snapshotRevision: number; anchorX: number; anchorY: number };
   candidate_menu_ready: undefined;
   candidate_menu_size: { menuId: number; width: number; height: number };
   candidate_action: { candidateId: number; snapshotRevision: number; action: CandidateActionKind };
@@ -77,8 +76,7 @@ export type TauriEvents = {
   "candidate-state": CandidateStateEvent;
   "candidate-intent": CandidateIntent;
   "candidate-display-changed": CandidateWindowLimits | null;
-  "candidate-ui-changed": CandidateUiConfig;
-  "candidate-tags-changed": CandidateTagConfig;
+  "candidate-preferences-changed": CandidatePreferences;
   "candidate-menu-open": CandidateMenuTarget;
   "settings-navigate": SettingsSection;
   "settings-visibility": boolean;

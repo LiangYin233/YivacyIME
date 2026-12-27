@@ -5,9 +5,7 @@ use crate::settings::abbreviations::{self, AbbreviationPreset};
 use crate::settings::dictionaries::discover_dictionaries;
 use crate::settings::octagram::discover_octagram_model;
 use crate::settings::{SettingsChange, SettingsState, dictionaries, octagram};
-use crate::ui_preferences::{
-    self, CandidateLayout, CandidateTagConfig, CandidateUiConfig, UiPreferences,
-};
+use crate::ui_preferences::{self, CandidateLayout, UiPreferences};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleModifier};
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineConfig, RuntimeConfig as StoredRuntimeConfig,
@@ -41,14 +39,6 @@ impl UiPreferencesCache {
         Self { root, current }
     }
 
-    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
-        self.read(|preferences| preferences.candidate_ui.clone())
-    }
-
-    pub(crate) fn candidate_tags(&self) -> CandidateTagConfig {
-        self.read(|preferences| preferences.candidate_tags)
-    }
-
     /// Fade-out duration of the candidate window, read without copying the palette.
     pub(crate) fn candidate_exit_ms(&self) -> u16 {
         self.read(|preferences| preferences.candidate_ui.exit_ms)
@@ -59,7 +49,6 @@ impl UiPreferencesCache {
         self.read(|preferences| preferences.candidate_ui.layout)
     }
 
-    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> UiPreferences {
         self.read(UiPreferences::clone)
     }
@@ -73,7 +62,7 @@ impl UiPreferencesCache {
         read(&preferences)
     }
 
-    pub(crate) fn reload(&self) -> Option<(UiPreferences, UiPreferences)> {
+    pub(crate) fn reload(&self) -> Option<UiPreferences> {
         let next = ui_preferences::load(&self.root);
         let mut guard = self
             .current
@@ -82,8 +71,8 @@ impl UiPreferencesCache {
         if next == *guard {
             return None;
         }
-        let previous = std::mem::replace(&mut *guard, next.clone());
-        Some((previous, next))
+        *guard = next.clone();
+        Some(next)
     }
 }
 

@@ -164,25 +164,16 @@ export type CandidateMenuTarget = {
   user_entry: boolean;
   /** True while the candidate is pinned to the front of every list. */
   pinned: boolean;
-  /** Center of the candidate card, in the candidate window's CSS pixels. */
-  anchor_x: number;
-  anchor_y: number;
   /** Longest side the menu may use, in menu page pixels; the native side fills both. */
-  max_width?: number;
-  max_height?: number;
+  max_width: number;
+  max_height: number;
   /** Identifies this opening, echoed back with the measured menu size. */
-  menu_id?: number;
+  menu_id: number;
 };
 
 export type EngineRuntimeStatus = {
   engine_version: string;
-  engine_commit: string;
   dictionary_size: number;
-  session_count: number;
-  learning_available: boolean;
-  learning_accepted: number;
-  learning_persisted: number;
-  learning_pending: number;
 };
 
 export type CandidateColors = {
@@ -195,6 +186,11 @@ export type CandidateColors = {
 };
 
 export type CandidateLayout = "horizontal" | "vertical";
+
+export type CandidatePreferences = {
+  candidate_ui: CandidateUiConfig;
+  candidate_tags: CandidateTagConfig;
+};
 
 export type CandidateUiConfig = {
   layout: CandidateLayout;

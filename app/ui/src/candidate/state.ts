@@ -106,24 +106,39 @@ export function initialCandidateState(): CandidateAppState {
   };
 }
 
-function hasVisibleContent(snapshot: CandidateSnapshot, phase: SurfacePhase): boolean {
-  return snapshot.visible
-    && (snapshot.candidates.length > 0 || (!snapshot.selectable && phase !== "hidden"));
+function hasVisibleContent(snapshot: CandidateSnapshot): boolean {
+  return snapshot.visible && snapshot.candidates.length > 0;
+}
+
+function applyStateUpdate(
+  snapshot: CandidateSnapshot,
+  stateUpdate: CandidateStateUpdate,
+  nativeRevision: number,
+): CandidateSnapshot {
+  return {
+    ...snapshot,
+    visible: stateUpdate.visible,
+    selectable: stateUpdate.selectable,
+    anchor: stateUpdate.anchor,
+    native_revision: nativeRevision,
+  };
 }
 
 function transitionVisibility(
   state: CandidateAppState,
   snapshot: CandidateSnapshot,
-): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "geometryEpoch" | "appliedGeometryResetEpoch"> & { hasContent: boolean } {
-  const hasContent = hasVisibleContent(snapshot, state.phase);
+  immediate = false,
+): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "activePresentation" | "geometryEpoch" | "appliedGeometryResetEpoch"> & { hasContent: boolean } {
+  const hasContent = hasVisibleContent(snapshot);
   const phase: SurfacePhase = hasContent
     ? (state.phase === "exiting" ? "shown" : state.phase)
-    : (state.phase === "hidden" ? "hidden" : "exiting");
+    : (immediate || state.phase === "hidden" ? "hidden" : "exiting");
   return {
     phase,
     hasContent,
-    hideGeneration: hasContent ? null : state.hideGeneration,
+    hideGeneration: hasContent || (immediate && phase === "hidden") ? null : state.hideGeneration,
     exitedGeneration: phase === "hidden" ? state.exitedGeneration : null,
+    activePresentation: phase === "hidden" ? null : state.activePresentation,
     geometryEpoch: state.geometryEpoch + 1,
     appliedGeometryResetEpoch: hasContent
       ? state.appliedGeometryResetEpoch
@@ -171,8 +186,10 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
       const incomingRevision = incoming.native_revision ?? 0;
       let resolvedLimits = incoming.limits ?? null;
       let resolvedHideGen = incoming.hide_generation ?? null;
+      let immediate = false;
       if (state.pendingState && state.pendingState.native_revision > incomingRevision) {
-        next = { ...next, ...state.pendingState.state, native_revision: state.pendingState.native_revision };
+        immediate = state.pendingState.state.immediate === true;
+        next = applyStateUpdate(next, state.pendingState.state, state.pendingState.native_revision);
         if (state.pendingState.limits !== undefined && state.pendingState.limits !== null) {
           resolvedLimits = state.pendingState.limits;
         }
@@ -189,7 +206,7 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
           };
         }
       }
-      const { hasContent, ...vis } = transitionVisibility(state, next);
+      const { hasContent, ...vis } = transitionVisibility(state, next, immediate);
       const preserveNavigation = hasContent && next.candidates.length > 0 && !next.selectable && state.phase !== "hidden";
       return {
         ...state,
@@ -240,8 +257,8 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
       const anchorChanged = !sameCandidateAnchor(current.anchor, stateUpdate.anchor);
       const nextLimits = updateCandidateWindowLimits(state.windowLimits, limits ?? null);
       const limitsChanged = nextLimits !== state.windowLimits;
-      const next: CandidateSnapshot = { ...current, ...stateUpdate, native_revision: nativeRevision };
-      const { hasContent, ...vis } = transitionVisibility(state, next);
+      const next: CandidateSnapshot = applyStateUpdate(current, stateUpdate, nativeRevision);
+      const { hasContent, ...vis } = transitionVisibility(state, next, stateUpdate.immediate === true);
       const keepSurface = hasContent && next.candidates.length > 0;
       return {
         ...state,
@@ -345,7 +362,7 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
     }
 
     case "surface_applied": {
-      if (state.phase === "hidden" && !hasVisibleContent(state.snapshot, state.phase)) return state;
+      if (state.phase === "hidden" && !hasVisibleContent(state.snapshot)) return state;
       const entering = state.phase === "hidden";
       return {
         ...state,

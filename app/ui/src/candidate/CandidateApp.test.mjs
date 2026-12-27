@@ -51,10 +51,12 @@ async function withApp({ uiConfig = {}, handler, rect, setup } = {}, run) {
     invokeHandler: async (cmd, args) => {
       const result = await handler?.(cmd, args);
       if (result !== undefined) return result;
-      if (cmd === "candidate_get_ui_config") {
-        return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10, ...uiConfig };
+      if (cmd === "candidate_get_preferences") {
+        return {
+          candidate_ui: { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10, ...uiConfig },
+          candidate_tags: { gram: true, user: true, onnx: true, correction: true },
+        };
       }
-      if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
       if (cmd === "candidate_content_size") return true;
       if (cmd === "candidate_timing_enabled") return false;
       if (cmd === "get_candidate_snapshot") return null;
@@ -286,16 +288,12 @@ test("CandidateApp gates pointer commits and opens the action menu only after a 
     await mouse(rowFor(11), "mouseover");
     await dwell();
     await flushUi(2);
-    assert.deepEqual(openings().map((call) => call.args.target), [
+    assert.deepEqual(openings().map((call) => call.args), [
       {
-        candidate_id: 11,
-        text: "一",
-        snapshot_revision: 1,
-        actionable: true,
-        user_entry: true,
-        pinned: false,
-        anchor_x: 45,
-        anchor_y: 16,
+        candidateId: 11,
+        snapshotRevision: 1,
+        anchorX: 45,
+        anchorY: 16,
       },
     ]);
 
@@ -310,8 +308,8 @@ test("CandidateApp gates pointer commits and opens the action menu only after a 
     await dwell();
     await flushUi(2);
     assert.equal(openings().length, 2);
-    assert.equal(openings()[1].args.target.actionable, false);
-    assert.equal(openings()[1].args.target.user_entry, false);
+    assert.equal(openings()[1].args.candidateId, 13);
+    assert.equal(openings()[1].args.snapshotRevision, 1);
     await mouse(rowFor(13), "mouseout");
 
     await mouse(rowFor(11), "mouseover");
@@ -340,13 +338,14 @@ test("CandidateApp gates pointer commits and opens the action menu only after a 
 });
 
 test("CandidateApp starts in the saved layout and keeps the highlight across repagination", async () => {
-  const savedAppearance = Promise.withResolvers();
+  const savedPreferences = Promise.withResolvers();
   const vertical = { ...createDefaultCandidateUi(), layout: "vertical", candidates_per_page: 9 };
   const horizontal = { ...vertical, layout: "horizontal" };
+  const defaultTags = { gram: true, user: true, onnx: true, correction: true };
   let delayedResize;
   await withApp({
     handler: async (cmd, args) => {
-      if (cmd === "candidate_get_ui_config") return savedAppearance.promise;
+      if (cmd === "candidate_get_preferences") return savedPreferences.promise;
       if (cmd === "candidate_content_size") {
         return args.height === 91 && delayedResize ? delayedResize.promise : true;
       }
@@ -362,7 +361,10 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
     const sizeCalls = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_content_size");
     const viewports = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_viewport");
     const changeLayout = async (config) => {
-      await act(async () => dom.bridge.emit("candidate-ui-changed", config));
+      await act(async () => dom.bridge.emit("candidate-preferences-changed", {
+        candidate_ui: config,
+        candidate_tags: defaultTags,
+      }));
       await flushUi(4);
     };
 
@@ -374,7 +376,7 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
     assert.equal(primary(), null);
     assert.equal(sizeCalls().length, 0);
 
-    await act(async () => savedAppearance.resolve(vertical));
+    await act(async () => savedPreferences.resolve({ candidate_ui: vertical, candidate_tags: defaultTags }));
     await flushUi(4);
     assert.equal(primary()?.dataset.layout, "vertical");
     assert.equal(primary()?.style.minWidth, "160px");
@@ -415,18 +417,22 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
 });
 
 test("CandidateApp updates tag annotations and system color mode while the window stays open", async () => {
-  const appearance = createDefaultCandidateUi();
-  const initialTags = Promise.withResolvers();
+  const appearance = { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
+  const initialPreferences = Promise.withResolvers();
   let tags;
   let media;
   await withApp({
     uiConfig: appearance,
-    handler: async (cmd) => (cmd === "candidate_get_tags" ? initialTags.promise : undefined),
+    handler: async (cmd) => (cmd === "candidate_get_preferences" ? initialPreferences.promise : undefined),
     setup: (dom) => {
       media = Object.assign(new dom.window.EventTarget(), { matches: false });
       dom.window.matchMedia = () => media;
     },
   }, async ({ dom, primary }) => {
+    await emit(dom, "candidate-preferences-changed", {
+      candidate_ui: appearance,
+      candidate_tags: { gram: false, user: true, onnx: false, correction: true },
+    });
     await emit(dom, "candidate-snapshot", snapshotPayload({
       candidates: [
         { id: 11, text: "一", tags: ["correction", "gram", "onnx", "user"], annotation: "hint" },
@@ -438,10 +444,16 @@ test("CandidateApp updates tag annotations and system color mode while the windo
     assert.deepEqual(annotations(), ["纠错 · user · hint", null]);
 
     tags = { gram: false, user: true, onnx: false, correction: false };
-    await emit(dom, "candidate-tags-changed", tags);
+    await emit(dom, "candidate-preferences-changed", {
+      candidate_ui: appearance,
+      candidate_tags: tags,
+    });
     assert.deepEqual(annotations(), ["user · hint", null]);
 
-    await act(async () => initialTags.resolve({ gram: true, user: true, onnx: true, correction: true }));
+    await act(async () => initialPreferences.resolve({
+      candidate_ui: appearance,
+      candidate_tags: { gram: true, user: true, onnx: true, correction: true },
+    }));
     await flushUi(4);
     assert.deepEqual(annotations(), ["user · hint", null], "late initial tags cannot override live updates");
 

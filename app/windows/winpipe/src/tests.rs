@@ -314,13 +314,7 @@ macro_rules! yivacy_tests {
                         req_id,
                         EngineResponse::Status(EngineStatus {
                             engine_version: "0.14.10".into(),
-                            engine_commit: "abc".into(),
-                            learning_available: true,
-                            learning_accepted: 0,
-                            learning_persisted: 0,
-                            learning_pending: 0,
                             dictionary_size: 1,
-                            session_count: 0,
                             ui_pid: None,
                         }),
                     );

@@ -25,8 +25,8 @@ use yivacy_engine::{
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{
-    CandidateOverride, CandidateOverrideKind, LearningStore, UserDictionaryClearScope,
-    UserDictionaryLayer, UserDictionarySort,
+    CandidateOverrideKind, LearningStore, UserDictionaryClearScope, UserDictionaryLayer,
+    UserDictionarySort,
 };
 
 /// C-compatible local date and time passed from the host clock callback.
@@ -282,28 +282,27 @@ macro_rules! with_learning_store {
 macro_rules! write_json_out {
     ($store:expr, $out:expr, |$handle:ident| $body:expr) => {
         ffi_guard(|| {
-            let store = $store;
             let out = $out;
             if out.is_null() {
                 return Err(YivacyError::new(ErrorCode::InvalidInput));
             }
-            // SAFETY: `out` was verified non-null and the caller guarantees it is writable.
+            // SAFETY: `out` was verified non-null and writable per contract.
             unsafe {
-                *out = std::ptr::null_mut();
+                crate::clear_out(out);
             }
             #[cfg(feature = "user-learning")]
             {
-                let bytes = with_learning_store!(store, |$handle| $body)?;
+                let bytes = with_learning_store!($store, |$handle| $body)?;
                 let buffer = make_json_buffer(bytes);
-                // SAFETY: `out` was verified non-null and writable above.
+                // SAFETY: `out` remains valid and writable per contract.
                 unsafe {
-                    *out = Box::into_raw(Box::new(buffer));
+                    crate::write_optional_boxed_out(out, buffer);
                 }
                 Ok(())
             }
             #[cfg(not(feature = "user-learning"))]
             {
-                if store.is_null() {
+                if $store.is_null() {
                     Err(YivacyError::new(ErrorCode::InvalidHandle))
                 } else {
                     Err(YivacyError::new(ErrorCode::UnsupportedPack))
@@ -534,11 +533,7 @@ pub unsafe extern "C" fn yivacy_learning_store_set_override(
         let _ = (code, text, kind);
         with_learning_store!(store, |s| {
             let kind = parse_override_kind(kind)?;
-            s.set_override(
-                code.to_owned(),
-                text.to_owned(),
-                CandidateOverride::new(kind),
-            )
+            s.set_override(code.to_owned(), text.to_owned(), kind)
         })
     })
 }

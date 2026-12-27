@@ -322,9 +322,10 @@ fn emit_learned_edges<'a>(
                     matched.correction_edits,
                 ) && edge.owned_parts() == Some((learned.code.as_str(), reading))
             }) {
-                if !words.iter().any(|existing_word| {
-                    existing_word.text == learned.text && existing_word.reading == learned.reading
-                }) {
+                if !words
+                    .iter()
+                    .any(|existing_word| existing_word.text == learned.text)
+                {
                     words.push(learned);
                 }
             } else {
@@ -338,7 +339,6 @@ fn emit_learned_edges<'a>(
                     kind,
                     penalty_q16,
                     correction_edits: matched.correction_edits,
-                    correction_syllables: matched.correction_syllables,
                     is_abbreviation: !matched.is_partial && matched.used_abbreviation,
                     is_fuzzy: false,
                     penalize_embedded_ascii: false,
@@ -389,7 +389,8 @@ fn emit_learned_edges<'a>(
 
 fn same_learned_words(left: &[&LearnedWord], right: &[&LearnedWord]) -> bool {
     left.len() == right.len()
-        && left.iter().zip(right).all(|(a, b)| {
-            std::ptr::eq(*a, *b) || (a.text == b.text && a.code == b.code && a.reading == b.reading)
-        })
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| std::ptr::eq(*a, *b) || (a.text == b.text && a.code == b.code))
 }

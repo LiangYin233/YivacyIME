@@ -199,20 +199,18 @@ impl CandidateRouting {
         &self,
         candidate_id: u32,
         snapshot_revision: u64,
-    ) -> Result<&CandidateSnapshot, RoutingError> {
+    ) -> Result<(&CandidateSnapshot, &yivacy_ipc::CandidateItem), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
         if !snapshot.visible || !snapshot.selectable || snapshot_revision != self.snapshot_revision
         {
             return Err(RoutingError::Stale);
         }
-        if !snapshot
+        let item = snapshot
             .candidates
             .iter()
-            .any(|item| item.id == candidate_id)
-        {
-            return Err(RoutingError::Invalid);
-        }
-        Ok(snapshot)
+            .find(|item| item.id == candidate_id)
+            .ok_or(RoutingError::Invalid)?;
+        Ok((snapshot, item))
     }
 
     /// Validates the window's active list before sending selection to `yivacy-server`.
@@ -221,7 +219,7 @@ impl CandidateRouting {
         candidate_id: u32,
         snapshot_revision: u64,
     ) -> Result<(), RoutingError> {
-        let snapshot = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
+        let (snapshot, _) = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiSelect {
             candidate_id,
             snapshot_revision: snapshot.revision,
@@ -235,7 +233,7 @@ impl CandidateRouting {
         snapshot_revision: u64,
         action: CandidateAction,
     ) -> Result<(), RoutingError> {
-        let snapshot = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
+        let (snapshot, _) = self.active_candidate_snapshot(candidate_id, snapshot_revision)?;
         self.send_engine_request(EngineRequest::UiCandidateAction(CandidateActionRequest {
             candidate_id,
             snapshot_revision: snapshot.revision,

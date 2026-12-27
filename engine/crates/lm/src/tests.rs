@@ -247,8 +247,8 @@ macro_rules! yivacy_tests {
             let empty_ctx = split_model.prepare_context_history(&[]);
             assert!(!empty_ctx.has_live_context());
             assert!(split_ctx.has_live_context());
-            assert_eq!(empty_ctx.collocation_bounds_q16().any, 0);
-            let coll_upper = split_ctx.collocation_bounds_q16().any;
+            assert_eq!(empty_ctx.collocation_bounds_q16().any(), 0);
+            let coll_upper = split_ctx.collocation_bounds_q16().any();
             let xiaoye_word = split_model.prepare_word("宵夜");
             let weak_rear_word = split_model.prepare_word("弱尾");
             for (ctx, word) in [
@@ -308,11 +308,11 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(partial_bounds.multi_char, full_bounds.multi_char);
             assert_eq!(
-                partial_bounds.any,
+                partial_bounds.any(),
                 partial_bounds.single_char.max(partial_bounds.multi_char)
             );
             assert_eq!(
-                full_bounds.any,
+                full_bounds.any(),
                 full_bounds.single_char.max(full_bounds.multi_char)
             );
 

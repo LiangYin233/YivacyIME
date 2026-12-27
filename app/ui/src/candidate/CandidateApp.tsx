@@ -3,10 +3,11 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import {
   candidateAppearanceStyle,
   candidateTagKey,
+  DEFAULT_CANDIDATE_TAGS,
   DEFAULT_CANDIDATE_UI,
   formatCandidateAnnotation,
 } from "./appearance";
-import { useCandidateAppearance, useCandidateTags, useSystemColorMode } from "./useCandidateAppearance";
+import { useCandidatePreferences, useSystemColorMode } from "./useCandidateAppearance";
 import {
   hasTauri,
   invokeCandidate,
@@ -91,16 +92,10 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
       if (!row) return;
       const bounds = row.getBoundingClientRect();
       invokeCandidate("candidate_menu_open", {
-        target: {
-          candidate_id: item.id,
-          text: item.text,
-          snapshot_revision: revision,
-          actionable: item.actionable,
-          user_entry: item.tags?.includes("user") ?? false,
-          pinned: item.pinned === true,
-          anchor_x: bounds.left + bounds.width / 2,
-          anchor_y: bounds.top + bounds.height / 2,
-        },
+        candidateId: item.id,
+        snapshotRevision: revision,
+        anchorX: bounds.left + bounds.width / 2,
+        anchorY: bounds.top + bounds.height / 2,
       });
     }, CANDIDATE_MENU_DWELL_MS);
     return () => window.clearTimeout(timer);
@@ -198,11 +193,12 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
 }
 
 export function CandidateApp() {
-  const loadedAppearance = useCandidateAppearance();
+  const preferences = useCandidatePreferences();
+  const loadedAppearance = preferences?.candidate_ui ?? null;
   const appearance = loadedAppearance ?? DEFAULT_CANDIDATE_UI;
   const appearanceStyle = candidateAppearanceStyle(appearance, useSystemColorMode());
   const direction = loadedAppearance?.layout;
-  const candidateTags = useCandidateTags();
+  const candidateTags = preferences?.candidate_tags ?? DEFAULT_CANDIDATE_TAGS;
   const menuEnabled = loadedAppearance?.candidate_menu_enabled ?? DEFAULT_CANDIDATE_UI.candidate_menu_enabled;
   const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);

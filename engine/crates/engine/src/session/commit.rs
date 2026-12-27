@@ -10,12 +10,12 @@ use crate::candidates::{
 };
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
-use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
+use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningSelectionSignal,
-    LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, PhraseLearningMode, Snapshot,
-    SnapshotStatus, YivacyError, candidate_override_code, lookup_candidate_override,
+    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16, PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError,
+    candidate_override_code, lookup_candidate_override,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -66,11 +66,9 @@ fn is_auto_learnable_phrase(
 fn is_direct_selection_auto_learnable(
     canonical_text: &str,
     token_path: &[LearningToken],
-    selection_signals: &[yivacy_types::LearningSelectionSignal],
+    changed_default: bool,
 ) -> bool {
-    selection_signals
-        .iter()
-        .any(|signal| signal.changed_default)
+    changed_default
         && token_path.len() >= 2
         && (2..=yivacy_types::SHORT_PHRASE_PROMOTION_MAX_CHARS)
             .contains(&canonical_text.chars().count())
@@ -114,9 +112,8 @@ impl Session {
     ) -> Result<Arc<Snapshot>, YivacyError> {
         let Some(selector) = self
             .candidate_learning
-            .mode_options
-            .get(&candidate_id)
-            .cloned()
+            .mode_option(candidate_id)
+            .map(str::to_owned)
         else {
             return Ok(self.unchanged());
         };
@@ -202,19 +199,16 @@ impl Session {
             .iter()
             .map(|step| step.canonical_text.as_str())
             .collect();
-        let mut selection_signals: Vec<_> = selection_history
-            .iter()
-            .map(|step| step.selection_signal)
-            .collect();
+        let mut changed_default = selection_history.iter().any(|step| step.changed_default);
         let mut skip_learning = selection_history.iter().any(|step| !step.learnable);
         let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
         let partial_selection = !selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
-                let (metadata, signal) =
+                let (metadata, step_changed_default) =
                     learning.selection_learning(candidates, candidate.id, input.len())?;
-                selection_signals.push(signal);
+                changed_default |= step_changed_default;
                 match metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
                     Some(metadata) => {
                         canonical_text.push_str(&metadata.canonical_text);
@@ -283,7 +277,7 @@ impl Session {
                     commit.source,
                     &canonical_text,
                     token_path,
-                    selection_signals,
+                    changed_default,
                 )
             })
             .flatten();
@@ -313,7 +307,7 @@ impl Session {
         source: CandidateSource,
         canonical_text: &str,
         token_path: Vec<LearningToken>,
-        selection_signals: Vec<LearningSelectionSignal>,
+        changed_default: bool,
     ) -> Option<LearningEvent> {
         let sink = self
             .engine
@@ -338,7 +332,7 @@ impl Session {
             Some(PhraseLearningMode::FrequencyOnly)
         } else if (partial_selection
             || already_learned
-            || is_direct_selection_auto_learnable(canonical_text, &token_path, &selection_signals))
+            || is_direct_selection_auto_learnable(canonical_text, &token_path, changed_default))
             && is_auto_learnable_phrase(
                 canonical_text,
                 &token_path,
@@ -356,7 +350,7 @@ impl Session {
             text: canonical_text.to_owned(),
             source,
             token_path,
-            selection_signals,
+            changed_default,
             phrase_mode,
             previous_word: self.last_committed_learning_word.clone(),
         })
@@ -452,11 +446,9 @@ impl Session {
             .ok_or_else(|| YivacyError::new(ErrorCode::UnsupportedPack))?;
         let mut deleted_entries = 0;
         match action {
-            CandidateAction::Block => sink.set_candidate_override(
-                &code,
-                &text,
-                CandidateOverride::new(CandidateOverrideKind::Blocked),
-            )?,
+            CandidateAction::Block => {
+                sink.set_candidate_override(&code, &text, CandidateOverrideKind::Blocked)?
+            }
             CandidateAction::Pin => {
                 let pinned = sink
                     .context_score_snapshot()
@@ -468,15 +460,13 @@ impl Session {
                             &metadata.token_path,
                         )
                     })
-                    .filter(|(_, entry)| entry.kind == CandidateOverrideKind::Pinned);
+                    .filter(|(_, kind)| *kind == CandidateOverrideKind::Pinned);
                 match pinned {
                     // Pinning an already pinned candidate toggles it back out.
                     Some((reading, _)) => sink.clear_candidate_override(&reading, &text)?,
-                    None => sink.set_candidate_override(
-                        &code,
-                        &text,
-                        CandidateOverride::new(CandidateOverrideKind::Pinned),
-                    )?,
+                    None => {
+                        sink.set_candidate_override(&code, &text, CandidateOverrideKind::Pinned)?
+                    }
                 }
             }
             CandidateAction::DeleteUserEntry => {
@@ -654,7 +644,7 @@ fn lock_candidate_prefix(
     candidates: &[Candidate],
     learning: &CandidateLearning,
 ) -> Result<(), YivacyError> {
-    let (metadata, selection_signal) =
+    let (metadata, changed_default) =
         learning.selection_learning(candidates, candidate.id, input.len())?;
     let code = input
         .consume_prefix(span)
@@ -677,7 +667,7 @@ fn lock_candidate_prefix(
         candidate_id: candidate.id,
         token_path,
         learnable,
-        selection_signal,
+        changed_default,
         is_correction: is_correction_candidate(candidate),
     });
     Ok(())

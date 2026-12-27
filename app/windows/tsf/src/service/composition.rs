@@ -63,9 +63,8 @@ impl SharedState {
         let (cleared_state, target) = {
             let mut active = self.active_context.borrow_mut();
             let extracted = active.as_mut().map(|state| {
-                let attached = state.attached;
                 let session = state.session.take();
-                state.attached = false;
+                let attached = session.is_some();
                 state.last_presentation = None;
                 (
                     state.key,
@@ -199,7 +198,7 @@ impl SharedState {
                 "asynchronous_edit_session_failed",
             );
         } else if edit.composing {
-            self.send_candidate_anchor_if_current(key, anchor);
+            self.send_presentation_update(key, anchor);
         }
     }
 
@@ -208,7 +207,6 @@ impl SharedState {
         let Some(state) = active.as_mut().filter(|state| state.key == key) else {
             return false;
         };
-        state.attached = true;
         state.session = Some(edit);
         true
     }
@@ -289,7 +287,7 @@ impl SharedState {
         if composing {
             self.presenter.ensure_negotiated();
             if let edit_session::UpdateOutcome::Applied(anchor_rect) = outcome {
-                self.send_presentation_update(key, screen_rect(anchor_rect));
+                self.send_presentation_update(key, anchor_rect);
             }
         } else {
             composition.borrow_mut().anchor = RECT::default();
@@ -310,25 +308,14 @@ impl SharedState {
         true
     }
 
-    pub(super) fn send_candidate_anchor_if_current(&self, key: usize, anchor: RECT) {
-        let is_current = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.key == key && state.composing());
-        if is_current {
-            self.send_presentation_update(key, screen_rect(anchor));
-        }
-    }
-
-    pub(super) fn send_presentation_update(&self, key: usize, anchor: ScreenRect) {
+    pub(super) fn send_presentation_update(&self, key: usize, anchor: RECT) {
+        let anchor = screen_rect(anchor);
         let presentation = self.presenter.presentation();
-        let _ = self.presenter.take_presentation_dirty();
         let changed = {
             let mut active = self.active_context.borrow_mut();
             let Some(state) = active
                 .as_mut()
-                .filter(|state| state.key == key && state.attached && state.composing())
+                .filter(|state| state.key == key && state.composing())
             else {
                 return;
             };
@@ -363,7 +350,7 @@ impl SharedState {
                         .active_context
                         .borrow()
                         .as_ref()
-                        .filter(|state| state.attached && state.session.is_some())
+                        .filter(|state| state.is_attached())
                         .map(|state| state.key);
                     if let Some(key) = key {
                         self.apply_edit(key, edit, true, None);
@@ -375,7 +362,7 @@ impl SharedState {
                             .active_context
                             .borrow()
                             .as_ref()
-                            .is_some_and(|state| state.attached && state.composing());
+                            .is_some_and(super::ContextState::composing);
                     if accept {
                         self.presenter.apply_host_candidates(batch);
                     }
@@ -386,16 +373,14 @@ impl SharedState {
 
     pub(super) fn apply_pending_candidate_actions(&self) {
         self.drain_engine_pushes();
-        if self.presenter.take_presentation_dirty() {
-            let current = self
-                .active_context
-                .borrow()
-                .as_ref()
-                .filter(|state| state.attached && state.composing())
-                .map(|state| (state.key, screen_rect(state.composition.borrow().anchor)));
-            if let Some((key, anchor)) = current {
-                self.send_presentation_update(key, anchor);
-            }
+        let current = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.composing())
+            .map(|state| (state.key, state.composition.borrow().anchor));
+        if let Some((key, anchor)) = current {
+            self.send_presentation_update(key, anchor);
         }
         for action in self.presenter.collect_pending_actions() {
             self.apply_host_candidate_action(&action);
@@ -426,8 +411,7 @@ impl SharedState {
             .borrow()
             .as_ref()
             .filter(|state| {
-                state.attached
-                    && state.composing()
+                state.composing()
                     && selected_id.is_none_or(|id| self.presenter.contains_host_candidate(id))
             })
             .map(|state| state.key);

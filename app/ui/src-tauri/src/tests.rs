@@ -468,19 +468,21 @@ macro_rules! yivacy_tests {
     (candidate_menu) => {
         use super::*;
 
-        fn opening(menu_id: u64) -> CandidateMenuTarget {
-            CandidateMenuTarget {
-                candidate_id: 11,
-                text: "一".into(),
-                snapshot_revision: 4,
-                actionable: true,
-                user_entry: false,
-                pinned: false,
+        fn opening(menu_id: u64) -> PendingMenu {
+            PendingMenu {
+                target: CandidateMenuTarget {
+                    candidate_id: 11,
+                    text: "一".into(),
+                    snapshot_revision: 4,
+                    actionable: true,
+                    user_entry: false,
+                    pinned: false,
+                    max_width: 0.0,
+                    max_height: 0.0,
+                    menu_id,
+                },
                 anchor_x: 0.0,
                 anchor_y: 0.0,
-                max_width: 0.0,
-                max_height: 0.0,
-                menu_id,
             }
         }
 
@@ -728,9 +730,9 @@ macro_rules! yivacy_tests {
             empty.selected_id = None;
             assert!(measured_snapshot(Some(&empty), 5, 5, 5).is_none());
             assert!(measured_snapshot(None, 5, 5, 5).is_none());
-            // Empty selectable and invisible lists hide; an unselectable retained list does not.
+            // Empty and invisible lists always hide.
             assert!(snapshot_should_hide(&empty));
-            assert!(!snapshot_should_hide(&snapshot(true, false, Vec::new())));
+            assert!(snapshot_should_hide(&snapshot(true, false, Vec::new())));
             assert!(snapshot_should_hide(&hidden));
             // An empty view serializes an explicit candidates array and a null selected id.
             let view = CandidateView {

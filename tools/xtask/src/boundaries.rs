@@ -91,7 +91,6 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "serde_json",
             "sha2", // Package file digests and stable database ownership keys.
             "tempfile",
-            "yivacy-ipc",
             "yivacy-dict",
             "yivacy-rules",
             "windows",
@@ -181,7 +180,6 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
         "engine/crates/lm/Cargo.toml",
         &[
             "ort",
-            "pinyin",
             "rustc-hash",
             "serde",
             "serde_json",

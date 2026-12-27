@@ -148,7 +148,7 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
                         }
                         composition_slot.borrow_mut().anchor = rect;
                         if let Some(state) = state.upgrade() {
-                            state.send_candidate_anchor_if_current(context_key, rect);
+                            state.send_presentation_update(context_key, rect);
                         }
                     }
                     Ok(())

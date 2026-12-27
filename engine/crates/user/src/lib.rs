@@ -26,9 +26,7 @@ pub use learning_store::{LearningStore, QueueStats};
 pub use overlay::UserOverlay;
 #[doc(hidden)]
 pub use policy::learning_defaults;
-pub use yivacy_rules::{
-    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
-};
+pub use yivacy_rules::{CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow};
 pub use yivacy_rules::{
     MergeCounts, UserContextBigramPage, UserContextBigramRow, UserDataMergeReport,
 };

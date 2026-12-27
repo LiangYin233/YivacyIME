@@ -18,16 +18,16 @@ impl LearnedWordIndex {
     /// same deterministic preference order used by learned phrase ranking.
     ///
     /// Rows with a blank code, empty text, or text over the entry limit are skipped.
-    pub fn new(words: impl IntoIterator<Item = LearnedWord>) -> Self {
+    pub fn new(words: impl IntoIterator<Item = (Vec<String>, LearnedWord)>) -> Self {
         let mut index = Self::default();
-        for word in words {
-            if word.code.is_empty() || word.reading.is_empty() || !is_valid_entry_text(&word.text) {
+        for (reading, word) in words {
+            if word.code.is_empty() || reading.is_empty() || !is_valid_entry_text(&word.text) {
                 continue;
             }
-            if let Some(group) = index.trie.get_group_index(&word.reading) {
+            if let Some(group) = index.trie.get_group_index(&reading) {
                 index.groups[group].words.push(word);
             } else {
-                index.insert_group(word);
+                index.insert_group(reading, word);
             }
         }
         for group in &mut index.groups {
@@ -47,21 +47,17 @@ impl LearnedWordIndex {
     }
 
     /// Inserts or updates a single learned phrase in place, preserving all invariants.
-    pub fn upsert(&mut self, word: LearnedWord) {
-        if word.code.is_empty() || !is_valid_entry_text(&word.text) {
+    pub fn upsert(&mut self, reading: &[String], word: LearnedWord) {
+        if word.code.is_empty() || reading.is_empty() || !is_valid_entry_text(&word.text) {
             return;
         }
-        if word.reading.is_empty() {
-            return;
-        }
-        if let Some(idx) = self.trie.get_group_index(&word.reading) {
+        if let Some(idx) = self.trie.get_group_index(reading) {
             let words = &mut self.groups[idx].words;
             if let Some(existing) = words
                 .iter_mut()
                 .find(|existing| existing.code == word.code && existing.text == word.text)
             {
                 existing.preference_q16 = existing.preference_q16.max(word.preference_q16);
-                existing.permanent |= word.permanent;
             } else {
                 words.push(word);
             }
@@ -70,15 +66,15 @@ impl LearnedWordIndex {
             self.trie
                 .update_priority(&self.groups[idx].reading, max_priority);
         } else {
-            self.insert_group(word);
+            self.insert_group(reading.to_vec(), word);
         }
     }
 
-    fn insert_group(&mut self, word: LearnedWord) {
+    fn insert_group(&mut self, reading: Vec<String>, word: LearnedWord) {
         self.trie
-            .insert(&word.reading, self.groups.len(), word.preference_q16);
+            .insert(&reading, self.groups.len(), word.preference_q16);
         self.groups.push(LearnedWordGroup {
-            reading: word.reading.clone(),
+            reading,
             words: vec![word],
         });
     }

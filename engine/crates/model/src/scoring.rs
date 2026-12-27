@@ -5,7 +5,8 @@ mod history;
 
 pub(crate) use cache::{
     BUCKET_HAS_ASCII, BUCKET_HAS_MULTI_CHAR, BUCKET_HAS_NON_ASCII, BUCKET_HAS_SINGLE_CHAR,
-    BeamEntry, BeamScoreCache, PreparedBeamBucket, PreparedEntryCache, PreparedEntryMetadata,
+    BeamEntry, BeamScoreCache, PreparedBeamBucket, PreparedBeamBucketData, PreparedEntryCache,
+    PreparedEntryMetadata, StaticRearScores,
 };
 pub(crate) use history::{
     BeamScoringContext, HistoryRankKey, HistorySnapshot, OctagramHistory, PathScoringContext,
@@ -87,7 +88,7 @@ pub(crate) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
     } else {
         i32::from(
             settings
-                .boundary_penalty_units
+                .boundary_penalty_units()
                 .min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS),
         )
         .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT)
@@ -157,16 +158,25 @@ pub(crate) fn candidate_attributes(
 }
 
 pub(crate) struct BeamModelSettings {
-    pub(crate) user_context_weight_percent: u8,
-    pub(crate) boundary_penalty_units: u8,
     pub(crate) weight_scale: DictionaryWeightScale,
+    #[cfg(not(test))]
+    has_octagram: bool,
+    #[cfg(test)]
+    pub(crate) user_context_weight_percent: u8,
+    #[cfg(test)]
+    pub(crate) boundary_penalty_units: u8,
+    #[cfg(test)]
     pub(crate) max_edge_entries: usize,
+    #[cfg(test)]
     pub(crate) max_octagram_single_syllable_entries: usize,
+    #[cfg(test)]
     pub(crate) max_octagram_multi_syllable_entries: usize,
+    #[cfg(test)]
     pub(crate) octagram_start_edge_entries: usize,
 }
 
 impl BeamModelSettings {
+    #[cfg(test)]
     pub(crate) fn for_dictionary(
         dictionary: &MemoryDictionary,
         user_context_weight_percent: u8,
@@ -179,15 +189,42 @@ impl BeamModelSettings {
         )
     }
 
+    pub(crate) fn for_decode(dictionary: &MemoryDictionary, has_octagram: bool) -> Self {
+        Self {
+            weight_scale: DictionaryWeightScale::new(dictionary),
+            #[cfg(not(test))]
+            has_octagram,
+            #[cfg(test)]
+            user_context_weight_percent: ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+            #[cfg(test)]
+            boundary_penalty_units: if has_octagram {
+                ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+            } else {
+                ranking_defaults::BOUNDARY_PENALTY_UNITS
+            },
+            #[cfg(test)]
+            max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
+            #[cfg(test)]
+            max_octagram_single_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
+            #[cfg(test)]
+            max_octagram_multi_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
+            #[cfg(test)]
+            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         user_context_weight_percent: u8,
         boundary_penalty_units: u8,
         weight_scale: DictionaryWeightScale,
     ) -> Self {
         Self {
+            weight_scale,
             user_context_weight_percent,
             boundary_penalty_units,
-            weight_scale,
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
             max_octagram_single_syllable_entries:
                 decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
@@ -207,8 +244,75 @@ impl BeamModelSettings {
     }
 
     pub(crate) fn user_context_weight_percent(&self) -> u8 {
-        self.user_context_weight_percent
-            .min(ranking_defaults::MAX_USER_CONTEXT_WEIGHT_PERCENT)
+        #[cfg(test)]
+        {
+            self.user_context_weight_percent
+                .min(ranking_defaults::MAX_USER_CONTEXT_WEIGHT_PERCENT)
+        }
+        #[cfg(not(test))]
+        {
+            ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT
+                .min(ranking_defaults::MAX_USER_CONTEXT_WEIGHT_PERCENT)
+        }
+    }
+
+    pub(crate) fn boundary_penalty_units(&self) -> u8 {
+        #[cfg(test)]
+        {
+            self.boundary_penalty_units
+        }
+        #[cfg(not(test))]
+        {
+            if self.has_octagram {
+                ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
+            } else {
+                ranking_defaults::BOUNDARY_PENALTY_UNITS
+            }
+        }
+    }
+
+    pub(crate) fn max_edge_entries(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.max_edge_entries
+        }
+        #[cfg(not(test))]
+        {
+            decoder_defaults::MAX_EDGE_ENTRIES
+        }
+    }
+
+    pub(crate) fn max_octagram_single_syllable_entries(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.max_octagram_single_syllable_entries
+        }
+        #[cfg(not(test))]
+        {
+            decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES
+        }
+    }
+
+    pub(crate) fn max_octagram_multi_syllable_entries(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.max_octagram_multi_syllable_entries
+        }
+        #[cfg(not(test))]
+        {
+            decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES
+        }
+    }
+
+    pub(crate) fn octagram_start_edge_entries(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.octagram_start_edge_entries
+        }
+        #[cfg(not(test))]
+        {
+            decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES
+        }
     }
 }
 

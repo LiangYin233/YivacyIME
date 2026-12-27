@@ -23,8 +23,6 @@ pub const FRAME_HEADER_BYTES: usize = 4;
 /// This is the single definition of the cap; `yivacy_winpipe`'s
 /// `MAX_FRAME_BYTES` is an alias of this value.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-/// Maximum length of a bounded identifier.
-pub const MAX_IDENTIFIER_BYTES: usize = 64;
 
 /// Stable numeric error code reported by the engine channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,13 +37,4 @@ impl ProtocolErrorCode {
     pub const fn as_u32(self) -> u32 {
         self as u32
     }
-}
-
-/// Returns true when an opaque identifier is bounded and path-safe.
-pub fn validate_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_IDENTIFIER_BYTES
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
 }

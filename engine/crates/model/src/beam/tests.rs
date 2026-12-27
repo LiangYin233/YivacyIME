@@ -425,7 +425,6 @@ macro_rules! yivacy_tests {
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
-                correction_syllables: 0,
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
@@ -558,7 +557,6 @@ macro_rules! yivacy_tests {
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
-                correction_syllables: 0,
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
@@ -800,13 +798,14 @@ macro_rules! yivacy_tests {
             let dict = make_dict(&[("ma", "吗", 1000, &["ma"])]);
             let user = TestUserContext {
                 active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "nihao".into(),
-                    text: "尼豪".into(),
-                    reading: vec!["ni".into(), "hao".into()],
-                    preference_q16: 20_000,
-                    permanent: true,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["ni".into(), "hao".into()],
+                    LearnedWord {
+                        code: "nihao".into(),
+                        text: "尼豪".into(),
+                        preference_q16: 20_000,
+                    },
+                )])),
                 ..Default::default()
             };
             let params = Arc::new(EngineParameters::default());
@@ -886,13 +885,14 @@ macro_rules! yivacy_tests {
 
             let ctx = TestUserContext {
                 active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "nihao".into(),
-                    text: "尼豪".into(),
-                    reading: vec!["ni".into(), "hao".into()],
-                    preference_q16: 20_000,
-                    permanent: true,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["ni".into(), "hao".into()],
+                    LearnedWord {
+                        code: "nihao".into(),
+                        text: "尼豪".into(),
+                        preference_q16: 20_000,
+                    },
+                )])),
                 ..Default::default()
             };
             let search = BeamSearchSettings::new(8, 8);
@@ -1013,13 +1013,14 @@ macro_rules! yivacy_tests {
             .unwrap();
             let user_context = TestUserContext {
                 active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "ni".into(),
-                    text: "拟".into(),
-                    reading: vec!["ni".into()],
-                    preference_q16: 12_000,
-                    permanent: false,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["ni".into()],
+                    LearnedWord {
+                        code: "ni".into(),
+                        text: "拟".into(),
+                        preference_q16: 12_000,
+                    },
+                )])),
                 ..Default::default()
             };
             let scoring = BeamScoringContext {
@@ -1060,21 +1061,23 @@ macro_rules! yivacy_tests {
                 let s1 = base_syllables[i % 10];
                 let s2 = base_syllables[(i / 10) % 10];
                 let s3 = base_syllables[(i / 100) % 10];
-                words.push(LearnedWord {
-                    code: format!("ni{s1}{s2}{s3}hao"),
-                    text: format!("低优词{i}"),
-                    reading: vec!["ni".into(), s1.into(), s2.into(), s3.into(), "hao".into()],
-                    preference_q16: 100 + i as i32,
-                    permanent: false,
-                });
+                words.push((
+                    vec!["ni".into(), s1.into(), s2.into(), s3.into(), "hao".into()],
+                    LearnedWord {
+                        code: format!("ni{s1}{s2}{s3}hao"),
+                        text: format!("低优词{i}"),
+                        preference_q16: 100 + i as i32,
+                    },
+                ));
             }
-            words.push(LearnedWord {
-                code: input.clone(),
-                text: "高优短语".into(),
-                reading: vec!["ni".into(); 6],
-                preference_q16: 50_000,
-                permanent: true,
-            });
+            words.push((
+                vec!["ni".into(); 6],
+                LearnedWord {
+                    code: input.clone(),
+                    text: "高优短语".into(),
+                    preference_q16: 50_000,
+                },
+            ));
             let user_context = TestUserContext {
                 active: true,
                 learned_words: Some(TestLearnedLayer::new(words)),
@@ -1342,13 +1345,14 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
             let learned = TestSnapshot(Arc::new(TestUserContext {
                 active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "women".into(),
-                    text: "我门".into(),
-                    reading: vec!["wo".into(), "men".into()],
-                    preference_q16: 60_000,
-                    permanent: false,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["wo".into(), "men".into()],
+                    LearnedWord {
+                        code: "women".into(),
+                        text: "我门".into(),
+                        preference_q16: 60_000,
+                    },
+                )])),
                 ..Default::default()
             }));
 
@@ -1402,13 +1406,14 @@ macro_rules! yivacy_tests {
             ]);
             let analysis = SegmentationAnalysis::new(&dict, "xian", 0);
             let ctx = TestUserContext {
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "xian".into(),
-                    text: "西安".into(),
-                    reading: vec!["xi".into(), "an".into()],
-                    preference_q16: 16_384,
-                    permanent: true,
-                }])),
+                learned_words: Some(TestLearnedLayer::new(vec![(
+                    vec!["xi".into(), "an".into()],
+                    LearnedWord {
+                        code: "xian".into(),
+                        text: "西安".into(),
+                        preference_q16: 16_384,
+                    },
+                )])),
                 active: true,
                 ..Default::default()
             };
@@ -1596,7 +1601,6 @@ macro_rules! yivacy_tests {
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
-                correction_syllables: 0,
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
@@ -1692,7 +1696,7 @@ macro_rules! yivacy_tests {
             let path_ctx_b = path_ctx(&arena, &path_b, None);
             let path_ctx_miss = path_ctx(&arena, &path_miss, None);
 
-            // First octagram suffix misses both full and static caches.
+            // Plain dictionary buckets are read directly from PreparedBeamBucketData without static_buckets.
             let first = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_a, false, Some(&ctx_a)),
                 &mut score_cache,
@@ -1701,7 +1705,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(!first.cache_hit);
-            assert!(first.static_cache_lookup);
+            assert!(!first.static_cache_lookup);
             assert!(!first.static_cache_hit);
             assert!(first.dynamic_score_evals > 0);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "德");
@@ -1711,7 +1715,7 @@ macro_rules! yivacy_tests {
                 .map(|item| (item.entry.text(), item.scores))
                 .collect();
 
-            // Distinct octagram suffix misses full cache (suffix stays in key) but hits static cache.
+            // Distinct octagram suffix misses full cache (suffix stays in key) and skips static overlay cache.
             let second = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_b, false, Some(&ctx_b)),
                 &mut score_cache,
@@ -1720,8 +1724,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(!second.cache_hit);
-            assert!(second.static_cache_lookup);
-            assert!(second.static_cache_hit);
+            assert!(!second.static_cache_lookup);
+            assert!(!second.static_cache_hit);
             assert!(second.dynamic_score_evals > 0);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
 
@@ -1743,7 +1747,7 @@ macro_rules! yivacy_tests {
                 .collect();
             assert_eq!(actual_a, expected_a);
 
-            // Unmatched context with ends_input=true reuses static bucket and evaluates rear with 0 dynamic evals.
+            // Unmatched context with ends_input=true evaluates cached rear scores with 0 dynamic evals.
             let rear_only = edge_ranking::rank_edge_entries_with_mode::<true>(
                 &rank_req(&path_ctx_miss, true, Some(&ctx_miss)),
                 &mut score_cache,
@@ -1752,7 +1756,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(!rear_only.cache_hit);
-            assert!(rear_only.static_cache_hit);
+            assert!(!rear_only.static_cache_lookup);
             assert_eq!(rear_only.dynamic_score_evals, 0);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "等");
         }
@@ -2140,20 +2144,22 @@ macro_rules! yivacy_tests {
                     active: true,
                     history_window: window,
                     learned_words: Some(TestLearnedLayer::new(vec![
-                        LearnedWord {
-                            code: "women".into(),
-                            text: "我门".into(),
-                            reading: vec!["wo".into(), "men".into()],
-                            preference_q16: 50_000,
-                            permanent: false,
-                        },
-                        LearnedWord {
-                            code: "xian".into(),
-                            text: "西安".into(),
-                            reading: vec!["xi".into(), "an".into()],
-                            preference_q16: 40_000,
-                            permanent: true,
-                        },
+                        (
+                            vec!["wo".into(), "men".into()],
+                            LearnedWord {
+                                code: "women".into(),
+                                text: "我门".into(),
+                                preference_q16: 50_000,
+                            },
+                        ),
+                        (
+                            vec!["xi".into(), "an".into()],
+                            LearnedWord {
+                                code: "xian".into(),
+                                text: "西安".into(),
+                                preference_q16: 40_000,
+                            },
+                        ),
                     ])),
                     ..Default::default()
                 };
@@ -2636,11 +2642,16 @@ macro_rules! yivacy_tests {
             user.phrase_bonuses.insert(("de".into(), "neg".into()), -5_000);
             assert_eq!(user.code_phrase_bonus_bounds_q16("de"), Some((-5_000, 0)));
 
+            let settings = BeamModelSettings::for_dictionary(
+                &fixture.dict,
+                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+            );
             let mut prepared_cache = PreparedEntryCache::default();
             let user_dict_bucket = prepared_cache.get_or_prepare_bucket(
                 &fixture.dict,
                 &fixture.beam_edge.edge,
-                &fixture.settings,
+                &settings,
                 None,
                 Some(&user),
             );
@@ -2665,11 +2676,6 @@ macro_rules! yivacy_tests {
                 dictionary_entries: user_dict_bucket,
                 learned_metadata: Vec::new(),
             };
-            let settings = BeamModelSettings::for_dictionary(
-                &fixture.dict,
-                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
-            );
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],

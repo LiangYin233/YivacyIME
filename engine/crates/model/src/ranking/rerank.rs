@@ -191,7 +191,7 @@ impl<'a> CandidateRanker<'a> {
                         .count(),
                     is_exact_word: entry.match_kind == CandidateMatchKind::FullSpelling
                         && self.classify_candidate(entry) == CandidateRole::ExactWord,
-                    reading: reading.as_deref(),
+                    reading: reading.as_deref().unwrap_or(&[]),
                 }
             })
             .collect();

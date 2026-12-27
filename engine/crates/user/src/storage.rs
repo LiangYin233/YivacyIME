@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
-    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow, Page,
+    CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow, Page,
     UserContextBigramPage, UserContextBigramRow, UserDictionarySort,
 };
 use yivacy_types::{CandidateSource, ErrorCode, ErrorDetail, UserStoreError, YivacyError};
@@ -314,14 +314,7 @@ pub(super) fn load_overlay(
         overlay.insert_loaded_bigram(previous_word, next_word, counters);
     })?;
     visit_override_rows(connection, |row| {
-        overlay.insert_loaded_override(
-            row.code,
-            row.text,
-            CandidateOverride {
-                kind: row.kind,
-                weight: row.weight,
-            },
-        );
+        overlay.insert_loaded_override(row.code, row.text, row.kind);
     })?;
     overlay.rebuild_phrase_indexes();
     Ok(overlay)
@@ -532,15 +525,14 @@ pub(super) fn commit_with_overlay(
     Ok(overlay)
 }
 
-fn in_transaction_and_reload<T>(
+fn in_transaction<T>(
     connection: &mut Connection,
-    limits: StoreLimits,
     op: impl FnOnce(&Transaction<'_>) -> Result<T, YivacyError>,
-) -> Result<(T, UserOverlay), YivacyError> {
+) -> Result<T, YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     let value = op(&transaction)?;
-    let overlay = commit_with_overlay(transaction, limits)?;
-    Ok((value, overlay))
+    transaction.commit().map_err(map_io)?;
+    Ok(value)
 }
 
 pub(super) fn evict_coldest_sql_rows(
@@ -565,21 +557,44 @@ pub(super) fn evict_coldest_sql_rows(
     Ok(())
 }
 
+fn evict_coldest_frequency_rows(
+    transaction: &Transaction<'_>,
+    limits: StoreLimits,
+) -> Result<Vec<(String, String)>, YivacyError> {
+    let count: i64 = transaction
+        .query_row("SELECT COUNT(*) FROM user_entry", [], |row| row.get(0))
+        .map_err(map_io)?;
+    let count = count as usize;
+    if count < limits.max_context_entries {
+        return Ok(Vec::new());
+    }
+    let remove = limits.eviction_count(count);
+    let mut statement = transaction
+        .prepare(
+            "DELETE FROM user_entry WHERE rowid IN (SELECT rowid FROM user_entry \
+             ORDER BY effective_frequency, frequency, code, text LIMIT ?1) \
+             RETURNING code, text",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query([remove as i64]).map_err(map_io)?;
+    let mut evicted = Vec::with_capacity(remove);
+    while let Some(row) = rows.next().map_err(map_io)? {
+        evicted.push((row.get(0).map_err(map_io)?, row.get(1).map_err(map_io)?));
+    }
+    Ok(evicted)
+}
+
 pub(super) fn clear_user_rows(
     connection: &mut Connection,
-    limits: StoreLimits,
     scope: UserDictionaryClearScope,
-) -> Result<UserOverlay, YivacyError> {
+) -> Result<(), YivacyError> {
     let tables: &[&str] = match scope {
         UserDictionaryClearScope::Frequency => &["user_entry"],
         UserDictionaryClearScope::Permanent => &["user_permanent_entry"],
         UserDictionaryClearScope::ContextBigram => &["user_context_bigram"],
         UserDictionaryClearScope::All => &ALL_TABLES,
     };
-    in_transaction_and_reload(connection, limits, |transaction| {
-        clear_tables(transaction, tables)
-    })
-    .map(|((), overlay)| overlay)
+    in_transaction(connection, |transaction| clear_tables(transaction, tables))
 }
 
 fn layer_table(layer: UserDictionaryLayer) -> &'static str {
@@ -725,11 +740,10 @@ pub(super) fn read_bigram_page(
 
 pub(super) fn delete_bigram(
     connection: &mut Connection,
-    limits: StoreLimits,
     previous_word: &str,
     next_word: &str,
-) -> Result<(u64, UserOverlay), YivacyError> {
-    in_transaction_and_reload(connection, limits, |transaction| {
+) -> Result<u64, YivacyError> {
+    in_transaction(connection, |transaction| {
         transaction
             .execute(DELETE_CONTEXT_BIGRAM_SQL, params![previous_word, next_word])
             .map(|deleted| deleted as u64)
@@ -739,13 +753,12 @@ pub(super) fn delete_bigram(
 
 pub(super) fn delete_dictionary_entry(
     connection: &mut Connection,
-    limits: StoreLimits,
     layer: UserDictionaryLayer,
     code: &str,
     text: &str,
-) -> Result<(u64, UserOverlay), YivacyError> {
+) -> Result<u64, YivacyError> {
     let table = layer_table(layer);
-    in_transaction_and_reload(connection, limits, |transaction| {
+    in_transaction(connection, |transaction| {
         transaction
             .execute(
                 &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
@@ -757,6 +770,14 @@ pub(super) fn delete_dictionary_entry(
 }
 
 /// Changes the stored usage count of one row in `layer` by `delta`.
+///
+/// Returns `Some((counters, evicted_frequency_rows))` when a row was written,
+pub(super) struct FrequencyAdjustment {
+    pub(super) counters: Counters,
+    pub(super) evicted: Vec<(String, String)>,
+}
+
+/// or `None` when the frequency cap is zero for a new dynamic entry.
 pub(super) fn adjust_dictionary_frequency(
     connection: &mut Connection,
     limits: StoreLimits,
@@ -764,12 +785,12 @@ pub(super) fn adjust_dictionary_frequency(
     code: &str,
     text: &str,
     delta: i64,
-) -> Result<UserOverlay, YivacyError> {
+) -> Result<Option<FrequencyAdjustment>, YivacyError> {
     if !valid_entry(code, text) {
         return Err(YivacyError::new(ErrorCode::InvalidInput));
     }
     let table = layer_table(layer);
-    in_transaction_and_reload(connection, limits, |transaction| {
+    in_transaction(connection, |transaction| {
         let current = transaction
             .query_row(
                 &format!(
@@ -780,18 +801,14 @@ pub(super) fn adjust_dictionary_frequency(
             )
             .optional()
             .map_err(map_io)?;
-        if layer == UserDictionaryLayer::Frequency && current.is_none() {
+        let evicted = if layer == UserDictionaryLayer::Frequency && current.is_none() {
             if limits.max_context_entries == 0 {
-                return Ok(());
+                return Ok(None);
             }
-            evict_coldest_sql_rows(transaction, "user_entry", "code, text", |count| {
-                if count >= limits.max_context_entries {
-                    limits.eviction_count(count)
-                } else {
-                    0
-                }
-            })?;
-        }
+            evict_coldest_frequency_rows(transaction, limits)?
+        } else {
+            Vec::new()
+        };
         let (frequency, effective_frequency) = match current {
             Some((frequency, effective_frequency)) => (
                 frequency.saturating_add(delta).clamp(0, limits.count_limit),
@@ -827,48 +844,45 @@ pub(super) fn adjust_dictionary_frequency(
                     .map_err(map_io)?;
             }
         }
-        Ok(())
+        Ok(Some(FrequencyAdjustment {
+            counters: Counters {
+                frequency,
+                effective_frequency,
+            },
+            evicted,
+        }))
     })
-    .map(|((), overlay)| overlay)
 }
 
 pub(super) fn upsert_override(
     connection: &mut Connection,
-    limits: StoreLimits,
     code: &str,
     text: &str,
-    candidate_override: CandidateOverride,
-) -> Result<UserOverlay, YivacyError> {
+    kind: CandidateOverrideKind,
+) -> Result<(), YivacyError> {
     if !valid_entry(code, text) {
         return Err(YivacyError::new(ErrorCode::InvalidInput));
     }
-    in_transaction_and_reload(connection, limits, |transaction| {
+    in_transaction(connection, |transaction| {
         transaction
             .execute(
                 "INSERT INTO user_candidate_override(code, text, kind, weight) \
-                 VALUES (?1, ?2, ?3, ?4) \
+                 VALUES (?1, ?2, ?3, 0) \
                  ON CONFLICT(code, text) DO UPDATE SET \
                    kind = excluded.kind, weight = excluded.weight",
-                params![
-                    code,
-                    text,
-                    candidate_override.kind.as_i64(),
-                    candidate_override.weight
-                ],
+                params![code, text, kind.as_i64()],
             )
             .map_err(map_io)?;
         Ok(())
     })
-    .map(|((), overlay)| overlay)
 }
 
 pub(super) fn delete_override(
     connection: &mut Connection,
-    limits: StoreLimits,
     code: &str,
     text: &str,
-) -> Result<UserOverlay, YivacyError> {
-    in_transaction_and_reload(connection, limits, |transaction| {
+) -> Result<(), YivacyError> {
+    in_transaction(connection, |transaction| {
         transaction
             .execute(
                 "DELETE FROM user_candidate_override WHERE code = ?1 AND text = ?2",
@@ -877,17 +891,12 @@ pub(super) fn delete_override(
             .map_err(map_io)?;
         Ok(())
     })
-    .map(|((), overlay)| overlay)
 }
 
-pub(super) fn clear_overrides(
-    connection: &mut Connection,
-    limits: StoreLimits,
-) -> Result<UserOverlay, YivacyError> {
-    in_transaction_and_reload(connection, limits, |transaction| {
+pub(super) fn clear_overrides(connection: &mut Connection) -> Result<(), YivacyError> {
+    in_transaction(connection, |transaction| {
         clear_tables(transaction, &["user_candidate_override"])
     })
-    .map(|((), overlay)| overlay)
 }
 
 pub(super) fn read_override_page(

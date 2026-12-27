@@ -187,33 +187,38 @@ pub(super) fn writer_loop(
     }
 }
 
-pub(super) fn publish_event_batch(
+pub(super) fn mutate_published<R>(
     published: &RwLock<Arc<UserOverlay>>,
-    events: &[LearningEvent],
-) -> Vec<EventMutation> {
-    let mut mutations = Vec::with_capacity(events.len());
+    mutate: impl FnOnce(&mut UserOverlay) -> R,
+) -> R {
     let mut guard = published
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(index) = Arc::get_mut(&mut *guard) {
+        return mutate(index);
+    }
+    let current = Arc::clone(&*guard);
+    drop(guard);
+    let mut next = (*current).clone();
+    let result = mutate(&mut next);
+    let previous = replace_published(published, Arc::new(next));
+    drop(previous);
+    result
+}
+
+pub(super) fn publish_event_batch(
+    published: &RwLock<Arc<UserOverlay>>,
+    events: &[LearningEvent],
+) -> Vec<EventMutation> {
+    mutate_published(published, |index| {
+        let mut mutations = Vec::with_capacity(events.len());
         for event in events {
             if let Some(mutation) = index.apply_event(event) {
                 mutations.push(mutation);
             }
         }
-        return mutations;
-    }
-    let current = Arc::clone(&*guard);
-    drop(guard);
-    let mut next = (*current).clone();
-    for event in events {
-        if let Some(mutation) = next.apply_event(event) {
-            mutations.push(mutation);
-        }
-    }
-    let previous = replace_published(published, Arc::new(next));
-    drop(previous);
-    mutations
+        mutations
+    })
 }
 
 /// Replaces the published index and returns the previous snapshot so the

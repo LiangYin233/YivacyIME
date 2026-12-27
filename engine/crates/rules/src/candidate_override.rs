@@ -51,22 +51,6 @@ pub enum CandidateAction {
     AdjustCount { delta: i64 },
 }
 
-/// One stored user override for a canonical reading and text pair.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CandidateOverride {
-    pub kind: CandidateOverrideKind,
-    /// Stored ranking weight; always zero for the supported kinds.
-    pub weight: i32,
-}
-
-impl CandidateOverride {
-    /// Returns the override stored for `kind`.
-    #[must_use]
-    pub const fn new(kind: CandidateOverrideKind) -> Self {
-        Self { kind, weight: 0 }
-    }
-}
-
 /// One stored override row exchanged with hosts and export documents.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateOverrideRow {

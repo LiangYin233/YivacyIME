@@ -25,7 +25,7 @@ use std::thread::ThreadId;
 use yivacy_extensions::{ExtensionModeKind, TeardownPolicy};
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, KeyMapping as ConfigKeyMapping,
-    LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    LearningToken, Snapshot, SnapshotStatus, YivacyError,
 };
 
 /// Explicit composition mode owned by [`Session`].
@@ -93,7 +93,7 @@ struct PartialSelection {
     candidate_id: u32,
     token_path: Vec<LearningToken>,
     learnable: bool,
-    selection_signal: LearningSelectionSignal,
+    changed_default: bool,
     is_correction: bool,
 }
 

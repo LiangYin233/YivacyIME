@@ -41,7 +41,6 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "debug_logging": true,
           "key_preflight": [
             {
               "key": {
@@ -150,13 +149,7 @@
         "kind": "status",
         "payload": {
           "engine_version": "0.1.0",
-          "engine_commit": "abcdef0",
-          "learning_available": true,
-          "learning_accepted": 12,
-          "learning_persisted": 11,
-          "learning_pending": 1,
           "dictionary_size": 2,
-          "session_count": 1,
           "ui_pid": 4321
         }
       }
@@ -414,7 +407,6 @@
           "stroke": {
             "virtual_key": 39
           },
-          "phase": "down",
           "context": {
             "input_mode": "chinese",
             "viewport": {
@@ -438,7 +430,6 @@
             "virtual_key": 160,
             "scan_code": 42
           },
-          "phase": "down",
           "context": {
             "input_mode": "chinese"
           }
@@ -446,19 +437,18 @@
       }
     },
     {
-      "label": "key-decision-awaits-release",
+      "label": "key-decision-consume",
       "channel": "engine",
       "direction": "server -> TSF",
       "message": {
         "kind": "key_decision",
         "payload": {
-          "disposition": "consume",
-          "awaits_release": true
+          "disposition": "consume"
         }
       }
     },
     {
-      "label": "route-key-up",
+      "label": "route-key-tap-chorded",
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
@@ -467,7 +457,6 @@
           "stroke": {
             "virtual_key": 39
           },
-          "phase": "up",
           "context": {
             "input_mode": "chinese",
             "tap_chorded": true

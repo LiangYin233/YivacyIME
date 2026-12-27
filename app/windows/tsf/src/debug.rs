@@ -1,5 +1,5 @@
 //! TSF diagnostics. Cache the saved level across keystrokes and refresh when
-//! starting or reconnecting to the engine. Hello only carries a debug boolean.
+//! starting or reconnecting to the engine.
 //! Keep input text, candidates, document contents and key codes out of logs.
 
 use log::{Level, LevelFilter};

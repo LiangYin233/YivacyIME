@@ -109,8 +109,7 @@ impl BeamLattice {
         if is_cancelled(cancellation) {
             return None;
         }
-        let best_text = best.text.as_ref().to_owned();
-        sink.emit(&best, best_text, edges_by_start, scoring);
+        sink.emit(&best, edges_by_start, scoring);
         emit_fork_alternatives(
             &self.arena,
             &best,
@@ -199,8 +198,7 @@ fn emit_fork_alternatives(
             let Some(item) = group.get(rank) else {
                 continue;
             };
-            let text = item.text.as_ref().to_owned();
-            if sink.emit(item, text, edges_by_start, scoring) {
+            if sink.emit(item, edges_by_start, scoring) {
                 forks_emitted += 1;
             }
         }
@@ -240,7 +238,7 @@ fn emit_structural_diversity(
         if used_edge_counts.contains(&item.nodes.len()) {
             continue;
         }
-        if sink.emit(item, item.text.as_ref().to_owned(), edges_by_start, scoring) {
+        if sink.emit(item, edges_by_start, scoring) {
             structural_emitted += 1;
         }
         used_edge_counts.push(item.nodes.len());
@@ -265,7 +263,7 @@ fn emit_structural_diversity(
         {
             continue;
         }
-        if sink.emit(item, item.text.as_ref().to_owned(), edges_by_start, scoring) {
+        if sink.emit(item, edges_by_start, scoring) {
             structural_emitted += 1;
         }
         used_prefixes.push(item.prefix_words);
@@ -341,8 +339,7 @@ fn emit_k_best_paths(
             }
             continue;
         }
-        let text = item.text.as_ref().to_owned();
-        if sink.emit(&item, text, edges_by_start, scoring) {
+        if sink.emit(&item, edges_by_start, scoring) {
             consecutive_deferred = 0;
         }
     }
@@ -355,8 +352,7 @@ fn emit_k_best_paths(
             if sink.is_full() {
                 break;
             }
-            let text = item.text.as_ref().to_owned();
-            sink.emit(&item, text, edges_by_start, scoring);
+            sink.emit(&item, edges_by_start, scoring);
         }
     }
     for item in reserved_embedded {
@@ -366,8 +362,7 @@ fn emit_k_best_paths(
         if sink.candidates.len() >= candidate_limit {
             break;
         }
-        let text = item.text.as_ref().to_owned();
-        sink.emit(&item, text, edges_by_start, scoring);
+        sink.emit(&item, edges_by_start, scoring);
     }
     Some(())
 }
@@ -385,8 +380,15 @@ const K_BEST_SIMILAR_TAIL_CHARS: usize = 2;
 const K_BEST_DEFERRED_FLUSH_THRESHOLD: usize = 64;
 
 struct EmittedProfile {
-    text: String,
-    trailing: String,
+    text: Rc<str>,
+    trailing: [char; K_BEST_SIMILAR_TAIL_CHARS],
+    trailing_len: u8,
+}
+
+impl EmittedProfile {
+    fn trailing_slice(&self) -> &[char] {
+        &self.trailing[..usize::from(self.trailing_len)]
+    }
 }
 
 struct DecodedCandidateSink<'a> {
@@ -399,7 +401,7 @@ struct DecodedCandidateSink<'a> {
     candidate_limit: usize,
     regular_limit: usize,
     candidates: Vec<RankedEntry>,
-    seen_texts: HashSet<String>,
+    seen_texts: HashSet<Rc<str>>,
     correction_words: usize,
     correction_first_words: HashMap<String, usize>,
     embedded_emitted: usize,
@@ -414,11 +416,12 @@ impl DecodedCandidateSink<'_> {
 
     fn is_similar_variant(&self, text: &str) -> bool {
         let length = text.chars().count();
-        let trailing = trailing_chars(text, K_BEST_SIMILAR_TAIL_CHARS);
+        let (trailing, trailing_len) = trailing_chars(text);
+        let trailing = &trailing[..usize::from(trailing_len)];
         let mut similar_prefix = 0usize;
         let mut same_tail = 0usize;
         for profile in &self.profiles {
-            if profile.trailing == trailing {
+            if profile.trailing_slice() == trailing {
                 same_tail += 1;
             }
             let other_length = profile.text.chars().count();
@@ -437,15 +440,15 @@ impl DecodedCandidateSink<'_> {
     fn emit<'edge, 'scoring>(
         &mut self,
         item: &KBestDecodedItem,
-        text: String,
         edges_by_start: &[Vec<BeamEdge<'edge>>],
         scoring: &BeamScoringContext<'scoring>,
     ) -> bool {
-        if self.seen_texts.contains(&text) {
+        let text = item.text.as_ref();
+        if self.seen_texts.contains(text) {
             return false;
         }
         let is_correction_word =
-            item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
+            item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(text);
         if is_correction_word {
             if self.correction_words >= self.max_correction_words {
                 return false;
@@ -467,16 +470,19 @@ impl DecodedCandidateSink<'_> {
             self.correction_words += 1;
         }
         // Quota-rejected paths must not mask another path to the same text.
-        self.seen_texts.insert(text.clone());
+        self.seen_texts.insert(Rc::clone(&item.text));
         let counts_toward_embedded = item.flags.has_reservable_embedded_ascii
             && item.flags.correction_edits == 0
             && self.embedded_emitted < self.reserved_embedded_len;
         self.embedded_emitted += usize::from(counts_toward_embedded);
+        let (trailing, trailing_len) = trailing_chars(text);
         self.profiles.push(EmittedProfile {
-            text: text.clone(),
-            trailing: trailing_chars(&text, K_BEST_SIMILAR_TAIL_CHARS),
+            text: Rc::clone(&item.text),
+            trailing,
+            trailing_len,
         });
-        let candidate = self.build_decoded_candidate(item, text, edges_by_start, scoring);
+        let candidate =
+            self.build_decoded_candidate(item, text.to_owned(), edges_by_start, scoring);
         self.candidates.push(candidate);
         true
     }
@@ -547,10 +553,15 @@ fn common_prefix_chars(left: &str, right: &str) -> usize {
         .count()
 }
 
-fn trailing_chars(text: &str, limit: usize) -> String {
-    let mut chars: Vec<char> = text.chars().rev().take(limit).collect();
-    chars.reverse();
-    chars.into_iter().collect()
+fn trailing_chars(text: &str) -> ([char; K_BEST_SIMILAR_TAIL_CHARS], u8) {
+    let mut chars = ['\0'; K_BEST_SIMILAR_TAIL_CHARS];
+    let mut len = 0usize;
+    for ch in text.chars().rev().take(K_BEST_SIMILAR_TAIL_CHARS) {
+        chars[len] = ch;
+        len += 1;
+    }
+    chars[..len].reverse();
+    (chars, len as u8)
 }
 
 fn recombined_children<'a>(

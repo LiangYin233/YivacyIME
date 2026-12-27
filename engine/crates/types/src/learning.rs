@@ -5,7 +5,7 @@ use crate::session::CandidateSource;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use yivacy_rules::CandidateOverride;
+use yivacy_rules::CandidateOverrideKind;
 
 /// Maximum character length considered a short phrase for auto-promotion.
 pub const SHORT_PHRASE_PROMOTION_MAX_CHARS: usize = 4;
@@ -81,23 +81,13 @@ pub struct LearningEvent {
     pub source: CandidateSource,
     /// Word-level decode selected for this commit, in composition order.
     pub token_path: Vec<LearningToken>,
-    /// Choices made while composing this committed result, in order.
-    pub selection_signals: Vec<LearningSelectionSignal>,
+    /// Whether the committed result differed from the unassisted default candidate.
+    pub changed_default: bool,
     /// How this commit updates the phrase and context layers.
     pub phrase_mode: PhraseLearningMode,
     /// Last committed dictionary word in the same unbroken sentence, used for
     /// cross-commit bigram learning.
     pub previous_word: Option<String>,
-}
-
-/// Ranking signal for one candidate accepted during a composition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LearningSelectionSignal {
-    /// One-based position in the full candidate list at selection time.
-    pub rank: u16,
-    /// Whether this candidate differed from the result an unassisted commit
-    /// would have selected from the same candidate snapshot.
-    pub changed_default: bool,
 }
 
 /// One dictionary word retained from an internal decoded path.
@@ -111,17 +101,13 @@ pub struct LearningToken {
     pub reading: Vec<String>,
 }
 
-/// A phrase learned by the user and its canonical pronunciation when known.
+/// A phrase learned by the user, grouped under its canonical reading.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LearnedWord {
     pub code: String,
     pub text: String,
-    pub reading: Vec<String>,
     /// Weighted user preference for this learned phrase at the current snapshot.
     pub preference_q16: i32,
-    /// True when this phrase is retained as a permanent user dictionary entry.
-    /// Frequency-only learning must leave this false.
-    pub permanent: bool,
 }
 
 impl LearnedWord {
@@ -132,7 +118,6 @@ impl LearnedWord {
             .cmp(&self.preference_q16)
             .then_with(|| self.code.cmp(&other.code))
             .then_with(|| self.text.cmp(&other.text))
-            .then_with(|| self.reading.cmp(&other.reading))
     }
 }
 
@@ -274,7 +259,7 @@ pub trait ContextScoreSnapshot: Send + Sync {
     }
 
     /// Returns the user override recorded for one canonical reading and text.
-    fn candidate_override(&self, _code: &str, _text: &str) -> Option<CandidateOverride> {
+    fn candidate_override(&self, _code: &str, _text: &str) -> Option<CandidateOverrideKind> {
         None
     }
 }
@@ -339,7 +324,7 @@ pub fn lookup_candidate_override(
     raw_code: &str,
     canonical_text: &str,
     token_path: &[LearningToken],
-) -> Option<(String, CandidateOverride)> {
+) -> Option<(String, CandidateOverrideKind)> {
     let mut reading = [0; MAX_ENTRY_CODE_BYTES];
     let canonical = override_reading(token_path, &mut reading);
     if let Some(code) = canonical
@@ -378,7 +363,7 @@ pub trait LearningSink: Send + Sync {
         &self,
         _code: &str,
         _text: &str,
-        _candidate_override: CandidateOverride,
+        _kind: CandidateOverrideKind,
     ) -> Result<(), YivacyError> {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }

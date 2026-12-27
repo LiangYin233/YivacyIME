@@ -24,7 +24,6 @@ use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::KeyDecisionResponse;
 use yivacy_ipc::engine::KeyDisposition;
-use yivacy_ipc::engine::KeyEventPhase;
 use yivacy_ipc::engine::KeyIdentity;
 use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
@@ -206,7 +205,6 @@ impl SharedState {
             symbol,
             KeyRouteRequest {
                 stroke,
-                phase: KeyEventPhase::Down,
                 left_context,
                 context: KeyRoutingContext {
                     input_mode,

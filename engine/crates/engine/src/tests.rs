@@ -518,13 +518,7 @@ macro_rules! yivacy_tests {
                 let event = take();
                 assert_eq!(event.text, text);
                 assert_eq!(event.phrase_mode, mode);
-                assert_eq!(
-                    event
-                        .selection_signals
-                        .iter()
-                        .any(|signal| signal.changed_default),
-                    changed
-                );
+                assert_eq!(event.changed_default, changed);
             };
             let snap = insert(&mut session, "nihaohanyu");
             assert_eq!(snap.candidates[0].text, "你好汉语");
@@ -2137,7 +2131,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "jin".into(),
                     "今".into(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned),
+                    CandidateOverrideKind::Pinned,
                 )
                 .unwrap();
             let engine = Engine::from_parameters(dict, EngineParameters::default())
@@ -2408,7 +2402,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     code,
                     "你好".to_owned(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked),
+                    CandidateOverrideKind::Blocked,
                 )
                 .unwrap();
             let blocked = engine
@@ -2434,7 +2428,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     pin_code,
                     "泥嚎".to_owned(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned),
+                    CandidateOverrideKind::Pinned,
                 )
                 .unwrap();
             let pinned = engine
@@ -2470,7 +2464,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "nh".into(),
                     "你好".into(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked),
+                    CandidateOverrideKind::Blocked,
                 )
                 .unwrap();
             let after = abbrev_engine.compute(&input, None).unwrap().unwrap();
@@ -2487,7 +2481,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     "zzz".into(),
                     "无关".into(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked),
+                    CandidateOverrideKind::Blocked,
                 )
                 .unwrap();
             let dict = MemoryDictionary::new([
@@ -2537,7 +2531,7 @@ macro_rules! yivacy_tests {
                 .set_override(
                     override_key(&baseline, &blocked),
                     blocked.clone(),
-                    yivacy_types::CandidateOverride::new(CandidateOverrideKind::Blocked),
+                    CandidateOverrideKind::Blocked,
                 )
                 .unwrap();
             let after = engine
@@ -2585,7 +2579,7 @@ macro_rules! yivacy_tests {
                     .set_override(
                         code.to_owned(),
                         text.to_owned(),
-                        yivacy_types::CandidateOverride::new(CandidateOverrideKind::Pinned),
+                        CandidateOverrideKind::Pinned,
                     )
                     .unwrap();
             };

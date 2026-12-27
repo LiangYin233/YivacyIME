@@ -244,7 +244,7 @@ impl PinyinGraphSearchScratch {
                 self.graph_edges.push(IndexedGraphEdge {
                     end: edge.end,
                     correction_edits: edge.correction_edits,
-                    correction_syllables: edge.correction_syllables,
+                    correction_syllables: u8::from(edge.correction_edits > 0),
                     match_penalty: edge.match_penalty,
                     is_partial: edge.is_partial,
                     is_abbreviation: edge.is_abbreviation,

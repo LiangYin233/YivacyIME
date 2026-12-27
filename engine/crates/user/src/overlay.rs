@@ -8,9 +8,10 @@ use super::policy::{
 };
 use crate::learning_defaults;
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use yivacy_rules::CandidateOverride;
+use yivacy_rules::{CandidateOverrideKind, UserDictionaryClearScope, UserDictionaryLayer};
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
     PhraseLearningMode, authoritative_reading, learning_phrase_code,
@@ -54,19 +55,22 @@ impl PhraseState {
         }
     }
 
-    fn learned_word(&self, code: &str, text: &str) -> Option<LearnedWord> {
+    fn learned_word(&self, code: &str, text: &str) -> Option<(Vec<String>, LearnedWord)> {
         let permanent = self.mature(text);
         let reading = if permanent {
             self.effective_reading()
         } else {
             &self.frequency.as_ref()?.reading
         };
-        (!reading.is_empty()).then(|| LearnedWord {
-            code: code.to_owned(),
-            text: text.to_owned(),
-            reading: reading.to_vec(),
-            permanent,
-            preference_q16: self.preference_q16,
+        (!reading.is_empty()).then(|| {
+            (
+                reading.to_vec(),
+                LearnedWord {
+                    code: code.to_owned(),
+                    text: text.to_owned(),
+                    preference_q16: self.preference_q16,
+                },
+            )
         })
     }
 
@@ -153,10 +157,10 @@ pub struct UserOverlay {
     pub(super) word_unigrams: BTreeMap<String, f64>,
     pub(super) total_unigrams: f64,
     pub(super) frequency_count: usize,
-    pub(super) outgoing: BTreeMap<String, OutgoingContext>,
+    pub(super) outgoing: Arc<BTreeMap<String, OutgoingContext>>,
     pub(super) max_previous_bytes: usize,
     pub(super) bigram_count: usize,
-    pub(super) overrides: BTreeMap<String, BTreeMap<String, CandidateOverride>>,
+    pub(super) overrides: Arc<BTreeMap<String, BTreeMap<String, CandidateOverrideKind>>>,
     pub(super) learned_word_index: LearnedWordIndex,
 }
 
@@ -170,10 +174,10 @@ impl Default for UserOverlay {
             word_unigrams: BTreeMap::new(),
             total_unigrams: 0.0,
             frequency_count: 0,
-            outgoing: BTreeMap::new(),
+            outgoing: Arc::new(BTreeMap::new()),
             max_previous_bytes: 0,
             bigram_count: 0,
-            overrides: BTreeMap::new(),
+            overrides: Arc::new(BTreeMap::new()),
             learned_word_index: LearnedWordIndex::default(),
         }
     }
@@ -235,8 +239,8 @@ impl UserOverlay {
             *self.word_unigrams.entry(text.to_owned()).or_default() += delta;
             self.total_unigrams += delta;
             state.refresh_preference(text);
-            if let Some(word) = state.learned_word(code, text) {
-                self.learned_word_index.upsert(word);
+            if let Some((reading, word)) = state.learned_word(code, text) {
+                self.learned_word_index.upsert(&reading, word);
             }
         }
         mutations.push(PhraseMutation::Upsert {
@@ -275,7 +279,7 @@ impl UserOverlay {
         });
         self.rebuild_phrase_indexes();
 
-        for out in self.outgoing.values_mut() {
+        for out in Arc::make_mut(&mut self.outgoing).values_mut() {
             let mut count = 0.0;
             let mut max_transition = 0.0f64;
             for counters in out.transitions.values_mut() {
@@ -361,13 +365,14 @@ impl UserOverlay {
             })
             .collect();
         let victims = Self::coldest(candidates, evict_count);
+        let outgoing = Arc::make_mut(&mut self.outgoing);
         for (prev, next) in victims {
-            if let Some(out) = self.outgoing.get_mut(&prev)
+            if let Some(out) = outgoing.get_mut(&prev)
                 && out.transitions.remove(&next).is_some()
             {
                 self.bigram_count -= 1;
                 if out.transitions.is_empty() {
-                    self.outgoing.remove(&prev);
+                    outgoing.remove(&prev);
                 } else {
                     let mut count = 0.0;
                     let mut max_transition = 0.0f64;
@@ -452,7 +457,9 @@ impl UserOverlay {
                 self.evict_coldest_bigrams(&mut contexts);
             }
             self.max_previous_bytes = self.max_previous_bytes.max(previous.len());
-            let out = self.outgoing.entry(previous.to_owned()).or_default();
+            let out = Arc::make_mut(&mut self.outgoing)
+                .entry(previous.to_owned())
+                .or_default();
             let prev_counters = out.transitions.get(next).copied().unwrap_or_default();
             let old_effective = prev_counters.effective_frequency.max(0.0);
             let counters = prev_counters.advanced(&self.limits, plan.weight);
@@ -506,7 +513,9 @@ impl UserOverlay {
     ) {
         let effective = counters.effective_frequency.max(0.0);
         self.max_previous_bytes = self.max_previous_bytes.max(previous_word.len());
-        let out = self.outgoing.entry(previous_word).or_default();
+        let out = Arc::make_mut(&mut self.outgoing)
+            .entry(previous_word)
+            .or_default();
         if out.transitions.insert(next_word, counters).is_none() {
             self.bigram_count += 1;
         }
@@ -518,12 +527,161 @@ impl UserOverlay {
         &mut self,
         code: String,
         text: String,
-        candidate_override: CandidateOverride,
+        kind: CandidateOverrideKind,
     ) {
-        self.overrides
+        Arc::make_mut(&mut self.overrides)
             .entry(code)
             .or_default()
-            .insert(text, candidate_override);
+            .insert(text, kind);
+    }
+
+    pub(super) fn set_override(&mut self, code: String, text: String, kind: CandidateOverrideKind) {
+        self.insert_loaded_override(code, text, kind);
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn remove_override(&mut self, code: &str, text: &str) {
+        let overrides = Arc::make_mut(&mut self.overrides);
+        if let Some(entries) = overrides.get_mut(code) {
+            entries.remove(text);
+            if entries.is_empty() {
+                overrides.remove(code);
+            }
+        }
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn clear_overrides(&mut self) {
+        Arc::make_mut(&mut self.overrides).clear();
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn delete_bigram(&mut self, previous_word: &str, next_word: &str) {
+        let outgoing = Arc::make_mut(&mut self.outgoing);
+        if let Some(out) = outgoing.get_mut(previous_word)
+            && out.transitions.remove(next_word).is_some()
+        {
+            self.bigram_count = self.bigram_count.saturating_sub(1);
+            if out.transitions.is_empty() {
+                outgoing.remove(previous_word);
+            } else {
+                let mut count = 0.0;
+                let mut max_transition = 0.0f64;
+                for counters in out.transitions.values() {
+                    let effective = counters.effective_frequency.max(0.0);
+                    count += effective;
+                    max_transition = max_transition.max(effective);
+                }
+                out.count = count;
+                out.max_transition = max_transition;
+            }
+        }
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn delete_phrase(&mut self, layer: UserDictionaryLayer, code: &str, text: &str) {
+        let mut changed = false;
+        if let Some(entries) = self.phrases.get_mut(code) {
+            if let Some(state) = entries.get_mut(text) {
+                let slot = match layer {
+                    UserDictionaryLayer::Frequency => &mut state.frequency,
+                    UserDictionaryLayer::Permanent => &mut state.permanent,
+                };
+                if slot.take().is_some() {
+                    changed = true;
+                }
+                if state.frequency.is_none() && state.permanent.is_none() {
+                    entries.remove(text);
+                }
+            }
+            if entries.is_empty() {
+                self.phrases.remove(code);
+            }
+        }
+        if changed {
+            self.rebuild_phrase_indexes();
+        }
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn clear_scope(&mut self, scope: UserDictionaryClearScope) {
+        match scope {
+            UserDictionaryClearScope::Frequency => {
+                self.phrases.retain(|_, entries| {
+                    entries.retain(|_, state| {
+                        state.frequency = None;
+                        state.permanent.is_some()
+                    });
+                    !entries.is_empty()
+                });
+                self.rebuild_phrase_indexes();
+            }
+            UserDictionaryClearScope::Permanent => {
+                self.phrases.retain(|_, entries| {
+                    entries.retain(|_, state| {
+                        state.permanent = None;
+                        state.frequency.is_some()
+                    });
+                    !entries.is_empty()
+                });
+                self.rebuild_phrase_indexes();
+            }
+            UserDictionaryClearScope::ContextBigram => {
+                Arc::make_mut(&mut self.outgoing).clear();
+                self.max_previous_bytes = 0;
+                self.bigram_count = 0;
+            }
+            UserDictionaryClearScope::All => {
+                self.events_since_decay = 0;
+                self.phrases.clear();
+                self.word_unigrams.clear();
+                self.total_unigrams = 0.0;
+                self.frequency_count = 0;
+                Arc::make_mut(&mut self.outgoing).clear();
+                self.max_previous_bytes = 0;
+                self.bigram_count = 0;
+                Arc::make_mut(&mut self.overrides).clear();
+                self.learned_word_index = LearnedWordIndex::default();
+            }
+        }
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub(super) fn apply_frequency_adjustment(
+        &mut self,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+        counters: Counters,
+        evicted_frequency: &[(String, String)],
+    ) {
+        for (evicted_code, evicted_text) in evicted_frequency {
+            if let Some(entries) = self.phrases.get_mut(evicted_code) {
+                if let Some(state) = entries.get_mut(evicted_text) {
+                    state.frequency = None;
+                    if state.permanent.is_none() {
+                        entries.remove(evicted_text);
+                    }
+                }
+                if entries.is_empty() {
+                    self.phrases.remove(evicted_code);
+                }
+            }
+        }
+        let state = self
+            .phrases
+            .entry(code)
+            .or_default()
+            .entry(text)
+            .or_default();
+        let entry = match layer {
+            UserDictionaryLayer::Frequency => &mut state.frequency,
+            UserDictionaryLayer::Permanent => &mut state.permanent,
+        }
+        .get_or_insert_with(LayerEntry::default);
+        entry.counters = counters;
+        self.rebuild_phrase_indexes();
+        self.owner_id = next_user_overlay_owner_id();
     }
 
     pub(super) fn rebuild_phrase_indexes(&mut self) {
@@ -581,17 +739,7 @@ impl UserOverlay {
 
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
-        self.events_since_decay = 0;
-        self.phrases.clear();
-        self.word_unigrams.clear();
-        self.total_unigrams = 0.0;
-        self.frequency_count = 0;
-        self.outgoing.clear();
-        self.max_previous_bytes = 0;
-        self.bigram_count = 0;
-        self.overrides.clear();
-        self.owner_id = next_user_overlay_owner_id();
-        self.learned_word_index = LearnedWordIndex::default();
+        self.clear_scope(UserDictionaryClearScope::All);
     }
 }
 
@@ -744,13 +892,21 @@ impl ContextScoreSnapshot for UserOverlay {
                 self.total_unigrams,
             )
             .max(0);
-            for next in outgoing.transitions.keys() {
-                context_upper = context_upper.max(self.score_q16(previous, next));
+            for (next, counters) in &outgoing.transitions {
+                let transition = counters.effective_frequency.max(0.0);
+                let unigram = self.word_unigrams.get(next).copied().unwrap_or_default();
+                context_upper = context_upper.max(context_score_q16_from_counts(
+                    transition,
+                    outgoing.count,
+                    unigram,
+                    vocabulary,
+                    self.total_unigrams,
+                ));
             }
         }
         let phrase_upper = self
             .phrases
-            .range(code_prefix.to_owned()..)
+            .range::<str, _>((Bound::Included(code_prefix), Bound::Unbounded))
             .take_while(|(code, _)| code.starts_with(code_prefix))
             .flat_map(|(_, entries)| entries.values().map(|state| state.preference_q16))
             .max()
@@ -777,7 +933,7 @@ impl ContextScoreSnapshot for UserOverlay {
             .is_some()
     }
 
-    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverride> {
+    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverrideKind> {
         self.overrides
             .get(code)
             .and_then(|entries| entries.get(text))

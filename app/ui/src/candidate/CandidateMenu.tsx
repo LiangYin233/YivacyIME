@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invokeCandidate, subscribeEvent } from "../ipc";
 import { CANDIDATE_MENU_FRAME_PADDING_PX } from "../runtimeContracts";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "./appearance";
-import { useCandidateAppearance, useSystemColorMode } from "./useCandidateAppearance";
+import { useCandidatePreferences, useSystemColorMode } from "./useCandidateAppearance";
 import type { CandidateActionKind, CandidateMenuTarget } from "../types";
 
 const MENU_EVENT = "candidate-menu-open";
@@ -45,8 +45,8 @@ function menuItems(target: CandidateMenuTarget): MenuItem[] {
 export function CandidateMenu() {
   const [target, setTarget] = useState<CandidateMenuTarget | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const loadedAppearance = useCandidateAppearance();
-  const appearance = loadedAppearance ?? DEFAULT_CANDIDATE_UI;
+  const preferences = useCandidatePreferences();
+  const appearance = preferences?.candidate_ui ?? DEFAULT_CANDIDATE_UI;
   const appearanceStyle = candidateAppearanceStyle(appearance, useSystemColorMode());
   const items = useMemo(() => (target ? menuItems(target) : []), [target]);
   // The candidate window bounds the menu's long axis, so the measured size

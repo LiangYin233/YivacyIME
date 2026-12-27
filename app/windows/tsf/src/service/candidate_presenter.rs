@@ -8,7 +8,6 @@ use super::super::notify::ThreadWaker;
 use super::candidate_navigation::HostCandidateList;
 use super::{ObjectLifetime, guard_com, tsf_error};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
@@ -50,11 +49,9 @@ pub(super) struct CandidatePresenter {
     document_manager: RefCell<Option<ITfDocumentMgr>>,
     registration: RefCell<Option<Registration>>,
     updated_flags: Cell<u32>,
-    epoch: Cell<u64>,
     lifetime_id: Cell<u64>,
-    actions: RefCell<VecDeque<(u64, LocalCandidateAction)>>,
+    actions: RefCell<Vec<LocalCandidateAction>>,
     waker: Cell<Option<ThreadWaker>>,
-    presentation_dirty: Cell<bool>,
 }
 
 #[implement(ITfCandidateListUIElementBehavior)]
@@ -248,11 +245,9 @@ impl CandidatePresenter {
             document_manager: RefCell::new(None),
             registration: RefCell::new(None),
             updated_flags: Cell::new(0),
-            epoch: Cell::new(0),
             lifetime_id: Cell::new(0),
-            actions: RefCell::new(VecDeque::new()),
+            actions: RefCell::new(Vec::new()),
             waker: Cell::new(None),
-            presentation_dirty: Cell::new(false),
         })
     }
 
@@ -298,10 +293,6 @@ impl CandidatePresenter {
         }
     }
 
-    pub(super) fn take_presentation_dirty(&self) -> bool {
-        self.presentation_dirty.replace(false)
-    }
-
     pub(super) fn ensure_negotiated(&self) {
         if self.registration.borrow().is_some() {
             return;
@@ -313,7 +304,6 @@ impl CandidatePresenter {
     }
 
     pub(super) fn clear(&self) {
-        self.epoch.set(self.epoch.get().wrapping_add(1));
         self.host.borrow_mut().clear();
         self.end_ui();
     }
@@ -322,7 +312,8 @@ impl CandidatePresenter {
         if !self.host_ui() {
             return;
         }
-        self.epoch.set(self.epoch.get().wrapping_add(1));
+        // Discard stale actions before UpdateUIElement can synchronously enqueue new ones.
+        self.actions.borrow_mut().clear();
         // A result set can temporarily be empty while the composition is live.
         // Its lifetime ends in clear(), independently of row delivery.
         self.host.borrow_mut().replace(batch);
@@ -350,12 +341,7 @@ impl CandidatePresenter {
     }
 
     pub(super) fn collect_pending_actions(&self) -> Vec<LocalCandidateAction> {
-        let current_epoch = self.epoch.get();
-        self.actions
-            .borrow_mut()
-            .drain(..)
-            .filter_map(|(epoch, action)| (epoch == current_epoch).then_some(action))
-            .collect()
+        self.actions.take()
     }
 
     fn end_ui(&self) {
@@ -405,7 +391,6 @@ impl CandidatePresenter {
                         visible: true,
                     }),
                 );
-                self.presentation_dirty.set(true);
                 if !show.as_bool() {
                     self.notify_ui(UPDATED);
                 }
@@ -445,14 +430,11 @@ impl CandidatePresenter {
         if !tip_draws {
             self.notify_ui(UPDATED);
         }
-        self.presentation_dirty.set(true);
         self.wake();
     }
 
     fn queue_host_action(&self, action: LocalCandidateAction) {
-        self.actions
-            .borrow_mut()
-            .push_back((self.epoch.get(), action));
+        self.actions.borrow_mut().push(action);
         self.wake();
     }
 

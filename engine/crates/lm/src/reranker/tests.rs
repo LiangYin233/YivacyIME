@@ -999,30 +999,18 @@ macro_rules! yivacy_tests {
             let prefix = |tokens: &[i64]| tokens.to_vec().into_boxed_slice();
 
             let mut lru = LastLogitsCache::default();
-            let gl = lru.generation();
             for token in 1..=4 {
-                lru.insert(gl, 1, prefix(&[2, token]), &[token as f32]);
+                lru.insert(prefix(&[2, token]), &[token as f32]);
             }
-            assert_eq!(lru.get(2, &[2, 1]), None);
             // Touch the oldest entry so the next insertion evicts the second one.
-            assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
-            lru.insert(gl, 1, prefix(&[2, 5]), &[5.0]);
+            assert_eq!(lru.get(&[2, 1]), Some([1.0].as_slice()));
+            lru.insert(prefix(&[2, 5]), &[5.0]);
             assert_eq!(lru.len(), 4);
-            assert_eq!(lru.get(1, &[2, 2]), None);
-            assert_eq!(lru.get(1, &[2, 1]), Some([1.0].as_slice()));
-            assert_eq!(lru.get(1, &[2, 5]), Some([5.0].as_slice()));
+            assert_eq!(lru.get(&[2, 2]), None);
+            assert_eq!(lru.get(&[2, 1]), Some([1.0].as_slice()));
+            assert_eq!(lru.get(&[2, 5]), Some([5.0].as_slice()));
 
-            // Switching model_id drops prior model entries.
-            lru.insert(gl, 2, prefix(&[2, 9]), &[9.0]);
-            assert_eq!(lru.len(), 1);
-            assert_eq!(lru.get(1, &[2, 1]), None);
-            assert_eq!(lru.get(2, &[2, 9]), Some([9.0].as_slice()));
-
-            // Clearing invalidates stale-generation inserts.
-            let stale_gen = lru.generation();
             lru.clear();
-            assert!(lru.is_empty());
-            lru.insert(stale_gen, 2, prefix(&[2, 9]), &[9.0]);
             assert!(lru.is_empty());
         }
 
@@ -1132,7 +1120,7 @@ macro_rules! yivacy_tests {
                 assert_eq!(actual.logit.to_bits(), expected.logit.to_bits());
             }
 
-            // Two separate CharLogitsCache handles do not share entries, and switching models clears stale entries.
+            // Two separate CharLogitsCache handles do not share entries.
             let cache_a = CharLogitsCache::new();
             let cache_b = CharLogitsCache::new();
             scorer.reset_onnx_call_count();
@@ -1147,24 +1135,6 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert_eq!(scorer.onnx_call_count(), 2, "separate session caches must not share");
             assert_eq!(order_a, order_b);
-
-            // Second model instance gets a distinct model_id and clears prior model's entry in cache_a.
-            let reranker_v2 = open_test_reranker();
-            assert_ne!(
-                reranker.inner.scorer.model_id(),
-                reranker_v2.inner.scorer.model_id()
-            );
-            reranker_v2.inner.scorer.reset_onnx_call_count();
-            let order_v2 = reranker_v2
-                .rerank_characters(ctx, &cand_refs_a, Some(&cache_a), None)
-                .unwrap();
-            assert_eq!(
-                reranker_v2.inner.scorer.onnx_call_count(),
-                1,
-                "switched model must miss old model cache entry"
-            );
-            assert_eq!(cache_a.len(), 1);
-            assert_eq!(order_v2, order_a);
         }
 
         #[test]

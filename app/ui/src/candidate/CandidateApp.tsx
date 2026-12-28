@@ -28,9 +28,7 @@ import {
   measureRowWidths,
   pageRange,
   sameCandidateViewport,
-  sameCandidateWindowGeometry,
   type CandidatePresentation,
-  type CandidateWindowGeometry,
 } from "./layout";
 import { candidateReducer, initialCandidateState } from "./state";
 import {
@@ -213,8 +211,6 @@ export function CandidateApp() {
     navigation,
     animatedHighlightNavigationId,
     cacheRevision,
-    geometryEpoch,
-    appliedGeometryResetEpoch,
     phase,
     exitedGeneration,
     activePresentation,
@@ -228,11 +224,11 @@ export function CandidateApp() {
   const measureRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const lastViewport = useRef<CandidateViewport | null>(null);
-  const lastAppliedResetEpoch = useRef(0);
   const geometrySync = useRef<{
-    pending: { geometry: CandidateWindowGeometry; presentation: CandidatePresentation | null } | null;
-    applied: CandidateWindowGeometry | null;
-  }>({ pending: null, applied: null });
+    inFlight: boolean;
+    dirty: boolean;
+    presentation: CandidatePresentation | null;
+  }>({ inFlight: false, dirty: false, presentation: null });
 
   const presentation = useMemo(
     () => pageLayout?.direction === direction
@@ -377,54 +373,39 @@ export function CandidateApp() {
     });
   }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows, candidateTags, tagsKey, direction]);
 
-  // Invalidate cached native geometry when surface hides, resets, or moves anchor.
   useLayoutEffect(() => {
-    if (geometryEpoch === 0) return;
-    const resetApplied = appliedGeometryResetEpoch !== lastAppliedResetEpoch.current;
-    lastAppliedResetEpoch.current = appliedGeometryResetEpoch;
-    const current = geometrySync.current;
-    if (current.pending) current.pending.presentation = null;
-    if (resetApplied) current.applied = null;
-  }, [geometryEpoch, appliedGeometryResetEpoch]);
+    if (!presentation) {
+      geometrySync.current.presentation = null;
+    }
+  }, [presentation]);
 
   const syncGeometry = useRef(() => {});
   syncGeometry.current = () => {
     const frame = stageRef.current;
     if (!frame || !presentation) return;
-    const bounds = frame.getBoundingClientRect();
-    const geometry: CandidateWindowGeometry = {
-      width: Math.ceil(bounds.width),
-      height: Math.ceil(bounds.height),
-      anchor: snapshot.anchor,
-      limits: windowLimits,
-    };
     const current = geometrySync.current;
-    // Keep the request in flight even when its presentation is superseded.
-    // All resize calls mutate the same native window.
-    if (current.pending) {
-      current.pending.presentation = current.pending.presentation
-        && sameCandidateWindowGeometry(current.pending.geometry, geometry) ? presentation : null;
+    if (current.inFlight) {
+      current.dirty = true;
+      current.presentation = null;
       return;
     }
-    if (sameCandidateWindowGeometry(current.applied, geometry)) {
-      if (activePresentation !== presentation) dispatch({ type: "surface_applied", presentation });
-      return;
-    }
-    current.pending = { geometry, presentation };
-    const request = current.pending;
+    const bounds = frame.getBoundingClientRect();
+    current.inFlight = true;
+    current.dirty = false;
+    current.presentation = presentation;
+    const target = presentation;
     const result = hasTauri
-      ? syncCandidateContentSize(geometry.width, geometry.height, snapshot)
+      ? syncCandidateContentSize(Math.ceil(bounds.width), Math.ceil(bounds.height), snapshot)
       : Promise.resolve(true);
     void result.then((applied) => {
-      current.pending = null;
-      if (request.presentation === null) {
-        if (applied) current.applied = null;
+      current.inFlight = false;
+      if (current.dirty || current.presentation !== target) {
+        current.dirty = false;
         syncGeometry.current();
         return;
       }
       if (applied) {
-        current.applied = geometry;
-        dispatch({ type: "surface_applied", presentation: request.presentation });
+        dispatch({ type: "surface_applied", presentation: target });
       }
     });
   };

@@ -2,7 +2,7 @@
 
 use super::composition::EndSessionDisposition;
 use super::edit_session;
-use super::language_bar::{CompartmentWatch, compartment_value};
+use super::language_bar::CompartmentWatch;
 use super::{CompositionSlot, ContextState, SharedState, tsf_error, tsf_log};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,31 +33,13 @@ const DISABLED_COMPARTMENTS: [GUID; 2] = [
 impl SharedState {
     pub(super) fn is_context_disabled(&self, context: &ITfContext) -> bool {
         let key = edit_session::com_identity(context);
-        let polling = {
-            let slot = self.disabled_watch.borrow();
-            match slot.as_ref().filter(|watch| watch.context_key == key) {
-                Some(entry) if entry.watch.is_event_driven() => return entry.is_disabled(),
-                Some(entry) => Some(entry.watch.compartments()),
-                None => None,
-            }
-        };
-        if let Some(compartments) = polling {
-            // Read live values outside the watch borrow. Retry only an initially missing handle.
-            let mut manager = None;
-            return compartments
-                .into_iter()
-                .zip(DISABLED_COMPARTMENTS)
-                .any(|(item, guid)| {
-                    item.or_else(|| {
-                        manager
-                            .get_or_insert_with(|| context.cast::<ITfCompartmentMgr>().ok())
-                            .as_ref()
-                            .and_then(|manager| unsafe { manager.GetCompartment(&guid) }.ok())
-                    })
-                    .as_ref()
-                    .and_then(compartment_value)
-                    .is_some_and(|v| v != 0)
-                });
+        if let Some(entry) = self
+            .disabled_watch
+            .borrow()
+            .as_ref()
+            .filter(|watch| watch.context_key == key)
+        {
+            return entry.is_disabled();
         }
 
         // Unadvise old context sinks before attaching to the new context.
@@ -155,9 +137,6 @@ impl SharedState {
     }
 
     pub(super) fn reconcile_input_mode(&self) {
-        if !self.mode.is_event_driven() {
-            self.mode.refresh();
-        }
         let generation = self.mode.generation();
         if generation == self.observed_mode_generation.get() {
             return;

@@ -13,9 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use yivacy_host::files::discover_dictionary_sources;
 use yivacy_host::ui_contracts::MAX_DICTIONARY_SOURCE_BYTES;
-use yivacy_host::{
-    BuildManifest, DataRoot, DictionaryEdit, DictionaryPublishError, StagedResource,
-};
+use yivacy_host::{BuildManifest, DataRoot, DictionaryEdit, StagedResource};
 
 pub(crate) fn discover_dictionaries(root: &DataRoot) -> Vec<DictionaryItem> {
     let Ok(sources) = discover_dictionary_sources(&root.dictionary_dir()) else {
@@ -167,37 +165,12 @@ fn publish(
     stage: &StagedResource,
     edit: DictionaryEdit<'_>,
 ) -> Result<SettingsState, UiError> {
-    let removing = matches!(edit, DictionaryEdit::Remove(_));
-    let mut ready = false;
-    let result = with_engine_paused(root, true, |transaction| {
+    with_engine_paused(root, true, |transaction| {
         transaction
             .publish_dictionary(stage, edit)
-            .map_err(|error| {
-                UiError::new(match error {
-                    DictionaryPublishError::Rollback(_) if removing => "dictionary_restore_failed",
-                    DictionaryPublishError::Manifest(_) if removing => {
-                        "dictionary_removed_manifest_failed"
-                    }
-                    DictionaryPublishError::Cleanup(_) => "dictionary_removed_cleanup_failed",
-                    _ => "dictionary_write_failed",
-                })
-            })?;
-        let settings = store::ensure_layout(transaction)
-            .and_then(|()| store::project_state(transaction, true))
-            .map_err(|error| {
-                if removing {
-                    UiError::new("dictionary_removed_refresh_failed")
-                } else {
-                    error
-                }
-            })?;
-        ready = true;
-        Ok(settings)
-    });
-    if removing && ready && result.is_err() {
-        return Err(UiError::new("dictionary_removed_restart_failed"));
-    }
-    result
+            .map_err(|_| UiError::new("dictionary_write_failed"))?;
+        store::ensure_layout(transaction).and_then(|()| store::project_state(transaction, true))
+    })
 }
 
 /// Compile the private snapshot and publish the image before its manifest.

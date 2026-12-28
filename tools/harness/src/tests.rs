@@ -108,11 +108,10 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn reports_expose_only_build_time_git_metadata_and_preserve_compound_trace() {
+        fn reports_expose_git_metadata_and_preserve_compound_trace() {
             let report = build_evaluation_report(&eval_engine(), vec![], vec![], false, None);
             let json = serde_json::to_value(report).unwrap();
-            let revision = option_env!("YIVACY_HARNESS_REVISION");
-            let dirty = option_env!("YIVACY_HARNESS_DIRTY").map(|s| s.parse::<bool>().unwrap());
+            let (revision, dirty) = crate::git_state();
             assert_eq!(
                 json.get("git_revision"),
                 revision.map(serde_json::Value::from).as_ref()

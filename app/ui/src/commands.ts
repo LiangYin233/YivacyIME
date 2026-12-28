@@ -37,7 +37,6 @@ type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsState>;
   settings_get_recovery_state: Command<undefined, ConfigIssue[]>;
   settings_restore_config: Command<{ file: ConfigIssue["file"] }, { backup_path: string | null; engine_applied: boolean }>;
-  settings_window_visible: Command<undefined, boolean>;
   settings_get_engine_status: Command<undefined, EngineRuntimeStatus | null>;
   settings_restart_engine: Command<undefined, EngineRuntimeStatus>;
   settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage | null>;
@@ -79,7 +78,6 @@ export type TauriEvents = {
   "candidate-preferences-changed": CandidatePreferences;
   "candidate-menu-open": CandidateMenuTarget;
   "settings-navigate": SettingsSection;
-  "settings-visibility": boolean;
 };
 
 export type SettingsCommand = keyof SettingsCommands;

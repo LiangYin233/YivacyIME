@@ -241,14 +241,14 @@ impl MemoryDictionary {
         })
     }
 
-    /// Performs full structural and UTF-8 validation of compiled image bytes without building runtime indices.
+    /// Validates compiled image header, section directory, sentinels, syllable table, and root nodes.
     pub fn validate_bytes(bytes: &[u8]) -> Result<(), YivacyError> {
-        ImageLayout::parse_header(bytes)?.validate_full(bytes)
+        ImageLayout::parse_header(bytes).map(|_| ())
     }
 
-    /// Runs exhaustive structural and UTF-8 validation across every section.
+    /// Validates this image's header, section directory, sentinels, syllable table, and root nodes.
     pub fn validate(&self) -> Result<(), YivacyError> {
-        self.layout.validate_full(self.bytes())
+        ImageLayout::parse_header(self.bytes()).map(|_| ())
     }
 
     pub fn to_image_bytes(&self) -> &[u8] {

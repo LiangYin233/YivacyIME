@@ -32,23 +32,12 @@ impl Session {
     ) -> Result<(Arc<Snapshot>, bool), YivacyError> {
         let was_mode = self.mode;
         let raw_input = self.input.as_string();
-        let Some(action) = self.normalize_extension_action(action)? else {
-            return Ok((self.unchanged(), false));
-        };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
         let resets_session = matches!(&action, Action::Reset);
-        let (mut input, effective_history_len) = self.build_composition_draft(action)?;
+        let (input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode =
             self.resolve_next_mode(&code, &raw_input, cursor_only, effective_history_len);
-        if let Some(boundary) = next_mode.boundary()
-            && input.cursor() < boundary
-        {
-            // Mid-buffer edits can complete a mode prefix ahead of the caret.
-            input.apply(&Action::MoveCursor {
-                delta: (boundary - input.cursor()) as i32,
-            })?;
-        }
         let extension_boundary_crossed = was_mode.is_extension() != next_mode.is_extension();
         let clear_refresh_cache = extension_boundary_crossed
             || (refresh == CandidateRefresh::Immediate
@@ -142,49 +131,13 @@ impl Session {
             CompositionMode::Normal
         } else {
             match self.engine.resolve_extension(code) {
-                Some(ExtensionTrigger::Selecting { selector_start, .. }) => {
-                    CompositionMode::ExtensionSelecting { selector_start }
+                Some(ExtensionTrigger::Selecting { .. }) => CompositionMode::ExtensionSelecting,
+                Some(ExtensionTrigger::Mode { kind, .. }) => {
+                    CompositionMode::ExtensionMode { kind }
                 }
-                Some(ExtensionTrigger::Mode {
-                    kind, query_start, ..
-                }) => CompositionMode::ExtensionMode { kind, query_start },
                 None => CompositionMode::Normal,
             }
         }
-    }
-
-    fn normalize_extension_action(
-        &self,
-        mut action: Action,
-    ) -> Result<Option<Action>, YivacyError> {
-        if let Some(boundary) = self.mode.boundary() {
-            match &action {
-                Action::MoveCursor { delta } => {
-                    let current = self.input.cursor();
-                    let requested = (current as i64 + i64::from(*delta))
-                        .clamp(boundary as i64, self.input.len() as i64)
-                        as usize;
-                    action = Action::MoveCursor {
-                        delta: requested as i32 - current as i32,
-                    };
-                }
-                Action::Backspace if self.input.len() == boundary => {
-                    if self.input.cursor() != boundary {
-                        return Err(YivacyError::new(ErrorCode::InvalidInput));
-                    }
-                }
-                Action::Backspace if self.input.cursor() <= boundary => {
-                    return Ok(None);
-                }
-                Action::Delete if self.input.cursor() < boundary => {
-                    action = Action::MoveCursor {
-                        delta: boundary as i32 - self.input.cursor() as i32,
-                    };
-                }
-                _ => {}
-            }
-        }
-        Ok(Some(action))
     }
 
     fn build_composition_draft(&self, action: Action) -> Result<(InputBuffer, usize), YivacyError> {

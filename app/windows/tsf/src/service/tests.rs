@@ -422,38 +422,6 @@ macro_rules! yivacy_tests {
             assert!(state.tap_release.get().is_none());
         }
     };
-    (composition) => {
-        use super::*;
-        use yivacy_ipc::engine::TeardownPolicy;
-
-        #[test]
-        fn failed_update_teardown_preserves_commit_or_tears_down_preedit() {
-            let incoming_commit = TextEdit {
-                preedit: "ni".into(),
-                ..TextEdit::literal_commit("你".into(), 2)
-            };
-            let td = failed_update_teardown(None, &incoming_commit).unwrap();
-            assert_eq!(td.commit.as_deref(), Some("你"));
-            // The commit caret clamps to the one UTF-16 unit of `你`.
-            assert_eq!(td.cursor_utf16, 1);
-            assert!(td.end_composition);
-            let composing = |preedit: &str, teardown_policy| TextEdit {
-                composing: true,
-                preedit: preedit.into(),
-                cursor_utf16: preedit.encode_utf16().count() as u32,
-                commit: None,
-                end_composition: false,
-                teardown_policy,
-            };
-            let prev = composing("ni", TeardownPolicy::CommitPreedit);
-            let incoming_cancel = composing("a", TeardownPolicy::CancelComposition);
-            let td_ext = failed_update_teardown(Some(&prev), &incoming_cancel).unwrap();
-            assert!(td_ext.commit.is_none());
-            assert!(td_ext.end_composition);
-            let td_ended = failed_update_teardown(Some(&prev), &TextEdit::ended()).unwrap();
-            assert_eq!(td_ended.commit.as_deref(), Some("ni"));
-        }
-    };
     (runtime) => {
         use super::*;
 
@@ -1102,7 +1070,6 @@ macro_rules! yivacy_tests {
             guid: GUID,
             value: Cell<i32>,
             sink: RefCell<Option<ITfCompartmentEventSink>>,
-            reject_advise: bool,
             _lifetime: ObjectLifetime,
         }
 
@@ -1112,7 +1079,6 @@ macro_rules! yivacy_tests {
                     guid,
                     value: Cell::new(initial),
                     sink: RefCell::new(None),
-                    reject_advise: false,
                     _lifetime: ObjectLifetime::new(),
                 }
             }
@@ -1142,9 +1108,6 @@ macro_rules! yivacy_tests {
                 _riid: *const GUID,
                 punk: Ref<IUnknown>,
             ) -> windows::core::Result<u32> {
-                if self.reject_advise {
-                    return Err(E_FAIL.into());
-                }
                 self.sink.borrow_mut().replace(punk.ok()?.clone().cast()?);
                 Ok(1)
             }
@@ -1155,31 +1118,6 @@ macro_rules! yivacy_tests {
                 self.sink.borrow_mut().take();
                 Ok(())
             }
-        }
-
-        #[test]
-        fn polling_uses_live_handles_after_one_advise_fails() {
-            let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let [conversion_guid, open_guid] = LANGUAGE_BAR_COMPARTMENTS;
-            let conversion: ITfCompartment = MockCompartment::new(conversion_guid, 0).into();
-            let mut open = MockCompartment::new(open_guid, 1);
-            open.reject_advise = true;
-            let open: ITfCompartment = open.into();
-            let mut watch = CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS);
-            watch.attach_compartments([Some(conversion.clone()), Some(open)], |_| {
-                panic!("failed subscription group must unadvise its other sink");
-            });
-            // A failed second subscription drops the whole group and falls back to polling.
-            assert!(!watch.is_event_driven());
-            unsafe { conversion.SetValue(1, &variant_i4(1)) }.unwrap();
-            assert_eq!(watch.value(0), Some(0));
-            let [conversion_handle, _] = watch.compartments();
-            let live = conversion_handle.as_ref().and_then(compartment_value);
-            assert_eq!(live, Some(1));
-            let values = watch.prepare_refresh(Some(conversion_guid)).read();
-            watch.apply_refresh(values);
-            assert_eq!(watch.value(0), Some(1));
-            assert_eq!(watch.value(1), Some(1));
         }
 
         #[test]
@@ -1197,7 +1135,6 @@ macro_rules! yivacy_tests {
                 let open_mock = MockCompartment::new(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1);
                 let open: ITfCompartment = open_mock.into();
                 state.reset(1, conversion.clone(), open, Weak::new());
-                assert!(state.is_event_driven());
                 assert_eq!(state.mode(), InputMode::Chinese);
                 // Toggling writes the compartment; the synchronous OnChange re-enters
                 // state before the write returns and must not lose the toggle.

@@ -127,7 +127,6 @@ fn main() {
                 settings::commands::settings_open_data_directory,
                 settings::commands::settings_open_guide_link,
                 settings::commands::settings_take_pending_section,
-                settings::commands::settings_window_visible,
                 settings::commands::settings_get_engine_status,
                 settings::commands::settings_restart_engine,
                 settings::commands::settings_update,
@@ -146,12 +145,6 @@ fn main() {
                 let window = app.get_webview_window("settings").expect("settings window");
                 #[cfg(windows)]
                 configure_settings_backdrop(&window);
-                let settings_window = window.clone();
-                window.on_window_event(move |event| {
-                    if matches!(event, WindowEvent::Resized(_)) {
-                        application::notify_settings_visibility(&settings_window);
-                    }
-                });
                 let wakeup = application::install_settings_wakeup(app.handle().clone())
                     .ok_or("failed to create settings message window")?;
                 app.manage(wakeup);

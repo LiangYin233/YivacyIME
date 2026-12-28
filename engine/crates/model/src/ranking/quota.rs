@@ -38,12 +38,6 @@ impl<'a> SentenceQuota<'a> {
         }
     }
 
-    fn reset(&mut self, limit: usize) {
-        self.remaining = limit;
-        self.reserved_ascii = 0;
-        self.stems.clear();
-    }
-
     fn stem(text: &'a str, ascii: bool) -> Option<&'a str> {
         (!ascii).then(|| sentence_stem_prefix(text)).flatten()
     }
@@ -536,7 +530,7 @@ impl<'a> CandidateRanker<'a> {
         };
         let use_shape_reserve = sentence_limit == decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
             && sentence_limit >= 2;
-        let mut reserved = ranked
+        let reserved = ranked
             .iter()
             .filter(|entry| {
                 self.counts_toward_sentence_quota(entry)
@@ -545,75 +539,66 @@ impl<'a> CandidateRanker<'a> {
             })
             .count()
             .min(sentence_limit);
+        let ordinary_limit = sentence_limit.saturating_sub(reserved);
         let mut rejected = vec![None; ranked.len()];
-        let mut quota = SentenceQuota::new(0);
-        loop {
-            let ordinary_limit = sentence_limit.saturating_sub(reserved);
-            quota.reset(ordinary_limit);
-            let mut shape_tracker =
-                ShortSentenceShapeReserve::new(if use_shape_reserve { ordinary_limit } else { 0 });
-            let mut kept_protected = 0usize;
-            let mut kept_ordinary = 0usize;
-            for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
-                if !self.counts_toward_sentence_quota(entry)
-                    || entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                {
-                    *rejection = None;
-                    continue;
-                }
-                let candidate = &entry.candidate;
-                let ascii_reserved = is_full_ascii_sentence(
-                    candidate,
-                    CandidateRole::ComposedSentence,
-                    self.input_code_len,
-                );
-                if is_protected_sentence(entry) {
-                    *rejection = if kept_protected >= sentence_limit {
-                        Some("role_quota")
-                    } else {
-                        quota
-                            .accept_protected(&candidate.text, ascii_reserved)
-                            .err()
-                    };
-                    kept_protected += usize::from(rejection.is_none());
-                    continue;
-                }
-                let track_shape = use_shape_reserve && !ascii_reserved;
-                let shape = if track_shape {
-                    token_shape_key(entry)
-                } else {
-                    None
-                };
-                if track_shape
-                    && shape_tracker.should_defer(shape)
-                    && quota.stem_allowed(&candidate.text, false)
-                {
-                    shape_tracker.defer(pos);
-                    *rejection = Some("shape_reserve");
-                    continue;
-                }
-                let result = quota.accept(&candidate.text, ascii_reserved, false, false);
-                if result.is_ok() {
-                    if track_shape {
-                        shape_tracker.record(shape);
-                    }
-                    kept_ordinary += 1;
-                }
-                *rejection = result.err();
-            }
-            if let Some(pos) = shape_tracker.take_deferred()
-                && kept_ordinary < ordinary_limit
+        let mut quota = SentenceQuota::new(ordinary_limit);
+        let mut shape_tracker =
+            ShortSentenceShapeReserve::new(if use_shape_reserve { ordinary_limit } else { 0 });
+        let mut kept_protected = 0usize;
+        let mut kept_ordinary = 0usize;
+        for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
+            if !self.counts_toward_sentence_quota(entry)
+                || entry.candidate.has_attribute(CandidateAttribute::Pinned)
             {
-                rejected[pos] = quota
-                    .accept(&ranked[pos].candidate.text, false, false, false)
-                    .err();
+                *rejection = None;
+                continue;
             }
-            if kept_protected == reserved {
-                break;
+            let candidate = &entry.candidate;
+            let ascii_reserved = is_full_ascii_sentence(
+                candidate,
+                CandidateRole::ComposedSentence,
+                self.input_code_len,
+            );
+            if is_protected_sentence(entry) {
+                *rejection = if kept_protected >= sentence_limit {
+                    Some("role_quota")
+                } else {
+                    quota
+                        .accept_protected(&candidate.text, ascii_reserved)
+                        .err()
+                };
+                kept_protected += usize::from(rejection.is_none());
+                continue;
             }
-            // Backfill slots lost to stem deduplication, preserving rank-order dedup.
-            // Increasing the ordinary quota can only reduce the protected survivors.
-            reserved = kept_protected;
+            let track_shape = use_shape_reserve && !ascii_reserved;
+            let shape = if track_shape {
+                token_shape_key(entry)
+            } else {
+                None
+            };
+            if track_shape
+                && shape_tracker.should_defer(shape)
+                && quota.stem_allowed(&candidate.text, false)
+            {
+                shape_tracker.defer(pos);
+                *rejection = Some("shape_reserve");
+                continue;
+            }
+            let result = quota.accept(&candidate.text, ascii_reserved, false, false);
+            if result.is_ok() {
+                if track_shape {
+                    shape_tracker.record(shape);
+                }
+                kept_ordinary += 1;
+            }
+            *rejection = result.err();
+        }
+        if let Some(pos) = shape_tracker.take_deferred()
+            && kept_ordinary < ordinary_limit
+        {
+            rejected[pos] = quota
+                .accept(&ranked[pos].candidate.text, false, false, false)
+                .err();
         }
         let mut rejected = rejected.into_iter();
         ranked.retain(|_entry| {

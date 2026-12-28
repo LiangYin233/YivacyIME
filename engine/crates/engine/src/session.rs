@@ -33,12 +33,9 @@ use yivacy_types::{
 enum CompositionMode {
     #[default]
     Normal,
-    ExtensionSelecting {
-        selector_start: usize,
-    },
+    ExtensionSelecting,
     ExtensionMode {
         kind: ExtensionModeKind,
-        query_start: usize,
     },
 }
 
@@ -48,15 +45,7 @@ impl CompositionMode {
     }
 
     fn is_selecting(self) -> bool {
-        matches!(self, Self::ExtensionSelecting { .. })
-    }
-
-    fn boundary(self) -> Option<usize> {
-        match self {
-            Self::Normal => None,
-            Self::ExtensionSelecting { selector_start } => Some(selector_start),
-            Self::ExtensionMode { query_start, .. } => Some(query_start),
-        }
+        matches!(self, Self::ExtensionSelecting)
     }
 }
 

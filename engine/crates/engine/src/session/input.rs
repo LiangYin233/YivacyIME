@@ -48,11 +48,6 @@ impl InputBuffer {
         self.symbols.is_empty()
     }
 
-    /// Returns the cursor in Unicode-scalar positions.
-    pub(super) fn cursor(&self) -> usize {
-        self.cursor
-    }
-
     /// Returns the UTF-16 code-unit cursor required by Windows text services.
     pub(super) fn cursor_utf16(&self) -> u32 {
         self.symbols[..self.cursor]

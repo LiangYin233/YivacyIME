@@ -343,9 +343,10 @@ fn build_prediction_report(
         )
     });
     let total = summarize_prediction_cases(&cases.iter().collect::<Vec<_>>());
+    let (git_revision, git_dirty) = crate::git_state();
     PredictionReport {
-        git_revision: option_env!("YIVACY_HARNESS_REVISION").map(str::to_owned),
-        git_dirty: option_env!("YIVACY_HARNESS_DIRTY").and_then(|value| value.parse().ok()),
+        git_revision,
+        git_dirty,
         dictionary_rows,
         reranker_enabled: false,
         reranker_load_ms: 0.0,

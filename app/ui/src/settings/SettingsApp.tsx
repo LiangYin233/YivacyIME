@@ -77,34 +77,24 @@ export function SettingsApp() {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
-    let visible: boolean | undefined;
     let timer: number | undefined;
-    const setVisible = (next: boolean) => {
-      if (disposed || next === visible) return;
-      visible = next;
+    const syncVisibility = () => {
       window.clearInterval(timer);
-      if (!visible) return discardEngineStatus();
+      if (document.visibilityState === "hidden") {
+        discardEngineStatus();
+        return;
+      }
       void refreshEngineStatus();
       timer = window.setInterval(() => void refreshEngineStatus(), 5000);
     };
-    const readInitial = async () => {
-      // Subscribe first: a show/hide event wins over an older startup snapshot.
-      const initial = await invokeSettings("settings_window_visible", undefined, (message) => showToast(message, "error"));
-      if (!disposed && visible === undefined && initial !== undefined) setVisible(initial);
-    };
-    const reportError = (error: unknown) => showToast(String(error), "error");
-    const unsubscribe = subscribeEvent("settings-visibility", setVisible, {
-      onReady: () => { void readInitial().catch(reportError); },
-      onError: reportError,
-    });
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     return () => {
-      disposed = true;
-      unsubscribe();
+      document.removeEventListener("visibilitychange", syncVisibility);
       window.clearInterval(timer);
       discardEngineStatus();
     };
-  }, [discardEngineStatus, refreshEngineStatus, showToast]);
+  }, [discardEngineStatus, refreshEngineStatus]);
 
   const state: EngineState = engineStatus === undefined ? "checking" : engineStatus ? "online" : "offline";
   const engineState = ENGINE_STATE[state];

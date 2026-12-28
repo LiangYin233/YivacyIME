@@ -14,7 +14,6 @@ pub(super) enum EndSessionDisposition {
     None,
     TeardownCached,
     CancelComposition,
-    ExplicitTeardown(TextEdit),
 }
 
 fn screen_rect(rect: RECT) -> ScreenRect {
@@ -23,24 +22,6 @@ fn screen_rect(rect: RECT) -> ScreenRect {
         top: rect.top,
         right: rect.right,
         bottom: rect.bottom,
-    }
-}
-
-/// Chooses the composition text to preserve if applying an engine edit fails.
-pub(super) fn failed_update_teardown(
-    previous: Option<&TextEdit>,
-    incoming: &TextEdit,
-) -> Option<TextEdit> {
-    if let Some(commit) = &incoming.commit {
-        return Some(TextEdit::literal_commit(
-            commit.clone(),
-            incoming.cursor_utf16,
-        ));
-    }
-    if incoming.composing {
-        Some(incoming.teardown())
-    } else {
-        previous.map(TextEdit::teardown)
     }
 }
 
@@ -124,7 +105,6 @@ impl SharedState {
                 .as_ref()
                 .filter(|edit| edit.composing)
                 .map(TextEdit::teardown),
-            EndSessionDisposition::ExplicitTeardown(edit) => Some(edit),
         };
         if attached || cached_session.is_some() || teardown_edit.is_some() {
             let mut slot = composition.borrow_mut();
@@ -171,29 +151,22 @@ impl SharedState {
         anchor: RECT,
         succeeded: bool,
     ) {
-        let disposition = {
+        let is_current = {
             let active = self.active_context.borrow();
-            let Some(current) = active
+            active
                 .as_ref()
                 .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))
                 .filter(|_| composition.borrow().generation == generation)
                 .and_then(|state| state.session.as_ref())
-                .filter(|session| session.same_text(edit))
-            else {
-                return;
-            };
-            (!succeeded).then(|| {
-                failed_update_teardown(Some(current), edit).map_or(
-                    EndSessionDisposition::None,
-                    EndSessionDisposition::ExplicitTeardown,
-                )
-            })
+                .is_some_and(|session| session.same_text(edit))
         };
-
-        if let Some(disposition) = disposition {
+        if !is_current {
+            return;
+        }
+        if !succeeded {
             self.end_session(
                 Some(key),
-                disposition,
+                EndSessionDisposition::None,
                 false,
                 "asynchronous_edit_session_failed",
             );
@@ -254,20 +227,9 @@ impl SharedState {
             Ok(outcome) => outcome,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
-                let teardown = {
-                    let active = self.active_context.borrow();
-                    let previous = active
-                        .as_ref()
-                        .filter(|state| state.key == key)
-                        .and_then(|state| state.session.as_ref());
-                    failed_update_teardown(previous, &edit)
-                };
                 self.end_session(
                     Some(key),
-                    teardown.map_or(
-                        EndSessionDisposition::None,
-                        EndSessionDisposition::ExplicitTeardown,
-                    ),
+                    EndSessionDisposition::None,
                     false,
                     "request_edit_session_failed",
                 );
@@ -440,10 +402,4 @@ impl SharedState {
             Err(error) => tsf_log!(Warn, "host candidate action failed: {error}"),
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(composition);
 }

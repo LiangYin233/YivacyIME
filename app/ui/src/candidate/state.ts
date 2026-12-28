@@ -5,7 +5,6 @@ import type {
   CandidateIntent,
   CandidateItem,
   CandidateSnapshot,
-  CandidateStateEvent,
   CandidateStateUpdate,
   CandidateWindowLimits,
 } from "../types";
@@ -48,8 +47,6 @@ type SurfacePhase = "hidden" | "entering" | "shown" | "exiting";
 
 type CandidateAppState = {
   snapshot: CandidateSnapshot;
-  pendingState: CandidateStateEvent | null;
-  pendingAppends: CandidateAppendEvent[];
   windowLimits: CandidateWindowLimits;
   pageLayout: CandidatePageLayout | null;
   appendedFrom: CandidateItem[] | null;
@@ -58,8 +55,6 @@ type CandidateAppState = {
   pendingIntents: CandidateIntent[];
   animatedHighlightNavigationId: number | null;
   cacheRevision: number;
-  geometryEpoch: number;
-  appliedGeometryResetEpoch: number;
   phase: SurfacePhase;
   hideGeneration: number | null;
   exitedGeneration: number | null;
@@ -87,8 +82,6 @@ export type CandidateAction =
 export function initialCandidateState(): CandidateAppState {
   return {
     snapshot: INITIAL_SNAPSHOT,
-    pendingState: null,
-    pendingAppends: [],
     windowLimits: hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
     pageLayout: null,
     appendedFrom: null,
@@ -97,8 +90,6 @@ export function initialCandidateState(): CandidateAppState {
     pendingIntents: [],
     animatedHighlightNavigationId: null,
     cacheRevision: 0,
-    geometryEpoch: 0,
-    appliedGeometryResetEpoch: 0,
     phase: "hidden",
     hideGeneration: null,
     exitedGeneration: null,
@@ -128,7 +119,7 @@ function transitionVisibility(
   state: CandidateAppState,
   snapshot: CandidateSnapshot,
   immediate = false,
-): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "activePresentation" | "geometryEpoch" | "appliedGeometryResetEpoch"> & { hasContent: boolean } {
+): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "activePresentation"> & { hasContent: boolean } {
   const hasContent = hasVisibleContent(snapshot);
   const phase: SurfacePhase = hasContent
     ? (state.phase === "exiting" ? "shown" : state.phase)
@@ -139,10 +130,6 @@ function transitionVisibility(
     hideGeneration: hasContent || (immediate && phase === "hidden") ? null : state.hideGeneration,
     exitedGeneration: phase === "hidden" ? state.exitedGeneration : null,
     activePresentation: phase === "hidden" ? null : state.activePresentation,
-    geometryEpoch: state.geometryEpoch + 1,
-    appliedGeometryResetEpoch: hasContent
-      ? state.appliedGeometryResetEpoch
-      : state.appliedGeometryResetEpoch + 1,
   };
 }
 
@@ -182,40 +169,15 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
       ) {
         return state;
       }
-      let next = incoming;
-      const incomingRevision = incoming.native_revision ?? 0;
-      let resolvedLimits = incoming.limits ?? null;
-      let resolvedHideGen = incoming.hide_generation ?? null;
-      let immediate = false;
-      if (state.pendingState && state.pendingState.native_revision > incomingRevision) {
-        immediate = state.pendingState.state.immediate === true;
-        next = applyStateUpdate(next, state.pendingState.state, state.pendingState.native_revision);
-        if (state.pendingState.limits !== undefined && state.pendingState.limits !== null) {
-          resolvedLimits = state.pendingState.limits;
-        }
-        if (state.pendingState.hide_generation !== undefined) {
-          resolvedHideGen = state.pendingState.hide_generation;
-        }
-      }
-      for (const append of state.pendingAppends) {
-        if (append.native_revision > incomingRevision) {
-          next = {
-            ...next,
-            native_revision: Math.max(next.native_revision ?? 0, append.native_revision),
-            candidates: [...next.candidates, ...append.candidates],
-          };
-        }
-      }
-      const { hasContent, ...vis } = transitionVisibility(state, next, immediate);
+      const next = action.snapshot;
+      const { hasContent, ...vis } = transitionVisibility(state, next, false);
       const preserveNavigation = hasContent && next.candidates.length > 0 && !next.selectable && state.phase !== "hidden";
       return {
         ...state,
         ...vis,
-        hideGeneration: hasContent ? null : (resolvedHideGen ?? vis.hideGeneration),
-        windowLimits: updateCandidateWindowLimits(state.windowLimits, resolvedLimits),
+        hideGeneration: hasContent ? null : (next.hide_generation ?? vis.hideGeneration),
+        windowLimits: updateCandidateWindowLimits(state.windowLimits, next.limits ?? null),
         snapshot: next,
-        pendingState: null,
-        pendingAppends: [],
         appendedFrom: null,
         preserveNavigation,
         pageLayout: next.candidates.length === 0 ? null : state.pageLayout,
@@ -231,19 +193,6 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
       const { stateUpdate, nativeRevision, limits, hideGeneration } = action;
       const current = state.snapshot;
       if (current.native_revision === undefined && current.candidates.length === 0) {
-        if (!state.pendingState || state.pendingState.native_revision < nativeRevision) {
-          return {
-            ...state,
-            pendingState: {
-              state: stateUpdate,
-              native_revision: nativeRevision,
-              limits,
-              hide_generation: hideGeneration,
-            },
-            windowLimits: updateCandidateWindowLimits(state.windowLimits, limits ?? null),
-            hideGeneration: hideGeneration ?? state.hideGeneration,
-          };
-        }
         return state;
       }
       if (current.native_revision !== undefined && nativeRevision < current.native_revision) return state;
@@ -278,7 +227,7 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
       const current = state.snapshot;
       if (batch.native_revision <= (current.native_revision ?? 0)) return state;
       if (current.native_revision === undefined && current.candidates.length === 0) {
-        return { ...state, pendingAppends: [...state.pendingAppends, batch] };
+        return state;
       }
       return {
         ...state,
@@ -302,8 +251,6 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
         appendedFrom: null,
         preserveNavigation: state.snapshot.candidates.length > 0 ? true : state.preserveNavigation,
         cacheRevision: state.cacheRevision + 1,
-        geometryEpoch: state.geometryEpoch + 1,
-        appliedGeometryResetEpoch: state.appliedGeometryResetEpoch + 1,
       };
     }
 
@@ -363,6 +310,7 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
 
     case "surface_applied": {
       if (state.phase === "hidden" && !hasVisibleContent(state.snapshot)) return state;
+      if (state.phase !== "hidden" && state.activePresentation === action.presentation) return state;
       const entering = state.phase === "hidden";
       return {
         ...state,
@@ -384,8 +332,6 @@ export function candidateReducer(state: CandidateAppState, action: CandidateActi
         activePresentation: null,
         exitedGeneration: state.hideGeneration,
         hideGeneration: null,
-        geometryEpoch: state.geometryEpoch + 1,
-        appliedGeometryResetEpoch: state.appliedGeometryResetEpoch + 1,
       };
   }
 }

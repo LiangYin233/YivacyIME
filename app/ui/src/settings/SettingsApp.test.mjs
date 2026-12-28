@@ -142,13 +142,11 @@ test("corrupt config recovers into the settings shell and privacy navigation", a
 });
 
 test("SettingsApp polls only while visible and keeps restart status over a stale poll", async () => {
-  const initial = Promise.withResolvers();
   let pending;
   let statusCalls = 0;
   const dom = installUiDom({
     invokeHandler: async (cmd) => {
       if (cmd === "settings_get_state") return createSampleSettings();
-      if (cmd === "settings_window_visible") return initial.promise;
       if (cmd === "settings_take_pending_section") return null;
       if (cmd === "settings_get_engine_status") {
         statusCalls += 1;
@@ -161,18 +159,18 @@ test("SettingsApp polls only while visible and keeps restart status over a stale
   const timers = new Map();
   dom.window.setInterval = (tick, ms) => { timers.set(tick, ms); return tick; };
   dom.window.clearInterval = (timer) => timers.delete(timer);
-  const show = (visible) => act(async () => dom.bridge.emit("settings-visibility", visible));
+  const setVisibility = (value) => act(async () => {
+    Object.defineProperty(dom.document, "visibilityState", { value, configurable: true });
+    dom.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+  });
   try {
+    Object.defineProperty(dom.document, "visibilityState", { value: "hidden", configurable: true });
     const mounted = await mountSettings(dom, { versionProbe: true });
     try {
-      await show(false);
-      await act(async () => initial.resolve(true));
-      await flushUi();
-      assert.equal(statusCalls, 0, "an older startup snapshot cannot restart a hidden poll");
+      assert.equal(statusCalls, 0);
       assert.equal(timers.size, 0);
 
-      await show(true);
-      await show(true);
+      await setVisibility("visible");
       assert.equal(statusCalls, 1);
       assert.deepEqual([...timers.values()], [5000]);
 
@@ -181,10 +179,8 @@ test("SettingsApp polls only while visible and keeps restart status over a stale
       await act(async () => [...timers.keys()][0]());
       await flushUi();
       assert.equal(statusCalls, 2);
-      await show(false);
+      await setVisibility("hidden");
       assert.equal(timers.size, 0);
-      await show(true);
-      assert.equal(statusCalls, 2, "a reopen cannot start a concurrent poll");
 
       await clickElement(mounted.container.querySelector("#restart-engine"));
       await flushUi(4);
@@ -199,14 +195,12 @@ test("SettingsApp polls only while visible and keeps restart status over a stale
       await mounted.unmount();
     }
     assert.equal(timers.size, 0);
-    await show(true);
-    assert.equal(timers.size, 0);
   } finally {
     await dom.cleanup();
   }
 });
 
-test("dictionary removal confirms once, batches filenames, and reloads after a failure", async () => {
+test("dictionary removal confirms once, batches filenames, and reports failure cleanly", async () => {
   const files = ["a.dict.yaml", "b.dict.yaml", "c.dict.yaml"];
   const state = createSampleSettings({
     dictionaries: files.map((file) => ({ file, name: "同名词库", rows: 1, stale: false })),
@@ -218,8 +212,8 @@ test("dictionary removal confirms once, batches filenames, and reloads after a f
     if (cmd === "settings_take_pending_section") return "dictionaries";
     if (cmd === "settings_update") {
       requests.push(args.change);
+      if (requests.length === 1) throw { code: "dictionary_write_failed" };
       state.dictionaries = state.dictionaries.filter(({ file }) => !args.change.files.includes(file));
-      if (requests.length === 1) throw { code: "dictionary_removed_restart_failed" };
       return structuredClone(state);
     }
     return undefined;
@@ -240,15 +234,15 @@ test("dictionary removal confirms once, batches filenames, and reloads after a f
     await clickElement(remove());
     await flushUi();
     assert.deepEqual(requests, [{ type: "remove_dictionary", files: [files[0], files[2]] }]);
-    assert.equal(boxes().length, 1);
-    assert.equal(remove().disabled, true);
-    assert.match(mounted.container.querySelector(".toast").textContent, /^词库已移除，但引擎重启失败/);
+    assert.match(mounted.container.querySelector(".toast").textContent, /^操作失败：词库写入失败/);
 
     await clickElement(boxes()[0]);
+    await clickElement(boxes()[1]);
+    await clickElement(boxes()[2]);
     await clickElement(remove());
     await flushUi();
     assert.match(prompts[2], /移除后词库将为空/);
-    assert.deepEqual(requests[1], { type: "remove_dictionary", files: [files[1]] });
+    assert.deepEqual(requests[1], { type: "remove_dictionary", files });
     assert.ok(mounted.container.querySelector(".dictionary-empty"));
   });
 });

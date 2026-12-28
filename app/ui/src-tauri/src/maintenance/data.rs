@@ -1,11 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use yivacy_host::files::DictionaryBuildError;
 use yivacy_host::{DataRoot, DataTransaction, InstalledResources};
-
-const LOCK_RETRY_ATTEMPTS: usize = 15;
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 fn default_program_dir() -> Result<PathBuf, (i32, String)> {
     let exe = std::env::current_exe()
@@ -129,20 +125,56 @@ fn clear_data_contents(
     root: &mut DataTransaction<'_>,
     protected_roots: &[PathBuf],
 ) -> io::Result<()> {
-    if let Some(data_path) = validate_data_clear_path(root, protected_roots)? {
-        clear_directory_contents(&data_path, &data_path)?;
+    let Some(data_path) = validate_data_clear_path(root, protected_roots)? else {
+        return Ok(());
+    };
+    let entries = std::fs::read_dir(&data_path)
+        .map_err(|error| path_error(&data_path, "read data directory", error))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| path_error(&data_path, "read data directory entry", error))?;
+        let entry_path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| path_error(&entry_path, "inspect data entry", error))?;
+        if file_type.is_symlink() {
+            if let Err(file_error) = std::fs::remove_file(&entry_path) {
+                std::fs::remove_dir(&entry_path).map_err(|directory_error| {
+                    path_error(
+                        &entry_path,
+                        "remove data link",
+                        format!("{file_error}; {directory_error}"),
+                    )
+                })?;
+            }
+        } else if file_type.is_dir() {
+            std::fs::remove_dir_all(&entry_path)
+                .map_err(|error| path_error(&entry_path, "remove data directory", error))?;
+        } else {
+            std::fs::remove_file(&entry_path)
+                .map_err(|error| path_error(&entry_path, "remove data file", error))?;
+        }
     }
     Ok(())
+}
+
+fn normalize_path(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => Ok(canonical),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::path::absolute(path)
+            .map_err(|abs_error| path_error(path, "resolve absolute path", abs_error)),
+        Err(error) => Err(path_error(path, "resolve path component", error)),
+    }
 }
 
 fn validate_data_clear_path(
     root: &DataRoot,
     protected_roots: &[PathBuf],
 ) -> io::Result<Option<PathBuf>> {
-    let data_path = resolve_absolute(root.path())?;
+    let data_path = normalize_path(root.path())?;
     let mut protected = protected_roots
         .iter()
-        .map(|path| resolve_absolute(path))
+        .map(|path| normalize_path(path))
         .collect::<io::Result<Vec<_>>>()?;
     protected.sort();
     protected.dedup();
@@ -155,7 +187,7 @@ fn validate_data_clear_path(
     }
     for variable in ["USERPROFILE", "HOME", "LOCALAPPDATA"] {
         if let Some(path) = std::env::var_os(variable) {
-            let protected_env = resolve_absolute(Path::new(&path))?;
+            let protected_env = normalize_path(Path::new(&path))?;
             if protected_env.starts_with(&data_path) {
                 return Err(invalid_path(
                     &data_path,
@@ -175,121 +207,6 @@ fn validate_data_clear_path(
         Ok(_) => Err(invalid_path(&data_path, "data root is not a directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(path_error(&data_path, "inspect data directory", error)),
-    }
-}
-
-fn clear_directory_contents(path: &Path, data_root: &Path) -> io::Result<()> {
-    let entries =
-        std::fs::read_dir(path).map_err(|error| path_error(path, "read data directory", error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| path_error(path, "read data directory entry", error))?;
-        let entry_path = entry.path();
-        let metadata = std::fs::symlink_metadata(&entry_path)
-            .map_err(|error| path_error(&entry_path, "inspect data entry", error))?;
-        if is_link_or_reparse_point(&metadata) {
-            remove_symlink(&entry_path)?;
-        } else if metadata.file_type().is_dir() {
-            let real = std::fs::canonicalize(&entry_path)
-                .map_err(|error| path_error(&entry_path, "resolve data directory entry", error))?;
-            if !real.starts_with(data_root) {
-                return Err(invalid_path(
-                    &entry_path,
-                    "data directory entry resolves outside the confirmed data root",
-                ));
-            }
-            clear_directory_contents(&real, data_root)?;
-            retry_on_lock(|| std::fs::remove_dir(&entry_path))
-                .map_err(|error| path_error(&entry_path, "remove data directory", error))?;
-        } else {
-            retry_on_lock(|| std::fs::remove_file(&entry_path))
-                .map_err(|error| path_error(&entry_path, "remove data file", error))?;
-        }
-    }
-    Ok(())
-}
-
-fn is_link_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-fn remove_symlink(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(file_error) => std::fs::remove_dir(path).map_err(|directory_error| {
-            path_error(
-                path,
-                "remove data link",
-                format!("{file_error}; {directory_error}"),
-            )
-        }),
-    }
-}
-
-fn resolve_absolute(path: &Path) -> io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)
-        .map_err(|error| path_error(path, "resolve absolute path", error))?;
-    let mut existing = absolute.as_path();
-    let mut missing = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        missing.push(name.to_owned());
-        existing = parent;
-    }
-    let mut resolved = match std::fs::canonicalize(existing) {
-        Ok(canonical) => canonical,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => existing.to_path_buf(),
-        Err(error) => return Err(path_error(existing, "resolve path component", error)),
-    };
-    for component in missing.into_iter().rev() {
-        resolved.push(component);
-    }
-    Ok(resolved)
-}
-
-fn is_transient_lock_error(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        const ERROR_ACCESS_DENIED: i32 = 5;
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        const ERROR_LOCK_VIOLATION: i32 = 33;
-        if matches!(
-            error.raw_os_error(),
-            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
-        ) {
-            return true;
-        }
-    }
-    error.kind() == io::ErrorKind::PermissionDenied
-}
-
-fn retry_on_lock<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut attempt = 0usize;
-    loop {
-        match operation() {
-            Ok(value) => return Ok(value),
-            Err(error) if attempt < LOCK_RETRY_ATTEMPTS && is_transient_lock_error(&error) => {
-                attempt += 1;
-                std::thread::sleep(LOCK_RETRY_DELAY);
-            }
-            Err(error) => return Err(error),
-        }
     }
 }
 

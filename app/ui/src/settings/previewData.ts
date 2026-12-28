@@ -252,8 +252,6 @@ export function invokePreviewSettings<K extends SettingsCommand>(
       return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
     case "settings_get_engine_status":
       return null as CommandResult<K>;
-    case "settings_window_visible":
-      return true as CommandResult<K>;
     case "settings_get_user_dictionary_page": {
       const query = args as CommandArgs<"settings_get_user_dictionary_page">;
       const search = query.search.trim().toLowerCase();

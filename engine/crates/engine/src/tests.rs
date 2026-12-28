@@ -960,28 +960,6 @@ macro_rules! yivacy_tests {
                 Some("，")
             );
             assert!(with_punctuation.preedit.is_empty());
-            let mut lifted = engine.new_session();
-            assert_eq!(insert(&mut lifted, "u").preedit, "u");
-            move_cursor(&mut lifted, -1);
-            let entered = insert(&mut lifted, "u");
-            assert_eq!(entered.preedit, "uu");
-            assert_eq!(entered.cursor_utf16, 2);
-            assert_eq!(lifted.teardown_policy(), TeardownPolicy::CancelComposition);
-            let removed = backspace(&mut lifted);
-            assert_eq!(removed.preedit, "u");
-            assert_eq!(removed.cursor_utf16, 1);
-            assert_eq!(lifted.teardown_policy(), TeardownPolicy::CommitPreedit);
-            let mut mid = engine.new_session();
-            insert(&mut mid, "sj");
-            assert_eq!(move_cursor(&mut mid, -2).cursor_utf16, 0);
-            let entered = insert(&mut mid, "uu");
-            assert_eq!(entered.preedit, "uusj");
-            assert_eq!(entered.cursor_utf16, 4);
-            assert_eq!(mid.teardown_policy(), TeardownPolicy::CancelComposition);
-            assert!(entered.candidates.iter().any(|c| c.text.contains("2026")));
-            let query = insert(&mut mid, "1");
-            assert_eq!(query.preedit, "uusj1");
-            assert_eq!(query.cursor_utf16, 5);
         }
         #[test]
         fn selected_tokens_cover_the_octagram_window() {
@@ -2278,7 +2256,7 @@ macro_rules! yivacy_tests {
                 Some("鼻塞(sè)")
             );
             session.handle(Action::Cancel).unwrap();
-            let num_res = session.handle(Action::InsertText("uuszyi".into())).unwrap();
+            let num_res = session.handle(Action::InsertText("uusz1".into())).unwrap();
             assert!(num_res.candidates.iter().any(|c| c.text == "壹"));
         }
         #[test]

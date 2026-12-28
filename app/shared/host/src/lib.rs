@@ -16,7 +16,6 @@ pub mod ui_contracts;
 
 pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::{ConfigError, Validate};
-pub(crate) use data_root::database_identity;
 pub use data_root::{DataRoot, default_data_dir};
 pub use data_transaction::{
     DataTransaction, DictionaryEdit, DictionaryPublishError, OctagramMetadata, StagedResource,

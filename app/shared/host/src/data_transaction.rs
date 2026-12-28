@@ -1,10 +1,7 @@
 //! Transactions for persistent state in a product data root.
 
 use crate::data_root::validate_identifier;
-use crate::{
-    ConfigError, DataError, DataRoot, EngineConfig, RuntimeConfig, config_file, database_identity,
-    files,
-};
+use crate::{ConfigError, DataError, DataRoot, EngineConfig, RuntimeConfig, config_file, files};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -310,44 +307,12 @@ impl DataTransaction<'_> {
             ));
         }
 
-        let staging = staging_parent(self.root)
-            .map_err(|error| ConfigError::new(self.root.path(), DataError::Io, error))?;
-        std::fs::create_dir_all(&staging)
-            .map_err(|error| ConfigError::new(&staging, DataError::Io, error))?;
-
         if let Some(config_ref) = config.as_mut() {
             config_ref.octagram_model_id = None;
             config_file::write(&self.root.desired_config_path(), config_ref)?;
         }
 
-        // A removal that crashed between the rename and the delete leaves a
-        // populated directory behind for a pid that is later reused, and the
-        // rename then fails because the target is not empty. Take the next name.
-        let quarantine = loop {
-            let candidate = next_staging_directory(&staging, "remove");
-            if candidate.exists() {
-                continue;
-            }
-            match std::fs::rename(&target, &candidate) {
-                Ok(()) => break candidate,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => {
-                    if let Some(config_mut) = config.as_mut() {
-                        config_mut.octagram_model_id = Some(id.clone());
-                        config_file::write(&self.root.desired_config_path(), config_mut)?;
-                    }
-                    return Err(ConfigError::new(&target, DataError::Io, error));
-                }
-            }
-        };
-        let _ = std::fs::remove_dir_all(&quarantine);
+        let _ = std::fs::remove_dir_all(&target);
         Ok(config)
     }
 }
@@ -447,27 +412,21 @@ fn next_staging_directory(staging: &Path, kind: &str) -> PathBuf {
 }
 
 fn staging_parent(root: &DataRoot) -> io::Result<PathBuf> {
-    let identity = database_identity(root.path())?;
-    let parent = identity
+    let absolute = std::path::absolute(root.path())?;
+    let parent = absolute
         .parent()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let leaf = identity
+    let leaf = absolute
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let digest = files::sha256_bytes(identity.as_os_str().as_encoded_bytes());
-    Ok(parent.join(format!(
-        ".yivacy-staging-{}-{digest}",
-        leaf.to_string_lossy()
-    )))
+    Ok(parent.join(format!(".yivacy-staging-{}", leaf.to_string_lossy())))
 }
 
-/// Reads the owning process from a `stage-<pid>-<serial>` or
-/// `remove-<pid>-<serial>` staging entry, and rejects anything else so the
-/// sweep only removes directories this module created.
+/// Reads the owning process from a `stage-<pid>-<serial>` staging entry, and
+/// rejects anything else so the sweep only removes directories this module created.
 fn staging_owner(name: &str) -> Option<u32> {
     let mut parts = name.split('-');
-    let kind = parts.next()?;
-    if kind != "stage" && kind != "remove" {
+    if parts.next()? != "stage" {
         return None;
     }
     let owner = parts.next()?.parse().ok()?;

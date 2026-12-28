@@ -1,4 +1,4 @@
-//! Streaming dictionary compiler producing the 17-section image layout.
+//! Streaming dictionary compiler producing the 16-section image layout.
 
 use super::*;
 use crate::prefix_index::{
@@ -210,7 +210,6 @@ impl DictionaryBuilder {
         let mut annotation_offsets = Vec::new();
         let mut annotation_pool = Vec::new();
         let mut row_weights = Vec::new();
-        let mut key_uniform_unit_len = vec![0u8; key_count.div_ceil(8)];
         let mut prefix_nodes = Vec::new();
         let mut row_count = 0usize;
         let mut weight_stats = WeightStats::new();
@@ -236,9 +235,6 @@ impl DictionaryBuilder {
                 return Err(invalid_counts());
             }
 
-            let mut first_unit_len = None;
-            let mut uniform_len = true;
-
             for (text, weight, annotation) in &key.rows {
                 append_pool_bytes(&mut text_pool, &mut row_text_offsets, text.as_bytes())?;
                 if let Some(annotation) = annotation.as_deref() {
@@ -257,10 +253,6 @@ impl DictionaryBuilder {
                 weight_stats.add(*weight);
 
                 let unit_len = yivacy_types::text_unit_len(text);
-                match first_unit_len {
-                    None => first_unit_len = Some(unit_len),
-                    Some(first) => uniform_len &= unit_len == first,
-                }
 
                 let block = current_block.get_or_insert_with(|| PendingPrefixBlock {
                     first_key: key_index,
@@ -288,9 +280,6 @@ impl DictionaryBuilder {
                     );
                     block_row_count = 0;
                 }
-            }
-            if uniform_len {
-                key_uniform_unit_len[key_index >> 3] |= 1u8 << (key_index & 7);
             }
             key_row_offsets.push(u32::try_from(row_count).map_err(|_| invalid_counts())?);
         }
@@ -334,7 +323,6 @@ impl DictionaryBuilder {
             annotation_row_ids.len() * 4,
             annotation_offsets.len() * 4,
             annotation_pool.len(),
-            key_uniform_unit_len.len(),
             prefix_nodes.len() * PREFIX_NODE_SIZE,
         ];
         let mut total_size = DATA_START;
@@ -384,7 +372,6 @@ impl DictionaryBuilder {
             write_le_section(&mut writer, &annotation_row_ids, u32::to_le_bytes)?;
             write_le_section(&mut writer, &annotation_offsets, u32::to_le_bytes)?;
             write_section_bytes(&mut writer, &annotation_pool)?;
-            write_section_bytes(&mut writer, &key_uniform_unit_len)?;
             for node in &prefix_nodes {
                 writer.write_all(&node.encode())?;
             }

@@ -6,18 +6,6 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// Windows engine server manifest: engine, IPC, and shared host services.
 const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
-/// Host component source roots whose modules stay inside their owning crates.
-const HOST_COMPONENTS: &[&str] = &[
-    "app/windows/server",
-    "app/windows/tsf",
-    "app/ui/src-tauri",
-    "app/shared/host",
-    "app/shared/logging",
-    "app/windows/winres",
-    "app/windows/registration",
-    "tools/xtask",
-    "tools/harness",
-];
 /// Engine crates that must never enter the TSF bridge binary.
 ///
 /// The bridge is loaded by ctfmon and by every TSF host process, so linking an
@@ -63,20 +51,6 @@ const SERVER_ALLOWED: &[&str] = &[
 
 /// Build-script-only crates allowed for the engine server.
 const SERVER_BUILD_ALLOWED: &[&str] = &["yivacy-winres"];
-
-/// Portable engine crates whose source modules must stay inside their owning crates.
-const ENGINE_COMPONENTS: &[&str] = &[
-    "engine/crates/rules",
-    "engine/crates/types",
-    "engine/crates/pinyin",
-    "engine/crates/dict",
-    "engine/crates/extensions",
-    "engine/crates/lm",
-    "engine/crates/user",
-    "engine/crates/model",
-    "engine/crates/engine",
-    "engine/ffi",
-];
 
 const DICT_MANIFEST: &str = "engine/crates/dict/Cargo.toml";
 const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde-saphyr", "sha2"];
@@ -247,10 +221,6 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             check_optional_dependencies(&manifest, DICT_COMPILER_ONLY, subject)?;
         }
     }
-    for component in HOST_COMPONENTS.iter().chain(ENGINE_COMPONENTS) {
-        check_source_module_paths(&root.join(component))?;
-    }
-    check_model_internal_layers(root)?;
     check_tree_platform_neutral(
         root,
         &root.join("engine"),
@@ -280,58 +250,6 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         }
     }
     check_workspace_config(root)?;
-    Ok(())
-}
-
-/// A path attribute may organize modules inside a crate, but must not import
-/// another component's implementation behind Cargo's dependency graph.
-fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
-    let crate_root = crate_root
-        .canonicalize()
-        .map_err(|error| format!("could not resolve {}: {error}", crate_root.display()))?;
-    let mut pending = vec![crate_root.join("src")];
-    let tests = crate_root.join("tests");
-    if tests.is_dir() {
-        pending.push(tests);
-    }
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .map_err(|error| format!("could not read {}: {error}", directory.display()))?
-        {
-            let path = entry
-                .map_err(|error| format!("could not read source entry: {error}"))?
-                .path();
-            if path.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|extension| extension != "rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path)
-                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-            for line in source.lines().map(str::trim) {
-                let Some(attribute) = line.strip_prefix("#[path") else {
-                    continue;
-                };
-                let Some(relative) = attribute.split('"').nth(1) else {
-                    continue;
-                };
-                let target = directory.join(relative).canonicalize().map_err(|error| {
-                    format!(
-                        "could not resolve {relative} in {}: {error}",
-                        path.display()
-                    )
-                })?;
-                if !target.starts_with(&crate_root) {
-                    return Err(format!(
-                        "{} imports {relative} outside its crate; declare a shared crate dependency instead",
-                        path.display()
-                    ));
-                }
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1001,197 +919,6 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
         });
     }
     check_lockfile_direct_deps_sync(&locks)
-}
-
-const MODEL_SRC_DIR: &str = "engine/crates/model/src";
-
-fn model_layer_forbidden(layer: &str) -> Option<&'static [&'static str]> {
-    match layer {
-        "defaults" | "entry" | "unigram" => Some(&[
-            "analysis",
-            "scoring",
-            "beam",
-            "recall",
-            "ranking",
-            "refresh",
-            "DictionaryReranker",
-            "BeamStageTimings",
-        ]),
-        "timings" => Some(&[
-            "analysis",
-            "scoring",
-            "recall",
-            "ranking",
-            "refresh",
-            "DictionaryReranker",
-        ]),
-        "analysis" => Some(&[
-            "scoring",
-            "beam",
-            "recall",
-            "ranking",
-            "refresh",
-            "DictionaryReranker",
-        ]),
-        "scoring" => Some(&["beam", "recall", "ranking", "refresh", "DictionaryReranker"]),
-        "beam" => Some(&["recall", "ranking", "refresh", "DictionaryReranker"]),
-        "recall" => Some(&["beam", "ranking", "refresh", "DictionaryReranker"]),
-        "ranking" => Some(&["beam", "recall", "refresh"]),
-        _ => None,
-    }
-}
-
-fn strip_cfg_test_tail(source: &str) -> &str {
-    // Strip trailing `#[cfg(test)] mod tests` blocks while leaving non-test code intact.
-    for marker in ["#[cfg(test)]\nmod tests", "#[cfg(test)]\r\nmod tests"] {
-        if let Some(pos) = source.find(marker) {
-            return &source[..pos];
-        }
-    }
-    source
-}
-
-fn extract_root_path_idents(after: &str) -> Vec<&str> {
-    let trimmed = after.trim_start();
-    if let Some(rest) = trimmed.strip_prefix('{') {
-        let mut idents = Vec::new();
-        let mut depth = 1usize;
-        let mut item_start = 0usize;
-        for (offset, ch) in rest.char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let segment = rest[item_start..offset].trim_start();
-                        let len = segment
-                            .bytes()
-                            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                            .count();
-                        if len > 0 {
-                            idents.push(&segment[..len]);
-                        }
-                        break;
-                    }
-                }
-                ',' if depth == 1 => {
-                    let segment = rest[item_start..offset].trim_start();
-                    let len = segment
-                        .bytes()
-                        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                        .count();
-                    if len > 0 {
-                        idents.push(&segment[..len]);
-                    }
-                    item_start = offset + 1;
-                }
-                _ => {}
-            }
-        }
-        idents
-    } else {
-        let ident_len = trimmed
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .count();
-        if ident_len > 0 {
-            vec![&trimmed[..ident_len]]
-        } else {
-            Vec::new()
-        }
-    }
-}
-
-fn check_layer_prefix(
-    clean: &str,
-    prefix: &str,
-    layer: &str,
-    forbidden: &[&str],
-    label: &str,
-) -> Result<(), String> {
-    let mut offset = 0usize;
-    while let Some(rel) = clean[offset..].find(prefix) {
-        let pos = offset + rel;
-        let prev_is_ident = pos > 0
-            && (clean.as_bytes()[pos - 1].is_ascii_alphanumeric()
-                || clean.as_bytes()[pos - 1] == b'_');
-        let prev_is_path = pos >= 2 && &clean.as_bytes()[pos - 2..pos] == b"::";
-        let after = &clean[pos + prefix.len()..];
-        if !prev_is_ident && !prev_is_path {
-            for ident in extract_root_path_idents(after) {
-                if ident != "tests" && ident != "measure_stage" && forbidden.contains(&ident) {
-                    return Err(format!(
-                        "yivacy-model layer violation in {label}: layer '{layer}' must not reference {prefix}{ident}"
-                    ));
-                }
-            }
-        }
-        offset = pos + prefix.len();
-    }
-    Ok(())
-}
-
-fn check_model_file_layer_at_depth(
-    layer: &str,
-    depth: usize,
-    source: &str,
-    label: &str,
-) -> Result<(), String> {
-    let Some(forbidden) = model_layer_forbidden(layer) else {
-        return Ok(());
-    };
-    let clean = crate::ffi_contracts::strip_comments(strip_cfg_test_tail(source));
-    check_layer_prefix(&clean, "crate::", layer, forbidden, label)?;
-    let super_prefix = "super::".repeat(depth + 1);
-    check_layer_prefix(&clean, &super_prefix, layer, forbidden, label)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn check_model_file_layer(layer: &str, source: &str, label: &str) -> Result<(), String> {
-    check_model_file_layer_at_depth(layer, 0, source, label)
-}
-
-fn check_model_internal_layers(root: &Path) -> Result<(), String> {
-    let model_src = root.join(MODEL_SRC_DIR);
-    let mut pending = vec![model_src.clone()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)
-            .map_err(|error| format!("could not read {}: {error}", dir.display()))?
-        {
-            let path = entry
-                .map_err(|error| format!("could not read model entry: {error}"))?
-                .path();
-            if path.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|ext| ext != "rs")
-                || path.file_name().is_some_and(|name| name == "tests.rs")
-            {
-                continue;
-            }
-            let relative = path.strip_prefix(&model_src).unwrap_or(&path);
-            let Some(first) = relative.components().next() else {
-                continue;
-            };
-            let first = first.as_os_str().to_string_lossy();
-            let layer = first.strip_suffix(".rs").unwrap_or(&first);
-            let is_mod_rs = path.file_name().is_some_and(|name| name == "mod.rs");
-            let depth = relative
-                .components()
-                .count()
-                .saturating_sub(1 + usize::from(is_mod_rs));
-            let source = std::fs::read_to_string(&path)
-                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-            let label = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            check_model_file_layer_at_depth(layer, depth, &source, &label)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -57,7 +57,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const settingsQueue = useRef(Promise.resolve());
-  const statusInFlight = useRef<{ stale: boolean; refresh: boolean } | null>(null);
+  const statusSeq = useRef(0);
   const restartInFlight = useRef(false);
   const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
 
@@ -88,7 +88,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [enqueueSettings],
   );
 
-  const readSettings = useCallback(async (previousError?: string) => {
+  const readSettings = useCallback(async () => {
     let failure = "设置读取失败";
     const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
     if (remote) {
@@ -96,44 +96,27 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setLoadState({ kind: "ready" });
     } else {
       const issues = await invokeSettings("settings_get_recovery_state", undefined);
-      const message = previousError ? `${previousError}；${failure}` : failure;
-      setLoadState({ kind: "error", message, issues: issues ?? [] });
+      setLoadState({ kind: "error", message: failure, issues: issues ?? [] });
     }
   }, []);
 
   const refresh = useCallback(() => enqueueSettings(readSettings), [enqueueSettings, readSettings]);
 
   const discardEngineStatus = useCallback(() => {
-    const pending = statusInFlight.current;
-    if (pending) {
-      pending.stale = true;
-      pending.refresh = false;
-    }
+    statusSeq.current += 1;
   }, []);
 
-  const refreshEngineStatus = useCallback(async function poll() {
+  const refreshEngineStatus = useCallback(async () => {
     if (restartInFlight.current) return;
-    const pending = statusInFlight.current;
-    if (pending) {
-      // Reopening during a stale poll queues one fresh read, never two concurrent reads.
-      if (pending.stale) pending.refresh = true;
-      return;
-    }
-    const request = { stale: false, refresh: false };
-    statusInFlight.current = request;
-    try {
-      const remote = await invokeSettings(
-        "settings_get_engine_status",
-        undefined,
-        (message) => {
-          if (!request.stale) showToast(message, "error");
-        },
-      );
-      if (!request.stale && remote !== undefined) setEngineStatus(remote);
-    } finally {
-      statusInFlight.current = null;
-      if (request.refresh) void poll();
-    }
+    const seq = ++statusSeq.current;
+    const remote = await invokeSettings(
+      "settings_get_engine_status",
+      undefined,
+      (message) => {
+        if (seq === statusSeq.current) showToast(message, "error");
+      },
+    );
+    if (seq === statusSeq.current && remote !== undefined) setEngineStatus(remote);
   }, [showToast]);
 
   const restartEngine = useCallback(async () => {
@@ -177,8 +160,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           let failure: string | undefined;
           const remote = await invokeSettings("settings_update", { change }, (error) => { failure = error; });
           if (!remote) {
-            // The cache may already be live even if the manifest or restart failed.
-            if (change.type === "remove_dictionary") await readSettings(failure);
             if (failure) showToast(failure, "error");
             return false;
           }

@@ -28,8 +28,6 @@ pub(super) use math::{row_logsumexp, select_top_k, token_nll};
 #[cfg(not(test))]
 use math::{row_logsumexp, select_top_k, token_nll};
 
-static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
-
 static ORT_ENV: OnceLock<Result<Environment, YivacyError>> = OnceLock::new();
 
 fn reranker_error(code: ErrorCode, detail: RerankerError) -> YivacyError {
@@ -87,7 +85,6 @@ impl Drop for TempOptimizedModel {
 }
 
 pub(crate) struct OrtLmScorer {
-    model_id: u64,
     session: Mutex<Session>,
     tokenizer: Arc<BpeTokenizer>,
     cache: Arc<Mutex<LmScoreCache>>,
@@ -170,7 +167,6 @@ impl OrtLmScorer {
         let session =
             Self::build_session(onnx_bytes, dylib_path, intra_threads, None, None, false)?;
         Ok(Self {
-            model_id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
             session: Mutex::new(session),
             tokenizer: Arc::new(tokenizer),
             cache: Arc::new(Mutex::new(LmScoreCache::default())),
@@ -197,11 +193,12 @@ impl OrtLmScorer {
         }
         // Initialize the configured ORT dylib before creating any ORT object.
         let _ = ort_environment(dylib_path)?;
-        let model_id = NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed);
+        static NEXT_TEMP_OPT_ID: AtomicU64 = AtomicU64::new(1);
+        let temp_id = NEXT_TEMP_OPT_ID.fetch_add(1, Ordering::Relaxed);
         let prepacked = PrepackedWeights::new();
         let temp_model = TempOptimizedModel {
             path: std::env::temp_dir().join(format!(
-                "yivacy-ort-opt-{}-{model_id}.onnx",
+                "yivacy-ort-opt-{}-{temp_id}.onnx",
                 std::process::id()
             )),
         };
@@ -217,7 +214,6 @@ impl OrtLmScorer {
         let optimized_onnx_bytes = std::fs::read(&temp_model.path).ok().map(Arc::from);
         drop(temp_model);
         Ok(Self {
-            model_id,
             session: Mutex::new(session),
             tokenizer: Arc::new(tokenizer),
             cache: Arc::new(Mutex::new(LmScoreCache::default())),
@@ -249,7 +245,6 @@ impl OrtLmScorer {
             preoptimized,
         )?;
         Ok(Self {
-            model_id: self.model_id,
             session: Mutex::new(session),
             tokenizer: Arc::clone(&self.tokenizer),
             cache: Arc::clone(&self.cache),
@@ -280,11 +275,6 @@ impl OrtLmScorer {
     #[cfg(test)]
     pub(super) fn reset_onnx_call_count(&self) {
         self.onnx_calls.store(0, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(super) fn model_id(&self) -> u64 {
-        self.model_id
     }
 
     pub(super) fn terminate_cancellable_run_for(&self, target: &Arc<AtomicBool>) {
@@ -332,15 +322,9 @@ impl OrtLmScorer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        let captured_generation = if use_cache {
-            let mut guard = lock_cache();
-            if let Some(last_position) = guard.get(self.model_id, prefix) {
-                return score(last_position);
-            }
-            guard.generation()
-        } else {
-            0
-        };
+        if use_cache && let Some(last_position) = lock_cache().get(prefix) {
+            return score(last_position);
+        }
         self.with_logits(
             prefix.to_vec(),
             1,
@@ -352,12 +336,7 @@ impl OrtLmScorer {
                     return None;
                 }
                 if use_cache {
-                    lock_cache().insert(
-                        captured_generation,
-                        self.model_id,
-                        Box::from(prefix),
-                        last_position,
-                    );
+                    lock_cache().insert(Box::from(prefix), last_position);
                 }
                 score(last_position)
             },

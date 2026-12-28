@@ -68,27 +68,6 @@ export function updateCandidateWindowLimits(
   return resolved;
 }
 
-export type CandidateWindowGeometry = {
-  width: number;
-  height: number;
-  anchor: ScreenRect;
-  limits: CandidateWindowLimits;
-};
-
-/** Returns whether a native content-size request would repeat the same geometry. */
-export function sameCandidateWindowGeometry(
-  left: CandidateWindowGeometry | null,
-  right: CandidateWindowGeometry,
-): boolean {
-  return left !== null
-    && left.width === right.width
-    && left.height === right.height
-    && sameCandidateAnchor(left.anchor, right.anchor)
-    && left.limits.maxWindowWidth === right.limits.maxWindowWidth
-    && left.limits.maxWindowHeight === right.limits.maxWindowHeight
-    && sameCandidateDisplayBounds(left.limits.displayBounds, right.limits.displayBounds);
-}
-
 function sameCandidateDisplayBounds(left: ScreenRect | undefined, right: ScreenRect | undefined): boolean {
   return left === right || (left !== undefined && right !== undefined && sameCandidateAnchor(left, right));
 }

@@ -35,10 +35,6 @@ pub enum DictImageError {
     InvalidCounts,
     InvalidSentinel { section: u8 },
     InvalidSyllableTable,
-    InvalidOffsets { section: u8 },
-    InvalidUtf8 { section: u8 },
-    InvalidRows,
-    InvalidAnnotations,
     InvalidTrie,
     InvalidPrefixIndex,
 }
@@ -138,10 +134,6 @@ impl fmt::Display for DictImageError {
             Self::InvalidCounts => f.write_str("dict.invalid_counts"),
             Self::InvalidSentinel { section } => write!(f, "dict.invalid_sentinel[{section}]"),
             Self::InvalidSyllableTable => f.write_str("dict.invalid_syllable_table"),
-            Self::InvalidOffsets { section } => write!(f, "dict.invalid_offsets[{section}]"),
-            Self::InvalidUtf8 { section } => write!(f, "dict.invalid_utf8[{section}]"),
-            Self::InvalidRows => f.write_str("dict.invalid_rows"),
-            Self::InvalidAnnotations => f.write_str("dict.invalid_annotations"),
             Self::InvalidTrie => f.write_str("dict.invalid_trie"),
             Self::InvalidPrefixIndex => f.write_str("dict.invalid_prefix_index"),
         }

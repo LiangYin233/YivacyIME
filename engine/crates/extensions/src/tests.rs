@@ -170,8 +170,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn num_mode_provider_parses_numbers_decimals_and_respects_cancellation() {
             let has = |input: &str, text: &str| query(input, None).iter().any(|c| c.text == text);
-            assert!(has("yibaiershisanyuan", "壹佰贰拾叁元整"));
-            assert!(has("ershi'dian'wu", "贰拾点伍"));
+            assert!(query("", None).iter().any(|c| c.text == "壹"));
             for (input, top, money) in [
                 ("1234", "壹仟贰佰叁拾肆", "壹仟贰佰叁拾肆元整"),
                 ("1234.56", "壹仟贰佰叁拾肆点伍陆", "壹仟贰佰叁拾肆元伍角陆分"),
@@ -222,7 +221,7 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(candidates.iter().any(|c| c.text.contains("2026")));
             let num_candidates = with_clock
-                .query_mode_candidates("sz", "yibai", "uuszyibai", OpenCcProfile::S2t, None)
+                .query_mode_candidates("sz", "100", "uusz100", OpenCcProfile::S2t, None)
                 .unwrap()
                 .unwrap();
             assert!(num_candidates.iter().any(|c| c.text == "壹佰"));

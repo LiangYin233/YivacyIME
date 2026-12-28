@@ -67,6 +67,27 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
     Ok(run(script)?)
 }
 
+/// Queries the repository Git revision and dirty flag at runtime.
+pub(crate) fn git_state() -> (Option<String>, Option<bool>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .ok()?;
+        output.status.success().then_some(())?;
+        String::from_utf8(output.stdout).ok()
+    };
+    let revision = run(&["rev-parse", "--verify", "HEAD"]).map(|s| s.trim().to_owned());
+    let dirty = revision.as_ref().and_then(|_| {
+        run(&["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty())
+    });
+    (revision, dirty)
+}
+
 #[cfg(test)]
 mod lib_tests {
     crate::tests::yivacy_tests!(lib);

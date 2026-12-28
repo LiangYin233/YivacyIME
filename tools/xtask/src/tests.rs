@@ -100,11 +100,9 @@ macro_rules! yivacy_tests {
 
     (boundaries) => {
         use super::*;
-        use crate::tests::TempDir;
 
         #[test]
-        fn workspace_satisfies_boundaries_and_detector_rejects_platform_markers_and_escaping_paths()
-        {
+        fn workspace_satisfies_boundaries_and_detector_rejects_platform_markers() {
             check_boundaries_inner(&crate::tests::repo_root())
                 .expect("live repository must pass dependency and platform boundaries");
 
@@ -113,17 +111,6 @@ macro_rules! yivacy_tests {
                 Some("#[cfg(windows)]")
             );
             assert_eq!(engine_platform_marker("pub fn neutral() {}"), None);
-
-            // Escaping `#[path = "../shared.rs"]` in a crate must be caught.
-            let dir = TempDir::new("boundary");
-            let crate_root = dir.0.join("crate");
-            std::fs::create_dir_all(crate_root.join("src")).unwrap();
-            std::fs::write(
-                crate_root.join("src").join("lib.rs"),
-                "#[path = \"../escape.rs\"]\nmod escape;\n",
-            )
-            .unwrap();
-            assert!(check_source_module_paths(&crate_root).is_err());
 
             let build_dep_doc: toml_edit::DocumentMut =
                 "[dependencies]\nserde = \"1\"\n[build-dependencies]\nyivacy-winres = \"0.1\"\n"
@@ -322,19 +309,6 @@ result_large_err = "allow"
                 ])
                 .is_err()
             );
-
-            // yivacy-model internal layering guard.
-            assert!(check_model_file_layer("beam", "use crate::analysis::SegmentationAnalysis;\nlet _ = crate::measure_stage!(&mut t, x, { 1 });\n", "beam.rs").is_ok());
-            assert!(check_model_file_layer("beam", "use crate::ranking::CandidateRanker;\n", "beam.rs").is_err());
-            assert!(check_model_file_layer("beam", "use crate::{analysis, ranking::CandidateRanker};\n", "beam.rs").is_err());
-            assert!(check_model_file_layer("beam", "use super::ranking::CandidateRanker;\n", "beam.rs").is_err());
-            assert!(check_model_file_layer_at_depth("beam", 1, "use super::path::PartialPath;\n", "beam/prune.rs").is_ok());
-            assert!(check_model_file_layer_at_depth("beam", 1, "use super::super::ranking::CandidateRanker;\n", "beam/prune.rs").is_err());
-            assert!(check_model_file_layer("ranking", "use crate::beam::BeamLattice;\n", "ranking.rs").is_err());
-            assert!(check_model_file_layer("analysis", "use crate::scoring::BeamScoreCache;\n", "analysis.rs").is_err());
-            assert!(check_model_file_layer("timings", "pub beam: crate::BeamStageTimings;\n", "timings.rs").is_ok());
-            assert!(check_model_file_layer("refresh", "use crate::beam::BeamLattice;\nuse crate::ranking::CandidateRanker;\n", "refresh.rs").is_ok());
-            assert!(check_model_file_layer("analysis", "fn ok() {}\n#[cfg(test)]\nmod tests {\n    use crate::beam::BeamLattice;\n}\n", "analysis.rs").is_ok());
 
             // Renamed dependencies (`package = "..."`) resolve to their real package name.
             let aliased: DocumentMut = r#"

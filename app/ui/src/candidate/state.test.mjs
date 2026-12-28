@@ -47,7 +47,7 @@ async function withReducer(run) {
   }
 }
 
-test("candidate reducer batches state, appends, and enter/exit guards until the first snapshot", async () => {
+test("candidate reducer ignores pre-snapshot state/append and manages enter/exit guards", async () => {
   await withReducer(({ candidateReducer, initialCandidateState }) => {
     let state = initialCandidateState();
     assert.equal(state.phase, "hidden");
@@ -55,40 +55,34 @@ test("candidate reducer batches state, appends, and enter/exit guards until the 
 
     const limits = { maxWindowWidth: 500, maxWindowHeight: 360 };
     const anchor = { left: 1, top: 2, right: 3, bottom: 4 };
-    state = candidateReducer(state, {
-      type: "state",
-      nativeRevision: 4,
-      limits,
-      stateUpdate: { visible: true, selectable: true, anchor },
-    });
-    assert.equal(state.pendingState.native_revision, 4);
-    assert.equal(state.windowLimits, limits);
-    const olderState = candidateReducer(state, {
-      type: "state",
-      nativeRevision: 3,
-      stateUpdate: { visible: false, selectable: false, anchor },
-    });
-    assert.equal(olderState, state);
-
-    state = candidateReducer(state, {
-      type: "append",
-      batch: { native_revision: 5, candidates: [item(14, "四")] },
-    });
-    assert.deepEqual(state.pendingAppends.map((batch) => batch.native_revision), [5]);
+    assert.equal(
+      candidateReducer(state, {
+        type: "state",
+        nativeRevision: 4,
+        limits,
+        stateUpdate: { visible: true, selectable: true, anchor },
+      }),
+      state,
+    );
+    assert.equal(
+      candidateReducer(state, {
+        type: "append",
+        batch: { native_revision: 5, candidates: [item(14, "四")] },
+      }),
+      state,
+    );
 
     state = candidateReducer(state, {
       type: "snapshot",
-      snapshot: snapshot({ native_revision: 3, candidates: [item(11, "一"), item(12, "二")] }),
+      snapshot: snapshot({ native_revision: 3, limits, anchor, candidates: [item(11, "一"), item(12, "二")] }),
     });
-    assert.equal(state.snapshot.native_revision, 5);
+    assert.equal(state.snapshot.native_revision, 3);
     assert.equal(state.snapshot.visible, true);
     assert.deepEqual(state.snapshot.anchor, anchor);
-    assert.deepEqual(state.snapshot.candidates.map((candidate) => candidate.id), [11, 12, 14]);
-    assert.equal(state.pendingState, null);
-    assert.deepEqual(state.pendingAppends, []);
+    assert.deepEqual(state.snapshot.candidates.map((candidate) => candidate.id), [11, 12]);
     assert.equal(state.windowLimits, limits);
     assert.equal(
-      candidateReducer(state, { type: "snapshot", snapshot: snapshot({ native_revision: 5 }) }),
+      candidateReducer(state, { type: "snapshot", snapshot: snapshot({ native_revision: 3 }) }),
       state,
     );
 
@@ -102,7 +96,7 @@ test("candidate reducer batches state, appends, and enter/exit guards until the 
     assert.equal(
       candidateReducer(state, {
         type: "state",
-        nativeRevision: 5,
+        nativeRevision: 3,
         stateUpdate: { visible: true, selectable: true, anchor: snapshot().anchor },
       }),
       state,

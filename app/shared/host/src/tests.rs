@@ -371,16 +371,8 @@ macro_rules! yivacy_tests {
             assert_eq!(disabled.octagram_model_id.as_deref(), Some(replaced_id.as_str()));
             assert_eq!(disabled.active_octagram_model_id(), None);
 
-            // Removal skips an existing non-empty quarantine directory matching the next serial.
-            let staging = staging_parent(tx.root).unwrap();
-            let colliding_serial = NEXT_STAGE.load(std::sync::atomic::Ordering::Relaxed);
-            let colliding_dir = staging.join(format!("remove-{}-{colliding_serial}", std::process::id()));
-            std::fs::create_dir_all(&colliding_dir).unwrap();
-            std::fs::write(colliding_dir.join("leftover"), b"stale").unwrap();
             tx.remove_octagram_model().unwrap();
             assert!(!tx.root.octagram_model(&replaced_id).unwrap().exists());
-            assert!(colliding_dir.is_dir());
-            let _ = std::fs::remove_dir_all(&colliding_dir);
 
             // A configured non-import id cannot be removed.
             tx.update_runtime_config(|config| {
@@ -394,6 +386,7 @@ macro_rules! yivacy_tests {
             );
 
             // Dead-PID leftover staging dir is swept while current PID staging dir survives.
+            let staging = staging_parent(tx.root).unwrap();
             let dead = staging.join("stage-4294967290-99");
             let live = staging.join(format!("stage-{}-99", std::process::id()));
             std::fs::create_dir_all(&dead).unwrap();

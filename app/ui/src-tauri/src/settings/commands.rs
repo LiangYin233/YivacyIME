@@ -136,11 +136,6 @@ pub(crate) fn settings_open_data_directory(
 }
 
 #[tauri::command]
-pub(crate) fn settings_window_visible(window: tauri::WebviewWindow) -> bool {
-    crate::application::settings_window_visible(&window)
-}
-
-#[tauri::command]
 pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
     optional_engine("engine_status_task_failed", query_engine_status).await
 }

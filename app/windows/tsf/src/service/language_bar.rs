@@ -78,14 +78,13 @@ pub(super) fn compartment_value(compartment: &ITfCompartment) -> Option<i32> {
         .flatten()
 }
 
-/// Watches two integer TSF compartments via sink events with polling fallback.
+/// Watches two integer TSF compartments via sink events.
 pub(super) struct CompartmentWatch {
     // Drop subscriptions before releasing the compartments they advise.
     subscriptions: Vec<CompartmentSubscription>,
     compartments: [Option<ITfCompartment>; 2],
     guids: [GUID; 2],
     values: [Option<i32>; 2],
-    event_driven: bool,
 }
 
 impl CompartmentWatch {
@@ -95,7 +94,6 @@ impl CompartmentWatch {
             compartments: [const { None }; 2],
             guids,
             values: [None; 2],
-            event_driven: false,
         }
     }
 
@@ -105,25 +103,18 @@ impl CompartmentWatch {
         on_change: impl Fn(GUID) + Clone + 'static,
     ) {
         self.subscriptions.clear();
-        let mut subscriptions = Vec::with_capacity(2);
-        let mut event_driven = true;
         for (i, compartment) in compartments.iter().enumerate() {
             self.values[i] = compartment.as_ref().and_then(compartment_value);
             if let Some(compartment) = compartment {
                 match advise_compartment_sink(compartment, on_change.clone()) {
-                    Ok(sub) => subscriptions.push(sub),
+                    Ok(sub) => self.subscriptions.push(sub),
                     Err(error) => {
                         tsf_log!(Debug, "compartment sink advise failed: {error}");
-                        event_driven = false;
                     }
                 }
             }
         }
         self.compartments = compartments;
-        self.event_driven = event_driven;
-        if event_driven {
-            self.subscriptions = subscriptions;
-        }
     }
 
     pub(super) fn prepare_refresh(&self, guid: Option<GUID>) -> CompartmentRefresh<ITfCompartment> {
@@ -144,16 +135,8 @@ impl CompartmentWatch {
         self.values[index]
     }
 
-    pub(super) fn is_event_driven(&self) -> bool {
-        self.event_driven
-    }
-
     pub(super) fn compartment(&self, index: usize) -> Option<ITfCompartment> {
         self.compartments[index].clone()
-    }
-
-    pub(super) fn compartments(&self) -> [Option<ITfCompartment>; 2] {
-        self.compartments.clone()
     }
 
     pub(super) fn set_cached_value(&mut self, index: usize, value: i32) {
@@ -235,9 +218,6 @@ impl LanguageBarState {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.get()
     }
-    pub(crate) fn is_event_driven(&self) -> bool {
-        self.watch.borrow().is_event_driven()
-    }
 
     pub(super) fn reset(
         self: &Rc<Self>,
@@ -273,14 +253,6 @@ impl LanguageBarState {
 
     fn on_compartment_changed(&self, guid: GUID) {
         let refresh = self.watch.borrow().prepare_refresh(Some(guid));
-        let values = refresh.read();
-        self.watch.borrow_mut().apply_refresh(values);
-        self.sync_from_watch();
-    }
-
-    /// Refreshes input state changed by the text host or another text service.
-    pub(crate) fn refresh(&self) {
-        let refresh = self.watch.borrow().prepare_refresh(None);
         let values = refresh.read();
         self.watch.borrow_mut().apply_refresh(values);
         self.sync_from_watch();

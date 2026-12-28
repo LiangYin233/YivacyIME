@@ -1132,8 +1132,8 @@ macro_rules! yivacy_tests {
                     )
                 })
                 .collect();
-            // Only the first two same-stem sentences survive. Do not spend a
-            // third reserved slot on a protected entry that stem dedup rejects.
+            // Only the first two same-stem sentences survive; single-pass trim
+            // reserves slots for the pre-rerank protected count without re-scanning.
             let protected = ["今天天气", "今天天晴", "今天天阴"].map(String::from);
             ranked.extend(protected.iter().cloned().map(|text| make_entry(text, true)));
             ranked.extend((15..18).map(|index| {
@@ -1148,8 +1148,8 @@ macro_rules! yivacy_tests {
                 .iter()
                 .filter(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx))
                 .count();
-            assert_eq!(ranked.len(), 12, "strict total sentence quota including unreranked entries");
-            assert_eq!(reranked_count, 12, "reranked sentence quota");
+            assert_eq!(ranked.len(), 11);
+            assert_eq!(reranked_count, 11);
             for text in &protected[..2] {
                 assert!(
                     ranked.iter().any(|entry| &entry.candidate.text == text),

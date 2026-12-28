@@ -256,8 +256,6 @@ struct LastLogitsEntry {
 /// directly without cloning the logits vector.
 #[derive(Default)]
 pub(in crate::reranker) struct LastLogitsCache {
-    model_id: u64,
-    generation: u64,
     entries: Vec<LastLogitsEntry>,
 }
 
@@ -271,27 +269,14 @@ impl LastLogitsCache {
         self.entries.is_empty()
     }
 
-    pub(in crate::reranker) fn generation(&self) -> u64 {
-        self.generation
-    }
-
     pub(in crate::reranker) fn clear(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.model_id = 0;
         self.entries.clear();
         self.entries.shrink_to_fit();
     }
 
-    /// Looks up `(model_id, prefix_tokens)` without allocating and promotes a hit to MRU.
+    /// Looks up `prefix_tokens` without allocating and promotes a hit to MRU.
     /// Returns the borrowed logits slice on hit, or `None` on miss.
-    pub(in crate::reranker) fn get(
-        &mut self,
-        model_id: u64,
-        prefix_tokens: &[i64],
-    ) -> Option<&[f32]> {
-        if self.model_id != model_id {
-            return None;
-        }
+    pub(in crate::reranker) fn get(&mut self, prefix_tokens: &[i64]) -> Option<&[f32]> {
         let pos = self
             .entries
             .iter()
@@ -309,21 +294,7 @@ impl LastLogitsCache {
         )
     }
 
-    pub(in crate::reranker) fn insert(
-        &mut self,
-        expected_generation: u64,
-        model_id: u64,
-        prefix_tokens: Box<[i64]>,
-        logits: &[f32],
-    ) {
-        if expected_generation != self.generation {
-            return;
-        }
-        // Drop entries produced by an earlier model instance when switching models.
-        if self.model_id != model_id {
-            self.entries.clear();
-            self.model_id = model_id;
-        }
+    pub(in crate::reranker) fn insert(&mut self, prefix_tokens: Box<[i64]>, logits: &[f32]) {
         if let Some(pos) = self
             .entries
             .iter()

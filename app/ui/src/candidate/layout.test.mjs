@@ -71,23 +71,4 @@ test("page breaks, tail extension, repagination, and display-origin changes stay
     { pageIndex: rePaged.pageIndex, selectedId: rePaged.selectedId, navigationId: rePaged.navigationId },
     { pageIndex: 1, selectedId: 30, navigationId: 4 },
   );
-
-  const geometry = {
-    width: 320,
-    height: 91,
-    anchor: { left: 100, top: 200, right: 120, bottom: 224 },
-    limits: {
-      displayBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
-      maxWindowWidth: 1920,
-      maxWindowHeight: 1080,
-    },
-  };
-  assert.equal(layout.sameCandidateWindowGeometry(geometry, geometry), true);
-  assert.equal(
-    layout.sameCandidateWindowGeometry(geometry, {
-      ...geometry,
-      limits: { ...geometry.limits, displayBounds: { left: 1920, top: 0, right: 3840, bottom: 1080 } },
-    }),
-    false,
-  );
 });

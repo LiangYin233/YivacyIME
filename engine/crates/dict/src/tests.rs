@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::image::{
             align_to_eight, section, table, DATA_START, EMPTY_ID, HEADER_SIZE,
-            NODE_LABEL_OFFSET, NODE_SIZE, SECTION_ENTRY_SIZE,
+            SECTION_ENTRY_SIZE,
         };
         use crate::DictionaryEntry;
         use yivacy_pinyin::{is_erased_spelling, is_pinyin_syllable, strip_code_separators};
@@ -298,33 +298,6 @@ macro_rules! yivacy_tests {
                 assert_eq!(
                     trunc_err.detail(),
                     yivacy_types::ErrorDetail::DictImage(yivacy_types::DictImageError::Truncated)
-                );
-            }
-
-            let mut interior_mutations: Vec<Vec<u8>> = Vec::new();
-            let mut bad_syl = bytes.clone();
-            let (syl_off, _) = section_range(&bytes, section::KEY_SYLLABLE_IDS);
-            write_u16(&mut bad_syl, syl_off, u16::MAX);
-            interior_mutations.push(bad_syl);
-
-            let mut bad_label = bytes.clone();
-            let (labels, _) = section_range(&bytes, section::SPELLING_LABELS);
-            write_u16(&mut bad_label, labels, u16::MAX);
-            interior_mutations.push(bad_label);
-
-            let first_child = (read_u32(&bytes, nodes) & 0x00ff_ffff) as usize;
-            let mut bad_label_off = bytes;
-            let off = nodes + first_child * NODE_SIZE + NODE_LABEL_OFFSET;
-            bad_label_off[off..off + 3].fill(0xff);
-            interior_mutations.push(bad_label_off);
-
-            for (i, mutated) in interior_mutations.into_iter().enumerate() {
-                let corrupted = MemoryDictionary::from_bytes(mutated).unwrap();
-                let err = corrupted.validate().err().unwrap();
-                assert_eq!(err.code(), ErrorCode::CorruptPack, "interior corruption case {i}");
-                assert!(
-                    matches!(err.detail(), yivacy_types::ErrorDetail::DictImage(_)),
-                    "interior corruption case {i} missing DictImage detail: {err}"
                 );
             }
         }

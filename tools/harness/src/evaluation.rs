@@ -1141,9 +1141,10 @@ fn build_evaluation_report(
     let pair_slices = pair_slices_by_tag(&cases, |result| {
         (!result.tag.is_empty()).then_some(result.tag.as_str())
     });
+    let (git_revision, git_dirty) = crate::git_state();
     EvaluationReport {
-        git_revision: option_env!("YIVACY_HARNESS_REVISION").map(str::to_owned),
-        git_dirty: option_env!("YIVACY_HARNESS_DIRTY").and_then(|value| value.parse().ok()),
+        git_revision,
+        git_dirty,
         dictionary_rows: engine.dictionary_size(),
         pack_read_ms: 0.0,
         grammar_load_ms: 0.0,

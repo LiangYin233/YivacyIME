@@ -1,10 +1,7 @@
 //! Product data layout and host-selected data directory.
 
 use crate::{ConfigError, DataError, RuntimeConfig, config_file};
-use std::{
-    io,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 
 /// Maximum length of a bounded identifier.
 pub(crate) const MAX_IDENTIFIER_BYTES: usize = 64;
@@ -176,40 +173,4 @@ pub fn default_data_dir() -> PathBuf {
             .unwrap_or_else(|_| std::env::temp_dir())
             .join(path)
     }
-}
-
-pub(crate) fn database_identity(path: &Path) -> io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            component => normalized.push(component),
-        }
-    }
-    let mut existing = normalized.as_path();
-    let mut suffix = Vec::new();
-    while !existing.exists() {
-        suffix.push(
-            existing
-                .file_name()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                .to_owned(),
-        );
-        existing = existing
-            .parent()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    }
-    let mut canonical = existing.canonicalize()?;
-    for part in suffix.iter().rev() {
-        canonical.push(part);
-    }
-    #[cfg(windows)]
-    {
-        canonical = PathBuf::from(canonical.to_string_lossy().to_lowercase());
-    }
-    Ok(canonical)
 }

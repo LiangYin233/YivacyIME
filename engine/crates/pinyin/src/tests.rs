@@ -246,10 +246,11 @@ fn corrections_cover_neighbors_rimes_edit_budgets_and_transpositions() {
             .any(|m| m.correction_edits == 2 && m.correction_syllables == 2)
     );
 
-    // Initial/final/missing-vowel derivations and toned rejection
+    // Adjacent swaps, explicit final variants, missing vowels and toned rejection.
     for (typed, canonical) in [
         ("hzi", "zhi"),
-        ("qai", "qia"),
+        ("qoia", "qiao"),
+        ("gaugn", "guang"),
         ("lon", "long"),
         ("sheo", "shei"),
     ] {
@@ -302,8 +303,6 @@ fn corrections_cover_neighbors_rimes_edit_budgets_and_transpositions() {
         ("zhonng", "zhong"),
         ("zhoing", "zhong"),
         ("we", "wen"),
-        ("hsi", "shi"),
-        ("jui", "jiu"),
         ("qnv", "qun"),
     ] {
         assert!(

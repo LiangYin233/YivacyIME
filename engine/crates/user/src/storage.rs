@@ -802,9 +802,6 @@ pub(super) fn adjust_dictionary_frequency(
             .optional()
             .map_err(map_io)?;
         let evicted = if layer == UserDictionaryLayer::Frequency && current.is_none() {
-            if limits.max_context_entries == 0 {
-                return Ok(None);
-            }
             evict_coldest_frequency_rows(transaction, limits)?
         } else {
             Vec::new()

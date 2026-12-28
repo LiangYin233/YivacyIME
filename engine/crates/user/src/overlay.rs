@@ -203,9 +203,6 @@ impl UserOverlay {
         let permanent = matches!(operation, PhraseOperation::Permanent)
             || existing.is_some_and(|state| state.permanent.is_some());
         if !permanent && existing.is_none() {
-            if self.limits.max_context_entries == 0 {
-                return;
-            }
             if self.frequency_count >= self.limits.max_context_entries {
                 self.evict_coldest_entries(mutations);
             }
@@ -451,9 +448,6 @@ impl UserOverlay {
                 .get(previous)
                 .is_some_and(|out| out.transitions.contains_key(next));
             if !exists && self.bigram_count >= self.limits.max_context_entries {
-                if self.limits.max_context_entries == 0 {
-                    continue;
-                }
                 self.evict_coldest_bigrams(&mut contexts);
             }
             self.max_previous_bytes = self.max_previous_bytes.max(previous.len());

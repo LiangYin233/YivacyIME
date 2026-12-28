@@ -391,133 +391,37 @@ impl PathArena {
         }
     }
 
-    /// Walks all word chunks along the path from root to `node` without allocating for <= 64 nodes.
-    fn with_forward_words<R>(&self, node: u32, f: impl FnOnce(&[&str]) -> R) -> R {
-        let mut stack = [""; 64];
-        let mut count = 0usize;
-        let mut current = node;
-        while let Some(item) = self.get(current) {
-            let word = self.word(item.word_id);
-            if count < stack.len() {
-                stack[count] = word;
-                count += 1;
-                current = item.parent;
-            } else {
-                let mut heap = Vec::with_capacity(count + 8);
-                heap.extend_from_slice(&stack);
-                while let Some(more) = self.get(current) {
-                    heap.push(self.word(more.word_id));
-                    current = more.parent;
-                }
-                heap.reverse();
-                return f(&heap);
-            }
-        }
-        stack[..count].reverse();
-        f(&stack[..count])
+    fn reverse_words(&self, node: u32) -> impl Iterator<Item = &str> {
+        std::iter::successors(self.get(node), |item| self.get(item.parent))
+            .map(|item| self.word(item.word_id))
     }
 
     #[cfg(test)]
     pub(super) fn full_text(&self, node: u32) -> String {
-        self.with_forward_words(node, |words| {
-            let total_len: usize = words.iter().map(|word| word.len()).sum();
-            let mut text = String::with_capacity(total_len);
-            for word in words {
-                text.push_str(word);
-            }
-            text
-        })
+        self.chain_full_text(&self.collect_chain(node))
+    }
+
+    fn reverse_bytes(&self, node: u32) -> impl Iterator<Item = u8> {
+        self.reverse_words(node).flat_map(|word| word.bytes().rev())
     }
 
     pub(super) fn eq_full_text(&self, left: u32, right: u32) -> bool {
-        if left == right {
-            return true;
-        }
-        let mut left_cur = self.get(left);
-        let mut right_cur = self.get(right);
-        let mut left_rem = left_cur.map_or(&[][..], |n| self.word(n.word_id).as_bytes());
-        let mut right_rem = right_cur.map_or(&[][..], |n| self.word(n.word_id).as_bytes());
-        loop {
-            if left_rem.is_empty() {
-                left_cur = left_cur.and_then(|n| self.get(n.parent));
-                if let Some(n) = left_cur {
-                    left_rem = self.word(n.word_id).as_bytes();
-                    continue;
-                }
-            }
-            if right_rem.is_empty() {
-                right_cur = right_cur.and_then(|n| self.get(n.parent));
-                if let Some(n) = right_cur {
-                    right_rem = self.word(n.word_id).as_bytes();
-                    continue;
-                }
-            }
-            if left_rem.is_empty() || right_rem.is_empty() {
-                return left_rem.is_empty() && right_rem.is_empty();
-            }
-            let len = left_rem.len().min(right_rem.len());
-            if left_rem[left_rem.len() - len..] != right_rem[right_rem.len() - len..] {
-                return false;
-            }
-            left_rem = &left_rem[..left_rem.len() - len];
-            right_rem = &right_rem[..right_rem.len() - len];
-        }
+        left == right || self.reverse_bytes(left).eq(self.reverse_bytes(right))
     }
 
-    pub(super) fn cmp_full_text(&self, left: u32, right: u32) -> Ordering {
-        if left == right {
+    pub(super) fn cmp_full_text(&self, left: &PartialPath, right: &PartialPath) -> Ordering {
+        if left.node == right.node {
             return Ordering::Equal;
         }
-        self.with_forward_words(left, |left_words| {
-            self.with_forward_words(right, |right_words| {
-                let mut li = 0usize;
-                let mut ri = 0usize;
-                let mut lo = 0usize;
-                let mut ro = 0usize;
-                while li < left_words.len() && ri < right_words.len() {
-                    let lb = &left_words[li].as_bytes()[lo..];
-                    let rb = &right_words[ri].as_bytes()[ro..];
-                    if lb.is_empty() {
-                        li += 1;
-                        lo = 0;
-                        continue;
-                    }
-                    if rb.is_empty() {
-                        ri += 1;
-                        ro = 0;
-                        continue;
-                    }
-                    let n = lb.len().min(rb.len());
-                    match lb[..n].cmp(&rb[..n]) {
-                        Ordering::Equal => {
-                            lo += n;
-                            ro += n;
-                        }
-                        ord => return ord,
-                    }
-                }
-                while li < left_words.len() && left_words[li].as_bytes()[lo..].is_empty() {
-                    li += 1;
-                    lo = 0;
-                }
-                while ri < right_words.len() && right_words[ri].as_bytes()[ro..].is_empty() {
-                    ri += 1;
-                    ro = 0;
-                }
-                (li < left_words.len()).cmp(&(ri < right_words.len()))
+        // Align the shared byte range at the start. Walking backwards, each
+        // earlier difference takes precedence over the suffix and length.
+        let common = left.text_len.min(right.text_len);
+        let lhs = self.reverse_bytes(left.node).skip(left.text_len - common);
+        let rhs = self.reverse_bytes(right.node).skip(right.text_len - common);
+        lhs.zip(rhs)
+            .fold(left.text_len.cmp(&right.text_len), |order, (a, b)| {
+                a.cmp(&b).then(order)
             })
-        })
-    }
-
-    pub(super) fn history_snapshot(
-        &self,
-        node: u32,
-        user_context_word: Option<&str>,
-        initial_context: &[LearningToken],
-    ) -> HistorySnapshot {
-        self.with_forward_words(node, |words| {
-            HistorySnapshot::from_context(user_context_word, initial_context, words.iter().copied())
-        })
     }
 
     pub(super) fn history_snapshot_bounded(
@@ -527,34 +431,18 @@ impl PathArena {
         initial_context: &[LearningToken],
         max_window: Option<usize>,
     ) -> HistorySnapshot {
-        let Some(limit) = max_window else {
-            return self.history_snapshot(node, user_context_word, initial_context);
-        };
-        if limit == 0 {
-            return HistorySnapshot::new(Vec::new());
-        }
-        let mut tokens = Vec::with_capacity(limit);
-        let mut current = node;
-        while tokens.len() < limit {
-            let Some(item) = self.get(current) else {
-                break;
-            };
-            tokens.push(self.word(item.word_id).to_owned());
-            current = item.parent;
-        }
-        if tokens.len() < limit {
-            for token in initial_context.iter().rev() {
-                if tokens.len() >= limit {
-                    break;
-                }
-                tokens.push(token.text.clone());
-            }
-        }
-        if tokens.len() < limit
-            && let Some(word) = user_context_word.filter(|w| !w.is_empty())
-        {
-            tokens.push(word.to_owned());
-        }
+        let mut tokens: Vec<_> = self
+            .reverse_words(node)
+            .chain(
+                initial_context
+                    .iter()
+                    .rev()
+                    .map(|token| token.text.as_str()),
+            )
+            .chain(user_context_word.filter(|word| !word.is_empty()))
+            .take(max_window.unwrap_or(usize::MAX))
+            .map(str::to_owned)
+            .collect();
         tokens.reverse();
         HistorySnapshot::new(tokens)
     }

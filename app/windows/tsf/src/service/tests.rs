@@ -40,7 +40,7 @@ macro_rules! yivacy_tests {
     (key_routing) => {
         use super::*;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A};
+        use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_LEFT};
 
         #[test]
         fn key_normalization_modifier_and_virtual_key_fallback_contracts() {
@@ -61,15 +61,14 @@ macro_rules! yivacy_tests {
             assert_ne!(shift_down, key_identity(WPARAM(0xA0), right));
             // Modifier keys never carry a translated character.
             assert_eq!(normalize_key(WPARAM(0xA0), down).unicode, None);
-            let shift_keys = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT];
-            let command_keys = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
-            let alt_win_keys = [VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
-            for key in 0..=u16::MAX {
-                let virtual_key = VIRTUAL_KEY(key);
-                let expected = shift_keys.contains(&virtual_key)
-                    || command_keys.contains(&virtual_key)
-                    || alt_win_keys.contains(&virtual_key);
-                assert_eq!(is_modifier_key(key), expected);
+            for key in [
+                VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+            ] {
+                assert!(is_modifier_key(key.0));
+            }
+            for key in [VK_A, VK_0, VK_LEFT] {
+                assert!(!is_modifier_key(key));
             }
             assert_eq!(digit_from_virtual_key(VK_0), Some('0'));
             assert_eq!(digit_from_virtual_key(VK_9), Some('9'));

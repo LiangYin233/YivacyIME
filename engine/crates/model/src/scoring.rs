@@ -163,9 +163,7 @@ pub(crate) struct BeamModelSettings {
     #[cfg(test)]
     pub(crate) max_edge_entries: usize,
     #[cfg(test)]
-    pub(crate) max_octagram_single_syllable_entries: usize,
-    #[cfg(test)]
-    pub(crate) max_octagram_multi_syllable_entries: usize,
+    pub(crate) max_octagram_edge_entries: usize,
     #[cfg(test)]
     pub(crate) octagram_start_edge_entries: usize,
 }
@@ -200,13 +198,9 @@ impl BeamModelSettings {
             #[cfg(test)]
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
             #[cfg(test)]
-            max_octagram_single_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
+            max_octagram_edge_entries: decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES,
             #[cfg(test)]
-            max_octagram_multi_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
-            #[cfg(test)]
-            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
+            octagram_start_edge_entries: decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES,
         }
     }
 
@@ -221,11 +215,8 @@ impl BeamModelSettings {
             user_context_weight_percent,
             boundary_penalty_units,
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
-            max_octagram_single_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
-            max_octagram_multi_syllable_entries:
-                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
-            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
+            max_octagram_edge_entries: decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES,
+            octagram_start_edge_entries: decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES,
         }
     }
 
@@ -277,25 +268,14 @@ impl BeamModelSettings {
         }
     }
 
-    pub(crate) fn max_octagram_single_syllable_entries(&self) -> usize {
+    pub(crate) fn max_octagram_edge_entries(&self) -> usize {
         #[cfg(test)]
         {
-            self.max_octagram_single_syllable_entries
+            self.max_octagram_edge_entries
         }
         #[cfg(not(test))]
         {
-            decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES
-        }
-    }
-
-    pub(crate) fn max_octagram_multi_syllable_entries(&self) -> usize {
-        #[cfg(test)]
-        {
-            self.max_octagram_multi_syllable_entries
-        }
-        #[cfg(not(test))]
-        {
-            decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES
+            decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES
         }
     }
 
@@ -306,7 +286,7 @@ impl BeamModelSettings {
         }
         #[cfg(not(test))]
         {
-            decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES
+            decoder_defaults::MAX_OCTAGRAM_EDGE_ENTRIES
         }
     }
 }

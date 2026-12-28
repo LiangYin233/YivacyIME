@@ -344,9 +344,7 @@ pub(super) fn edge_can_reach_floor(
         boundaries.hit,
         min_miss,
     ) + i64::from(user_upper_q16);
-    let best_score =
-        i128::from(path.score_q16) + i128::from(delta_upper) - i128::from(edge.edge.penalty_q16);
-    best_score >= i128::from(floor)
+    path.score_q16 + delta_upper - i64::from(edge.edge.penalty_q16) >= floor
 }
 
 #[inline]

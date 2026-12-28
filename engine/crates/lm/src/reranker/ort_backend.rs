@@ -324,7 +324,7 @@ impl OrtLmScorer {
             context.text(),
             RERANKER_MAX_SEQUENCE_LENGTH,
             &mut prefix_buf,
-        )?;
+        );
         let prefix = &prefix_buf[..prefix_len];
         let target_cache = cache.unwrap_or(&self.last_logits_cache);
         let lock_cache = || {

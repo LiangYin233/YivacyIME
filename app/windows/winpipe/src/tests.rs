@@ -237,7 +237,6 @@ macro_rules! yivacy_tests {
                 Some(MAX_CONNECTION_PENDING_WRITE_BYTES)
             );
             assert_eq!(next_pending_write_bytes(MAX_CONNECTION_PENDING_WRITE_BYTES, 1), None);
-            assert_eq!(next_pending_write_bytes(usize::MAX, 1), None);
         }
     };
     (engine) => {

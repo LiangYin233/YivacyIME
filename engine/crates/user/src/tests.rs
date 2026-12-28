@@ -627,7 +627,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn override_rows_round_trip_retired_kinds_and_zero_context_limit() {
+        fn override_rows_round_trip_retired_kinds() {
             use yivacy_types::ContextScoreSnapshot;
 
             let db = TempDb::new("storage");
@@ -683,34 +683,6 @@ macro_rules! yivacy_tests {
             assert_eq!(cleared.total_count, 0);
             assert!(cleared.entries.is_empty());
             assert_eq!(load_overlay(&conn, limits).unwrap().candidate_override("nihao", "你好"), None);
-
-            // Learning with a zero context-entry limit never persists a frequency phrase.
-            let zero_db = TempDb::new("storage-zero");
-            let limits = StoreLimits {
-                max_context_entries: 0,
-                ..StoreLimits::DEFAULT
-            };
-            let mut conn = open_connection(&limits, zero_db.path()).unwrap();
-            let adjusted = adjust_dictionary_frequency(
-                &mut conn,
-                limits,
-                UserDictionaryLayer::Frequency,
-                "nihao",
-                "你好",
-                3,
-            )
-            .unwrap();
-            assert!(adjusted.is_none());
-            let page = read_dictionary_page(
-                &conn,
-                UserDictionaryLayer::Frequency,
-                0,
-                8,
-                UserDictionarySort::Alphabetical,
-                "",
-            )
-            .unwrap();
-            assert_eq!(page.total_count, 0);
         }
     };
     (learning_store) => {

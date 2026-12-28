@@ -8,87 +8,18 @@ const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 16_384;
 const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
 const KEYBOARD_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 
-const RETROFLEX_FINALS: &[&str] = &[
-    "a", "e", "i", "u", "ai", "ei", "an", "en", "ou", "uo", "ua", "un", "ui", "uan", "uai", "uang",
-    "ang", "eng", "ong",
-];
-
-// Active untoned typo derivations from Ice and Wanxiang, mapped back to the
-// dictionary's canonical syllable spellings.
-const FINAL_SPELLING_DERIVATIONS: &[(&[&str], &str, &[&str])] = &[
-    (&["z", "c", "s"], "ha", &["ah"]),
-    (&["z", "c", "s"], "he", &["eh"]),
-    (&["z", "c", "s"], "hi", &["ih"]),
-    (&["z", "c", "s"], "hu", &["uh"]),
-    (&["w", "g", "h", "k"], "ai", &["ia"]),
-    (&["q", "j", "x"], "ia", &["ai"]),
-    (&["w", "t", "f", "g", "h", "k", "z"], "ei", &["ie"]),
-    (&["j", "q", "x"], "ie", &["ei"]),
-    (
-        &[
-            "r", "t", "y", "p", "s", "d", "g", "h", "k", "l", "z", "c", "b", "n", "m",
-        ],
-        "ao",
-        &["oa"],
-    ),
-    (&["y", "p", "f", "m"], "ou", &["uo"]),
-    (
-        &[
-            "w", "r", "t", "y", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b", "n", "m",
-        ],
-        "ang",
-        &["nag", "agn"],
-    ),
-    (
-        &[
-            "w", "r", "t", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b", "n", "m",
-        ],
-        "eng",
-        &["wng", "neg", "egn"],
-    ),
-    (
-        &["q", "t", "y", "p", "d", "j", "l", "x", "b", "n", "m"],
-        "ing",
-        &["nig", "ign"],
-    ),
-    (
-        &["r", "t", "y", "s", "d", "g", "h", "k", "l", "z", "c", "n"],
-        "ong",
-        &["nog", "ogn"],
-    ),
+// Zero-penalty Ice and Wanxiang variants beyond adjacent swaps and same-row neighbors.
+const FINAL_SPELLING_DERIVATIONS: &[(&[&str], &str, &str)] = &[
     (
         &["q", "t", "p", "d", "j", "l", "x", "b", "n", "m"],
         "iao",
-        &["ioa", "oia"],
+        "oia",
     ),
-    (&["r", "t", "s", "g", "h", "k", "z", "c"], "ui", &["iu"]),
-    (&["q", "j", "l", "x", "n", "m"], "iu", &["ui"]),
-    (&["q", "j", "l", "x", "n"], "iang", &["aing", "inag"]),
-    (&["g", "k", "h", "zh", "sh"], "ua", &["au"]),
-    (&["g", "h", "k", "zh", "ch", "sh"], "uai", &["aui", "uia"]),
-    (
-        &[
-            "q", "r", "t", "y", "s", "d", "g", "h", "j", "k", "l", "z", "x", "c",
-        ],
-        "un",
-        &["nu"],
-    ),
-    (&["n", "l"], "ve", &["eu"]),
-    (&["y", "j", "q", "x"], "ue", &["eu"]),
-    (
-        &["g", "h", "k", "zh", "ch", "sh"],
-        "uang",
-        &["aung", "uagn", "unag", "augn"],
-    ),
-    (&["j", "q", "x"], "iong", &["inog", "oing", "iogn", "oign"]),
-    (PINYIN_RULES.initials, "ong", &["on"]),
-    (&["t", "l"], "eng", &["en"]),
-];
-
-const INITIAL_SPELLING_DERIVATIONS: &[(&str, &str, &[&str])] = &[
-    ("hz", "zh", RETROFLEX_FINALS),
-    ("hc", "ch", RETROFLEX_FINALS),
-    ("hs", "sh", RETROFLEX_FINALS),
+    (&["n", "l"], "ve", "eu"),
+    (&["g", "h", "k", "zh", "ch", "sh"], "uang", "augn"),
+    (&["j", "q", "x"], "iong", "oign"),
+    (PINYIN_RULES.initials, "ong", "on"),
+    (&["t", "l"], "eng", "en"),
 ];
 
 const MISSING_VOWEL_INITIALS: &str = "qwrtypsdfghjklzxcbnm";
@@ -243,19 +174,10 @@ fn add_omission_variants(
 }
 
 fn add_explicit_derivation_variants(table: &mut OneEditTable) {
-    for &(initials, canonical_suffix, misspellings) in FINAL_SPELLING_DERIVATIONS {
+    for &(initials, canonical_suffix, misspelling) in FINAL_SPELLING_DERIVATIONS {
         for initial in initials {
             let canonical = format!("{initial}{canonical_suffix}");
-            for misspelling in misspellings {
-                insert_one_edit_variant(table, format!("{initial}{misspelling}"), &canonical, 0);
-            }
-        }
-    }
-    for &(typed_initial, canonical_initial, finals) in INITIAL_SPELLING_DERIVATIONS {
-        for final_part in finals {
-            let canonical = format!("{canonical_initial}{final_part}");
-            let typed = format!("{typed_initial}{final_part}");
-            insert_one_edit_variant(table, typed, &canonical, 0);
+            insert_one_edit_variant(table, format!("{initial}{misspelling}"), &canonical, 0);
         }
     }
     for initial in MISSING_VOWEL_INITIALS.chars() {

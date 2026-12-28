@@ -10,8 +10,8 @@
 //! reports that listener through `candidate_menu_ready`.
 
 use crate::candidate_geometry::{
-    apply_popup_geometry, area_height, area_width, beside_position, candidate_surface_rect,
-    menu_size_within_candidate, work_area_for_rect,
+    apply_popup_geometry, area_from_bounds, area_height, area_width, beside_position,
+    candidate_surface_rect, menu_size_within_candidate, work_area_for_rect,
 };
 use crate::candidate_window::{hide_popup, show_popup};
 use crate::error::UiError;
@@ -126,16 +126,12 @@ fn window_rect(window: &WebviewWindow) -> Result<ScreenRect, UiError> {
     let size = window
         .outer_size()
         .map_err(|_| UiError::new("candidate_menu_geometry_failed"))?;
-    Ok(ScreenRect {
-        left: position.x,
-        top: position.y,
-        right: position
-            .x
-            .saturating_add(i32::try_from(size.width).unwrap_or(i32::MAX)),
-        bottom: position
-            .y
-            .saturating_add(i32::try_from(size.height).unwrap_or(i32::MAX)),
-    })
+    Ok(area_from_bounds(
+        position.x,
+        position.y,
+        size.width,
+        size.height,
+    ))
 }
 
 fn window_scale(window: &WebviewWindow) -> f64 {

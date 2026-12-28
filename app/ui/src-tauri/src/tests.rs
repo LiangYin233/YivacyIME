@@ -9,6 +9,9 @@ macro_rules! yivacy_tests {
         };
         use windows::core::w;
 
+        // Both popup tests manipulate the same desktop Z-order and popup surfaces.
+        static POPUP_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         thread_local! {
             static ACTIVATED: Cell<bool> = const { Cell::new(false) };
             static LEAKED_INPUT: Cell<bool> = const { Cell::new(false) };
@@ -105,6 +108,7 @@ macro_rules! yivacy_tests {
             unsafe extern "system" fn record(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
                 EVENTS.with_borrow_mut(|events| events.push((hwnd, event)));
             }
+            let _guard = POPUP_TEST.lock().unwrap();
             ACTIVATED.set(false);
             LEAKED_INPUT.set(false);
             // SAFETY: observe only this test thread and display non-activating, offscreen popups.
@@ -226,6 +230,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn topmost_popups_stay_above_normal_and_topmost_hosts_without_foreign_owner() {
+            let _guard = POPUP_TEST.lock().unwrap();
             // SAFETY: creates and destroys offscreen test windows on this thread.
             unsafe {
                 let create = |ex| {

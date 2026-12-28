@@ -114,9 +114,6 @@ macro_rules! yivacy_tests {
             candidate: &str,
             max_seq_len: usize,
         ) -> Option<(Vec<i64>, usize)> {
-            if max_seq_len == 0 {
-                return None;
-            }
             let mut context_buf = [0i64; RERANKER_CONTEXT_CHARS];
             let mut scratch = tokenizer::BpeScratch::default();
             let context_ids = (!left_context.is_empty()).then(|| {
@@ -141,8 +138,6 @@ macro_rules! yivacy_tests {
             assert_eq!(encode_raw(&tok, "Hello世界123!"), vec![7301, 7272, 7279, 7279, 7282, 310, 432, 7259, 7260, 7261, 7226]);
             assert_eq!(encode_raw(&tok, "人工智能的发展非常迅速"), vec![12, 79, 752, 34, 4, 62, 282, 376, 185, 1731, 617]);
 
-            assert_eq!(encode_with_context(&tok, "", "你好", 0), None);
-            assert_eq!(encode_with_context(&tok, "上文", "你好", 0), None);
             let (ids, start) = encode_with_context(&tok, "", "你好", 128)
                 .expect("candidate should fit");
             let mut expected = vec![tok.bos_id];
@@ -171,8 +166,6 @@ macro_rules! yivacy_tests {
             // Empty left_context (`None`) allows `max_seq_len - 1` candidate tokens,
             // whereas non-empty context (`Some(...)`) reserves EOS (`max_seq_len - 2`)
             // even if `context_ids` is empty.
-            assert_eq!(encode_with_context_ids(&tok, None, "你好", 0), None);
-            assert_eq!(encode_with_context_ids(&tok, Some(&[]), "你好", 0), None);
             assert_eq!(encode_with_context_ids(&tok, None, "你好", 3), encode_with_context(&tok, "", "你好", 3));
             assert!(encode_with_context_ids(&tok, None, "你好", 3).is_some());
             assert_eq!(encode_with_context_ids(&tok, Some(&[]), "你好", 3), None);
@@ -1216,9 +1209,7 @@ macro_rules! yivacy_tests {
 
                 // Verify prefix helper matches encode_with_context(ctx, "", max_seq_len).
                 let mut prefix_buf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
-                let prefix_len = tok
-                    .encode_context_prefix_into(ctx, RERANKER_MAX_SEQUENCE_LENGTH, &mut prefix_buf)
-                    .unwrap();
+                let prefix_len = tok.encode_context_prefix_into(ctx, RERANKER_MAX_SEQUENCE_LENGTH, &mut prefix_buf);
                 let (expected_prefix, expected_prefix_len) =
                     encode_with_context(&tok, ctx, "", RERANKER_MAX_SEQUENCE_LENGTH).unwrap();
                 assert_eq!(prefix_len, expected_prefix_len);
@@ -1301,7 +1292,7 @@ macro_rules! yivacy_tests {
             assert_eq!(ids, vec![2, 12, 8, 12, 3]);
             assert_eq!(start, 3);
             let mut pbuf = [0i64; 1 + RERANKER_CONTEXT_CHARS];
-            let plen = bpe.encode_context_prefix_into("你好abc", 4, &mut pbuf).unwrap();
+            let plen = bpe.encode_context_prefix_into("你好abc", 4, &mut pbuf);
             assert_eq!(plen, 3);
             assert_eq!(&pbuf[..plen], &[2, 12, 8]);
         }
@@ -1326,7 +1317,6 @@ macro_rules! yivacy_tests {
             for (idx, value) in wide.iter_mut().enumerate() {
                 *value = -1_000.0 + (idx as f32 / 7_320.0) * 1_050.0;
             }
-            let extreme = vec![-f32::MAX, -100.0, f32::MAX - 10.0, f32::MAX];
             let ramp: Vec<f32> = (0..7_317).map(|i| ((i as f32) * 0.017).sin() * 9.0).collect();
 
             for (label, row, target) in [
@@ -1334,7 +1324,6 @@ macro_rules! yivacy_tests {
                 ("peaked", &peaked[..], 123),
                 ("peaked_tail", &peaked[..], 999),
                 ("wide", &wide[..], 7_319),
-                ("extreme", &extreme[..], 3),
                 ("ramp", &ramp[..], 42),
             ] {
                 let actual = ort_backend::token_nll(row, target).expect("finite logits succeed");

@@ -148,14 +148,7 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
-        let mut remaining_stack = [usize::MAX; 32];
-        let mut remaining_overflow = FxHashMap::default();
-        let remaining_utf16 = |consumed| {
-            code.chars()
-                .skip(consumed)
-                .map(char::len_utf16)
-                .sum::<usize>()
-        };
+        let ascii = code.is_ascii();
         for mut entry in ranked {
             if is_cancelled(cancellation) {
                 return None;
@@ -176,15 +169,10 @@ impl<'a> CandidateRanker<'a> {
             let within_limit = if consumed == self.input_code_len {
                 display_utf16 <= MAX_COMMIT_UTF16
             } else {
-                let remaining = if let Some(slot) = remaining_stack.get_mut(consumed) {
-                    if *slot == usize::MAX {
-                        *slot = remaining_utf16(consumed);
-                    }
-                    *slot
+                let remaining = if ascii {
+                    code.len() - consumed
                 } else {
-                    *remaining_overflow
-                        .entry(consumed)
-                        .or_insert_with(|| remaining_utf16(consumed))
+                    code.chars().skip(consumed).map(char::len_utf16).sum()
                 };
                 display_utf16 + remaining <= MAX_PREEDIT_UTF16
             };

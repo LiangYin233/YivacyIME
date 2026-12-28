@@ -388,7 +388,7 @@ impl BeamLattice {
         timings: &mut BeamStageTimings,
     ) -> Option<(Vec<RankedEntry>, Option<BeamPrefixCache>)> {
         let code = analysis.code();
-        if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
+        if code.is_empty() {
             return Some((Vec::new(), None));
         }
         analysis.assert_dictionary(env.dictionary);

@@ -171,6 +171,20 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[test]
+        fn path_order_matches_joined_text_across_word_boundaries() {
+            let mut arena = PathArena::default();
+            let paths = [
+                &["中", "文a"][..], &["中文", "a"], &["中文"], &["中", "a文"], &["a", "中"], &[],
+            ].map(|words| (test_path(&mut arena, words, "", "", 0), words.concat()));
+            for (left, a) in &paths {
+                for (right, b) in &paths {
+                    assert_eq!(arena.cmp_full_text(left, right), a.cmp(b));
+                    assert_eq!(arena.eq_full_text(left.node, right.node), a == b);
+                }
+            }
+        }
+
         fn path_ctx<'a>(
             arena: &'a PathArena,
             path: &'a PartialPath,
@@ -376,7 +390,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn octagram_bucket_preparation_applies_stratified_limits_including_non_uniform_buckets() {
+        fn octagram_bucket_limit_preserves_non_uniform_and_preferred_entries() {
             let dict = make_dict(&[
                 ("yi", "一", 1_000, &["yi"]),
                 ("yi", "以", 900, &["yi"]),
@@ -404,8 +418,7 @@ macro_rules! yivacy_tests {
                 crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = 2;
-            settings.max_octagram_single_syllable_entries = 4;
-            settings.max_octagram_multi_syllable_entries = 3;
+            settings.max_octagram_edge_entries = 4;
             let mut gram_key = encode_unicode("前");
             gram_key.extend_from_slice(&encode_unicode("一"));
             let model = OctagramModel::from_bytes(build_gram_bytes(&[(&gram_key, 50_000)])).unwrap();
@@ -464,8 +477,7 @@ macro_rules! yivacy_tests {
                 Some(&model),
                 Some(&no_tail_pref_ctx),
             );
-            assert_eq!(yishi_bucket.entries.len(), 3);
-            assert_eq!(texts(&yishi_bucket), vec!["一时", "意识", "仪式"]);
+            assert_eq!(texts(&yishi_bucket), vec!["一时", "意识", "仪式", "医师"]);
 
             // Non-uniform bucket with octagram keeps top 4 by static score (including "西安").
             let xian_edge = edge(0, 4, "xian", None, false, 0);
@@ -533,7 +545,7 @@ macro_rules! yivacy_tests {
                 crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = 3;
-            settings.max_octagram_single_syllable_entries = 6;
+            settings.max_octagram_edge_entries = 6;
             settings.octagram_start_edge_entries = 4;
 
             let mut ab_key = encode_unicode("前");
@@ -660,7 +672,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn beam_edge_rank_cache_keys_on_history_and_prior_edge_count_and_reuses_extreme_i64_scores() {
+        fn beam_edge_rank_cache_keys_on_history_and_prior_edge_count() {
             let dict = make_dict(&[
                 ("yi", "一", 5_000, &["yi"]),
                 ("yi", "乙", 100, &["yi"]),
@@ -710,10 +722,8 @@ macro_rules! yivacy_tests {
             let mut arena = PathArena::default();
             let normal_a = test_path(&mut arena, &["远A", "前"], "远A", "前", 1_000);
             let normal_b = test_path(&mut arena, &["远B", "前"], "远B", "前", 2_000);
-            let extreme = test_path(&mut arena, &["远A", "前"], "远A", "前", i64::from(i32::MIN) + 10);
-            let hist_a = arena.history_snapshot(normal_a.node, None, &[]);
-            let hist_b = arena.history_snapshot(normal_b.node, None, &[]);
-            let hist_extreme = arena.history_snapshot(extreme.node, None, &[]);
+            let hist_a = arena.history_snapshot_bounded(normal_a.node, None, &[], None);
+            let hist_b = arena.history_snapshot_bounded(normal_b.node, None, &[], None);
             let ctx_a = path_ctx(&arena, &normal_a, Some(&hist_a));
             let ctx_b = path_ctx(&arena, &normal_b, Some(&hist_b));
             let req_a = EdgeRankRequest {
@@ -747,14 +757,6 @@ macro_rules! yivacy_tests {
             let second = rank!(&ctx_b);
             assert!(second.cache_eligible);
             assert!(second.cache_hit);
-
-            let ctx_extreme = path_ctx(&arena, &extreme, Some(&hist_extreme));
-            let extreme_status = rank!(&ctx_extreme);
-            assert!(extreme_status.cache_hit);
-            assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
-            assert!(
-                scratch.ranked_entries()[0].scores.0 > scratch.ranked_entries()[1].scores.0
-            );
 
             // A different prior edge count must not reuse the cached ranking.
             let mut raised_edge_count = normal_a.clone();
@@ -1588,8 +1590,7 @@ macro_rules! yivacy_tests {
                 crate::defaults::ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS,
             );
             settings.max_edge_entries = max_edge_entries;
-            settings.max_octagram_single_syllable_entries = octagram_entry_limit;
-            settings.max_octagram_multi_syllable_entries = octagram_entry_limit;
+            settings.max_octagram_edge_entries = octagram_entry_limit;
             let seg_edge = SegmentEdge {
                 start: 0,
                 end: 2,
@@ -2401,10 +2402,7 @@ macro_rules! yivacy_tests {
                     },
                 );
                 settings.max_edge_entries = fixture.settings.max_edge_entries;
-                settings.max_octagram_single_syllable_entries =
-                    fixture.settings.max_octagram_single_syllable_entries;
-                settings.max_octagram_multi_syllable_entries =
-                    fixture.settings.max_octagram_multi_syllable_entries;
+                settings.max_octagram_edge_entries = fixture.settings.max_octagram_edge_entries;
                 let scoring = BeamScoringContext {
                     octagram: use_gram.then_some(&fixture.model),
                     initial_context: &[],

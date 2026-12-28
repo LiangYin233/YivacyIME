@@ -201,7 +201,7 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
                 .cmp(&right.flags.correction_edits)
         })
         .then_with(|| right.edge_count.cmp(&left.edge_count))
-        .then_with(|| arena.cmp_full_text(left.node, right.node))
+        .then_with(|| arena.cmp_full_text(left, right))
         .then_with(|| {
             arena
                 .word(left.last_word_id)

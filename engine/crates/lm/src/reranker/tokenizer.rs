@@ -80,9 +80,6 @@ pub(crate) fn context_layout(
     candidate_len: usize,
     max_seq_len: usize,
 ) -> Option<(usize, usize, bool)> {
-    if max_seq_len == 0 {
-        return None;
-    }
     let (context_slice, candidate_budget) = match context_ids {
         None => (&[][..], max_seq_len.saturating_sub(1)),
         Some(ids) => (ids, max_seq_len.saturating_sub(2)),
@@ -305,25 +302,14 @@ impl BpeTokenizer {
         left_context: &str,
         max_seq_len: usize,
         out: &mut [i64; 1 + super::RERANKER_CONTEXT_CHARS],
-    ) -> Option<usize> {
-        if max_seq_len == 0 {
-            return None;
-        }
+    ) -> usize {
         out[0] = self.bos_id;
-        let context_budget = max_seq_len
-            .saturating_sub(2)
-            .min(super::RERANKER_CONTEXT_CHARS);
-        if context_budget == 0 || left_context.is_empty() {
-            return Some(1);
-        }
-        let mut scratch = BpeScratch::default();
-        let count = self.encode_context_tail_into(
+        1 + self.encode_context_tail_into(
             left_context,
-            context_budget,
+            max_seq_len - 2,
             &mut out[1..],
-            &mut scratch,
-        );
-        Some(1 + count)
+            &mut BpeScratch::default(),
+        )
     }
 
     fn encode_char_tail_into(&self, text: &str, limit: usize, out: &mut [i64]) -> usize {

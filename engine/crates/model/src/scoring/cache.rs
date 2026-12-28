@@ -369,8 +369,7 @@ impl PreparedEntryCache {
             return Arc::clone(bucket);
         }
 
-        let entries =
-            prepare_bucket_entries(dictionary, key, edge, settings, octagram, user_context);
+        let entries = prepare_bucket_entries(dictionary, key, settings, octagram, user_context);
         let len = entries.len();
         let mut suffix_max_function_word_bonus_q16 = vec![0i32; len];
         let mut suffix_max_phrase_bonus_q16 = vec![0i32; len];
@@ -446,16 +445,6 @@ fn resolve_plain_max_edge_entries(
     }
 }
 
-fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
-    let is_multi_syllable = edge.syllable_len().is_some_and(|len| len > 1);
-    let limit = if is_multi_syllable {
-        settings.max_octagram_multi_syllable_entries()
-    } else {
-        settings.max_octagram_single_syllable_entries()
-    };
-    limit.max(settings.max_edge_entries())
-}
-
 fn static_entry_order(
     left: (DictionaryEntryView<'_>, i32),
     right: (DictionaryEntryView<'_>, i32),
@@ -470,7 +459,6 @@ fn static_entry_order(
 fn prepare_bucket_entries(
     dictionary: &MemoryDictionary,
     key_id: u32,
-    edge: &SegmentEdge,
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     user_context: Option<&dyn ContextScoreSnapshot>,
@@ -482,7 +470,7 @@ fn prepare_bucket_entries(
         max_edge_entries
     };
     let limit = if octagram.is_some() {
-        Some(octagram_bucket_limit(edge, settings))
+        Some(settings.max_octagram_edge_entries().max(max_edge_entries))
     } else if user_context.is_none() {
         Some(plain_bucket_limit)
     } else {

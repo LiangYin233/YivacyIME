@@ -8,9 +8,7 @@ pub(crate) mod decoder_defaults {
     pub(crate) const EXTENDED_EDGE_ENTRIES: usize = 24;
     /// Maximum static score gap between ranks 16 and 24 that enables extension.
     pub(crate) const EDGE_ENTRY_EXTENSION_GAP_Q16: i32 = 8_192;
-    pub(crate) const MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES: usize = 24;
-    pub(crate) const MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES: usize = 24;
-    pub(crate) const OCTAGRAM_START_EDGE_ENTRIES: usize = 24;
+    pub(crate) const MAX_OCTAGRAM_EDGE_ENTRIES: usize = 24;
     pub(crate) const MAX_PREFIX_ENTRIES: usize = 16;
     pub(crate) const MAX_PREFIX_CODES: usize = 64;
     pub(crate) const MAX_BEAM_CANDIDATES: usize = 32;

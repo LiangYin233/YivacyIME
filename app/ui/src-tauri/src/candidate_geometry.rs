@@ -123,7 +123,7 @@ fn candidate_monitor_contains_point(monitor: &Monitor, point: (i32, i32)) -> boo
         && i64::from(point.1) < bottom
 }
 
-fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> ScreenRect {
+pub(super) fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> ScreenRect {
     ScreenRect {
         left: x,
         top: y,

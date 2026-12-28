@@ -1708,34 +1708,35 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("人民一员", ["ren", "min", "yi", "yuan"], 122),
             ]);
             let params = Arc::new(EngineParameters::default());
-            let code = "scsrenminyiyuan";
-            let result = refresh_with(&dict, None, Some(&reranker), None, code, &params);
-            let (candidate, metadata) = &result.candidates[0];
-            assert_eq!(candidate.text, "四川省人民医院");
-            assert_eq!(candidate.code, code);
-            assert_eq!(usize::from(candidate.consumed_code_len), code.len());
-            assert!(candidate.has_attribute(CandidateAttribute::Onnx));
-            assert_eq!(metadata.token_path, [
-                tok("sichuansheng", "四川省", &["si", "chuan", "sheng"]),
-                tok("renmin", "人民", &["ren", "min"]),
-                tok("yiyuan", "医院", &["yi", "yuan"]),
-            ]);
-            let mut user = TestUserContext { active: true, ..Default::default() };
-            user.overrides.insert(
-                ("sichuanshengrenminyiyuan".into(), candidate.text.clone()),
-                yivacy_rules::CandidateOverrideKind::Blocked,
-            );
-            let blocked = refresh_with(&dict, None, Some(&reranker), Some(&user), code, &params);
-            assert!(blocked.candidates.iter().all(|(c, _)| c.text != candidate.text));
+            for code in ["scsrenminyiyuan", "scsrmyy"] {
+                let result = refresh_with(&dict, None, Some(&reranker), None, code, &params);
+                let (candidate, metadata) = &result.candidates[0];
+                assert_eq!(candidate.text, "四川省人民医院");
+                assert_eq!(candidate.code, code);
+                assert_eq!(usize::from(candidate.consumed_code_len), code.len());
+                assert!(candidate.has_attribute(CandidateAttribute::Onnx));
+                assert_eq!(metadata.token_path, [
+                    tok("sichuansheng", "四川省", &["si", "chuan", "sheng"]),
+                    tok("renmin", "人民", &["ren", "min"]),
+                    tok("yiyuan", "医院", &["yi", "yuan"]),
+                ]);
+                let mut user = TestUserContext { active: true, ..Default::default() };
+                user.overrides.insert(
+                    ("sichuanshengrenminyiyuan".into(), candidate.text.clone()),
+                    yivacy_rules::CandidateOverrideKind::Blocked,
+                );
+                let blocked = refresh_with(&dict, None, Some(&reranker), Some(&user), code, &params);
+                assert!(blocked.candidates.iter().all(|(c, _)| c.text != candidate.text));
 
-            let mut disabled = EngineParameters::default();
-            disabled.reranker.enabled = false;
-            let disabled = Arc::new(disabled);
-            let without = refresh_with(&dict, None, None, None, code, &disabled);
-            assert_eq!(
-                refresh_with(&dict, None, Some(&reranker), None, code, &disabled).candidates,
-                without.candidates,
-            );
+                let mut disabled = EngineParameters::default();
+                disabled.reranker.enabled = false;
+                let disabled = Arc::new(disabled);
+                let without = refresh_with(&dict, None, None, None, code, &disabled);
+                assert_eq!(
+                    refresh_with(&dict, None, Some(&reranker), None, code, &disabled).candidates,
+                    without.candidates,
+                );
+            }
         }
 
         #[test]

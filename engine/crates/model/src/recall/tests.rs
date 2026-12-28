@@ -34,6 +34,71 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn initials_resegment_only_attested_syllables_across_competing_cuts() {
+            let dict = make_dict(&[
+                ("beijingde", "北京的", 800, &["bei", "jing", "de"]),
+                ("beijingdaxue", "北京大学", 600, &["bei", "jing", "da", "xue"]),
+                ("xinshangyezhongxin", "新商业重心", 10, &["xin", "shang", "ye", "zhong", "xin"]),
+                ("xinshangye", "新商业", 400, &["xin", "shang", "ye"]),
+                ("shiyanzhongxin", "实验重心", 20, &["shi", "yan", "zhong", "xin"]),
+                ("shiyan", "实验", 500, &["shi", "yan"]),
+                ("zhongxin", "中心", 900, &["zhong", "xin"]),
+                ("shouye", "首页", 5000, &["shou", "ye"]),
+                ("zaixian", "在线", 6000, &["zai", "xian"]),
+            ]);
+            let settings = BeamModelSettings::for_decode(&dict, false);
+            let mut analysis = SegmentationAnalysis::new(&dict, "bjdxsyzx", 0);
+            analysis.edges.retain(|e| e.start != 0);
+            let rows = mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap();
+            let texts: Vec<_> = rows.iter().map(|r| r.candidate.text.as_str()).collect();
+            assert_eq!(texts.len(), 2);
+            assert!(texts.contains(&"北京的新商业中心"));
+            assert!(texts.contains(&"北京大学实验中心"));
+            let cancelled = AtomicBool::new(true);
+            assert!(mixed_spelling_candidates(&dict, &analysis, &settings, Some(&cancelled)).is_none());
+
+            // Independent initials alone do not justify combining the most frequent words.
+            analysis.edges.retain(|e| e.end - e.start < 4);
+            assert!(mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap().is_empty());
+        }
+
+        #[test]
+        fn resegmented_readings_share_the_budget_even_with_separators() {
+            let dict = make_dict(&[
+                ("nanjingshi", "南京市", 800, &["nan", "jing", "shi"]),
+                ("najiushi", "那就是", 700, &["na", "jiu", "shi"]),
+                ("nvjiaoshi", "女教师", 600, &["nv", "jiao", "shi"]),
+                ("nanjiaoshi", "男教师", 500, &["nan", "jiao", "shi"]),
+                ("nongjishi", "农技师", 400, &["nong", "ji", "shi"]),
+                ("naojishui", "脑积水", 300, &["nao", "ji", "shui"]),
+                ("nengjieshi", "能解释", 200, &["neng", "jie", "shi"]),
+                ("shiyanzhongxin", "实验重心", 10, &["shi", "yan", "zhong", "xin"]),
+                ("shangyezhongxin", "商业重心", 10, &["shang", "ye", "zhong", "xin"]),
+                ("shiyan", "实验", 2000, &["shi", "yan"]),
+                ("shangye", "商业", 500, &["shang", "ye"]),
+                ("zhongxin", "中心", 3000, &["zhong", "xin"]),
+            ]);
+            let settings = BeamModelSettings::for_decode(&dict, false);
+            let recall = |code| {
+                let analysis = SegmentationAnalysis::new(&dict, code, 0);
+                mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap()
+            };
+            let spelled = recall("njsshiyanzhongxin");
+            for code in ["njssyzx", "njs'sy'zx"] {
+                let rows = recall(code);
+                let mut texts: Vec<_> = rows.iter().map(|r| r.candidate.text.as_str()).collect();
+                texts.sort_unstable();
+                texts.dedup();
+                assert_eq!(texts.len(), decoder_defaults::MAX_MIXED_SPELLING_CANDIDATES);
+                assert_eq!(rows.len(), texts.len());
+                assert_eq!(rows[0].candidate.text, "南京市实验中心");
+                assert_eq!(rows[1].candidate.text, "南京市商业中心");
+                assert!(rows[0].candidate.score_q16 < spelled[0].candidate.score_q16);
+                assert_eq!(usize::from(rows[0].candidate.consumed_code_len), code.len());
+            }
+        }
+
+        #[test]
         fn mixed_recall_requires_a_long_abbreviation_and_complete_words() {
             let dict = make_dict(&[
                 ("beijing", "北京", 200, &["bei", "jing"]),

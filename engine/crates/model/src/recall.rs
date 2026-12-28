@@ -1,8 +1,10 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
+mod mixed;
 mod prefix;
 mod selection;
 
+pub(crate) use mixed::mixed_spelling_candidates;
 pub(crate) use prefix::prefix_candidates;
 use selection::{RecallSelection, recall_order};
 

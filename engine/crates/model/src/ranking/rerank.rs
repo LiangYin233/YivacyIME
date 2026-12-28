@@ -63,6 +63,37 @@ fn variant_slots(
     selected
 }
 
+/// Give mixed paths a chance even when their extra word boundaries put
+/// them below the sentence cutoff. Preserve the leading alternatives and
+/// the correction slot, and keep the original order for score tie breaks.
+fn include_mixed_paths(
+    selected: &mut Vec<usize>,
+    extra: impl Iterator<Item = usize>,
+    limit: usize,
+    is_correction: impl Fn(&usize) -> bool,
+) {
+    let reserve = RERANK_PROTECTED_TOP_RANKS + 1;
+    let capacity = limit.saturating_sub(reserve);
+    let mut mixed: Vec<_> = extra
+        .filter(|i| !selected.contains(i))
+        .take(capacity)
+        .collect();
+    if mixed.is_empty() {
+        return;
+    }
+    let keep = limit - mixed.len();
+    if selected.len() > keep {
+        if let Some(index) = selected.iter().position(is_correction)
+            && index >= keep
+        {
+            selected.swap(index, keep - 1);
+        }
+        selected.truncate(keep);
+    }
+    selected.append(&mut mixed);
+    selected.sort_unstable();
+}
+
 fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, RerankScoring)> {
     match char_count {
         1 => Some((MAX_RERANK_CHARACTERS, RerankScoring::NextCharacter)),
@@ -411,6 +442,15 @@ impl<'a> CandidateRanker<'a> {
             && let Some(index) = shape_tracker.take_deferred()
         {
             selected.push(index);
+        }
+        if channel == RerankChannel::Variant {
+            let mixed = ranked.iter().enumerate().filter_map(|(i, entry)| {
+                (entry.mixed_spelling && self.is_rerank_eligible(entry, max_candidate_chars))
+                    .then_some(i)
+            });
+            include_mixed_paths(&mut selected, mixed, limit, |&i| {
+                ranked[i].candidate.is_correction()
+            });
         }
         let &[first, second, ..] = selected.as_slice() else {
             return None;

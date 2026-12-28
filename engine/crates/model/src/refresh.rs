@@ -295,8 +295,8 @@ pub fn refresh(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(abbreviations) = crate::measure_stage!(&mut timings, abbreviation_ns, {
-            abbreviation_candidates(
+        let abbreviations = crate::measure_stage!(&mut timings, abbreviation_ns, {
+            let Some(mut entries) = abbreviation_candidates(
                 dictionary,
                 code,
                 analysis.spelling_rules(),
@@ -308,10 +308,22 @@ pub fn refresh(
                     }
                     ranker.score_dictionary_candidate(candidate, cancellation);
                 },
-            )
-        }) else {
-            return Ok(None);
-        };
+            ) else {
+                return Ok(None);
+            };
+            if reranker.is_some() && input.parameters.reranker.enabled {
+                let Some(mixed) = crate::recall::mixed_spelling_candidates(
+                    dictionary,
+                    &analysis,
+                    &beam_model_settings,
+                    cancellation,
+                ) else {
+                    return Ok(None);
+                };
+                entries.extend(mixed);
+            }
+            entries
+        });
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("abbreviation_candidates", abbreviations.iter());
         pool.extend(abbreviations);

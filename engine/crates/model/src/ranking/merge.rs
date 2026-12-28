@@ -85,6 +85,7 @@ fn merge_entry_winner(
         && (current.token_path.is_empty() || incoming.token_path.len() < current.token_path.len());
     let replaces = candidate_order(&incoming.candidate, &current.candidate) == Ordering::Less;
     current.is_prefix_completion |= incoming.is_prefix_completion;
+    current.mixed_spelling |= incoming.mixed_spelling;
     if replaces {
         if incoming.candidate.annotation.is_none() {
             incoming.candidate.annotation = current.candidate.annotation.take();

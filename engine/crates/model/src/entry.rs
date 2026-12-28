@@ -21,6 +21,8 @@ pub(crate) struct RankedEntry {
     pub(crate) uses_penalized_embedded_literal: bool,
     pub(crate) has_reservable_embedded_ascii: bool,
     pub(crate) is_prefix_completion: bool,
+    /// Recalled from an abbreviated word followed by fully spelled words.
+    pub(crate) mixed_spelling: bool,
 }
 
 impl RankedEntry {
@@ -37,6 +39,7 @@ impl RankedEntry {
             uses_penalized_embedded_literal: false,
             has_reservable_embedded_ascii: false,
             is_prefix_completion: false,
+            mixed_spelling: false,
         }
     }
 
@@ -55,6 +58,7 @@ impl RankedEntry {
             uses_penalized_embedded_literal,
             has_reservable_embedded_ascii,
             is_prefix_completion: false,
+            mixed_spelling: false,
         }
     }
 

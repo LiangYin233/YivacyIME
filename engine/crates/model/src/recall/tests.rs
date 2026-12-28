@@ -1,4 +1,58 @@
 macro_rules! yivacy_tests {
+    (mixed) => {
+        use super::*;
+        use crate::tests::make_dict;
+
+        #[test]
+        fn recovers_a_pruned_reading_with_a_complete_multiword_suffix() {
+            let dict = make_dict(&[
+                ("najiushi", "那就是", 5000, &["na", "jiu", "shi"]),
+                ("nanjingshi", "南京市", 500, &["nan", "jing", "shi"]),
+                ("keji", "科技", 900, &["ke", "ji"]),
+                ("zhongxin", "中心", 800, &["zhong", "xin"]),
+                ("kejizhongxin", "科技重心", 10, &["ke", "ji", "zhong", "xin"]),
+                ("dizhi", "地址", 600, &["di", "zhi"]),
+            ]);
+            let settings = BeamModelSettings::for_decode(&dict, false);
+            let code = "njskejizhongxindizhi";
+            let mut analysis = SegmentationAnalysis::new(&dict, code, 0);
+            // Simulate losing the weaker reading at the global edge cutoff.
+            analysis.edges.retain(|edge| edge.code_str(&dict) != "nanjingshi");
+            let rows = mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap();
+            let found = rows.iter()
+                .find(|r| r.candidate.text == "南京市科技中心地址")
+                .unwrap();
+            assert_eq!(usize::from(found.candidate.consumed_code_len), code.len());
+            assert!(found.candidate.is_abbreviation());
+            assert!(found.mixed_spelling);
+            assert_eq!(found.token_path[0].reading, ["nan", "jing", "shi"]);
+            assert_eq!(
+                found.token_path.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+                ["南京市", "科技", "中心", "地址"]
+            );
+            assert!(rows.iter().any(|r| r.candidate.text == "那就是科技中心地址"));
+        }
+
+        #[test]
+        fn mixed_recall_requires_a_long_abbreviation_and_complete_words() {
+            let dict = make_dict(&[
+                ("beijing", "北京", 200, &["bei", "jing"]),
+                ("beijingshi", "北京市", 100, &["bei", "jing", "shi"]),
+                ("jiaotong", "交通", 100, &["jiao", "tong"]),
+            ]);
+            let settings = BeamModelSettings::for_decode(&dict, false);
+            for code in ["bjjiaotong", "beijingshijiaotong", "bjsjt", "bjsjiaoton", "bjsjiaotongx"] {
+                let analysis = SegmentationAnalysis::new(&dict, code, 1);
+                let rows = mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap();
+                assert!(rows.is_empty(), "{code}");
+            }
+            let analysis = SegmentationAnalysis::new(&dict, "bjsjiaotong", 1);
+            let rows = mixed_spelling_candidates(&dict, &analysis, &settings, None).unwrap();
+            assert_eq!(rows[0].candidate.text, "北京市交通");
+            let cancelled = AtomicBool::new(true);
+            assert!(mixed_spelling_candidates(&dict, &analysis, &settings, Some(&cancelled)).is_none());
+        }
+    };
     (recall) => {
         use super::*;
         use crate::analysis::SegmentationAnalysis;

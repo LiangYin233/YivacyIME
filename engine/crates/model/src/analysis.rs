@@ -270,7 +270,7 @@ pub struct SegmentationAnalysis {
     pub(crate) max_sentence_correction_edits: u8,
     pub(crate) pinyin_graph: PinyinGraph,
     pub(crate) correction_graph: Option<PinyinGraph>,
-    pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
+    pub(crate) pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
     correction_match_caches: [Option<Arc<yivacy_dict::PinyinGraphMatchCache>>; 2],
 }
 

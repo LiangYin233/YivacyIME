@@ -67,6 +67,11 @@ pub struct PinyinGraphMatchCache {
 }
 
 impl PinyinGraphMatchCache {
+    /// Matches at the first input position, before merging the per-start lists.
+    pub fn leading_matches(&self) -> &[PinyinCodeMatch] {
+        self.starts.first().map_or(&[], |start| &start.matches)
+    }
+
     #[cfg(test)]
     pub(crate) fn shares_start_with(&self, other: &Self, start: usize) -> bool {
         self.starts

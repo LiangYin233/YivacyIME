@@ -965,6 +965,16 @@ macro_rules! yivacy_tests {
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
         #[test]
+        fn mixed_paths_preserve_batch_order_leaders_and_correction() {
+            let mut selected = vec![0, 1, 2, 4, 5, 6, 7, 15];
+            include_mixed_paths(&mut selected, [1, 3, 8, 9, 10, 11].into_iter(), 8, |&i| i == 15);
+            assert_eq!(selected, [0, 1, 2, 3, 8, 9, 10, 15]);
+            let mut small = vec![0, 1];
+            include_mixed_paths(&mut small, 2..8, 2, |_| false);
+            assert_eq!(small, [0, 1]);
+        }
+
+        #[test]
         fn rerank_policy_reserves_correction_slots_and_scores_lexical_batches() {
             assert_eq!(
                 variant_slots(0..20, 8, |&index| index == 17),
@@ -1681,6 +1691,50 @@ macro_rules! yivacy_tests {
                     .filter(|(candidate, _)| candidate.has_attribute(CandidateAttribute::Onnx))
                     .count(),
                 2
+            );
+        }
+
+        #[test]
+        fn mixed_spelling_reranks_complete_paths_with_their_readings() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("市场上", ["shi", "chang", "shang"], 42390),
+                DictionaryEntry::from_syllables("上厕所", ["shang", "ce", "suo"], 12000),
+                DictionaryEntry::from_syllables("生产商", ["sheng", "chan", "shang"], 5000),
+                DictionaryEntry::from_syllables("四川省", ["si", "chuan", "sheng"], 1988),
+                DictionaryEntry::from_syllables("人民", ["ren", "min"], 31315),
+                DictionaryEntry::from_syllables("医院", ["yi", "yuan"], 66643),
+                DictionaryEntry::from_syllables("人民意愿", ["ren", "min", "yi", "yuan"], 500),
+                DictionaryEntry::from_syllables("人民一员", ["ren", "min", "yi", "yuan"], 122),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let code = "scsrenminyiyuan";
+            let result = refresh_with(&dict, None, Some(&reranker), None, code, &params);
+            let (candidate, metadata) = &result.candidates[0];
+            assert_eq!(candidate.text, "四川省人民医院");
+            assert_eq!(candidate.code, code);
+            assert_eq!(usize::from(candidate.consumed_code_len), code.len());
+            assert!(candidate.has_attribute(CandidateAttribute::Onnx));
+            assert_eq!(metadata.token_path, [
+                tok("sichuansheng", "四川省", &["si", "chuan", "sheng"]),
+                tok("renmin", "人民", &["ren", "min"]),
+                tok("yiyuan", "医院", &["yi", "yuan"]),
+            ]);
+            let mut user = TestUserContext { active: true, ..Default::default() };
+            user.overrides.insert(
+                ("sichuanshengrenminyiyuan".into(), candidate.text.clone()),
+                yivacy_rules::CandidateOverrideKind::Blocked,
+            );
+            let blocked = refresh_with(&dict, None, Some(&reranker), Some(&user), code, &params);
+            assert!(blocked.candidates.iter().all(|(c, _)| c.text != candidate.text));
+
+            let mut disabled = EngineParameters::default();
+            disabled.reranker.enabled = false;
+            let disabled = Arc::new(disabled);
+            let without = refresh_with(&dict, None, None, None, code, &disabled);
+            assert_eq!(
+                refresh_with(&dict, None, Some(&reranker), None, code, &disabled).candidates,
+                without.candidates,
             );
         }
 

@@ -345,7 +345,18 @@ impl<'a> CandidateRanker<'a> {
                 ),
                 true,
             ),
-            Some((_, RerankChannel::Variant | RerankChannel::Contextual)) => (
+            Some((_, RerankChannel::Variant)) => {
+                // The final display quota still applies after neural ranking.
+                let mixed = candidates
+                    .iter()
+                    .filter(|entry| entry.mixed_spelling)
+                    .count();
+                (
+                    Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES + mixed),
+                    mixed > 0,
+                )
+            }
+            Some((_, RerankChannel::Contextual)) => (
                 Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES),
                 false,
             ),

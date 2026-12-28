@@ -23,6 +23,8 @@ pub(crate) mod decoder_defaults {
     pub(crate) const RERANK_SHORT_SENTENCE_CANDIDATES: usize = MAX_BEAM_CANDIDATES;
     /// Leading composed sentences Variant and Contextual reranking may reorder.
     pub(crate) const RERANK_SHORT_SENTENCE_INPUT_CANDIDATES: usize = 6;
+    /// Distinct abbreviated readings paired with a fully spelled suffix.
+    pub(crate) const MAX_MIXED_SPELLING_CANDIDATES: usize = 12;
     pub(crate) const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
     pub(crate) const MAX_PREFIX_CANDIDATES: usize = 8;
     pub(crate) const MAX_CORRECTION_CANDIDATES: usize = 16;

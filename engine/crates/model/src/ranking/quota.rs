@@ -38,20 +38,19 @@ impl<'a> SentenceQuota<'a> {
         }
     }
 
-    fn stem_count(&self, stem: &str) -> usize {
-        self.stems.iter().filter(|&&s| s == stem).count()
-    }
-
-    // Only a viable sentence can occupy the deferred slot.
-    fn defer(&mut self, pos: usize, entry: &RankedEntry) -> bool {
-        if !self.shapes.should_defer(entry)
-            || sentence_stem_prefix(&entry.candidate.text)
-                .is_some_and(|stem| self.stem_count(stem) >= MAX_SENTENCES_PER_STEM)
+    fn check_stem(&self, stem: Option<&str>) -> Result<(), &'static str> {
+        if let Some(stem) = stem
+            && self
+                .stems
+                .iter()
+                .filter(|&&s| s == stem)
+                .take(MAX_SENTENCES_PER_STEM)
+                .count()
+                == MAX_SENTENCES_PER_STEM
         {
-            return false;
+            return Err("stem_dedup");
         }
-        self.shapes.deferred.get_or_insert(pos);
-        true
+        Ok(())
     }
 
     fn accept(
@@ -59,47 +58,44 @@ impl<'a> SentenceQuota<'a> {
         entry: &'a RankedEntry,
         ascii: bool,
         defer_stem_dedup: bool,
+        shape_slot: Option<usize>,
     ) -> Result<(), &'static str> {
         if self.remaining == 0 && ascii && self.extra_ascii > 0 {
             self.extra_ascii -= 1;
             return Ok(());
         }
-        if !ascii && let Some(stem) = sentence_stem_prefix(&entry.candidate.text) {
-            let count = self.stem_count(stem);
-            // Tail variants enter the rerank batch without consuming another slot.
-            if defer_stem_dedup && count > 0 {
-                self.shapes.record(entry);
+        let stem = sentence_stem(&entry.candidate.text, ascii);
+        // Deferred tails share the first stem slot in the pre-rerank pool.
+        if defer_stem_dedup {
+            if stem.is_some_and(|stem| self.stems.contains(&stem)) {
                 return Ok(());
             }
-            if count >= MAX_SENTENCES_PER_STEM {
-                return Err("stem_dedup");
-            }
-            if self.remaining > 0 {
-                self.stems.push(stem);
-            }
+        } else {
+            self.check_stem(stem)?;
         }
         if self.remaining == 0 {
             return Err("role_quota");
         }
-        self.remaining -= 1;
         if !ascii {
-            self.shapes.record(entry);
+            self.shapes.admit(entry, shape_slot)?;
         }
+        self.stems.extend(stem);
+        self.remaining -= 1;
         Ok(())
     }
 
     fn accept_protected(&mut self, text: &'a str, ascii: bool) -> Result<(), &'static str> {
-        if !ascii && let Some(stem) = sentence_stem_prefix(text) {
-            if self.stem_count(stem) >= MAX_SENTENCES_PER_STEM {
-                return Err("stem_dedup");
-            }
-            self.stems.push(stem);
-        }
+        let stem = sentence_stem(text, ascii);
+        self.check_stem(stem)?;
+        self.stems.extend(stem);
         Ok(())
     }
 }
 
-fn sentence_stem_prefix(text: &str) -> Option<&str> {
+fn sentence_stem(text: &str, ascii: bool) -> Option<&str> {
+    if ascii {
+        return None;
+    }
     let (last, _) = text.char_indices().next_back()?;
     let stem = &text[..last];
     stem.chars().nth(2).map(|_| stem)
@@ -140,31 +136,29 @@ impl SentenceSlots {
         }
     }
 
-    fn should_defer(&self, entry: &RankedEntry) -> bool {
-        self.reserve && self.seen + 1 == self.limit && self.first_shape == token_shape_key(entry)
-    }
-
-    pub(super) fn record(&mut self, entry: &RankedEntry) {
+    pub(super) fn admit(
+        &mut self,
+        entry: &RankedEntry,
+        position: Option<usize>,
+    ) -> Result<(), &'static str> {
+        if self.seen >= self.limit {
+            return Err("sentence_quota");
+        }
         if self.reserve {
             let shape = token_shape_key(entry);
             if self.seen == 0 {
                 self.first_shape = shape;
+            } else if self.seen + 1 == self.limit
+                && shape == self.first_shape
+                && let Some(index) = position
+            {
+                self.deferred.get_or_insert(index);
+                return Err("shape_reserve");
             }
             self.reserve = shape.is_some() && shape == self.first_shape;
         }
         self.seen += 1;
-    }
-
-    pub(super) fn admit(&mut self, index: usize, entry: &RankedEntry) -> bool {
-        if self.seen >= self.limit {
-            return false;
-        }
-        if self.should_defer(entry) {
-            self.deferred.get_or_insert(index);
-            return false;
-        }
-        self.record(entry);
-        true
+        Ok(())
     }
 
     pub(super) fn backfill(&self) -> Option<usize> {
@@ -269,10 +263,9 @@ impl<'a> CandidateRanker<'a> {
         &self,
         candidates: &[RankedEntry],
         heads: &[u32],
-        min_sentence_limit: Option<usize>,
-        defer_stem_dedup: bool,
+        preselection: Option<(usize, bool)>,
     ) -> (Vec<(u32, CandidateRole)>, display::SentenceLimit) {
-        let mut tagged: Vec<(u32, CandidateRole)> = Vec::with_capacity(heads.len());
+        let mut tagged = Vec::with_capacity(heads.len());
         let mut sentence_limit = None;
         let mut has_complete_non_prefix = false;
         let mut best_exact_full_word_score: Option<i32> = None;
@@ -280,8 +273,11 @@ impl<'a> CandidateRanker<'a> {
         for &idx in heads {
             let entry = &candidates[idx as usize];
             let role = self.classify_candidate(entry);
-            tagged.push((idx, role));
-            if sentence_limit.is_none() && self.counts_toward_sentence_quota(entry) {
+            // Corrections are classified before the word/sentence distinction.
+            let counts_as_sentence = role == CandidateRole::ComposedSentence
+                || (role == CandidateRole::Correction && self.is_composed_sentence(entry));
+            tagged.push((idx, role, counts_as_sentence));
+            if sentence_limit.is_none() && counts_as_sentence {
                 sentence_limit = Some(
                     if sentence_syllable_count(entry) >= display::LONG_SENTENCE_MIN_SYLLABLES {
                         display::LONG_SENTENCES
@@ -327,7 +323,7 @@ impl<'a> CandidateRanker<'a> {
         #[cfg(feature = "evaluation-diagnostics")]
         yivacy_lm::diagnostics::update(|trace| {
             trace["best_exact_full_word_score"] = best_exact_full_word_score.into();
-            for &(idx, role) in &tagged {
+            for &(idx, role, _) in &tagged {
                 let entry = &candidates[idx as usize];
                 if super::diagnostics::matches(trace, entry) {
                     trace["role"] = format!("{role:?}").into();
@@ -346,23 +342,21 @@ impl<'a> CandidateRanker<'a> {
         } else {
             ranking_defaults::JUNK_SENTENCE_MARGIN_Q16
         };
+        let (min_slots, defer_stem_dedup) = preselection.unwrap_or_default();
         let mut sentences = SentenceQuota::new(
-            sentence_limit
-                .slots
-                .max(min_sentence_limit.unwrap_or_default()),
+            sentence_limit.slots.max(min_slots),
             MAX_EXTRA_MIXED_SENTENCE_CANDIDATES,
-            min_sentence_limit.is_none() && sentence_limit.reserve_shape,
+            preselection.is_none() && sentence_limit.reserve_shape,
         );
         let mut prefixes = 0usize;
         let mut mixed_dedup = MixedSentenceDedup::default();
         let mut keep = vec![false; tagged.len()];
-        for (pos, &(idx, role)) in tagged.iter().enumerate() {
+        for (pos, &(idx, role, counts_as_sentence)) in tagged.iter().enumerate() {
             let entry = &candidates[idx as usize];
             if entry.candidate.has_attribute(CandidateAttribute::Pinned) {
                 keep[pos] = true;
                 continue;
             }
-            let counts_as_sentence = self.counts_toward_sentence_quota(entry);
             let is_ascii_reserved = is_full_ascii_sentence(&entry.candidate, role, self.query.len);
             let mut mixed_key = None;
             if role == CandidateRole::ComposedSentence {
@@ -416,22 +410,20 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
             if counts_as_sentence {
-                if role == CandidateRole::ComposedSentence
-                    && !is_ascii_reserved
-                    && sentences.defer(pos, entry)
-                {
-                    continue;
-                }
-                match sentences.accept(entry, is_ascii_reserved, defer_stem_dedup) {
+                let shape_slot = (role == CandidateRole::ComposedSentence).then_some(pos);
+                match sentences.accept(entry, is_ascii_reserved, defer_stem_dedup, shape_slot) {
                     Ok(()) => {
                         if let Some(key) = mixed_key {
                             mixed_dedup.record(key, entry.candidate.score_q16);
                         }
                         keep[pos] = true;
                     }
-                    Err(_reason) => {
+                    Err(_reason) =>
+                    {
                         #[cfg(feature = "evaluation-diagnostics")]
-                        super::diagnostics::drop_sentence(&entry.candidate.text, _reason);
+                        if sentences.shapes.deferred != Some(pos) {
+                            super::diagnostics::drop_sentence(&entry.candidate.text, _reason);
+                        }
                     }
                 }
             } else if role == CandidateRole::PrefixCompletion {
@@ -450,7 +442,7 @@ impl<'a> CandidateRanker<'a> {
         if let Some(pos) = sentences.shapes.deferred {
             let entry = &candidates[tagged[pos].0 as usize];
             let result = if sentences.shapes.backfill().is_some() {
-                sentences.accept(entry, false, defer_stem_dedup)
+                sentences.accept(entry, false, defer_stem_dedup, None)
             } else {
                 Err("shape_reserve")
             };
@@ -460,8 +452,11 @@ impl<'a> CandidateRanker<'a> {
                 super::diagnostics::drop_sentence(&entry.candidate.text, reason);
             }
         }
-        let mut keep_iter = keep.into_iter();
-        tagged.retain(|_| keep_iter.next().expect("one decision per candidate"));
+        let tagged = tagged
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pos, (idx, role, _))| keep[pos].then_some((idx, role)))
+            .collect();
         (tagged, sentence_limit)
     }
 
@@ -476,16 +471,20 @@ impl<'a> CandidateRanker<'a> {
                 && protected.iter().any(|text| text == &entry.candidate.text)
         };
         let sentence_limit = limit.slots;
-        let reserved = ranked
-            .iter()
-            .filter(|entry| {
-                self.counts_toward_sentence_quota(entry)
-                    && !entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                    && is_protected_sentence(entry)
-            })
-            .count()
-            .min(sentence_limit);
-        let ordinary_limit = sentence_limit.saturating_sub(reserved);
+        let reserved = if protected.is_empty() {
+            0
+        } else {
+            ranked
+                .iter()
+                .filter(|entry| {
+                    is_protected_sentence(entry)
+                        && !entry.candidate.has_attribute(CandidateAttribute::Pinned)
+                        && self.counts_toward_sentence_quota(entry)
+                })
+                .take(sentence_limit)
+                .count()
+        };
+        let ordinary_limit = sentence_limit - reserved;
         let mut rejected = vec![None; ranked.len()];
         let mut sentences = SentenceQuota::new(ordinary_limit, 0, limit.reserve_shape);
         let mut kept_protected = 0usize;
@@ -500,7 +499,7 @@ impl<'a> CandidateRanker<'a> {
                 CandidateRole::ComposedSentence,
                 self.query.len,
             );
-            if is_protected_sentence(entry) {
+            if reserved > 0 && is_protected_sentence(entry) {
                 *rejection = if kept_protected >= sentence_limit {
                     Some("role_quota")
                 } else {
@@ -511,16 +510,14 @@ impl<'a> CandidateRanker<'a> {
                 kept_protected += usize::from(rejection.is_none());
                 continue;
             }
-            *rejection = if !ascii_reserved && sentences.defer(pos, entry) {
-                Some("shape_reserve")
-            } else {
-                sentences.accept(entry, ascii_reserved, false).err()
-            };
+            *rejection = sentences
+                .accept(entry, ascii_reserved, false, Some(pos))
+                .err();
         }
         if sentences.remaining > 0
             && let Some(pos) = sentences.shapes.backfill()
         {
-            rejected[pos] = sentences.accept(&ranked[pos], false, false).err();
+            rejected[pos] = sentences.accept(&ranked[pos], false, false, None).err();
         }
         let mut rejected = rejected.into_iter();
         ranked.retain(|_entry| {

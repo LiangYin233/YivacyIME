@@ -1,6 +1,7 @@
 //! Decisions shared by segmentation, recall and ranking. Tunable limits live in defaults.
 
 use crate::defaults::{decoder_defaults, display, ranking_defaults};
+use crate::entry::RankedEntry;
 use yivacy_pinyin::{
     canonicalize_query_code, has_single_vowel_final, is_pinyin_syllable, strip_code_separators,
 };
@@ -17,11 +18,13 @@ pub(crate) enum QueryShape {
 /// Classify the raw input before constructing the correction graph.
 pub(crate) struct Query<'a> {
     pub(crate) raw: &'a str,
+    // Merge keys also fold ASCII case and strip whitespace on separated input.
     pub(crate) flat_raw: Option<String>,
     pub(crate) flat_alias: Option<String>,
     pub(crate) canonical: String,
     pub(crate) shape: QueryShape,
     pub(crate) len: usize,
+    /// Character count excluding only apostrophes, used for prefix and rerank lengths.
     pub(crate) flat_len: usize,
 }
 
@@ -53,6 +56,26 @@ impl<'a> Query<'a> {
             len,
             flat_len,
         }
+    }
+
+    /// Whether to recall abbreviations and whole-query prefix completions.
+    pub(crate) fn supplemental_recall(
+        &self,
+        spelling: Spelling,
+        user_context: bool,
+    ) -> (bool, bool) {
+        if self.shape == QueryShape::SingleFinal && !user_context {
+            return (false, false);
+        }
+        let incomplete = !spelling.is_full();
+        let abbreviations =
+            incomplete || self.raw.len() <= decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN;
+        let prefixes = incomplete || self.shape != QueryShape::MultiUnit;
+        (abbreviations, prefixes)
+    }
+
+    pub(crate) fn has_separator(&self) -> bool {
+        self.flat_raw.is_some()
     }
 
     pub(crate) fn is_canonical_syllable(&self) -> bool {
@@ -119,7 +142,9 @@ impl Spelling {
 pub(crate) enum RerankChannel {
     Variant,
     Long,
+    /// Try an equal-length lexical batch first, then fall back to short sentences.
     Contextual,
+    Lexical(usize),
 }
 
 impl RerankChannel {
@@ -142,11 +167,69 @@ impl RerankChannel {
         }
     }
 
-    pub(crate) fn min_chars(self, params: RerankerParameters) -> usize {
+    /// Expand the pre-rerank pool and decide whether same-stem tails can compete.
+    pub(crate) fn preselection(
+        self,
+        params: RerankerParameters,
+        candidates: &[RankedEntry],
+    ) -> (usize, bool) {
+        let limit = display::RERANK_SHORT_SENTENCE_CANDIDATES;
         match self {
-            Self::Variant => 2,
-            Self::Long => usize::from(params.min_chars),
-            Self::Contextual => display::SHORT_RERANK_MIN_CHARS,
+            Self::Variant => {
+                let mixed = candidates
+                    .iter()
+                    .filter(|entry| entry.mixed_spelling)
+                    .count();
+                (limit + mixed, mixed > 0)
+            }
+            Self::Long => (
+                usize::from(params.max_candidates).max(decoder_defaults::MAX_BEAM_CANDIDATES),
+                true,
+            ),
+            Self::Contextual | Self::Lexical(_) => (limit, false),
+        }
+    }
+
+    pub(crate) fn lexical(chars: usize) -> Option<Self> {
+        (1..=display::MAX_RERANK_WORD_CHARS)
+            .contains(&chars)
+            .then_some(Self::Lexical(chars))
+    }
+
+    pub(crate) fn check_length(
+        self,
+        len: usize,
+        params: RerankerParameters,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Lexical(chars) if len != chars => Err("length_mismatch"),
+            Self::Variant if len < display::VARIANT_RERANK_MIN_CHARS => Err("min_chars"),
+            Self::Long if len < usize::from(params.min_chars) => Err("min_chars"),
+            Self::Contextual if len < display::SHORT_RERANK_MIN_CHARS => Err("min_chars"),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn batch_limit(self, params: RerankerParameters) -> usize {
+        let max = usize::from(params.max_candidates);
+        match self {
+            Self::Variant => display::MAX_RERANK_VARIANT_WORDS.min(max),
+            Self::Long => max,
+            Self::Contextual => display::SHORT_RERANK_MAX_CANDIDATES,
+            Self::Lexical(1) => display::MAX_RERANK_CHARACTERS,
+            Self::Lexical(_) => display::MAX_RERANK_LEXICAL_WORDS.min(max),
+        }
+    }
+
+    pub(crate) fn sentence_limit(self, params: RerankerParameters) -> display::SentenceLimit {
+        if self == Self::Long {
+            display::SentenceLimit {
+                slots: usize::from(params.max_candidates)
+                    .min(decoder_defaults::MAX_BEAM_CANDIDATES),
+                reserve_shape: false,
+            }
+        } else {
+            display::RERANK_SHORT_SENTENCE_INPUT
         }
     }
 }

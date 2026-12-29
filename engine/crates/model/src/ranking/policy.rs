@@ -152,10 +152,10 @@ pub(super) fn candidate_has_learning_preference(
 }
 
 impl<'a> CandidateRanker<'a> {
-    fn is_composed_sentence(&self, entry: &RankedEntry) -> bool {
-        usize::from(entry.candidate.consumed_code_len) == self.query.len
+    pub(super) fn is_composed_sentence(&self, entry: &RankedEntry) -> bool {
+        entry.token_path.len() > 1
+            && usize::from(entry.candidate.consumed_code_len) == self.query.len
             && !self.direct_texts.contains(entry.candidate.text.as_str())
-            && entry.token_path.len() > 1
     }
 
     pub(super) fn counts_toward_sentence_quota(&self, entry: &RankedEntry) -> bool {
@@ -210,7 +210,7 @@ impl<'a> CandidateRanker<'a> {
             }
             has_complete_exact = true;
             if role == CandidateRole::ExactWord
-                || self.query.len != self.query.flat_len
+                || self.query.has_separator()
                 || !contains_ascii_letter(&entry.candidate.text)
             {
                 demote_corrections = true;

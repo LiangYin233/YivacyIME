@@ -78,7 +78,7 @@ pub(crate) fn prefix_candidates(
         return Some(Vec::new());
     };
     let mut boundary_offsets = Vec::new();
-    let stripped_code: Cow<'_, str> = if query.len != query.flat_len {
+    let stripped_code: Cow<'_, str> = if query.has_separator() {
         let mut stripped = String::with_capacity(code.len());
         for ch in code.chars() {
             if ch == '\'' {

@@ -19,7 +19,7 @@ mod rerank;
 pub use char_readings::DictionaryReranker;
 
 use crate::analysis::SegmentationAnalysis;
-use crate::defaults::{decoder_defaults, display};
+use crate::defaults::display;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::policy::{Query, QueryShape, RerankChannel};
 use crate::scoring::{
@@ -250,12 +250,7 @@ impl<'a> CandidateRanker<'a> {
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
-        if self.scoring.user_context.is_none()
-            && (!self.scoring.has_initial_octagram_context() || self.scoring.octagram.is_none())
-        {
-            return;
-        }
-        if is_cancelled(cancellation) {
+        if !self.has_ranking_context() || is_cancelled(cancellation) {
             return;
         }
         let ends_input = usize::from(candidate.consumed_code_len) >= self.query.len;
@@ -307,30 +302,8 @@ impl<'a> CandidateRanker<'a> {
         rerank_channel: Option<(RerankerBinding<'_>, RerankChannel)>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<(Vec<RankedEntry>, display::SentenceLimit)> {
-        let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
-            Some((binding, RerankChannel::Long)) => (
-                Some(
-                    usize::from(binding.params.max_candidates)
-                        .max(decoder_defaults::MAX_BEAM_CANDIDATES),
-                ),
-                true,
-            ),
-            Some((_, RerankChannel::Variant)) => {
-                // The final display quota still applies after neural ranking.
-                let mixed = candidates
-                    .iter()
-                    .filter(|entry| entry.mixed_spelling)
-                    .count();
-                (
-                    Some(display::RERANK_SHORT_SENTENCE_CANDIDATES + mixed),
-                    mixed > 0,
-                )
-            }
-            Some((_, RerankChannel::Contextual)) => {
-                (Some(display::RERANK_SHORT_SENTENCE_CANDIDATES), false)
-            }
-            _ => (None, false),
-        };
+        let preselection = rerank_channel
+            .map(|(binding, channel)| channel.preselection(binding.params, &candidates));
         let (mut merged, mut heads) = self.merge_candidates(
             candidates,
             matches!(rerank_channel, Some((_, RerankChannel::Variant))),
@@ -346,12 +319,8 @@ impl<'a> CandidateRanker<'a> {
         heads.retain(|_| keep.next().expect("one decision per candidate"));
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_filter", heads.iter().map(|&i| &merged[i as usize]));
-        let (tagged, sentence_limit) = self.apply_bucket_quotas_indexed(
-            &merged,
-            &heads,
-            pre_rerank_sentence_limit,
-            defer_stem_dedup,
-        );
+        let (tagged, sentence_limit) =
+            self.apply_bucket_quotas_indexed(&merged, &heads, preselection);
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage(
             "post_quota",

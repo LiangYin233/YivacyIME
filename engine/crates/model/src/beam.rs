@@ -29,7 +29,8 @@ use edge_ranking::{BeamRankCache, RankEdgeScratch};
 use learned::PreparedBeamEdgeData;
 #[cfg(test)]
 use path::candidate_has_permanent_user_entry;
-use path::{BeamPathReserve, BeamQuota, PartialPath, PathArena, PruneScratch, prune_paths};
+use path::{BeamPathReserve, PartialPath, PathArena, PruneScratch, prune_paths};
+use prune::PathCounts;
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -283,18 +284,18 @@ impl BeamLattice {
             );
             self.pending_prune[end] = false;
             if target.len() == beam_width {
-                let mut embedded_count = 0usize;
+                let mut counts = PathCounts::default();
                 let mut embedded_floor = None;
                 let mut regular_floor = None;
                 let mut protected = 0;
                 let mut other_floor = None;
                 for item in target.iter() {
-                    if item.is_reservable_embedded_ascii() {
-                        embedded_count += 1;
+                    let (embedded, is_protected) = counts.record(item, reserve);
+                    if embedded {
                         embedded_floor = Some(item.score_q16);
                     } else {
                         regular_floor = Some(item.score_q16);
-                        if reserve.protects(item) {
+                        if is_protected {
                             protected += 1;
                         } else {
                             other_floor = regular_floor;
@@ -303,13 +304,14 @@ impl BeamLattice {
                 }
                 // A filled target covers the reserved embedded slots, so the
                 // pruning quota also describes its retained-score floors.
-                let quota = BeamQuota::new(beam_width, reserve, target, 0);
+                let embedded_count = counts.embedded;
+                let quota = counts.quota(beam_width, reserve, 0);
                 self.retained_embedded_ascii_score_floors[end] = (quota.embedded_slots > 0
                     && embedded_count >= quota.embedded_slots)
                     .then_some(embedded_floor)
                     .flatten();
                 let regular_target_len = target.len().saturating_sub(embedded_count);
-                let (exact_floor, correction_floor) = if regular_target_len < quota.effective_beam {
+                let (exact_floor, correction_floor) = if regular_target_len < quota.normal_beam {
                     (None, None)
                 } else {
                     let (raw_exact_floor, correction_floor) = if reserve == BeamPathReserve::None {
@@ -322,7 +324,7 @@ impl BeamLattice {
                         let other_floor = if quota.omission_count > 0 {
                             (other > 0).then_some(regular_floor).flatten()
                         } else if other > 0
-                            && other >= quota.effective_beam.saturating_sub(reserve.slots())
+                            && other >= quota.normal_beam.saturating_sub(reserve.slots())
                         {
                             other_floor
                         } else {

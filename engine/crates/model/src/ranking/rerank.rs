@@ -8,11 +8,8 @@ use super::policy::CandidateRole;
 use super::quota::SentenceSlots;
 use super::{CandidateRanker, append_attribute};
 use crate::DictionaryReranker;
-use crate::defaults::display::{
-    self, MAX_RERANK_CHARACTERS, MAX_RERANK_LEXICAL_WORDS, MAX_RERANK_VARIANT_WORDS,
-    MAX_RERANK_WORD_CHARS, RERANK_PROTECTED_TOP_RANKS,
-};
-use crate::defaults::{decoder_defaults, ranking_defaults};
+use crate::defaults::display::{self, RERANK_PROTECTED_TOP_RANKS};
+use crate::defaults::ranking_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::policy::{RerankChannel, Spelling};
 use crate::timings::CandidateStageTimings;
@@ -30,30 +27,6 @@ pub(crate) struct RerankerBinding<'a> {
     pub(crate) char_logits_cache: Option<&'a yivacy_lm::CharLogitsCache>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RerankScoring {
-    Variant,
-    Linear,
-    Lexical,
-    NextCharacter,
-}
-
-fn variant_slots(
-    mut eligible: impl Iterator<Item = usize>,
-    limit: usize,
-    is_correction: impl Fn(&usize) -> bool,
-) -> Vec<usize> {
-    let mut selected: Vec<_> = eligible.by_ref().take(limit).collect();
-    if selected.len() >= 2
-        && !selected.iter().any(&is_correction)
-        && let Some(index) = eligible.find(is_correction)
-    {
-        selected.pop();
-        selected.push(index);
-    }
-    selected
-}
-
 /// Give mixed paths a chance even when their extra word boundaries put
 /// them below the sentence cutoff. Preserve the leading alternatives and
 /// the correction slot, and keep the original order for score tie breaks.
@@ -61,7 +34,7 @@ fn include_mixed_paths(
     selected: &mut Vec<usize>,
     extra: impl Iterator<Item = usize>,
     limit: usize,
-    is_correction: impl Fn(&usize) -> bool,
+    correction: Option<usize>,
 ) {
     let reserve = RERANK_PROTECTED_TOP_RANKS + 1;
     let capacity = limit.saturating_sub(reserve);
@@ -74,10 +47,14 @@ fn include_mixed_paths(
     }
     let keep = limit - mixed.len();
     if selected.len() > keep {
-        if let Some(index) = selected.iter().position(is_correction)
+        if let Some(index) = correction
             && index >= keep
         {
             selected.swap(index, keep - 1);
+        }
+        #[cfg(feature = "evaluation-diagnostics")]
+        for &index in &selected[keep..] {
+            super::diagnostics::batch_exclusion(index, "mixed_reserve");
         }
         selected.truncate(keep);
     }
@@ -85,27 +62,16 @@ fn include_mixed_paths(
     selected.sort_unstable();
 }
 
-fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, RerankScoring)> {
-    match char_count {
-        1 => Some((MAX_RERANK_CHARACTERS, RerankScoring::NextCharacter)),
-        2..=MAX_RERANK_WORD_CHARS => Some((
-            MAX_RERANK_LEXICAL_WORDS.min(max_candidates),
-            RerankScoring::Lexical,
-        )),
-        _ => None,
-    }
-}
-
-impl RerankScoring {
-    pub(super) fn accepts_lexical_role(self, role: CandidateRole) -> bool {
-        matches!(
-            (self, role),
-            (Self::NextCharacter, CandidateRole::SingleChar)
-                | (
-                    Self::Lexical,
-                    CandidateRole::ExactWord | CandidateRole::ComposedSentence
-                )
-        )
+impl RerankChannel {
+    fn accepts_lexical_role(self, role: CandidateRole) -> bool {
+        match self {
+            Self::Lexical(1) => role == CandidateRole::SingleChar,
+            Self::Lexical(_) => matches!(
+                role,
+                CandidateRole::ExactWord | CandidateRole::ComposedSentence
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -130,11 +96,15 @@ fn permute_selected_in_place<T>(entries: &mut [T], indices: &[usize], order: &[u
 }
 
 impl<'a> CandidateRanker<'a> {
+    pub(super) fn is_exact_rerank_word(&self, entry: &RankedEntry) -> bool {
+        entry.match_kind == CandidateMatchKind::FullSpelling
+            && self.classify_candidate(entry) == CandidateRole::ExactWord
+    }
+
     fn rerank_order(
         &self,
         binding: RerankerBinding<'_>,
         channel: RerankChannel,
-        scoring: RerankScoring,
         entries: &mut [RankedEntry],
         indices: &[usize],
         cancellation: Option<&AtomicBool>,
@@ -147,7 +117,7 @@ impl<'a> CandidateRanker<'a> {
         } else {
             "".into()
         };
-        if scoring == RerankScoring::NextCharacter {
+        if channel == RerankChannel::Lexical(1) {
             let characters: Vec<_> = indices
                 .iter()
                 .map(|&index| {
@@ -211,39 +181,28 @@ impl<'a> CandidateRanker<'a> {
                         .iter()
                         .filter(|token| token.text.chars().count() == 1)
                         .count(),
-                    is_exact_word: entry.match_kind == CandidateMatchKind::FullSpelling
-                        && self.classify_candidate(entry) == CandidateRole::ExactWord,
+                    is_exact_word: self.is_exact_rerank_word(entry),
                     reading: reading.as_deref().unwrap_or(&[]),
                 }
             })
             .collect();
-        match scoring {
-            RerankScoring::Variant => binding.model.rerank_variants(
-                (self.query.flat_len >= usize::from(binding.params.min_code_len))
-                    .then_some((code, fuzzy)),
-                context,
-                &selected,
-                cancellation,
-            ),
-            RerankScoring::Linear | RerankScoring::Lexical => {
-                let eos_policy = if scoring == RerankScoring::Lexical {
-                    LinearEosPolicy::ContextualLexical
-                } else if channel == RerankChannel::Contextual {
-                    LinearEosPolicy::Exclude
-                } else {
-                    LinearEosPolicy::Include
-                };
-                binding.model.rerank_order(
-                    code,
+        let eos_policy = match channel {
+            RerankChannel::Variant => {
+                return binding.model.rerank_variants(
+                    (self.query.flat_len >= usize::from(binding.params.min_code_len))
+                        .then_some((code, fuzzy)),
                     context,
                     &selected,
-                    fuzzy,
-                    eos_policy,
                     cancellation,
-                )
+                );
             }
-            RerankScoring::NextCharacter => unreachable!(),
-        }
+            RerankChannel::Lexical(_) => LinearEosPolicy::ContextualLexical,
+            RerankChannel::Contextual => LinearEosPolicy::Exclude,
+            RerankChannel::Long => LinearEosPolicy::Include,
+        };
+        binding
+            .model
+            .rerank_order(code, context, &selected, fuzzy, eos_policy, cancellation)
     }
 
     pub(super) fn rerank_channel(&self) -> Option<(RerankerBinding<'a>, RerankChannel)> {
@@ -257,11 +216,11 @@ impl<'a> CandidateRanker<'a> {
         Some((binding, channel))
     }
 
-    pub(super) fn rerank_eligibility(
+    fn rerank_eligibility(
         &self,
         entry: &RankedEntry,
-        max_chars: usize,
-    ) -> Result<(), &'static str> {
+        binding: RerankerBinding<'_>,
+    ) -> Result<usize, &'static str> {
         let candidate = &entry.candidate;
         let confident = self.analysis.spelling == Spelling::Confident;
         let reason = if usize::from(candidate.consumed_code_len) != self.query.len {
@@ -278,71 +237,44 @@ impl<'a> CandidateRanker<'a> {
             "embedded_literal"
         } else if candidate.has_attribute(CandidateAttribute::User) {
             "user_attr"
-        } else if candidate.text.chars().count() > max_chars {
-            "max_chars"
         } else {
-            return Ok(());
+            let len = candidate.text.chars().count();
+            if len <= Self::max_rerank_candidate_chars(binding) {
+                return Ok(len);
+            }
+            "max_chars"
         };
         Err(reason)
     }
 
-    pub(super) fn max_rerank_candidate_chars(binding: RerankerBinding<'_>) -> usize {
-        let special_tokens = if binding.params.context_enabled && !binding.context.is_empty() {
-            2
-        } else {
-            1
-        };
+    fn max_rerank_candidate_chars(binding: RerankerBinding<'_>) -> usize {
+        let special_tokens =
+            1 + usize::from(binding.params.context_enabled && !binding.context.is_empty());
         RERANKER_MAX_SEQUENCE_LENGTH.saturating_sub(special_tokens)
     }
 
-    fn lexical_batch(
+    pub(super) fn batch_role(
         &self,
+        entry: &RankedEntry,
         binding: RerankerBinding<'_>,
-        ranked: &[RankedEntry],
-    ) -> Option<(Vec<usize>, RerankScoring)> {
-        let (first_index, first) = ranked
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| !entry.candidate.has_attribute(CandidateAttribute::User))?;
-        let char_count = first.candidate.text.chars().count();
-        let (limit, scoring) =
-            lexical_scoring(char_count, usize::from(binding.params.max_candidates))?;
-        let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
-        let matches_batch = |entry: &RankedEntry, role: CandidateRole| {
-            self.rerank_eligibility(entry, max_candidate_chars).is_ok()
-                && entry.match_kind == CandidateMatchKind::FullSpelling
-                && entry.candidate.text.chars().count() == char_count
-                && scoring.accepts_lexical_role(role)
-                && binding.model.supports_lexical_text(&entry.candidate.text)
-        };
-        let first_role = self.classify_candidate(first);
-        if !matches_batch(first, first_role) {
-            return None;
+        channel: RerankChannel,
+    ) -> Result<CandidateRole, &'static str> {
+        let len = self.rerank_eligibility(entry, binding)?;
+        let lexical = matches!(channel, RerankChannel::Lexical(_));
+        if lexical && entry.match_kind != CandidateMatchKind::FullSpelling {
+            return Err("not_full_spelling");
         }
-        let mut indices = Vec::with_capacity(limit);
-        indices.push(first_index);
-        let mut sentence_cap =
-            SentenceSlots::new(display::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES, true);
-        if first_role == CandidateRole::ComposedSentence {
-            sentence_cap.record(first);
-        }
-        for (index, entry) in ranked.iter().enumerate().skip(first_index + 1) {
-            if indices.len() == limit {
-                break;
+        channel.check_length(len, binding.params)?;
+        let role = self.classify_candidate(entry);
+        if lexical {
+            if !channel.accepts_lexical_role(role) {
+                return Err("lexical_role");
             }
-            let role = self.classify_candidate(entry);
-            if !matches_batch(entry, role) {
-                continue;
+            if !binding.model.supports_lexical_text(&entry.candidate.text) {
+                return Err("unsupported_lexical_text");
             }
-            if role == CandidateRole::ComposedSentence && !sentence_cap.admit(index, entry) {
-                continue;
-            }
-            indices.push(index);
         }
-        if indices.len() < limit {
-            indices.extend(sentence_cap.backfill());
-        }
-        (indices.len() >= 2).then_some((indices, scoring))
+        Ok(role)
     }
 
     fn rerank_batch(
@@ -350,77 +282,92 @@ impl<'a> CandidateRanker<'a> {
         binding: RerankerBinding<'_>,
         channel: RerankChannel,
         ranked: &[RankedEntry],
-    ) -> Option<(Vec<usize>, RerankScoring)> {
-        let max_candidates = usize::from(binding.params.max_candidates);
-        let limit = match channel {
-            RerankChannel::Variant => MAX_RERANK_VARIANT_WORDS.min(max_candidates),
-            RerankChannel::Long => max_candidates,
-            RerankChannel::Contextual => {
-                let lexical = self.lexical_batch(binding, ranked);
-                if lexical.is_some() {
-                    return lexical;
-                }
-                if self.query.flat_len < display::SHORT_RERANK_MIN_CODE_LEN {
-                    #[cfg(feature = "evaluation-diagnostics")]
-                    yivacy_lm::diagnostics::update(|trace| {
-                        trace["skip_reason"] = "lexical_batch_unavailable_below_short_min".into()
-                    });
+    ) -> Option<(Vec<usize>, RerankChannel)> {
+        if channel == RerankChannel::Contextual {
+            // The first non-user candidate must lead the lexical batch.
+            if let Some(first) = ranked
+                .iter()
+                .position(|entry| !entry.candidate.has_attribute(CandidateAttribute::User))
+                && let Some(lexical) =
+                    RerankChannel::lexical(ranked[first].candidate.text.chars().count())
+                && let Some(selected) = self.select_batch(binding, lexical, ranked, first)
+            {
+                return Some((selected, lexical));
+            }
+            if self.query.flat_len < display::SHORT_RERANK_MIN_CODE_LEN {
+                #[cfg(feature = "evaluation-diagnostics")]
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["skip_reason"] = "lexical_batch_unavailable_below_short_min".into()
+                });
+                return None;
+            }
+        }
+        Some((self.select_batch(binding, channel, ranked, 0)?, channel))
+    }
+
+    fn select_batch(
+        &self,
+        binding: RerankerBinding<'_>,
+        channel: RerankChannel,
+        ranked: &[RankedEntry],
+        start: usize,
+    ) -> Option<Vec<usize>> {
+        let limit = channel.batch_limit(binding.params);
+        let cap = channel.sentence_limit(binding.params);
+        let mut sentence_cap = SentenceSlots::new(cap.slots, cap.reserve_shape);
+        let mut remaining = ranked.iter().enumerate().skip(start);
+        let mut selected = Vec::with_capacity(limit);
+        for (index, entry) in remaining.by_ref() {
+            let Ok(role) = self.batch_role(entry, binding, channel) else {
+                if index == start && matches!(channel, RerankChannel::Lexical(_)) {
                     return None;
                 }
-                display::SHORT_RERANK_MAX_CANDIDATES
+                continue;
+            };
+            if role == CandidateRole::ComposedSentence
+                && let Err(_reason) = sentence_cap.admit(entry, Some(index))
+            {
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::batch_exclusion(index, _reason);
+                continue;
             }
-        };
-        let min_chars = channel.min_chars(binding.params);
-        let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
-        let max_composed_sentences = match channel {
-            RerankChannel::Long => max_candidates.min(decoder_defaults::MAX_BEAM_CANDIDATES),
-            RerankChannel::Variant | RerankChannel::Contextual => {
-                display::RERANK_SHORT_SENTENCE_INPUT_CANDIDATES
+            selected.push(index);
+            if selected.len() == limit {
+                break;
             }
-        };
-        let mut sentence_cap =
-            SentenceSlots::new(max_composed_sentences, channel != RerankChannel::Long);
-        let eligible = ranked
-            .iter()
-            .enumerate()
-            .filter(|&(index, entry)| {
-                if self.rerank_eligibility(entry, max_candidate_chars).is_err()
-                    || entry.candidate.text.chars().count() < min_chars
-                {
-                    return false;
-                }
-                if self.classify_candidate(entry) == CandidateRole::ComposedSentence {
-                    return sentence_cap.admit(index, entry);
-                }
-                true
-            })
-            .map(|(index, _)| index);
-        let mut selected: Vec<usize> = if channel == RerankChannel::Variant {
-            variant_slots(eligible, limit, |&index| {
-                ranked[index].candidate.is_correction()
-            })
-        } else {
-            eligible.take(limit).collect()
-        };
+        }
         if selected.len() < limit {
             selected.extend(sentence_cap.backfill());
         }
         if channel == RerankChannel::Variant {
+            // A full batch only needs the next eligible correction. Ordinary
+            // rows beyond the cutoff must not consume or report sentence slots.
+            let mut correction = selected
+                .iter()
+                .position(|&i| ranked[i].candidate.is_correction());
+            if selected.len() == limit
+                && correction.is_none()
+                && let Some((index, _)) = remaining.find(|(_, entry)| {
+                    entry.candidate.is_correction()
+                        && self.batch_role(entry, binding, channel).is_ok()
+                })
+            {
+                let last = selected.len() - 1;
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::batch_exclusion(selected[last], "correction_reserve");
+                selected[last] = index;
+                correction = Some(last);
+            }
+            // Mixed paths can bypass the ordinary length and sentence limits.
             let mixed = ranked.iter().enumerate().filter_map(|(i, entry)| {
-                (entry.mixed_spelling
-                    && self.rerank_eligibility(entry, max_candidate_chars).is_ok())
-                .then_some(i)
+                (entry.mixed_spelling && self.rerank_eligibility(entry, binding).is_ok())
+                    .then_some(i)
             });
-            include_mixed_paths(&mut selected, mixed, limit, |&i| {
-                ranked[i].candidate.is_correction()
-            });
+            include_mixed_paths(&mut selected, mixed, limit, correction);
         }
         let &[first, second, ..] = selected.as_slice() else {
             return None;
         };
-        if channel == RerankChannel::Variant {
-            return Some((selected, RerankScoring::Variant));
-        }
         if channel == RerankChannel::Contextual {
             let gap = ranked[first]
                 .candidate
@@ -434,7 +381,7 @@ impl<'a> CandidateRanker<'a> {
                 return None;
             }
         }
-        Some((selected, RerankScoring::Linear))
+        Some(selected)
     }
 
     /// Runs the rerank pass selected for this refresh; `None` when cancelled.
@@ -451,27 +398,27 @@ impl<'a> CandidateRanker<'a> {
         if yivacy_types::is_cancelled(cancellation) {
             return None;
         }
-        let Some((binding, channel)) = rerank_channel else {
-            return Some(Vec::new());
-        };
-        let protected_sentences: Vec<String> = if channel == RerankChannel::Long {
-            ranked
-                .iter()
-                .take(RERANK_PROTECTED_TOP_RANKS)
-                .filter(|entry| self.counts_toward_sentence_quota(entry))
-                .map(|entry| entry.candidate.text.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
+        let protected_sentences: Vec<String> =
+            if matches!(rerank_channel, Some((_, RerankChannel::Long))) {
+                ranked
+                    .iter()
+                    .take(RERANK_PROTECTED_TOP_RANKS)
+                    .filter(|entry| self.counts_toward_sentence_quota(entry))
+                    .map(|entry| entry.candidate.text.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if let Some((binding, channel)) = rerank_channel
+            && let Some((selected, channel)) = self.rerank_batch(binding, channel, ranked)
+        {
             if yivacy_types::is_cancelled(cancellation) {
                 return None;
             }
             #[cfg(feature = "evaluation-diagnostics")]
-            self.record_batch(binding, channel, ranked, &selected, scoring);
+            self.record_batch(binding, ranked, &selected, channel);
             let order = crate::measure_stage!(timings, rerank_ns, {
-                self.rerank_order(binding, channel, scoring, ranked, &selected, cancellation)
+                self.rerank_order(binding, channel, ranked, &selected, cancellation)
             });
             #[cfg(feature = "evaluation-diagnostics")]
             for &index in &selected {
@@ -492,6 +439,9 @@ impl<'a> CandidateRanker<'a> {
                 None if yivacy_types::is_cancelled(cancellation) => return None,
                 None => {}
             }
+        } else {
+            #[cfg(feature = "evaluation-diagnostics")]
+            super::diagnostics::skipped_batch();
         }
         Some(protected_sentences)
     }

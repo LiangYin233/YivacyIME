@@ -273,9 +273,9 @@ pub fn refresh(
     diagnostics::stage("beam_decoded", decoded_sentences.iter());
     ranker.merge_beam_results(&mut pool, decoded_sentences, &mut timings);
 
-    let shape = ranker.query.shape;
-    let supplemental = shape != QueryShape::SingleFinal || user_context_for_ranking.is_some();
-    let full = analysis.spelling.is_full();
+    let (recall_abbreviations, recall_prefixes) = ranker
+        .query
+        .supplemental_recall(analysis.spelling, user_context_for_ranking.is_some());
     let has_ranking_context = ranker.has_ranking_context();
     let recall_options = || RecallOptions {
         limit: decoder_defaults::MAX_PREFIX_ENTRIES,
@@ -283,8 +283,7 @@ pub fn refresh(
         has_context: has_ranking_context,
         cancellation,
     };
-    if supplemental && (!full || code.len() <= decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN)
-    {
+    if recall_abbreviations {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -322,7 +321,7 @@ pub fn refresh(
         pool.extend(abbreviations);
     }
 
-    if supplemental && (!full || shape != QueryShape::MultiUnit) {
+    if recall_prefixes {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -351,7 +350,7 @@ pub fn refresh(
     ranker.finish_supplemental_candidates(&mut pool);
 
     // Leading selections are separate from whole-query prefix completions.
-    if shape == QueryShape::MultiUnit {
+    if ranker.query.shape == QueryShape::MultiUnit {
         if is_cancelled(cancellation) {
             return Ok(None);
         }

@@ -114,7 +114,8 @@ pub(super) fn build_beam_edges<'user>(
                     .chain(secondary_by_start[start][0].iter())
                     .any(|(edge, _)| {
                         !edge.is_abbreviation
-                            && edge.end - edge.start >= 4
+                            && edge.end - edge.start
+                                >= decoder_defaults::MIN_CORRECTION_SPAN_TO_DEMOTE_INITIAL
                             && edge.penalty_q16 == analysis.spelling.edit_penalty_q16()
                     });
                 if has_same_length_correction {

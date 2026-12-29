@@ -254,8 +254,6 @@ fn abbreviation_candidates_inner(
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
-const ABBREVIATION_STRATA_RESERVE: usize = 2;
-
 /// Keeps all single characters and distributes word quota across distinct target
 /// syllable counts before filling remaining capacity by global score order.
 fn retain_stratified_abbreviation_words(
@@ -289,7 +287,7 @@ fn retain_stratified_abbreviation_words(
     }
     let mut reserved = vec![false; candidates.len()];
     let mut remaining = limit;
-    for round in 0..ABBREVIATION_STRATA_RESERVE {
+    for round in 0..decoder_defaults::ABBREVIATION_STRATA_RESERVE {
         for (_, indices) in &groups {
             if remaining == 0 {
                 break;

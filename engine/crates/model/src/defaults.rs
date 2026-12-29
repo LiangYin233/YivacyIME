@@ -3,6 +3,11 @@
 /// Internal beam search and recall budget constants.
 pub(crate) mod decoder_defaults {
     pub(crate) const MAX_SEGMENT_EDGES: usize = 256;
+    pub(crate) const FUZZY_EDGE_SHARE_DIVISOR: usize = 4;
+    pub(crate) const MIN_PENALIZED_ASCII_LEN: usize = 2;
+    pub(crate) const MIN_EMBEDDED_ASCII_LEN: usize = 3;
+    pub(crate) const MIN_CORRECTION_SPAN_TO_DEMOTE_INITIAL: usize = 4;
+    pub(crate) const MAX_CONFIDENT_FRAGILE_SYLLABLES: usize = 1;
     pub(crate) const MAX_EDGE_ENTRIES: usize = 16;
     /// Expanded bucket depth for high-conflict edges whose tail ranks are close.
     pub(crate) const EXTENDED_EDGE_ENTRIES: usize = 24;
@@ -14,6 +19,10 @@ pub(crate) mod decoder_defaults {
     pub(crate) const MAX_BEAM_CANDIDATES: usize = 32;
     /// Extra complete paths reserved for correction candidates in the beam.
     pub(crate) const MAX_BEAM_CORRECTION_CANDIDATES: usize = 4;
+    pub(crate) const ABBREVIATION_STRATA_RESERVE: usize = 2;
+    // Short initial pairs often coincide with a transposed full spelling.
+    pub(crate) const MIN_MIXED_HEAD_SYLLABLES: usize = 3;
+    pub(crate) const MIN_MIXED_WORD_SYLLABLES: usize = 2;
     /// Shared limit for abbreviated heads paired with a known suffix reading.
     pub(crate) const MAX_MIXED_SPELLING_CANDIDATES: usize = 12;
     pub(crate) const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
@@ -26,6 +35,7 @@ pub(crate) mod decoder_defaults {
     pub(crate) const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
     pub(crate) const MAX_LEARNED_WORDS_PER_SEARCH: usize = 256;
     // Beam diversity and recombination.
+    pub(crate) const MIN_SEGMENTATION_PATHS: usize = 2;
     pub(crate) const MAX_RECOMBINED_ALTERNATIVES: usize = 16;
     pub(crate) const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
     // Keep the allocation formulas together so shape and correction budgets can be tuned separately.
@@ -131,7 +141,10 @@ pub(crate) mod display {
     pub(crate) const RERANK_SHORT_SENTENCE_CANDIDATES: usize =
         super::decoder_defaults::MAX_BEAM_CANDIDATES;
     /// Leading composed sentences Variant and Contextual reranking may reorder.
-    pub(crate) const RERANK_SHORT_SENTENCE_INPUT_CANDIDATES: usize = 6;
+    pub(crate) const RERANK_SHORT_SENTENCE_INPUT: SentenceLimit = SentenceLimit {
+        slots: 6,
+        reserve_shape: true,
+    };
     pub(crate) const MAX_EXTRA_MIXED_SENTENCE_CANDIDATES: usize = 2;
     pub(crate) const MAX_MIXED_CASE_VARIANTS: usize = 2;
     pub(crate) const MAX_MIXED_TAIL_STEM_VARIANTS: usize = 2;
@@ -145,6 +158,7 @@ pub(crate) mod display {
     /// Minimum display length for candidates reranked in the mid/short channel.
     pub(crate) const SHORT_RERANK_MIN_CHARS: usize = 3;
 
+    pub(crate) const VARIANT_RERANK_MIN_CHARS: usize = 2;
     pub(crate) const MAX_RERANK_WORD_CHARS: usize = 4;
     pub(crate) const MAX_RERANK_CHARACTERS: usize = 32;
     pub(crate) const MAX_RERANK_LEXICAL_WORDS: usize = 8;

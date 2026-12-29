@@ -1,8 +1,7 @@
 use super::CandidateRanker;
-use super::policy::CandidateRole;
-use super::rerank::{RerankScoring, RerankerBinding};
+use super::rerank::RerankerBinding;
 use crate::analysis::SegmentationAnalysis;
-use crate::entry::{CandidateMatchKind, RankedEntry};
+use crate::entry::RankedEntry;
 use crate::policy::{RerankChannel, Spelling};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -227,6 +226,22 @@ pub(super) fn drop_sentence(text: &str, reason: &str) {
     });
 }
 
+pub(super) fn skipped_batch() {
+    update(|trace| {
+        if !trace["pre_rerank_rank"].is_null() {
+            trace["exclusion_reason"] = "channel_skipped".into();
+        }
+    });
+}
+
+pub(super) fn batch_exclusion(index: usize, reason: &str) {
+    update(|trace| {
+        if trace["pre_rerank_rank"] == index + 1 {
+            trace["exclusion_reason"] = reason.into();
+        }
+    });
+}
+
 pub(super) fn record_post_rerank_trim(entry: &RankedEntry, reason: &str) {
     update(|trace| {
         if matches(trace, entry) {
@@ -265,8 +280,7 @@ impl CandidateRanker<'_> {
             let divisor = count.max(1) as f64;
             let key = format!("{}:{}", candidate.consumed_code_len, candidate.text);
             trace["structure"][key] = json!({
-                "is_exact_word": entry.match_kind == CandidateMatchKind::FullSpelling
-                    && self.classify_candidate(entry) == CandidateRole::ExactWord,
+                "is_exact_word": self.is_exact_rerank_word(entry),
                 "is_multi_word_compound": count >= 2 && singles == 0,
                 "segment_count": count,
                 "mean_token_len": candidate.text.chars().count() as f64 / divisor,
@@ -302,7 +316,7 @@ impl CandidateRanker<'_> {
                 rows.push(row);
                 if matches(trace, entry) && trace["pre_rerank_rank"].is_null() {
                     trace["pre_rerank_rank"] = (index + 1).into();
-                    trace["exclusion_reason"] = "channel_skipped".into();
+                    trace["exclusion_reason"] = Value::Null;
                     expected_index = Some(index);
                 }
             }
@@ -321,21 +335,16 @@ impl CandidateRanker<'_> {
     pub(super) fn record_batch(
         &self,
         binding: RerankerBinding<'_>,
-        channel: RerankChannel,
         ranked: &[RankedEntry],
         selected: &[usize],
-        scoring: RerankScoring,
+        channel: RerankChannel,
     ) {
         update(|trace| {
             let name = match channel {
                 RerankChannel::Long => "Long",
                 RerankChannel::Variant => "Variant",
-                RerankChannel::Contextual if scoring == RerankScoring::NextCharacter => {
-                    "ContextualChar"
-                }
-                RerankChannel::Contextual if scoring == RerankScoring::Lexical => {
-                    "ContextualLexical"
-                }
+                RerankChannel::Lexical(1) => "ContextualChar",
+                RerankChannel::Lexical(_) => "ContextualLexical",
                 RerankChannel::Contextual => "ContextualShort",
             };
             trace["rerank_channel"] = name.into();
@@ -353,52 +362,16 @@ impl CandidateRanker<'_> {
                 let index = rank as usize - 1;
                 let included = selected.contains(&index);
                 trace["in_rerank_batch"] = included.into();
-                trace["exclusion_reason"] = if included {
-                    Value::Null
-                } else {
-                    self.exclusion(
-                        &ranked[index],
-                        binding,
-                        channel,
-                        scoring,
-                        ranked[0].candidate.text.chars().count(),
-                    )
-                    .into()
-                };
+                if included {
+                    trace["exclusion_reason"] = Value::Null;
+                } else if trace["exclusion_reason"].is_null() {
+                    trace["exclusion_reason"] = self
+                        .batch_role(&ranked[index], binding, channel)
+                        .err()
+                        .unwrap_or("outside_top_k")
+                        .into();
+                }
             }
         });
-    }
-
-    fn exclusion(
-        &self,
-        entry: &RankedEntry,
-        binding: RerankerBinding<'_>,
-        channel: RerankChannel,
-        scoring: RerankScoring,
-        first_len: usize,
-    ) -> &'static str {
-        let candidate = &entry.candidate;
-        let len = candidate.text.chars().count();
-        let lexical = matches!(
-            scoring,
-            RerankScoring::Lexical | RerankScoring::NextCharacter
-        );
-        if let Err(reason) =
-            self.rerank_eligibility(entry, Self::max_rerank_candidate_chars(binding))
-        {
-            reason
-        } else if lexical && entry.match_kind != CandidateMatchKind::FullSpelling {
-            "not_full_spelling"
-        } else if lexical && len != first_len {
-            "length_mismatch"
-        } else if lexical && !scoring.accepts_lexical_role(self.classify_candidate(entry)) {
-            "lexical_role"
-        } else if !lexical && len < channel.min_chars(binding.params) {
-            "min_chars"
-        } else if lexical && !binding.model.supports_lexical_text(&candidate.text) {
-            "unsupported_lexical_text"
-        } else {
-            "outside_top_k"
-        }
     }
 }

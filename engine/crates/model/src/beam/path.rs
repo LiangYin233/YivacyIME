@@ -2,7 +2,7 @@
 
 use super::learned::BeamEdge;
 pub(super) use super::prune::{
-    BeamPathReserve, BeamQuota, PruneScratch, candidate_has_permanent_user_entry, prune_paths,
+    BeamPathReserve, PruneScratch, candidate_has_permanent_user_entry, prune_paths,
 };
 use super::word_pool::WordPool;
 use crate::analysis::SegmentEdge;

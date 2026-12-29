@@ -5,7 +5,7 @@ use crate::analysis::{
     SegmentEdge, SegmentationAnalysis, edge_reading_is_pure_pinyin,
     is_zero_penalty_full_spelling_edge, lookup_edge_entries,
 };
-use crate::defaults::decoder_defaults;
+use crate::defaults::decoder_defaults::{self, MIN_MIXED_HEAD_SYLLABLES, MIN_MIXED_WORD_SYLLABLES};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{BeamModelSettings, segment_boundary_penalty_q16};
 use std::sync::atomic::AtomicBool;
@@ -15,10 +15,6 @@ use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, LearningToken, SegmentKind, is_cancelled,
     retain_top_sorted,
 };
-
-// Short initial pairs often coincide with a transposed full spelling.
-const MIN_HEAD_SYLLABLES: usize = 3;
-const MIN_WORD_SYLLABLES: usize = 2;
 
 #[derive(Clone, Copy)]
 struct Suffix<'a> {
@@ -76,16 +72,16 @@ pub(crate) fn mixed_spelling_candidates(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
     let len = analysis.pinyin_graph.input_len();
-    if analysis.spelling.is_full() || len < MIN_HEAD_SYLLABLES + MIN_WORD_SYLLABLES {
+    if analysis.spelling.is_full() || len < MIN_MIXED_HEAD_SYLLABLES + MIN_MIXED_WORD_SYLLABLES {
         return Some(Vec::new());
     }
     let spelled: Vec<_> = analysis
         .edges
         .iter()
         .filter(|edge| {
-            edge.start >= MIN_HEAD_SYLLABLES
+            edge.start >= MIN_MIXED_HEAD_SYLLABLES
                 && is_zero_penalty_full_spelling_edge(edge)
-                && edge.syllable_len() >= Some(MIN_WORD_SYLLABLES)
+                && edge.syllable_len() >= Some(MIN_MIXED_WORD_SYLLABLES)
                 && edge_reading_is_pure_pinyin(dictionary, edge)
         })
         .collect();
@@ -107,7 +103,7 @@ fn resegment_initials(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
     let len = analysis.pinyin_graph.input_len();
-    if len < MIN_HEAD_SYLLABLES + 2 * MIN_WORD_SYLLABLES {
+    if len < MIN_MIXED_HEAD_SYLLABLES + 2 * MIN_MIXED_WORD_SYLLABLES {
         return Some(Vec::new());
     }
 
@@ -122,8 +118,8 @@ fn resegment_initials(
         .edges
         .iter()
         .filter(|edge| {
-            initials[edge.start] >= MIN_HEAD_SYLLABLES
-                && initials[edge.end] - initials[edge.start] >= MIN_WORD_SYLLABLES
+            initials[edge.start] >= MIN_MIXED_HEAD_SYLLABLES
+                && initials[edge.end] - initials[edge.start] >= MIN_MIXED_WORD_SYLLABLES
                 && edge.kind == SegmentKind::Exact
                 && edge.is_abbreviation
                 && !edge.is_fuzzy
@@ -135,7 +131,7 @@ fn resegment_initials(
     let mut paths = Vec::new();
     for &phrase in &words {
         let offset = initials[phrase.start];
-        if phrase.end != len || initials[len] - offset < 2 * MIN_WORD_SYLLABLES {
+        if phrase.end != len || initials[len] - offset < 2 * MIN_MIXED_WORD_SYLLABLES {
             continue;
         }
         if is_cancelled(cancellation) {
@@ -216,7 +212,7 @@ fn candidates_for_suffix(
             continue;
         }
         let syllables = dictionary.key_syllables(head.key_id).len();
-        if syllables < MIN_HEAD_SYLLABLES
+        if syllables < MIN_MIXED_HEAD_SYLLABLES
             || abbreviated_cut.is_some_and(|(_, count)| syllables != count)
         {
             continue;

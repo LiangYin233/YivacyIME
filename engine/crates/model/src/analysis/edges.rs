@@ -116,9 +116,10 @@ fn mark_embedded_literal_edges(
             span_len == 1 || pinyin_full_spelling_coverage || covered_by_pinyin || subword_fragment;
         edge.reserve_embedded_ascii = !subword_fragment
             && if edge.penalize_embedded_ascii {
-                span_len >= 2 && !yivacy_pinyin::is_pinyin_syllable(edge.code_str(dictionary))
+                span_len >= decoder_defaults::MIN_PENALIZED_ASCII_LEN
+                    && !yivacy_pinyin::is_pinyin_syllable(edge.code_str(dictionary))
             } else {
-                span_len >= 3
+                span_len >= decoder_defaults::MIN_EMBEDDED_ASCII_LEN
             };
     }
     pinyin_full_spelling_coverage
@@ -292,7 +293,8 @@ fn retain_full_spelling_budget(
         primary.extend(other_secondary.into_iter().take(remaining));
         return Some((primary, false));
     }
-    let min_fuzzy_budget = (max_segment_edges / 4).min(fuzzy_exact.len());
+    let min_fuzzy_budget =
+        (max_segment_edges / decoder_defaults::FUZZY_EDGE_SHARE_DIVISOR).min(fuzzy_exact.len());
     let (mut kept, pruned_primary) = if primary.len() + min_fuzzy_budget <= max_segment_edges {
         (primary, false)
     } else {

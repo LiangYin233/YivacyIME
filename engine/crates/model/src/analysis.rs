@@ -324,10 +324,7 @@ impl SegmentationAnalysis {
         let dictionary_owner_id = dictionary.owner_id();
         let max_correction_edits =
             max_correction_edits.min(PinyinParameters::CORRECTION_EDIT_LIMIT);
-        let previous = previous.filter(|old| {
-            old.dictionary_owner_id == dictionary_owner_id
-                && (Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters)
-        });
+        let previous = previous.filter(|old| old.compatible_with(dictionary, &parameters));
         let spelling_rules = previous
             .map(|old| Arc::clone(old.pinyin_graph.rules()))
             .unwrap_or_else(|| {
@@ -580,7 +577,8 @@ fn confident_path_info(
         .iter()
         .zip(weak_suffix)
         .any(|(&prefix, suffix)| prefix && suffix);
-    let mut best = vec![2; input_len + 1];
+    let max_fragile = decoder_defaults::MAX_CONFIDENT_FRAGILE_SYLLABLES;
+    let mut best = vec![max_fragile + 1; input_len + 1];
     if !weak_prefix_and_suffix {
         best[0] = 0;
         for (start, outgoing) in paths.iter().enumerate() {
@@ -589,7 +587,7 @@ fn confident_path_info(
             }
         }
     }
-    let spelling = if best[input_len] < 2 {
+    let spelling = if best[input_len] <= max_fragile {
         Spelling::Confident
     } else {
         Spelling::Weak

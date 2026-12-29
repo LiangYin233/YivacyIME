@@ -257,14 +257,18 @@ impl MemoryDictionary {
         cancellation: Option<&AtomicBool>,
         search: &mut SpellingSearchState<'_>,
     ) -> Option<()> {
-        let mut children = self.trie_children(entry.cursor);
+        let tail = &bytes[syllable_offset..];
+        let mut children = self.trie_children(entry.cursor, tail[0]);
         while let Some((syllable_id, next_cursor)) = children.next_with(self) {
             if is_cancelled(cancellation) {
                 return None;
             }
             let syllable = self.syllable_text(usize::from(syllable_id));
             let syllable_bytes = syllable.as_bytes();
-            let tail = &bytes[syllable_offset..];
+            // Both the full spelling and every abbreviation share the initial.
+            if syllable_bytes.first() != Some(&tail[0]) {
+                continue;
+            }
             if tail.starts_with(syllable_bytes) {
                 search.schedule(
                     self,
@@ -274,23 +278,21 @@ impl MemoryDictionary {
                     entry.omitted_letters,
                 );
             }
-            if yivacy_pinyin::is_pinyin_syllable(syllable) {
-                rules.for_each_abbreviation_prefix(syllable, |consumed| {
-                    if tail.starts_with(&syllable_bytes[..consumed]) {
-                        search.schedule(
-                            self,
-                            next_cursor,
-                            syllable_offset + consumed,
-                            entry.match_penalty.saturating_add(
-                                scoring_penalties::SPELLING_ABBREVIATION_PENALTY_Q16,
-                            ),
-                            entry
-                                .omitted_letters
-                                .saturating_add(syllable_bytes.len().saturating_sub(consumed)),
-                        );
-                    }
-                });
-            }
+            rules.for_each_abbreviation_prefix(syllable, |consumed| {
+                if tail.starts_with(&syllable_bytes[..consumed]) {
+                    search.schedule(
+                        self,
+                        next_cursor,
+                        syllable_offset + consumed,
+                        entry
+                            .match_penalty
+                            .saturating_add(scoring_penalties::SPELLING_ABBREVIATION_PENALTY_Q16),
+                        entry
+                            .omitted_letters
+                            .saturating_add(syllable_bytes.len().saturating_sub(consumed)),
+                    );
+                }
+            });
         }
         Some(())
     }

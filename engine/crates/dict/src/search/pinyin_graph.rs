@@ -55,10 +55,8 @@ struct GraphSearchConfig<'a> {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PinyinGraphMatchCache {
-    input: String,
+    graph: DecodedGraph,
     dictionary_identity: u64,
-    spelling_rules: Option<Arc<yivacy_pinyin::SpellingRules>>,
-    graph_correction_edits: u8,
     max_edits: u8,
     mode: GraphMatchMode,
     max_states_per_start: usize,
@@ -120,7 +118,7 @@ impl Ord for GraphQueueEntry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct IndexedGraphEdge {
     end: usize,
     correction_edits: u8,
@@ -141,8 +139,12 @@ struct PinyinGraphSearchScratch {
     best_seen: FastHashMap<GraphSearchState, (i32, u8, bool, bool)>,
     scheduled: usize,
     matches: GraphMatchMap,
-    graph_edge_offsets: Vec<usize>,
-    graph_edges: Vec<IndexedGraphEdge>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct DecodedGraph {
+    offsets: Vec<usize>,
+    edges: Vec<IndexedGraphEdge>,
 }
 
 impl PinyinGraphSearchScratch {
@@ -205,34 +207,35 @@ impl PinyinGraphSearchScratch {
             cursor: state.1,
         });
     }
+}
 
-    fn decode_graph_edges(
-        &mut self,
+impl DecodedGraph {
+    fn at(&self, position: usize) -> &[IndexedGraphEdge] {
+        &self.edges[self.offsets[position]..self.offsets[position + 1]]
+    }
+
+    fn common_prefix_len(&self, other: &Self) -> usize {
+        self.offsets
+            .windows(2)
+            .zip(other.offsets.windows(2))
+            .take_while(|(a, b)| self.edges[a[0]..a[1]] == other.edges[b[0]..b[1]])
+            .count()
+    }
+
+    fn decode(
         graph: &PinyinGraph,
         dictionary: &MemoryDictionary,
         include_abbreviations: bool,
-        min_start: usize,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<()> {
-        self.graph_edge_offsets.clear();
-        self.graph_edges.clear();
-        let has_non_pinyin = dictionary.syllable_index.max_token_len > 0;
+    ) -> Option<Self> {
+        let mut offsets = Vec::with_capacity(graph.input_len() + 2);
+        let mut edges = Vec::new();
         let input = graph.input();
-        let mut char_positions = input.char_indices();
-        for position in 0..=graph.input_len() {
+        for (position, (byte_offset, ch)) in input.char_indices().enumerate() {
             if is_cancelled(cancellation) {
                 return None;
             }
-            self.graph_edge_offsets.push(self.graph_edges.len());
-            if position == graph.input_len() {
-                break;
-            }
-            let (byte_offset, ch) = char_positions
-                .next()
-                .expect("input_len matches Unicode scalar count");
-            if position < min_start {
-                continue;
-            }
+            offsets.push(edges.len());
             let mut push_edge = |edge: &yivacy_pinyin::PinyinGraphEdge| -> Option<()> {
                 if is_cancelled(cancellation) {
                     return None;
@@ -246,7 +249,7 @@ impl PinyinGraphSearchScratch {
                         Some(id)
                     }
                 };
-                self.graph_edges.push(IndexedGraphEdge {
+                edges.push(IndexedGraphEdge {
                     end: edge.end,
                     correction_edits: edge.correction_edits,
                     correction_syllables: u8::from(edge.correction_edits > 0),
@@ -267,7 +270,7 @@ impl PinyinGraphSearchScratch {
                     push_edge(edge)?;
                 }
             }
-            if has_non_pinyin && ch.is_ascii_lowercase() {
+            if ch.is_ascii_lowercase() {
                 let bucket = &dictionary.syllable_index.by_first_byte[usize::from(ch as u8 - b'a')];
                 if !bucket.is_empty() {
                     let tail = &input.as_bytes()[byte_offset..];
@@ -284,7 +287,7 @@ impl PinyinGraphSearchScratch {
                         let token_bytes =
                             dictionary.syllable_text(usize::from(token_id)).as_bytes();
                         if ascii_run.starts_with(token_bytes) {
-                            self.graph_edges.push(IndexedGraphEdge {
+                            edges.push(IndexedGraphEdge {
                                 end: position + token_bytes.len(),
                                 correction_edits: 0,
                                 correction_syllables: 0,
@@ -301,7 +304,7 @@ impl PinyinGraphSearchScratch {
                             let penalty = (token_bytes.len().saturating_sub(ascii_len) as i32)
                                 .saturating_mul(scoring_penalties::SPELLING_OMISSION_PENALTY_Q16)
                                 .saturating_add(scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16);
-                            self.graph_edges.push(IndexedGraphEdge {
+                            edges.push(IndexedGraphEdge {
                                 end: graph.input_len(),
                                 correction_edits: 0,
                                 correction_syllables: 0,
@@ -316,16 +319,16 @@ impl PinyinGraphSearchScratch {
                 }
             }
         }
-        self.graph_edge_offsets.push(self.graph_edges.len());
-        Some(())
+        // A search may visit the terminal position, whose outgoing slice is empty.
+        offsets.extend([edges.len(); 2]);
+        Some(Self { offsets, edges })
     }
 }
 
 struct RankedMatchHead<'a> {
-    dictionary: &'a MemoryDictionary,
+    weight: i32,
     item: &'a PinyinCodeMatch,
-    start_index: usize,
-    match_index: usize,
+    remaining: &'a [PinyinCodeMatch],
 }
 
 impl PartialEq for RankedMatchHead<'_> {
@@ -344,9 +347,9 @@ impl PartialOrd for RankedMatchHead<'_> {
 
 impl Ord for RankedMatchHead<'_> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        compact_pinyin_match_order(self.dictionary, other.item, self.item)
-            .then_with(|| other.start_index.cmp(&self.start_index))
-            .then_with(|| other.match_index.cmp(&self.match_index))
+        self.weight
+            .cmp(&other.weight)
+            .then_with(|| match_tiebreak(other.item, self.item))
     }
 }
 
@@ -387,15 +390,9 @@ fn retain_graph_match(
         ));
 }
 
-fn compact_pinyin_match_order(
-    dictionary: &MemoryDictionary,
-    left: &PinyinCodeMatch,
-    right: &PinyinCodeMatch,
-) -> std::cmp::Ordering {
-    dictionary
-        .key_max_weight(right.key_id)
-        .cmp(&dictionary.key_max_weight(left.key_id))
-        .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+fn match_tiebreak(left: &PinyinCodeMatch, right: &PinyinCodeMatch) -> std::cmp::Ordering {
+    left.match_penalty
+        .cmp(&right.match_penalty)
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.end.cmp(&left.end))
         .then_with(|| left.start.cmp(&right.start))
@@ -454,11 +451,9 @@ impl MemoryDictionary {
         config: GraphSearchConfig<'_>,
         previous: Option<&PinyinGraphMatchCache>,
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
-        let make_cache = |starts| PinyinGraphMatchCache {
-            input: graph.input().to_owned(),
+        let make_cache = |starts, graph_edges| PinyinGraphMatchCache {
+            graph: graph_edges,
             dictionary_identity: self.owner_id,
-            spelling_rules: Some(Arc::clone(graph.rules())),
-            graph_correction_edits: graph.max_correction_edits(),
             max_edits: config.max_edits,
             mode: config.mode,
             max_states_per_start: config.max_states_per_start,
@@ -471,7 +466,7 @@ impl MemoryDictionary {
             || config.max_states_per_start == 0
             || config.limit == 0
         {
-            return Some((Vec::new(), make_cache(Vec::new())));
+            return Some((Vec::new(), make_cache(Vec::new(), DecodedGraph::default())));
         }
         if is_cancelled(config.cancellation) {
             return None;
@@ -479,94 +474,47 @@ impl MemoryDictionary {
 
         let previous = previous.filter(|cache| {
             cache.dictionary_identity == self.owner_id
-                && cache.spelling_rules.as_ref().is_some_and(|cached_rules| {
-                    Arc::ptr_eq(cached_rules, graph.rules()) || cached_rules == graph.rules()
-                })
-                && cache.graph_correction_edits == graph.max_correction_edits()
                 && cache.max_edits == config.max_edits
                 && cache.mode == config.mode
                 && cache.max_states_per_start == config.max_states_per_start
-                && cache.result_limit >= config.limit
+                // leading_matches exposes the per-start limit before global merging.
+                && cache.result_limit == config.limit
         });
-        let common_prefix = previous.map_or(0, |cache| {
-            cache
-                .input
-                .chars()
-                .zip(graph.input().chars())
-                .take_while(|(left, right)| left == right)
-                .count()
-        });
-        let same_input = previous.is_some_and(|cache| cache.input == graph.input());
-        let reusable_position = if same_input {
-            usize::MAX
-        } else {
-            common_prefix.saturating_sub(
-                (yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH
-                    + usize::from(graph.max_correction_edits()))
-                .max(self.syllable_index.max_token_len),
-            )
-        };
+        let decoded = DecodedGraph::decode(
+            graph,
+            self,
+            config.mode.include_abbreviations(),
+            config.cancellation,
+        )?;
+        // The indexed edges already capture spelling rules, partial matches and
+        // corrections. Reuse a search only if every position it visited is unchanged.
+        let unchanged = previous.map_or(0, |old| decoded.common_prefix_len(&old.graph));
         let cached_starts = with_scratch(
             &GRAPH_SEARCH_SCRATCH,
             PinyinGraphSearchScratch::should_retain,
-            |search_scratch| {
-                let mut cached_starts: Vec<Option<CachedPinyinStartMatches>> =
-                    Vec::with_capacity(graph.input_len());
-                let mut first_rebuild: Option<usize> = None;
+            |scratch| {
+                let mut starts = Vec::with_capacity(graph.input_len());
                 for start in 0..graph.input_len() {
                     if is_cancelled(config.cancellation) {
                         return None;
                     }
-                    let reusable =
-                        previous
-                            .and_then(|cache| cache.starts.get(start))
-                            .filter(|cached| {
-                                same_input
-                                    || (start < reusable_position
-                                        && cached.max_dependency_position < reusable_position)
-                            });
-                    if let Some(cached) = reusable {
-                        cached_starts.push(Some(CachedPinyinStartMatches {
-                            matches: Arc::clone(&cached.matches),
-                            max_dependency_position: cached.max_dependency_position,
-                        }));
+                    if let Some(cached) = previous.and_then(|old| old.starts.get(start))
+                        && cached.max_dependency_position < unchanged
+                    {
+                        starts.push(cached.clone());
                     } else {
-                        if first_rebuild.is_none() {
-                            first_rebuild = Some(start);
-                        }
-                        cached_starts.push(None);
+                        starts.push(
+                            self.search_pinyin_graph_start(start, config, &decoded, scratch)?,
+                        );
                     }
                 }
-                if let Some(min_start) = first_rebuild {
-                    search_scratch.decode_graph_edges(
-                        graph,
-                        self,
-                        config.mode.include_abbreviations(),
-                        min_start,
-                        config.cancellation,
-                    )?;
-                    for (start, slot) in cached_starts.iter_mut().enumerate().skip(min_start) {
-                        if slot.is_none() {
-                            *slot = Some(self.search_pinyin_graph_start(
-                                start,
-                                config,
-                                search_scratch,
-                            )?);
-                        }
-                    }
-                }
-                Some(
-                    cached_starts
-                        .into_iter()
-                        .map(|slot| slot.expect("every start is either reused or rebuilt"))
-                        .collect::<Vec<_>>(),
-                )
+                Some(starts)
             },
         )?;
 
         let result =
             self.merge_ranked_start_matches(&cached_starts, config.limit, config.cancellation)?;
-        Some((result, make_cache(cached_starts)))
+        Some((result, make_cache(cached_starts, decoded)))
     }
 
     fn merge_ranked_start_matches(
@@ -577,17 +525,16 @@ impl MemoryDictionary {
     ) -> Option<Vec<PinyinCodeMatch>> {
         let mut pending = BinaryHeap::with_capacity(cached_starts.len());
         let mut available = 0usize;
-        for (start_index, cached) in cached_starts.iter().enumerate() {
+        for cached in cached_starts {
             if is_cancelled(cancellation) {
                 return None;
             }
             available += cached.matches.len();
-            if let Some(item) = cached.matches.first() {
+            if let Some((item, remaining)) = cached.matches.split_first() {
                 pending.push(RankedMatchHead {
-                    dictionary: self,
+                    weight: self.key_max_weight(item.key_id),
                     item,
-                    start_index,
-                    match_index: 0,
+                    remaining,
                 });
             }
         }
@@ -596,24 +543,16 @@ impl MemoryDictionary {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let Some(head) = pending.pop() else {
+            let Some(mut head) = pending.peek_mut() else {
                 break;
             };
-            let item = head.item;
-            // Each cached bucket stores its own constant `start`, so the ranked
-            // head is already the complete output row for that bucket.
-            result.push(PinyinCodeMatch {
-                start: head.start_index,
-                ..*item
-            });
-            let next_index = head.match_index + 1;
-            if let Some(item) = cached_starts[head.start_index].matches.get(next_index) {
-                pending.push(RankedMatchHead {
-                    dictionary: self,
-                    item,
-                    start_index: head.start_index,
-                    match_index: next_index,
-                });
+            result.push(*head.item);
+            if let Some((item, remaining)) = head.remaining.split_first() {
+                head.remaining = remaining;
+                head.item = item;
+                head.weight = self.key_max_weight(item.key_id);
+            } else {
+                std::collections::binary_heap::PeekMut::pop(head);
             }
         }
         Some(result)
@@ -623,6 +562,7 @@ impl MemoryDictionary {
         &self,
         start: usize,
         config: GraphSearchConfig<'_>,
+        graph: &DecodedGraph,
         scratch: &mut PinyinGraphSearchScratch,
     ) -> Option<CachedPinyinStartMatches> {
         let root = TrieCursor {
@@ -674,7 +614,7 @@ impl MemoryDictionary {
                     entry.is_fuzzy,
                 );
             }
-            self.expand_pinyin_graph_node(entry, config, scratch)?;
+            self.expand_pinyin_graph_node(entry, config, graph, scratch)?;
         }
 
         let mut ranked: Vec<_> = scratch
@@ -705,7 +645,9 @@ impl MemoryDictionary {
             )
             .collect();
         retain_top_sorted(&mut ranked, config.limit, |left, right| {
-            compact_pinyin_match_order(self, left, right)
+            self.key_max_weight(right.key_id)
+                .cmp(&self.key_max_weight(left.key_id))
+                .then_with(|| match_tiebreak(left, right))
         });
         Some(CachedPinyinStartMatches {
             matches: Arc::from(ranked),
@@ -717,15 +659,21 @@ impl MemoryDictionary {
         &self,
         entry: GraphQueueEntry,
         config: GraphSearchConfig<'_>,
+        graph: &DecodedGraph,
         scratch: &mut PinyinGraphSearchScratch,
     ) -> Option<()> {
-        let edge_start = scratch.graph_edge_offsets[entry.position];
-        let edge_end = scratch.graph_edge_offsets[entry.position + 1];
-        for index in edge_start..edge_end {
+        let outgoing = graph.at(entry.position);
+        // A separator advances the input without consuming a trie symbol.
+        if entry.cursor.step == 0
+            && self.node(entry.cursor.node_index as usize).child_count == 0
+            && !outgoing.iter().any(|edge| edge.syllable.is_none())
+        {
+            return Some(());
+        }
+        for edge in outgoing {
             if is_cancelled(config.cancellation) {
                 return None;
             }
-            let edge = scratch.graph_edges[index];
             let next_edits = entry.edits.saturating_add(edge.correction_edits);
             if next_edits > config.max_edits {
                 continue;

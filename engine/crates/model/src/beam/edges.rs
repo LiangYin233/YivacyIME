@@ -12,7 +12,6 @@ use crate::scoring::{
 };
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::FxHashMap as HashMap;
-use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
@@ -87,15 +86,25 @@ pub(super) fn build_beam_edges<'user>(
             } else {
                 &mut secondary_by_start[edge.start]
             };
-            target[usize::from(changed)].push(edge);
+            let weight = lookup_edge_entries(dictionary, edge, 1)
+                .next()
+                .map_or(0, |entry| entry.weight());
+            let utility = i64::from(weight_scale.score_q16(weight)) - i64::from(edge.penalty_q16);
+            target[usize::from(changed)].push((edge, utility));
         }
         for edges in priority_by_start
             .iter_mut()
             .chain(secondary_by_start.iter_mut())
             .flatten()
         {
-            edges.sort_by(|left, right| {
-                correction_edge_order(dictionary, weight_scale, left, right)
+            edges.sort_by(|&(left, left_score), &(right, right_score)| {
+                right
+                    .syllable_len()
+                    .unwrap_or(0)
+                    .cmp(&left.syllable_len().unwrap_or(0))
+                    .then_with(|| right_score.cmp(&left_score))
+                    .then_with(|| left.penalty_q16.cmp(&right.penalty_q16))
+                    .then_with(|| edge_order(dictionary, left, right))
             });
         }
         if !full_spelling_coverage {
@@ -103,7 +112,7 @@ pub(super) fn build_beam_edges<'user>(
                 let has_same_length_correction = priority_by_start[start][0]
                     .iter()
                     .chain(secondary_by_start[start][0].iter())
-                    .any(|edge| {
+                    .any(|(edge, _)| {
                         !edge.is_abbreviation
                             && edge.end - edge.start >= 4
                             && edge.penalty_q16 == analysis.spelling.edit_penalty_q16()
@@ -132,7 +141,7 @@ pub(super) fn build_beam_edges<'user>(
                     return None;
                 }
                 for bucket in active.iter_mut().take(remaining) {
-                    let edge = bucket[0];
+                    let (edge, _) = bucket[0];
                     let length_changing_correction = edge.is_length_changing_correction(dictionary);
                     edges_by_start[edge.start]
                         .push(plain_beam_edge(edge.clone(), length_changing_correction));
@@ -197,27 +206,6 @@ pub(super) fn suppress_redundant_beam_abbreviations(
         }
     }
     min_edits
-}
-
-fn correction_edge_order(
-    dictionary: &MemoryDictionary,
-    weight_scale: DictionaryWeightScale,
-    left: &SegmentEdge,
-    right: &SegmentEdge,
-) -> Ordering {
-    let utility = |edge: &SegmentEdge| {
-        let best_weight = lookup_edge_entries(dictionary, edge, 1)
-            .next()
-            .map_or(0, |entry| entry.weight());
-        i64::from(weight_scale.score_q16(best_weight)).saturating_sub(i64::from(edge.penalty_q16))
-    };
-    right
-        .syllable_len()
-        .unwrap_or(0)
-        .cmp(&left.syllable_len().unwrap_or(0))
-        .then_with(|| utility(right).cmp(&utility(left)))
-        .then_with(|| left.penalty_q16.cmp(&right.penalty_q16))
-        .then_with(|| edge_order(dictionary, left, right))
 }
 
 /// Wraps one analysis edge with no learned words.

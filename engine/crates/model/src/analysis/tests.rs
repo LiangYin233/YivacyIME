@@ -88,6 +88,22 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn mixed_pruning_scores_non_ascii_rows_after_a_penalized_ascii_head() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_literal_code("X", "x", 100),
+                DictionaryEntry::from_literal_code("西", "x", 80),
+                DictionaryEntry::from_literal_code("一", "y", 60),
+            ]);
+            let literal = |code| SegmentEdge::dictionary_literal(
+                0, 1, dict.resolve_edge_key_id(code, None).unwrap(),
+            );
+            let mut x = literal("x");
+            x.penalize_embedded_ascii = true;
+            let selected = prune_mixed_segment_edges(&dict, vec![literal("y"), x], 1, 1, None).unwrap();
+            assert_eq!(selected[0].code_str(&dict), "x");
+        }
+
+        #[test]
         fn analysis_flags_gate_correction_graph_and_literal_ascii_coverage() {
             let dict = make_dict(&[
                 ("bei", "北", 50_000, &["bei"]),

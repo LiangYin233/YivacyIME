@@ -8,7 +8,7 @@ use crate::unigram::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
-use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
+use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::{SegmentKind, is_cancelled};
 
@@ -181,6 +181,9 @@ fn apply_segment_edge_budget(
     let mut post_full_spelling = full_spelling_coverage;
     if ranked_edges.len() > max_segment_edges {
         ranked_edges = if full_spelling_coverage {
+            // Full spelling takes secondary edges in priority order. Mixed
+            // pruning ranks its own buckets and needs only the final sort.
+            ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
             let (pruned, primary_pruned) = retain_full_spelling_budget(
                 dictionary,
                 ranked_edges,
@@ -202,8 +205,8 @@ fn apply_segment_edge_budget(
                 cancellation,
             )?
         };
-        ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     }
+    ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     Some((ranked_edges, post_full_spelling))
 }
 
@@ -244,7 +247,6 @@ pub(super) fn segment_edges_inner_with_graph(
             || edge.has_reading()
             || lookup_edge_entries(dictionary, edge, 1).next().is_some()
     });
-    edges.sort_by(|left, right| edge_order(dictionary, left, right));
     if is_cancelled(cancellation) {
         return None;
     }
@@ -344,14 +346,7 @@ pub(crate) fn prune_mixed_segment_edges(
             return None;
         }
         by_start[edge.start].push(index);
-        scores.push(
-            lookup_edge_entries(dictionary, edge, usize::MAX)
-                .map(|entry| {
-                    edge_entry_score_q16(weight_scale, edge, entry).saturating_sub(edge.penalty_q16)
-                })
-                .max()
-                .unwrap_or(i32::MIN),
-        );
+        scores.push(best_edge_score(dictionary, weight_scale, edge));
     }
     let reachable = reachable_from_start(
         input_len,
@@ -578,19 +573,29 @@ pub(super) fn pinyin_code_edges_with_graph(
     ))
 }
 
-fn edge_entry_score_q16(
+fn best_edge_score(
+    dictionary: &MemoryDictionary,
     weight_scale: DictionaryWeightScale,
     edge: &SegmentEdge,
-    entry: DictionaryEntryView<'_>,
 ) -> i32 {
-    let ascii_penalty = if edge.penalize_embedded_ascii && entry.text().is_ascii() {
-        ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16
+    // Rows are weight-ordered. Only the ASCII penalty can make a later row win.
+    let limit = if edge.penalize_embedded_ascii {
+        usize::MAX
     } else {
-        0
+        1
     };
-    weight_scale
-        .score_q16(entry.weight())
-        .saturating_sub(ascii_penalty)
+    lookup_edge_entries(dictionary, edge, limit)
+        .map(|entry| {
+            let score = weight_scale.score_q16(entry.weight());
+            if edge.penalize_embedded_ascii && entry.text().is_ascii() {
+                score.saturating_sub(ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16)
+            } else {
+                score
+            }
+        })
+        .max()
+        .unwrap_or(i32::MIN)
+        .saturating_sub(edge.penalty_q16)
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {
@@ -631,6 +636,12 @@ pub(crate) fn edge_order(
                 .cmp(&left.end.saturating_sub(left.start))
         })
         .then_with(|| left.start.cmp(&right.start))
-        .then_with(|| left.code_str(dictionary).cmp(right.code_str(dictionary)))
-        .then_with(|| compare_edge_readings(dictionary, left, right))
+        .then_with(|| match (left.key_id(), right.key_id()) {
+            // The compiled image assigns ids in (code, syllables) order.
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => left
+                .code_str(dictionary)
+                .cmp(right.code_str(dictionary))
+                .then_with(|| compare_edge_readings(dictionary, left, right)),
+        })
 }

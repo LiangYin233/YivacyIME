@@ -104,10 +104,11 @@ fn hash_syllable_bytes(bytes: &[u8]) -> usize {
 /// Pre-indexed lookup tables over the small `SYLLABLES` pool:
 /// 1. `lookup_slots` maps canonical syllable bytes to `id + 1` in O(1);
 /// 2. `by_first_byte` buckets non-pinyin reading tokens by initial ASCII letter.
+/// 3. `initial_ranges` bounds the syllable ids that can match each initial.
 #[derive(Default)]
 pub(crate) struct SyllableIndex {
     pub(crate) by_first_byte: [Vec<u16>; 26],
-    pub(crate) max_token_len: usize,
+    initial_ranges: [Range<usize>; 26],
     lookup_slots: Box<[u32]>,
     lookup_mask: usize,
 }
@@ -122,7 +123,7 @@ impl SyllableIndex {
         let mask = capacity - 1;
         let mut slots = vec![0u32; capacity].into_boxed_slice();
         let mut by_first_byte: [Vec<u16>; 26] = Default::default();
-        let mut max_token_len = 0usize;
+        let mut initial_ranges: [Range<usize>; 26] = Default::default();
 
         for id in 0..count {
             let text = layout.syllable_str(backing_bytes, id);
@@ -133,20 +134,23 @@ impl SyllableIndex {
             }
             slots[slot_index] = (id as u32) + 1;
 
-            let Some(first) = bytes.first().copied().filter(u8::is_ascii_lowercase) else {
-                continue;
-            };
+            // The image validates every syllable as nonempty lowercase ASCII.
+            let initial = usize::from(bytes[0] - b'a');
+            let range = &mut initial_ranges[initial];
+            if range.end == 0 {
+                range.start = id;
+            }
+            range.end = id + 1;
             if yivacy_pinyin::is_pinyin_syllable(text) {
                 continue;
             }
             let token_id = u16::try_from(id).expect("image validation bounds syllable ids to u16");
-            by_first_byte[usize::from(first - b'a')].push(token_id);
-            max_token_len = max_token_len.max(bytes.len());
+            by_first_byte[initial].push(token_id);
         }
 
         Self {
             by_first_byte,
-            max_token_len,
+            initial_ranges,
             lookup_slots: slots,
             lookup_mask: mask,
         }
@@ -617,12 +621,25 @@ impl MemoryDictionary {
             .then(|| self.trie_state_for_child(child))
     }
 
-    pub(crate) fn trie_children(&self, state: TrieCursor) -> TrieChildIter {
+    pub(crate) fn trie_children(&self, state: TrieCursor, initial: u8) -> TrieChildIter {
         if state.step > 0 {
             TrieChildIter::Internal(Some(state))
         } else {
             let node = self.node(state.node_index as usize);
-            TrieChildIter::Children(self.trie_child_range(node))
+            let mut children = self.trie_child_range(node);
+            // Child labels are ordered by syllable id. Restrict broad branches
+            // before decoding strings; small branches are cheaper to scan.
+            if children.len() >= 16 && initial.is_ascii_lowercase() {
+                let ids = &self.syllable_index.initial_ranges[usize::from(initial - b'a')];
+                children.start += partition_point(children.len(), |offset| {
+                    usize::from(self.trie_symbol(children.start + offset, 0)) < ids.start
+                });
+                children.end = children.start
+                    + partition_point(children.len(), |offset| {
+                        usize::from(self.trie_symbol(children.start + offset, 0)) < ids.end
+                    });
+            }
+            TrieChildIter::Children(children)
         }
     }
 

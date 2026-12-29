@@ -504,6 +504,72 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn broad_spelling_branches_keep_initial_boundaries_and_separators() {
+            let syllables = [
+                "ba", "bei", "chi", "da", "fa", "gao", "hu", "ji", "ke", "li",
+                "mi", "ni", "pu", "qi", "ren", "shi", "tian", "xi", "yi", "zi", "zuo",
+            ];
+            let dict = MemoryDictionary::new(syllables.map(|syllable| {
+                DictionaryEntry::from_syllables(syllable, [syllable, "hao"], 10)
+            }));
+            let rules = SpellingRules::default();
+            for (input, expected) in [
+                ("b'h", vec!["bahao", "beihao"]),
+                ("shh", vec!["shihao"]),
+                ("zh", vec!["zihao", "zuohao"]),
+                ("oh", vec![]),
+            ] {
+                let mut codes: Vec<_> = dict.codes_matching_spelling(input, &rules, 128, 32, None)
+                    .unwrap().into_iter().map(|item| dict.key_code(item.key_id)).collect();
+                codes.sort_unstable();
+                assert_eq!(codes, expected, "{input}");
+            }
+        }
+
+        #[test]
+        fn smaller_graph_limit_also_bounds_leading_matches() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("先", ["xian"], 10),
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 20),
+            ]);
+            let graph = PinyinGraph::new("xian", 0);
+            let search = |limit, cache| {
+                dict.codes_matching_pinyin_graph(&graph, 0, 128, limit, cache, None).unwrap()
+            };
+            let (_, wide) = search(8, None);
+            assert!(wide.leading_matches().len() > 1);
+            let (matches, narrow) = search(1, Some(&wide));
+            assert_eq!(narrow.leading_matches(), matches);
+            assert_eq!((matches, narrow), search(1, None));
+        }
+
+        #[test]
+        fn graph_cache_reuses_closed_starts_and_invalidates_changed_outgoing_edges() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 20),
+                DictionaryEntry::from_syllables("西", ["xi"], 30),
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 40),
+                DictionaryEntry::from_syllables("先", ["xian"], 50),
+                DictionaryEntry::from_syllables("蓝牙", ["bluetooth"], 60),
+            ]);
+            for edits in [0, 1] {
+                let mut previous = None;
+                for input in ["nini'xi", "nini'xia", "nini'xian", "ni'xi'an", "ni'xi", "ni", "ni'", "xi'an"] {
+                    let graph = PinyinGraph::new(input, edits);
+                    let search = |cache| dict.codes_matching_pinyin_graph(&graph, edits, 128, 32, cache, None).unwrap();
+                    let (matches, cache) = search(previous.as_ref());
+                    let (cold, cold_cache) = search(None);
+                    assert_eq!(matches, cold, "{input}");
+                    assert_eq!(cache, cold_cache, "{input}");
+                    if edits == 0 && input == "nini'xia" {
+                        assert!(cache.shares_start_with(previous.as_ref().unwrap(), 0));
+                    }
+                    previous = Some(cache);
+                }
+            }
+        }
+
+        #[test]
         fn mixed_entry_search_supports_abbreviations_partials_and_long_token_cache() {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 500),

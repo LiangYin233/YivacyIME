@@ -2226,6 +2226,7 @@ macro_rules! yivacy_tests {
                 tokenizer_bytes: Arc::new(Vec::new()),
                 weights_bytes: Arc::new(Vec::new()),
                 dylib_path: None,
+                intra_threads: None,
             });
             let reranker_err = Engine::open(reranker_opts)
                 .err()

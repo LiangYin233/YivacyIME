@@ -428,6 +428,7 @@ impl EngineHost {
                         },
                     )?),
                     dylib_path: paths.dylib_path,
+                    intra_threads: None,
                 }),
                 None => None,
             }

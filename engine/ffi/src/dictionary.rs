@@ -1,9 +1,11 @@
+#[cfg(feature = "dict-compiler")]
+use crate::engine::{YivacyBuffer, make_utf8_buffer};
 use crate::ffi_guard;
 #[cfg(feature = "dict-compiler")]
 use crate::required_utf8_str;
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{CString, c_char};
-use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError};
+use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError, validate_octagram_bytes};
 
 /// One in-memory `*.dict.yaml` source slice passed to [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
@@ -35,6 +37,24 @@ pub struct YivacyDictCompileResult {
     view: YivacyDictCompileView,
 }
 
+/// # Safety
+///
+/// `bytes` must be null or point to `len` readable, immutable bytes.
+unsafe fn validate_bytes(
+    bytes: *const u8,
+    len: usize,
+    validate: impl FnOnce(&[u8]) -> Result<(), YivacyError>,
+) -> u32 {
+    ffi_guard(|| {
+        if bytes.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        // SAFETY: Caller guarantees `bytes[0..len]` is readable and immutable for this call.
+        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+        validate(slice)
+    })
+}
+
 /// Performs a full structural and UTF-8 check of a compiled dictionary image buffer.
 ///
 /// # Safety
@@ -46,13 +66,85 @@ pub unsafe extern "C" fn yivacy_dictionary_validate(
     image_bytes: *const u8,
     image_len: usize,
 ) -> u32 {
-    ffi_guard(|| {
-        if image_bytes.is_null() {
+    // SAFETY: Forwarded from caller preconditions.
+    unsafe { validate_bytes(image_bytes, image_len, MemoryDictionary::validate_bytes) }
+}
+
+/// Validates a compiled Rime Octagram `.gram` buffer without opening an engine.
+///
+/// # Safety
+///
+/// `gram_bytes` must point to at least `gram_len` readable, immutable bytes
+/// for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yivacy_octagram_validate(gram_bytes: *const u8, gram_len: usize) -> u32 {
+    // SAFETY: Forwarded from caller preconditions.
+    unsafe { validate_bytes(gram_bytes, gram_len, validate_octagram_bytes) }
+}
+
+/// # Safety
+///
+/// `sources` must be null (only when `source_count == 0`) or point to
+/// `source_count` valid [`YivacyDictSourceSlice`] entries.
+#[cfg(feature = "dict-compiler")]
+unsafe fn parse_dict_sources<'a>(
+    sources: *const YivacyDictSourceSlice,
+    source_count: usize,
+) -> Result<Vec<yivacy_dict::importer::DictionarySourceInput<'a>>, YivacyError> {
+    if source_count != 0 && sources.is_null() {
+        return Err(YivacyError::new(ErrorCode::InvalidInput));
+    }
+    let raw_sources = if source_count == 0 {
+        &[]
+    } else {
+        // SAFETY: Caller guarantees `sources[0..source_count]` is readable.
+        unsafe { std::slice::from_raw_parts(sources, source_count) }
+    };
+    let mut inputs = Vec::with_capacity(raw_sources.len());
+    for entry in raw_sources {
+        // SAFETY: Caller guarantees each `entry.name` is a valid C string.
+        let file = unsafe { required_utf8_str(entry.name) }?;
+        let bytes = if entry.len == 0 {
+            &[]
+        } else if entry.bytes.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
+        } else {
+            // SAFETY: Caller guarantees `entry.bytes[0..entry.len]` is readable.
+            unsafe { std::slice::from_raw_parts(entry.bytes, entry.len) }
+        };
+        inputs.push(yivacy_dict::importer::DictionarySourceInput {
+            file,
+            bytes,
+            modified_unix_nanos: entry.modified_unix_nanos,
+        });
+    }
+    Ok(inputs)
+}
+
+/// Computes the deterministic SHA-256 hex digest of in-memory `*.dict.yaml`
+/// sources without compiling them, returning it as a UTF-8 [`YivacyBuffer`].
+///
+/// # Safety
+///
+/// `sources` must be null (only when `source_count == 0`) or point to
+/// `source_count` valid [`YivacyDictSourceSlice`] entries. `out_digest` must
+/// be non-null and writable.
+#[cfg(feature = "dict-compiler")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yivacy_dictionary_sources_digest(
+    sources: *const YivacyDictSourceSlice,
+    source_count: usize,
+    out_digest: *mut *mut YivacyBuffer,
+) -> u32 {
+    ffi_guard(|| {
+        // SAFETY: `out_digest` is checked by `write_boxed_out`; sources per caller contract.
+        unsafe {
+            crate::write_boxed_out(out_digest, || {
+                let inputs = parse_dict_sources(sources, source_count)?;
+                let digest = yivacy_dict::importer::sources_digest(inputs);
+                Ok(make_utf8_buffer(digest.into_bytes()))
+            })
         }
-        // SAFETY: Caller guarantees `image_bytes[0..image_len]` is readable and immutable for this call.
-        let slice = unsafe { std::slice::from_raw_parts(image_bytes, image_len) };
-        MemoryDictionary::validate_bytes(slice)
     })
 }
 
@@ -72,11 +164,11 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     sources: *const YivacyDictSourceSlice,
     source_count: usize,
     max_warnings: usize,
+    max_errors: usize,
     out_result: *mut *mut YivacyDictCompileResult,
 ) -> u32 {
     use yivacy_dict::importer::{
-        BuildManifest, BuildOptions, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic,
-        build_sources_to_bytes,
+        BuildManifest, BuildOptions, DiagnosticSeverity, ImportDiagnostic, build_sources_to_bytes,
     };
 
     #[derive(serde::Serialize)]
@@ -92,33 +184,10 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
         // SAFETY: `out_result` is checked by `write_boxed_out`; sources per caller contract.
         unsafe {
             crate::write_boxed_out(out_result, || {
-                if source_count != 0 && sources.is_null() {
-                    return Err(YivacyError::new(ErrorCode::InvalidInput));
-                }
-                let raw_sources = if source_count == 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(sources, source_count)
-                };
-                let mut inputs = Vec::with_capacity(raw_sources.len());
-                for entry in raw_sources {
-                    let file = required_utf8_str(entry.name)?;
-                    let bytes = if entry.len == 0 {
-                        &[]
-                    } else if entry.bytes.is_null() {
-                        return Err(YivacyError::new(ErrorCode::InvalidInput));
-                    } else {
-                        std::slice::from_raw_parts(entry.bytes, entry.len)
-                    };
-                    inputs.push(DictionarySourceInput {
-                        file,
-                        bytes,
-                        modified_unix_nanos: entry.modified_unix_nanos,
-                    });
-                }
+                let inputs = parse_dict_sources(sources, source_count)?;
                 let options = BuildOptions {
                     max_warnings,
-                    ..BuildOptions::default()
+                    max_errors,
                 };
                 let report = build_sources_to_bytes(inputs, options)?;
                 has_errors = report.error_count != 0;
@@ -137,13 +206,13 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
                 let report_json =
                     CString::new(json_bytes).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
 
-                let (image_box, image_data, image_len) = if !has_errors {
+                let (image_box, image_data, image_len) = if has_errors {
+                    (None, std::ptr::null(), 0)
+                } else {
                     let boxed = report.dictionary.into_boxed_slice();
                     let ptr = boxed.as_ptr();
                     let len = boxed.len();
                     (Some(boxed), ptr, len)
-                } else {
-                    (None, std::ptr::null(), 0)
                 };
 
                 let view = YivacyDictCompileView {

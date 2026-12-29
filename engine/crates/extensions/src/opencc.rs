@@ -8,7 +8,9 @@ fn builtin(config: BuiltinConfig) -> OpenCC {
     OpenCC::from_config(config).expect("valid embedded OpenCC configuration")
 }
 
-pub(crate) fn convert(text: &str, profile: OpenCcProfile) -> String {
+/// Converts `text` with the selected built-in OpenCC profile.
+#[must_use]
+pub fn convert(text: &str, profile: OpenCcProfile) -> String {
     static S2T: LazyLock<OpenCC> = LazyLock::new(|| builtin(BuiltinConfig::S2t));
     static S2TW: LazyLock<OpenCC> = LazyLock::new(|| builtin(BuiltinConfig::S2tw));
     static S2TWP: LazyLock<OpenCC> = LazyLock::new(|| builtin(BuiltinConfig::S2twp));

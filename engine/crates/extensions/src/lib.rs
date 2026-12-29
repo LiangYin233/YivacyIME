@@ -7,6 +7,7 @@ mod presentation;
 mod time_mode;
 
 pub use mode::{EXTENSION_ENTRY, ExtensionModeKind, ExtensionTrigger};
+pub use opencc::convert as convert_opencc;
 use presentation::{PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
 use std::sync::Arc;

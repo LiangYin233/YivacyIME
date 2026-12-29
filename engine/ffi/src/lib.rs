@@ -2,46 +2,41 @@
 
 mod dictionary;
 mod engine;
+mod error;
+mod learning;
 mod prediction;
 mod session;
 mod snapshot;
 
-pub use dictionary::yivacy_dictionary_validate;
 #[cfg(feature = "dict-compiler")]
 pub use dictionary::{
     YivacyDictCompileResult, YivacyDictCompileView, YivacyDictSourceSlice,
     yivacy_dict_compile_result_destroy, yivacy_dict_compile_result_view,
-    yivacy_dictionary_compile_sources,
+    yivacy_dictionary_compile_sources, yivacy_dictionary_sources_digest,
 };
+pub use dictionary::{yivacy_dictionary_validate, yivacy_octagram_validate};
 pub use engine::{
     YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView, YivacyBytesView, YivacyClockFn,
-    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore,
-    YivacyLocalDateTime, yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
+    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLocalDateTime,
+    yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
     yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
-    yivacy_learning_store_clear, yivacy_learning_store_clear_all_overrides,
-    yivacy_learning_store_clear_override, yivacy_learning_store_delete_entry,
-    yivacy_learning_store_destroy, yivacy_learning_store_export_json, yivacy_learning_store_flush,
-    yivacy_learning_store_list_entries, yivacy_learning_store_list_overrides,
-    yivacy_learning_store_merge_json, yivacy_learning_store_open,
-    yivacy_learning_store_set_override,
+    yivacy_opencc_convert,
+};
+pub use error::yivacy_last_error_message;
+pub use learning::{
+    YivacyLearningStore, yivacy_learning_store_destroy, yivacy_learning_store_exec,
+    yivacy_learning_store_flush, yivacy_learning_store_open,
 };
 pub use prediction::{
     YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_engine_predict_next,
     yivacy_prediction_destroy, yivacy_prediction_view,
 };
 pub use session::{
-    YivacyCandidateActionResult, YivacyCandidateActionView, YivacyCandidateQuery,
-    YivacyCandidateQueryResult, YivacySession, yivacy_candidate_action_result_destroy,
-    yivacy_candidate_action_result_view, yivacy_query_destroy, yivacy_query_result_destroy,
-    yivacy_query_run, yivacy_session_apply_query, yivacy_session_cancel,
-    yivacy_session_cancel_query, yivacy_session_candidate_action,
-    yivacy_session_candidate_adjust_count, yivacy_session_commit, yivacy_session_commit_candidate,
-    yivacy_session_commit_text, yivacy_session_destroy, yivacy_session_edit_backspace,
-    yivacy_session_edit_char, yivacy_session_edit_delete, yivacy_session_edit_insert_text,
-    yivacy_session_edit_move_cursor, yivacy_session_new, yivacy_session_prepare_query,
-    yivacy_session_refresh_candidates, yivacy_session_reset,
-    yivacy_session_select_candidate_deferred, yivacy_session_set_left_context,
-    yivacy_session_snapshot,
+    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession, YivacySessionOp,
+    yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run, yivacy_session_apply,
+    yivacy_session_apply_query, yivacy_session_cancel_query, yivacy_session_candidate_action,
+    yivacy_session_candidate_token_path_json, yivacy_session_destroy, yivacy_session_new,
+    yivacy_session_prepare_query, yivacy_session_set_left_context, yivacy_session_snapshot,
 };
 pub use snapshot::{
     YivacyCandidateView, YivacyCommitView, YivacySnapshot, YivacySnapshotView,
@@ -86,23 +81,29 @@ pub const YIVACY_OPENCC_S2HK: u32 = 4;
 pub const YIVACY_TEARDOWN_COMMIT_PREEDIT: u32 = 0;
 pub const YIVACY_TEARDOWN_CANCEL_COMPOSITION: u32 = 1;
 
-pub const YIVACY_USER_CLEAR_FREQUENCY: u32 = 0;
-pub const YIVACY_USER_CLEAR_PERMANENT: u32 = 1;
-pub const YIVACY_USER_CLEAR_ALL: u32 = 2;
-pub const YIVACY_USER_CLEAR_CONTEXT_BIGRAM: u32 = 3;
+/// Left-context source accepted by `yivacy_session_set_left_context`.
+pub const YIVACY_LEFT_CONTEXT_PROVIDED: u32 = 0;
+pub const YIVACY_LEFT_CONTEXT_HOST: u32 = 1;
 
-pub const YIVACY_USER_SORT_FREQUENCY: u32 = 0;
-pub const YIVACY_USER_SORT_INSERTION: u32 = 1;
-pub const YIVACY_USER_SORT_ALPHABETICAL: u32 = 2;
+/// Foreground operation kind accepted by `yivacy_session_apply`.
+pub const YIVACY_SESSION_OP_EDIT_CHAR: u32 = 0;
+pub const YIVACY_SESSION_OP_EDIT_INSERT_TEXT: u32 = 1;
+pub const YIVACY_SESSION_OP_EDIT_BACKSPACE: u32 = 2;
+pub const YIVACY_SESSION_OP_EDIT_DELETE: u32 = 3;
+pub const YIVACY_SESSION_OP_EDIT_MOVE_CURSOR: u32 = 4;
+pub const YIVACY_SESSION_OP_CANCEL: u32 = 5;
+pub const YIVACY_SESSION_OP_RESET: u32 = 6;
+pub const YIVACY_SESSION_OP_REFRESH_CANDIDATES: u32 = 7;
+pub const YIVACY_SESSION_OP_COMMIT: u32 = 8;
+pub const YIVACY_SESSION_OP_COMMIT_TEXT: u32 = 9;
+pub const YIVACY_SESSION_OP_COMMIT_CANDIDATE: u32 = 10;
+pub const YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED: u32 = 11;
 
 /// Candidate action accepted by `yivacy_session_candidate_action`.
 pub const YIVACY_CANDIDATE_ACTION_BLOCK: u32 = 0;
 pub const YIVACY_CANDIDATE_ACTION_PIN: u32 = 1;
 pub const YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY: u32 = 4;
-
-/// Candidate override kind accepted by `yivacy_learning_store_set_override`.
-pub const YIVACY_CANDIDATE_OVERRIDE_BLOCKED: u32 = 1;
-pub const YIVACY_CANDIDATE_OVERRIDE_PINNED: u32 = 2;
+pub const YIVACY_CANDIDATE_ACTION_ADJUST_COUNT: u32 = 5;
 
 const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
 const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {
@@ -124,9 +125,18 @@ pub extern "C" fn yivacy_ffi_engine_version() -> *const c_char {
 
 pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {
     match catch_unwind(AssertUnwindSafe(op)) {
-        Ok(Ok(())) => YIVACY_OK,
-        Ok(Err(error)) => error.code().as_u32(),
-        Err(_) => ErrorCode::Internal.as_u32(),
+        Ok(Ok(())) => {
+            error::set_last_error(None);
+            YIVACY_OK
+        }
+        Ok(Err(err)) => {
+            error::set_last_error(Some(err));
+            err.code().as_u32()
+        }
+        Err(_) => {
+            error::set_last_error(Some(YivacyError::new(ErrorCode::Internal)));
+            ErrorCode::Internal.as_u32()
+        }
     }
 }
 

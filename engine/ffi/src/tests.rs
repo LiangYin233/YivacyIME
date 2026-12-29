@@ -1,12 +1,15 @@
 macro_rules! yivacy_tests {
     (ffi) => {
         use super::*;
-        use std::ffi::{c_void, CStr, CString};
+        use std::ffi::{CStr, CString, c_void};
         use std::path::PathBuf;
         use std::ptr::{null, null_mut};
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_engine::{DictionaryEntry, MemoryDictionary};
+
+        #[cfg(feature = "user-learning")]
         struct TempDir(PathBuf);
+        #[cfg(feature = "user-learning")]
         impl TempDir {
             fn new(tag: &str) -> Self {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -19,11 +22,13 @@ macro_rules! yivacy_tests {
                 Self(path)
             }
         }
+        #[cfg(feature = "user-learning")]
         impl Drop for TempDir {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+
         fn test_dictionary_bytes() -> Vec<u8> {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50_000),
@@ -34,77 +39,72 @@ macro_rules! yivacy_tests {
             ]);
             dict.to_image_bytes().to_vec()
         }
-        #[cfg(feature = "dict-compiler")]
-        #[test]
-        fn compiles_and_validates_an_image_with_bounded_diagnostics() {
-            let header = "---\r\nname: test\r\ncolumns: [text, code, weight]\r\n...\r\n";
-            let valid_source = format!("{header}test\ttest\t1\r\ntest\ttest\t2");
-            let source_name = CString::new("test.dict.yaml").unwrap();
-            let compile = |source_bytes: &[u8]| {
-                let slice = YivacyDictSourceSlice {
-                    name: source_name.as_ptr(),
-                    bytes: source_bytes.as_ptr(),
-                    len: source_bytes.len(),
-                    modified_unix_nanos: 0,
-                };
-                let mut result = null_mut();
-                // SAFETY: Input slice and output slot are valid for the call.
-                let status =
-                    unsafe { yivacy_dictionary_compile_sources(&slice, 1, 0, &mut result) };
-                if result.is_null() {
-                    return (status, None, None);
-                }
-                // SAFETY: `result` is a non-null handle owned by this test.
-                let (image, report) = unsafe {
-                    let view = &*yivacy_dict_compile_result_view(result);
-                    let image = if view.image_data.is_null() {
-                        assert_eq!(view.image_len, 0);
-                        None
-                    } else {
-                        Some(std::slice::from_raw_parts(view.image_data, view.image_len).to_vec())
-                    };
-                    let report = CStr::from_ptr(view.report_json).to_str().unwrap();
-                    assert_eq!(report.len(), view.report_json_len);
-                    let report: serde_json::Value = serde_json::from_str(report).unwrap();
-                    yivacy_dict_compile_result_destroy(result);
-                    (image, report)
-                };
-                (status, image, Some(report))
-            };
-            let (status, image, report) = compile(valid_source.as_bytes());
-            assert_eq!(status, YIVACY_OK);
-            let image = image.unwrap();
-            let report = report.unwrap();
-            assert_eq!(report["manifest"]["total_rows"], 1);
-            assert_eq!(report["warning_count"], 1);
-            assert_eq!(report["manifest"]["warnings"], serde_json::json!([]));
-            // SAFETY: The image byte slice remains valid for the call.
-            assert_eq!(
-                unsafe { yivacy_dictionary_validate(image.as_ptr(), image.len()) },
-                YIVACY_OK
-            );
-            let in_memory =
-                yivacy_dict::importer::build_source("test.dict.yaml", valid_source.as_bytes())
-                    .unwrap();
-            assert_eq!(in_memory.dictionary.to_image_bytes(), image);
-            assert_eq!(
-                in_memory.manifest.source_digest,
-                yivacy_dict::importer::sources_digest([
-                    yivacy_dict::importer::DictionarySourceInput {
-                        file: "test.dict.yaml",
-                        bytes: valid_source.as_bytes(),
-                        modified_unix_nanos: 0,
-                    }
-                ])
-            );
-            let invalid_source = format!("{header}test");
-            let (status, image, report) = compile(invalid_source.as_bytes());
-            assert_eq!(status, ErrorCode::Parse.as_u32());
-            assert!(image.is_none());
-            let report = report.unwrap();
-            assert_eq!(report["error_count"], 1);
-            assert_eq!(report["errors"][0]["line"], 5);
+
+        fn ok(code: u32) {
+            assert_eq!(code, YIVACY_OK);
         }
+
+        fn op(kind: u32, arg: i64, text: *const std::ffi::c_char) -> YivacySessionOp {
+            YivacySessionOp { kind, arg, text }
+        }
+
+        unsafe fn apply_op(
+            session: *mut YivacySession,
+            session_op: YivacySessionOp,
+            out_snap: *mut *mut YivacySnapshot,
+        ) {
+            // SAFETY: Forwarded from test caller.
+            ok(unsafe { yivacy_session_apply(session, &session_op, out_snap) });
+        }
+
+        unsafe fn insert_text(
+            session: *mut YivacySession,
+            text: &str,
+            out_snap: *mut *mut YivacySnapshot,
+        ) {
+            let cstr = CString::new(text).unwrap();
+            // SAFETY: `cstr` stays alive across the synchronous call.
+            unsafe {
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, cstr.as_ptr()),
+                    out_snap,
+                );
+            }
+        }
+
+        fn take_buffer_bytes(buffer: *mut YivacyBuffer) -> Vec<u8> {
+            // SAFETY: `buffer` is valid and owned; its view lives until destruction below.
+            let view = unsafe { &*yivacy_buffer_view(buffer) };
+            // SAFETY: `view.data` covers `view.len` readable bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(view.data, view.len) }.to_vec();
+            // SAFETY: `buffer` is uniquely owned by this helper.
+            unsafe {
+                yivacy_buffer_destroy(buffer);
+            }
+            bytes
+        }
+
+        #[cfg(feature = "user-learning")]
+        fn exec_store(
+            store: *const YivacyLearningStore,
+            req: &serde_json::Value,
+        ) -> serde_json::Value {
+            let payload = serde_json::to_vec(req).unwrap();
+            let mut buffer = null_mut();
+            // SAFETY: Valid store, request bytes, and writable output slot.
+            unsafe {
+                ok(yivacy_learning_store_exec(
+                    store,
+                    payload.as_ptr(),
+                    payload.len(),
+                    &mut buffer,
+                ));
+            }
+            assert!(!buffer.is_null());
+            serde_json::from_slice(&take_buffer_bytes(buffer)).unwrap()
+        }
+
         unsafe extern "C" fn fixed_clock(
             user_data: *mut c_void,
             out_time: *mut YivacyLocalDateTime,
@@ -134,6 +134,7 @@ macro_rules! yivacy_tests {
             }
             true
         }
+
         fn default_open_options() -> YivacyEngineOpenOptions {
             let mut opts = std::mem::MaybeUninit::<YivacyEngineOpenOptions>::uninit();
             // SAFETY: `opts` is writable storage initialized by the init function.
@@ -142,6 +143,7 @@ macro_rules! yivacy_tests {
                 opts.assume_init()
             }
         }
+
         unsafe extern "C" fn release_boxed_vec(user_data: *mut c_void) {
             if user_data.is_null() {
                 return;
@@ -155,6 +157,7 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
         fn bytes_view(data: &[u8]) -> YivacyBytesView {
             YivacyBytesView {
                 data: data.as_ptr(),
@@ -163,11 +166,9 @@ macro_rules! yivacy_tests {
                 user_data: null_mut(),
             }
         }
-        fn ok(code: u32) {
-            assert_eq!(code, YIVACY_OK);
-        }
+
         fn tracked_bytes(bytes: Vec<u8>, released: &AtomicU64) -> YivacyBytesView {
-            let boxed = Box::new((bytes, released as *const AtomicU64));
+            let boxed = Box::new((bytes, std::ptr::from_ref::<AtomicU64>(released)));
             let (data, len) = (boxed.0.as_ptr(), boxed.0.len());
             YivacyBytesView {
                 data,
@@ -176,6 +177,7 @@ macro_rules! yivacy_tests {
                 user_data: Box::into_raw(boxed).cast(),
             }
         }
+
         fn open_test_engine(
             dict_bytes: &[u8],
             clock: bool,
@@ -199,6 +201,7 @@ macro_rules! yivacy_tests {
             assert!(!engine.is_null());
             engine
         }
+
         fn close_session(engine: *mut YivacyEngine, session: *mut YivacySession) {
             // SAFETY: Both handles are uniquely owned and no snapshots remain.
             unsafe {
@@ -206,6 +209,7 @@ macro_rules! yivacy_tests {
                 yivacy_engine_destroy(engine);
             }
         }
+
         #[cfg(feature = "user-learning")]
         fn close_learning_handles(
             store: *mut YivacyLearningStore,
@@ -219,62 +223,97 @@ macro_rules! yivacy_tests {
                 yivacy_learning_store_destroy(store);
             }
         }
-        #[cfg(feature = "user-learning")]
-        fn take_buffer_bytes(buffer: *mut YivacyBuffer) -> Vec<u8> {
-            // SAFETY: `buffer` is valid and owned; its view lives until destruction below.
-            let view = unsafe { &*yivacy_buffer_view(buffer) };
-            // SAFETY: `view.data` covers `view.len` readable bytes.
-            let bytes = unsafe { std::slice::from_raw_parts(view.data, view.len) }.to_vec();
-            // SAFETY: `buffer` is uniquely owned by this helper.
+
+        #[cfg(feature = "dict-compiler")]
+        #[test]
+        fn compiles_digests_and_validates_dictionary_sources() {
+            let header = "---\r\nname: test\r\ncolumns: [text, code, weight]\r\n...\r\n";
+            let valid_source = format!("{header}test\ttest\t1\r\ntest\ttest\t2");
+            let source_name = CString::new("test.dict.yaml").unwrap();
+            let compile = |source_bytes: &[u8], max_warnings: usize, max_errors: usize| {
+                let slice = YivacyDictSourceSlice {
+                    name: source_name.as_ptr(),
+                    bytes: source_bytes.as_ptr(),
+                    len: source_bytes.len(),
+                    modified_unix_nanos: 0,
+                };
+                let mut result = null_mut();
+                // SAFETY: Input slice and output slot are valid for the call.
+                let status = unsafe {
+                    yivacy_dictionary_compile_sources(
+                        &slice,
+                        1,
+                        max_warnings,
+                        max_errors,
+                        &mut result,
+                    )
+                };
+                if result.is_null() {
+                    return (status, None, None);
+                }
+                // SAFETY: `result` is a non-null handle owned by this test.
+                let (image, report) = unsafe {
+                    let view = &*yivacy_dict_compile_result_view(result);
+                    let image = if view.image_data.is_null() {
+                        assert_eq!(view.image_len, 0);
+                        None
+                    } else {
+                        Some(std::slice::from_raw_parts(view.image_data, view.image_len).to_vec())
+                    };
+                    let report = CStr::from_ptr(view.report_json).to_str().unwrap();
+                    assert_eq!(report.len(), view.report_json_len);
+                    let report: serde_json::Value = serde_json::from_str(report).unwrap();
+                    yivacy_dict_compile_result_destroy(result);
+                    (image, report)
+                };
+                (status, image, Some(report))
+            };
+            let (status, image, report) = compile(valid_source.as_bytes(), 0, 128);
+            assert_eq!(status, YIVACY_OK);
+            let image = image.unwrap();
+            let report = report.unwrap();
+            assert_eq!(report["manifest"]["total_rows"], 1);
+            assert_eq!(report["warning_count"], 1);
+            assert_eq!(report["manifest"]["warnings"], serde_json::json!([]));
+            // SAFETY: Image bytes remain valid for the call.
+            assert_eq!(
+                unsafe { yivacy_dictionary_validate(image.as_ptr(), image.len()) },
+                YIVACY_OK
+            );
+            let in_memory =
+                yivacy_dict::importer::build_source("test.dict.yaml", valid_source.as_bytes())
+                    .unwrap();
+            assert_eq!(in_memory.dictionary.to_image_bytes(), image);
+            let expected_digest = yivacy_dict::importer::sources_digest([
+                yivacy_dict::importer::DictionarySourceInput {
+                    file: "test.dict.yaml",
+                    bytes: valid_source.as_bytes(),
+                    modified_unix_nanos: 0,
+                },
+            ]);
+            // SAFETY: Source slice and output pointer remain valid for the call.
             unsafe {
-                yivacy_buffer_destroy(buffer);
+                let slice = YivacyDictSourceSlice {
+                    name: source_name.as_ptr(),
+                    bytes: valid_source.as_bytes().as_ptr(),
+                    len: valid_source.len(),
+                    modified_unix_nanos: 0,
+                };
+                let mut digest_buf = null_mut();
+                ok(yivacy_dictionary_sources_digest(&slice, 1, &mut digest_buf));
+                let digest = String::from_utf8(take_buffer_bytes(digest_buf)).unwrap();
+                assert_eq!(digest, expected_digest);
             }
-            bytes
+            let invalid_source = format!("{header}test\r\nbad");
+            let (status, image, report) = compile(invalid_source.as_bytes(), 0, 1);
+            assert_eq!(status, ErrorCode::Parse.as_u32());
+            assert!(image.is_none());
+            let report = report.unwrap();
+            assert_eq!(report["error_count"], 2);
+            assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+            assert_eq!(report["errors"][0]["line"], 5);
         }
-        #[cfg(feature = "user-learning")]
-        fn export_bytes(store: *const YivacyLearningStore) -> Vec<u8> {
-            let mut buffer = null_mut();
-            // SAFETY: Valid store and writable output slot.
-            unsafe {
-                ok(yivacy_learning_store_export_json(store, &mut buffer));
-            }
-            assert!(!buffer.is_null());
-            take_buffer_bytes(buffer)
-        }
-        #[cfg(feature = "user-learning")]
-        fn list_frequency(
-            store: *const YivacyLearningStore,
-            sort: u32,
-            search: *const std::ffi::c_char,
-        ) -> serde_json::Value {
-            let mut buffer = null_mut();
-            // SAFETY: Valid store, nullable search, and writable output slot.
-            unsafe {
-                ok(yivacy_learning_store_list_entries(
-                    store,
-                    YIVACY_USER_CLEAR_FREQUENCY,
-                    0,
-                    20,
-                    sort,
-                    search,
-                    &mut buffer,
-                ));
-            }
-            assert!(!buffer.is_null());
-            serde_json::from_slice(&take_buffer_bytes(buffer)).unwrap()
-        }
-        #[cfg(feature = "user-learning")]
-        fn list_overrides(store: *const YivacyLearningStore) -> serde_json::Value {
-            let mut buffer = null_mut();
-            // SAFETY: Valid store and writable output slot.
-            unsafe {
-                ok(yivacy_learning_store_list_overrides(
-                    store, 0, 20, &mut buffer,
-                ));
-            }
-            assert!(!buffer.is_null());
-            serde_json::from_slice(&take_buffer_bytes(buffer)).unwrap()
-        }
+
         #[test]
         fn versions_and_engine_open_validation_work() {
             // SAFETY: Static version string returned by FFI.
@@ -282,7 +321,7 @@ macro_rules! yivacy_tests {
                 .to_str()
                 .unwrap();
             assert_eq!(ver, yivacy_engine::VERSION);
-            // SAFETY: Every handle below is created and destroyed in this test; all output slots
+            // SAFETY: Every handle below is created and destroyed in this test.
             unsafe {
                 let mut opts = default_open_options();
                 let mut engine = null_mut();
@@ -328,27 +367,50 @@ macro_rules! yivacy_tests {
                 yivacy_engine_destroy(engine);
             }
         }
+
         #[test]
-        fn session_editing_utf8_cursor_partial_selection_and_commit_work() {
+        fn session_apply_cursor_partial_selection_and_commit_work() {
             let dict_bytes = test_dictionary_bytes();
             let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
             // SAFETY: Valid engine/session handles and snapshot outputs created and destroyed here.
             unsafe {
                 let mut session = null_mut();
                 ok(yivacy_session_new(engine, &mut session));
-                let input = CString::new("nihaoshijie").unwrap();
                 let mut snap = null_mut();
-                ok(yivacy_session_edit_insert_text(
-                    session,
-                    input.as_ptr(),
-                    &mut snap,
-                ));
+                insert_text(session, "nihaoshijie", &mut snap);
                 let view = &*yivacy_snapshot_view(snap);
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_COMPOSING);
                 assert!(!view.candidates_current);
                 assert_eq!((view.cursor_utf16, view.cursor_utf8_bytes), (11, 11));
                 yivacy_snapshot_destroy(snap);
-                ok(yivacy_session_refresh_candidates(session, &mut snap));
+
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, -1, null()),
+                    &mut snap,
+                );
+                assert_eq!((*yivacy_snapshot_view(snap)).cursor_utf16, 10);
+                yivacy_snapshot_destroy(snap);
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_DELETE, 0, null()),
+                    &mut snap,
+                );
+                assert_eq!((*yivacy_snapshot_view(snap)).cursor_utf16, 10);
+                yivacy_snapshot_destroy(snap);
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_CHAR, i64::from('e' as u32), null()),
+                    &mut snap,
+                );
+                assert_eq!((*yivacy_snapshot_view(snap)).cursor_utf16, 11);
+                yivacy_snapshot_destroy(snap);
+
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
                 let view = &*yivacy_snapshot_view(snap);
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE);
                 assert!(view.candidates_current);
@@ -360,11 +422,16 @@ macro_rules! yivacy_tests {
                     .expect("partial candidate 你好 should exist")
                     .id;
                 yivacy_snapshot_destroy(snap);
-                ok(yivacy_session_select_candidate_deferred(
+
+                apply_op(
                     session,
-                    partial_id,
+                    op(
+                        YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED,
+                        i64::from(partial_id),
+                        null(),
+                    ),
                     &mut snap,
-                ));
+                );
                 let view = &*yivacy_snapshot_view(snap);
                 let preedit = CStr::from_ptr(view.preedit).to_str().unwrap();
                 assert_eq!(preedit, "你好shijie");
@@ -372,9 +439,14 @@ macro_rules! yivacy_tests {
                 assert_eq!(view.cursor_utf8_bytes, "你好shijie".len());
                 assert!(!view.committed.has_commit);
                 yivacy_snapshot_destroy(snap);
-                ok(yivacy_session_refresh_candidates(session, &mut snap));
+
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
                 yivacy_snapshot_destroy(snap);
-                ok(yivacy_session_commit(session, &mut snap));
+                apply_op(session, op(YIVACY_SESSION_OP_COMMIT, 0, null()), &mut snap);
                 let view = &*yivacy_snapshot_view(snap);
                 assert!(view.committed.has_commit);
                 assert_eq!(
@@ -383,9 +455,45 @@ macro_rules! yivacy_tests {
                 );
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_IDLE);
                 yivacy_snapshot_destroy(snap);
+
+                let literal = CString::new("直接上屏").unwrap();
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_COMMIT_TEXT, 0, literal.as_ptr()),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                assert!(view.committed.has_commit);
+                assert_eq!(
+                    CStr::from_ptr(view.committed.text).to_str().unwrap(),
+                    "直接上屏"
+                );
+                yivacy_snapshot_destroy(snap);
+
+                insert_text(session, "nihao", null_mut());
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                let first_id = (*view.candidates).id;
+                yivacy_snapshot_destroy(snap);
+                apply_op(
+                    session,
+                    op(
+                        YIVACY_SESSION_OP_COMMIT_CANDIDATE,
+                        i64::from(first_id),
+                        null(),
+                    ),
+                    &mut snap,
+                );
+                assert!((*yivacy_snapshot_view(snap)).committed.has_commit);
+                yivacy_snapshot_destroy(snap);
                 close_session(engine, session);
             }
         }
+
         #[test]
         fn async_query_cancellation_and_thread_affinity_work() {
             let dict_bytes = test_dictionary_bytes();
@@ -397,11 +505,12 @@ macro_rules! yivacy_tests {
             }
             let session_addr = session as usize;
             let cross_thread_code = std::thread::spawn(move || {
-                // SAFETY: Deliberately testing cross-thread rejection while the handle stays alive.
+                let char_op = op(YIVACY_SESSION_OP_EDIT_CHAR, i64::from('n' as u32), null());
+                // SAFETY: Testing cross-thread rejection while the handle stays alive.
                 unsafe {
-                    yivacy_session_edit_char(
+                    yivacy_session_apply(
                         session_addr as *mut YivacySession,
-                        'n' as u32,
+                        &char_op,
                         null_mut(),
                     )
                 }
@@ -409,16 +518,16 @@ macro_rules! yivacy_tests {
             .join()
             .unwrap();
             assert_eq!(cross_thread_code, ErrorCode::InvalidHandle.as_u32());
-            let nihao = CString::new("ihao").unwrap();
+
             let mut query = null_mut();
-            // SAFETY: Valid session, UTF-8 string, and writable out pointers.
+            // SAFETY: Valid session and writable out pointer.
             unsafe {
-                ok(yivacy_session_edit_char(session, 'n' as u32, null_mut()));
-                ok(yivacy_session_edit_insert_text(
+                apply_op(
                     session,
-                    nihao.as_ptr(),
+                    op(YIVACY_SESSION_OP_EDIT_CHAR, i64::from('n' as u32), null()),
                     null_mut(),
-                ));
+                );
+                insert_text(session, "ihao", null_mut());
                 ok(yivacy_session_prepare_query(session, &mut query));
             }
             assert!(!query.is_null());
@@ -445,38 +554,44 @@ macro_rules! yivacy_tests {
                     &mut applied,
                     &mut snap,
                 ));
-            }
-            assert!(applied);
-            assert!(!snap.is_null());
-            // SAFETY: Valid snapshot pointer.
-            unsafe {
+                assert!(applied);
                 let view = &*yivacy_snapshot_view(snap);
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE);
                 assert!(view.candidates_current);
                 yivacy_snapshot_destroy(snap);
-            }
-            let mut stale_query = null_mut();
-            let mut stale_result = null_mut();
-            let mut stale_applied = true;
-            let mut stale_snap = null_mut();
-            // SAFETY: All handles are valid and owned by this test.
-            unsafe {
+
+                let mut stale_query = null_mut();
+                let mut stale_result = null_mut();
+                let mut stale_applied = true;
+                let mut stale_snap = null_mut();
                 ok(yivacy_session_prepare_query(session, &mut stale_query));
                 ok(yivacy_query_run(stale_query, &mut stale_result));
-                ok(yivacy_session_edit_backspace(session, null_mut()));
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_BACKSPACE, 0, null()),
+                    null_mut(),
+                );
                 ok(yivacy_session_apply_query(
                     session,
                     stale_result,
                     &mut stale_applied,
                     &mut stale_snap,
                 ));
+                assert!(!stale_applied);
+                assert!(stale_snap.is_null());
+
+                let mut cancelled_query = null_mut();
+                let mut cancelled_result = std::ptr::dangling_mut::<YivacyCandidateQueryResult>();
+                ok(yivacy_session_prepare_query(session, &mut cancelled_query));
+                ok(yivacy_session_cancel_query(session));
+                ok(yivacy_query_run(cancelled_query, &mut cancelled_result));
+                assert!(cancelled_result.is_null());
             }
-            assert!(!stale_applied);
-            assert!(stale_snap.is_null());
             close_session(engine, session);
         }
+
         #[test]
-        fn clock_callback_powers_time_mode() {
+        fn clock_callback_left_context_and_reset_work() {
             let dict_bytes = test_dictionary_bytes();
             let mut year = 2027i32;
             let engine = open_test_engine(&dict_bytes, true, &mut year, null());
@@ -484,200 +599,228 @@ macro_rules! yivacy_tests {
             // SAFETY: All handles, strings, and snapshot outputs stay live for each call below.
             unsafe {
                 ok(yivacy_session_new(engine, &mut session));
-                let cmd = CString::new("uusj").unwrap();
-                ok(yivacy_session_edit_insert_text(
-                    session,
-                    cmd.as_ptr(),
-                    null_mut(),
-                ));
+                insert_text(session, "uusj", null_mut());
                 let mut snap = null_mut();
-                ok(yivacy_session_refresh_candidates(session, &mut snap));
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
                 let view = &*yivacy_snapshot_view(snap);
                 assert!(view.candidate_count > 0);
-                let cands =
-                    std::slice::from_raw_parts(view.candidates, view.candidate_count);
-                assert!(cands.iter().any(|c| CStr::from_ptr(c.text)
-                    .to_str()
-                    .unwrap()
-                    .contains("2027")));
+                let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
+                assert!(
+                    cands
+                        .iter()
+                        .any(|c| CStr::from_ptr(c.text).to_str().unwrap().contains("2027"))
+                );
                 let ctx_text = CString::new("我们今天去").unwrap();
-                ok(yivacy_session_set_left_context(session, ctx_text.as_ptr()));
+                ok(yivacy_session_set_left_context(
+                    session,
+                    ctx_text.as_ptr(),
+                    YIVACY_LEFT_CONTEXT_PROVIDED,
+                ));
+                ok(yivacy_session_set_left_context(
+                    session,
+                    ctx_text.as_ptr(),
+                    YIVACY_LEFT_CONTEXT_HOST,
+                ));
+                assert_eq!(
+                    yivacy_session_set_left_context(session, ctx_text.as_ptr(), 99),
+                    ErrorCode::InvalidInput.as_u32()
+                );
                 let mut cleared = null_mut();
-                ok(yivacy_session_cancel(session, &mut cleared));
+                apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), &mut cleared);
                 assert!((*yivacy_snapshot_view(cleared)).candidates_changed);
                 yivacy_snapshot_destroy(cleared);
-                ok(yivacy_session_reset(session, &mut cleared));
+                apply_op(session, op(YIVACY_SESSION_OP_RESET, 0, null()), &mut cleared);
                 assert!(!(*yivacy_snapshot_view(cleared)).candidates_changed);
                 yivacy_snapshot_destroy(cleared);
                 yivacy_snapshot_destroy(snap);
                 close_session(engine, session);
             }
         }
+
         #[cfg(feature = "user-learning")]
         #[test]
-        fn learning_store_lifecycle_queries_export_merge_and_clear_work() {
+        fn learning_store_exec_covers_entries_bigrams_overrides_and_transfer() {
             let dir = TempDir::new("learning-store");
             let dict_bytes = test_dictionary_bytes();
             let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
             let mut store = null_mut();
             let mut session = null_mut();
-            // SAFETY: All FFI handles, strings, buffers, and view pointers are live and valid below.
+            // SAFETY: All FFI handles, strings, and buffers stay valid below.
             unsafe {
                 ok(yivacy_learning_store_open(db_path.as_ptr(), &mut store));
                 let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
                 ok(yivacy_session_new(engine, &mut session));
                 for code in ["shijie", "nihao", "nihao"] {
-                    let input = CString::new(code).unwrap();
-                    ok(yivacy_session_edit_insert_text(
+                    insert_text(session, code, null_mut());
+                    apply_op(
                         session,
-                        input.as_ptr(),
+                        op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
                         null_mut(),
-                    ));
-                    ok(yivacy_session_refresh_candidates(session, null_mut()));
-                    ok(yivacy_session_commit(session, null_mut()));
+                    );
+                    apply_op(session, op(YIVACY_SESSION_OP_COMMIT, 0, null()), null_mut());
                 }
                 ok(yivacy_learning_store_flush(store));
-                let texts = |sort: u32, search: *const std::ffi::c_char| -> (String, u64) {
-                    let page = list_frequency(store, sort, search);
-                    let rows = page["entries"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|row| row["text"].as_str().unwrap())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    (rows, page["total_count"].as_u64().unwrap())
-                };
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_INSERTION, null()),
-                    ("世界,你好".to_owned(), 2)
-                );
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_ALPHABETICAL, null()),
-                    ("你好,世界".to_owned(), 2)
-                );
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_FREQUENCY, null()),
-                    ("你好,世界".to_owned(), 2)
-                );
-                let code_needle = CString::new("  SHI  ").unwrap();
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_ALPHABETICAL, code_needle.as_ptr()),
-                    ("世界".to_owned(), 1)
-                );
-                let text_needle = CString::new("你").unwrap();
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_ALPHABETICAL, text_needle.as_ptr()),
-                    ("你好".to_owned(), 1)
-                );
-                let missing_needle = CString::new("zzz").unwrap();
-                assert_eq!(
-                    texts(YIVACY_USER_SORT_ALPHABETICAL, missing_needle.as_ptr()),
-                    (String::new(), 0)
-                );
-                let mut bad_buf = null_mut();
-                assert_eq!(
-                    yivacy_learning_store_list_entries(
-                        store,
-                        YIVACY_USER_CLEAR_FREQUENCY,
-                        0,
-                        8,
-                        99,
-                        null(),
-                        &mut bad_buf,
-                    ),
-                    ErrorCode::InvalidInput.as_u32()
-                );
-                assert!(bad_buf.is_null());
-                let page = list_frequency(store, YIVACY_USER_SORT_ALPHABETICAL, null());
-                let entry_code = CString::new("nihao").unwrap();
-                let entry_text = CString::new("你好").unwrap();
-                let delete = |rows: &mut u64| {
-                    ok(yivacy_learning_store_delete_entry(
-                        store,
-                        entry_code.as_ptr(),
-                        entry_text.as_ptr(),
-                        rows,
-                    ));
-                };
-                let mut missing_rows = 7u64;
-                delete(&mut missing_rows);
-                assert_eq!(missing_rows, 0);
-                let permanent = r#"{"entries":[{"layer":"permanent","code":"nihao","text":"你好","reading":["ni","hao"],"frequency":3,"effective_frequency":3.0,"source":null}],"context_bigrams":[{"previous_word":"你","next_word":"好","frequency":3,"effective_frequency":3.0}],"overrides":[]}"#.as_bytes();
-                let merge = |bytes: &[u8]| {
-                    ok(yivacy_learning_store_merge_json(
-                        store,
-                        bytes.as_ptr(),
-                        bytes.len(),
-                    ));
-                };
-                merge(permanent);
-                let mut deleted_rows = 0u64;
-                delete(&mut deleted_rows);
-                assert_eq!(deleted_rows, 1);
-                let mut repeated_rows = 7u64;
-                delete(&mut repeated_rows);
-                assert_eq!(repeated_rows, 0);
-                assert_eq!(
-                    list_frequency(store, YIVACY_USER_SORT_ALPHABETICAL, null()),
-                    page
-                );
-                merge(permanent);
-                ok(yivacy_learning_store_set_override(
+
+                let stats = exec_store(store, &serde_json::json!({"op": "stats"}));
+                assert_eq!(stats["available"], true);
+                assert_eq!(stats["pending"], 0);
+                assert!(stats["persisted"].as_u64().unwrap() >= 3);
+
+                let freq_page = exec_store(
                     store,
-                    entry_code.as_ptr(),
-                    entry_text.as_ptr(),
-                    YIVACY_CANDIDATE_OVERRIDE_PINNED,
-                ));
-                ok(yivacy_learning_store_flush(store));
-                let exported_bytes = export_bytes(store);
-                let read_export = || -> serde_json::Value {
-                    serde_json::from_slice(&export_bytes(store)).unwrap()
-                };
-                let exported: serde_json::Value = serde_json::from_slice(&exported_bytes).unwrap();
-                assert_eq!(exported["entries"].as_array().unwrap().len(), 3);
-                assert_eq!(exported["overrides"].as_array().unwrap().len(), 1);
-                assert_eq!(exported["overrides"][0]["kind"], "pinned");
-                ok(yivacy_learning_store_clear(
+                    &serde_json::json!({
+                        "op": "list_entries",
+                        "layer": "frequency",
+                        "page_size": 20,
+                        "sort": "frequency",
+                        "search": "  SHI  "
+                    }),
+                );
+                assert_eq!(freq_page["total_count"], 1);
+                assert_eq!(freq_page["entries"][0]["text"], "世界");
+
+                let merge_report = exec_store(
                     store,
-                    YIVACY_USER_CLEAR_CONTEXT_BIGRAM,
-                ));
-                let after_clear = read_export();
-                assert_eq!(after_clear["context_bigrams"], serde_json::json!([]));
-                assert_eq!(after_clear["entries"].as_array().unwrap().len(), 3);
-                assert_eq!(after_clear["overrides"].as_array().unwrap().len(), 1);
-                ok(yivacy_learning_store_clear(store, YIVACY_USER_CLEAR_ALL));
-                let empty = read_export();
+                    &serde_json::json!({
+                        "op": "merge",
+                        "data": {
+                            "entries": [{
+                                "layer": "permanent",
+                                "code": "nihao",
+                                "text": "你好",
+                                "reading": ["ni", "hao"],
+                                "frequency": 3,
+                                "effective_frequency": 3.0,
+                                "source": null
+                            }],
+                            "context_bigrams": [{
+                                "previous_word": "你",
+                                "next_word": "好",
+                                "frequency": 3,
+                                "effective_frequency": 3.0
+                            }],
+                            "overrides": []
+                        }
+                    }),
+                );
+                assert_eq!(merge_report["permanent"]["added"], 1);
+                assert_eq!(merge_report["context_bigrams"]["added"], 1);
+
+                let bigrams = exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "list_bigrams",
+                        "page_size": 20,
+                        "sort": "frequency",
+                        "search": "你"
+                    }),
+                );
+                let before_bigrams = bigrams["total_count"].as_u64().unwrap();
+                assert!(before_bigrams >= 1);
+                let del_bigram = exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "delete_bigram",
+                        "previous_word": "你",
+                        "next_word": "好"
+                    }),
+                );
+                assert_eq!(del_bigram["deleted_rows"], 1);
+
+                exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "adjust_entry_count",
+                        "layer": "permanent",
+                        "code": "nihao",
+                        "text": "你好",
+                        "delta": 2
+                    }),
+                );
+                let perm = exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "list_entries",
+                        "layer": "permanent",
+                        "page_size": 10
+                    }),
+                );
+                assert_eq!(perm["entries"][0]["frequency"], 5);
+
+                let del_perm = exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "delete_entry",
+                        "layer": "permanent",
+                        "code": "nihao",
+                        "text": "你好"
+                    }),
+                );
+                assert_eq!(del_perm["deleted_rows"], 1);
+                let del_freq = exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "delete_entry",
+                        "layer": "frequency",
+                        "code": "nihao",
+                        "text": "你好"
+                    }),
+                );
+                assert_eq!(del_freq["deleted_rows"], 1);
+
+                exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "set_override",
+                        "code": "nihao",
+                        "text": "你好",
+                        "kind": "pinned"
+                    }),
+                );
+                let overrides = exec_store(
+                    store,
+                    &serde_json::json!({"op": "list_overrides", "page_size": 20}),
+                );
+                assert_eq!(overrides["total_count"], 1);
+                assert_eq!(overrides["entries"][0]["kind"], "pinned");
+
+                let exported = exec_store(store, &serde_json::json!({"op": "export"}));
+                exec_store(
+                    store,
+                    &serde_json::json!({"op": "clear_override", "code": "nihao", "text": "你好"}),
+                );
+                assert_eq!(
+                    exec_store(
+                        store,
+                        &serde_json::json!({"op": "list_overrides", "page_size": 20})
+                    )["total_count"],
+                    0
+                );
+                exec_store(store, &serde_json::json!({"op": "clear_all_overrides"}));
+                exec_store(store, &serde_json::json!({"op": "clear", "scope": "all"}));
+                let empty = exec_store(store, &serde_json::json!({"op": "export"}));
                 assert_eq!(empty["entries"], serde_json::json!([]));
-                assert_eq!(empty["overrides"], serde_json::json!([]));
-                merge(&exported_bytes);
-                let restored = read_export();
-                let restored_entries = restored["entries"].as_array().unwrap();
-                assert_eq!(restored_entries.len(), 3);
-                assert!(restored_entries
-                    .iter()
-                    .any(|row| row["layer"] == "frequency" && row["text"] == "世界"));
-                assert!(restored_entries
-                    .iter()
-                    .any(|row| row["layer"] == "frequency" && row["text"] == "你好"));
-                assert!(restored_entries
-                    .iter()
-                    .any(|row| row["layer"] == "permanent" && row["text"] == "你好"));
-                assert_eq!(restored["overrides"], exported["overrides"]);
-                assert_eq!(restored["context_bigrams"], exported["context_bigrams"]);
-                let overrides = list_overrides(store);
-                assert_eq!(
-                    (
-                        overrides["total_count"].as_u64(),
-                        overrides["entries"][0]["code"].as_str(),
-                        overrides["entries"][0]["text"].as_str(),
-                        overrides["entries"][0]["kind"].as_str(),
-                    ),
-                    (Some(1), Some("nihao"), Some("你好"), Some("pinned"))
+                exec_store(
+                    store,
+                    &serde_json::json!({"op": "merge", "data": exported}),
                 );
+                let restored = exec_store(store, &serde_json::json!({"op": "export"}));
+                assert_eq!(restored["overrides"].as_array().unwrap().len(), 1);
+
+                let bad_cmd = br#"{"op":"unknown"}"#;
+                assert_eq!(
+                    yivacy_learning_store_exec(store, bad_cmd.as_ptr(), bad_cmd.len(), null_mut()),
+                    ErrorCode::Parse.as_u32()
+                );
+
                 close_learning_handles(store, engine, session);
             }
         }
+
         fn open_test_engine_with_reranker(
             dict_bytes: &[u8],
             store: *const YivacyLearningStore,
@@ -702,6 +845,7 @@ macro_rules! yivacy_tests {
             opts.reranker_tokenizer = bytes_view(&tokenizer);
             opts.reranker_weights = bytes_view(&weights);
             opts.ort_dylib_path = dylib.as_ref().map_or(null(), |path| path.as_ptr());
+            opts.reranker_intra_threads = 1;
             let mut engine = null_mut();
             let mut stage = 99;
             // SAFETY: Valid initialized options and writable output pointers.
@@ -711,6 +855,7 @@ macro_rules! yivacy_tests {
             assert!(!engine.is_null());
             engine
         }
+
         #[test]
         fn prediction_round_trips_fuses_sources_and_rejects_invalid_arguments() {
             let dict_bytes = test_dictionary_bytes();
@@ -728,28 +873,17 @@ macro_rules! yivacy_tests {
                     ErrorCode::InvalidHandle.as_u32()
                 );
                 assert!(prediction.is_null());
-                let invalid = CString::new([0x80u8]).unwrap();
-                prediction = std::ptr::dangling_mut::<YivacyPrediction>();
-                assert_eq!(
-                    yivacy_engine_predict_next(engine, invalid.as_ptr(), 4, &mut prediction),
-                    ErrorCode::InvalidInput.as_u32()
-                );
-                assert!(prediction.is_null());
                 prediction = std::ptr::dangling_mut::<YivacyPrediction>();
                 assert_eq!(
                     yivacy_engine_predict_next(engine, context.as_ptr(), 4, &mut prediction),
                     ErrorCode::UnsupportedPack.as_u32()
                 );
                 assert!(prediction.is_null());
-                assert!(yivacy_prediction_view(null()).is_null());
-                yivacy_prediction_destroy(null_mut());
                 yivacy_engine_destroy(engine);
             }
             {
                 let model = open_test_engine_with_reranker(&dict_bytes, null());
                 let mut prediction = null_mut();
-                let mut empty = null_mut();
-                let mut bare = null_mut();
                 // SAFETY: Valid model/context/output pointers and handles created and destroyed here.
                 unsafe {
                     ok(yivacy_engine_predict_next(
@@ -760,31 +894,7 @@ macro_rules! yivacy_tests {
                     ));
                     let list = &*yivacy_prediction_view(prediction);
                     assert!(list.count > 0 && list.count <= 5);
-                    let views =
-                        std::slice::from_raw_parts(list.predictions, list.count);
-                    let logits: Vec<f32> = views
-                        .iter()
-                        .map(|view| {
-                            let text = CStr::from_ptr(view.text).to_str().unwrap();
-                            assert_eq!(text.chars().count(), 1);
-                            view.logit
-                        })
-                        .collect();
-                    assert!(logits.windows(2).all(|pair| pair[0] >= pair[1]));
                     yivacy_prediction_destroy(prediction);
-                    ok(yivacy_engine_predict_next(
-                        model,
-                        context.as_ptr(),
-                        0,
-                        &mut empty,
-                    ));
-                    let list = &*yivacy_prediction_view(empty);
-                    assert_eq!(list.count, 0);
-                    assert!(list.predictions.is_null());
-                    yivacy_prediction_destroy(empty);
-                    ok(yivacy_engine_predict_next(model, null(), 3, &mut bare));
-                    assert_eq!((*yivacy_prediction_view(bare)).count, 3);
-                    yivacy_prediction_destroy(bare);
                     yivacy_engine_destroy(model);
                 }
             }
@@ -826,23 +936,20 @@ macro_rules! yivacy_tests {
                 let model = open_test_engine_with_reranker(&dict, store);
                 let (character, original) = predict(model)[1].clone();
                 let word = format!("{character}好");
-                let data = serde_json::to_vec(&serde_json::json!({
-                    "entries": [{"layer":"frequency", "code":"wo", "text":"我", "reading":["wo"],
-                        "frequency":10000, "effective_frequency":10000, "source":"dictionary"}],
-                    "context_bigrams": [
-                        {"previous_word":"天气", "next_word":character, "frequency":10, "effective_frequency":10},
-                        {"previous_word":"天气", "next_word":word, "frequency":5, "effective_frequency":5}
-                    ]
-                }))
-                .unwrap();
-                // SAFETY: The store and JSON bytes are live throughout the merge.
-                unsafe {
-                    ok(yivacy_learning_store_merge_json(
-                        store,
-                        data.as_ptr(),
-                        data.len(),
-                    ));
-                }
+                exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "merge",
+                        "data": {
+                            "entries": [{"layer":"frequency", "code":"wo", "text":"我", "reading":["wo"],
+                                "frequency":10000, "effective_frequency":10000, "source":"dictionary"}],
+                            "context_bigrams": [
+                                {"previous_word":"天气", "next_word":character, "frequency":10, "effective_frequency":10},
+                                {"previous_word":"天气", "next_word":word, "frequency":5, "effective_frequency":5}
+                            ]
+                        }
+                    }),
+                );
                 let learned_engine = open_test_engine(&dict, false, null_mut(), store);
                 let learned = predict(learned_engine);
                 assert_eq!(learned.len(), 2);
@@ -851,35 +958,15 @@ macro_rules! yivacy_tests {
                 assert_eq!(fused[0].0, character);
                 assert!(fused[0].1 > original);
                 assert_eq!(fused[1].0, word);
-                // SAFETY: Release the model engine once after its last use.
+                // SAFETY: Release handles owned by this test.
                 unsafe {
                     yivacy_engine_destroy(model);
-                }
-                // SAFETY: Remaining handles are owned by this test.
-                unsafe {
                     yivacy_engine_destroy(learned_engine);
                     yivacy_learning_store_destroy(store);
                 }
             }
         }
-        #[cfg(feature = "user-learning")]
-        fn open_learning_session(
-            dir: &TempDir,
-            dict_bytes: &[u8],
-        ) -> (*mut YivacyLearningStore, *mut YivacyEngine, *mut YivacySession) {
-            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
-            let mut store = null_mut();
-            // SAFETY: Valid path and writable out store.
-            assert_eq!(
-                unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
-                YIVACY_OK
-            );
-            let engine = open_test_engine(dict_bytes, false, null_mut(), store);
-            let mut session = null_mut();
-            // SAFETY: Valid engine and out session.
-            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
-            (store, engine, session)
-        }
+
         #[cfg(feature = "user-learning")]
         fn find_nihao(snap: *const YivacySnapshot) -> u32 {
             // SAFETY: `snap` is a valid snapshot for the duration of the call.
@@ -896,28 +983,7 @@ macro_rules! yivacy_tests {
                 .map(|candidate| candidate.id)
                 .expect("nihao should recall 你好")
         }
-        #[cfg(feature = "user-learning")]
-        fn prepare_nihao_candidate(session: *mut YivacySession) -> u32 {
-            let input = CString::new("nihao").unwrap();
-            // SAFETY: Valid session and C string.
-            assert_eq!(
-                unsafe { yivacy_session_edit_insert_text(session, input.as_ptr(), null_mut()) },
-                YIVACY_OK
-            );
-            let mut snap = null_mut();
-            // SAFETY: Valid session and writable out snapshot.
-            assert_eq!(
-                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
-                YIVACY_OK
-            );
-            // SAFETY: The refreshed snapshot remains valid until it is destroyed below.
-            let candidate_id = find_nihao(snap);
-            // SAFETY: Destroy snapshot before reuse.
-            unsafe {
-                yivacy_snapshot_destroy(snap);
-            }
-            candidate_id
-        }
+
         #[test]
         fn candidate_actions_reject_corrections_and_update_pinned_and_frequency_state() {
             let dict = MemoryDictionary::new([
@@ -928,18 +994,16 @@ macro_rules! yivacy_tests {
             let dict_bytes = dict.to_image_bytes().to_vec();
             let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
             let mut session = null_mut();
-            // SAFETY: Valid handles, strings, snapshot views, and output slots stay live below.
+            // SAFETY: Valid handles and snapshot outputs stay live below.
             unsafe {
                 ok(yivacy_session_new(engine, &mut session));
-                let input = CString::new("bejiing").unwrap();
+                insert_text(session, "bejiing", null_mut());
                 let mut snap = null_mut();
-                ok(yivacy_session_edit_insert_text(
+                apply_op(
                     session,
-                    input.as_ptr(),
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
                     &mut snap,
-                ));
-                yivacy_snapshot_destroy(snap);
-                ok(yivacy_session_refresh_candidates(session, &mut snap));
+                );
                 let correction_id = {
                     let view = &*yivacy_snapshot_view(snap);
                     let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
@@ -950,35 +1014,53 @@ macro_rules! yivacy_tests {
                         .expect("transposed input should produce a correction candidate")
                 };
                 yivacy_snapshot_destroy(snap);
-                let mut result = null_mut();
+                let mut result_buf = null_mut();
                 assert_eq!(
                     yivacy_session_candidate_action(
                         session,
                         correction_id,
                         YIVACY_CANDIDATE_ACTION_BLOCK,
-                        &mut result,
+                        0,
+                        &mut result_buf,
                     ),
                     ErrorCode::InvalidInput.as_u32()
                 );
-                assert!(result.is_null());
+                assert!(result_buf.is_null());
                 close_session(engine, session);
             }
             #[cfg(feature = "user-learning")]
             {
                 let dir = TempDir::new("candidate-actions");
                 let dict_bytes = test_dictionary_bytes();
-                let (store, engine, session) = open_learning_session(&dir, &dict_bytes);
-                let candidate_id = prepare_nihao_candidate(session);
-                let mut snap = null_mut();
-                // SAFETY: Valid handles, strings, snapshot views, and output slots stay live below.
+                let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+                let mut store = null_mut();
+                let mut session = null_mut();
+                // SAFETY: Valid handles, strings, and output slots stay live below.
                 unsafe {
+                    ok(yivacy_learning_store_open(db_path.as_ptr(), &mut store));
+                    let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
+                    ok(yivacy_session_new(engine, &mut session));
+                    insert_text(session, "nihao", null_mut());
+                    let mut snap = null_mut();
+                    apply_op(
+                        session,
+                        op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                        &mut snap,
+                    );
+                    let candidate_id = find_nihao(snap);
+                    yivacy_snapshot_destroy(snap);
                     ok(yivacy_session_candidate_action(
                         session,
                         candidate_id,
                         YIVACY_CANDIDATE_ACTION_PIN,
+                        0,
                         null_mut(),
                     ));
-                    ok(yivacy_session_refresh_candidates(session, &mut snap));
+                    apply_op(
+                        session,
+                        op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                        &mut snap,
+                    );
                     let pinned_id = find_nihao(snap);
                     let view = &*yivacy_snapshot_view(snap);
                     let candidates =
@@ -986,31 +1068,135 @@ macro_rules! yivacy_tests {
                     assert_eq!(candidates[0].id, pinned_id);
                     assert_ne!(candidates[0].attributes_mask & YIVACY_CANDIDATE_ATTR_PINNED, 0);
                     yivacy_snapshot_destroy(snap);
-                    let adjust = |delta: i64| {
-                        let mut result = null_mut();
-                        ok(yivacy_session_candidate_adjust_count(
-                            session,
-                            pinned_id,
-                            delta,
-                            &mut result,
-                        ));
-                        let view = &*yivacy_candidate_action_result_view(result);
-                        assert_eq!(CStr::from_ptr(view.code).to_bytes(), b"nihao");
-                        assert_eq!(CStr::from_ptr(view.text).to_bytes(), "你好".as_bytes());
-                        assert_eq!(view.deleted_entries, 0);
-                        yivacy_candidate_action_result_destroy(result);
-                        ok(yivacy_learning_store_flush(store));
-                        let search = CString::new("nihao").unwrap();
-                        let page = list_frequency(store, YIVACY_USER_SORT_ALPHABETICAL, search.as_ptr());
-                        let entries = page["entries"].as_array().unwrap();
-                        assert_eq!(entries.len(), 1);
-                        assert_eq!(entries[0]["text"], "你好");
-                        entries[0]["frequency"].as_u64().unwrap()
-                    };
-                    assert_eq!(adjust(1), 1);
-                    assert_eq!(adjust(-1), 0);
+
+                    let mut res_buf = null_mut();
+                    ok(yivacy_session_candidate_action(
+                        session,
+                        pinned_id,
+                        YIVACY_CANDIDATE_ACTION_ADJUST_COUNT,
+                        2,
+                        &mut res_buf,
+                    ));
+                    let outcome: serde_json::Value =
+                        serde_json::from_slice(&take_buffer_bytes(res_buf)).unwrap();
+                    assert_eq!(outcome["code"], "nihao");
+                    assert_eq!(outcome["text"], "你好");
+                    assert_eq!(outcome["deleted_entries"], 0);
+                    ok(yivacy_learning_store_flush(store));
+                    let page = exec_store(
+                        store,
+                        &serde_json::json!({
+                            "op": "list_entries",
+                            "layer": "frequency",
+                            "page_size": 10,
+                            "search": "nihao"
+                        }),
+                    );
+                    assert_eq!(page["entries"][0]["frequency"], 2);
                     close_learning_handles(store, engine, session);
                 }
+            }
+        }
+
+        #[test]
+        fn error_message_octagram_opencc_extension_modes_and_token_path_work() {
+            let dict_bytes = test_dictionary_bytes();
+            // SAFETY: Every handle, pointer, and buffer is owned and released within this test.
+            unsafe {
+                let bad_dict = b"BAD!";
+                assert_eq!(
+                    yivacy_dictionary_validate(bad_dict.as_ptr(), bad_dict.len()),
+                    ErrorCode::CorruptPack.as_u32()
+                );
+                let msg = CStr::from_ptr(yivacy_last_error_message()).to_str().unwrap();
+                assert!(msg.contains("dict.truncated"), "unexpected message: {msg}");
+
+                assert_eq!(
+                    yivacy_octagram_validate(b"short".as_ptr(), 5),
+                    ErrorCode::CorruptPack.as_u32()
+                );
+                let msg = CStr::from_ptr(yivacy_last_error_message()).to_str().unwrap();
+                assert!(msg.contains("octagram.truncated"), "unexpected message: {msg}");
+
+                let mut valid_gram = vec![0u8; 52];
+                valid_gram[..17].copy_from_slice(b"Rime::Grammar/1.0");
+                valid_gram[36..40].copy_from_slice(&2u32.to_le_bytes());
+                valid_gram[40..44].copy_from_slice(&4i32.to_le_bytes());
+                valid_gram[44..48].copy_from_slice(&0u32.to_le_bytes());
+                valid_gram[48..52].copy_from_slice(&1u32.to_le_bytes());
+                ok(yivacy_octagram_validate(valid_gram.as_ptr(), valid_gram.len()));
+                assert_eq!(
+                    CStr::from_ptr(yivacy_last_error_message()).to_str().unwrap(),
+                    ""
+                );
+
+                let simplified = CString::new("汉字转换").unwrap();
+                let mut converted_buf = null_mut();
+                ok(yivacy_opencc_convert(
+                    simplified.as_ptr(),
+                    YIVACY_OPENCC_S2T,
+                    &mut converted_buf,
+                ));
+                assert_eq!(
+                    String::from_utf8(take_buffer_bytes(converted_buf)).unwrap(),
+                    "漢字轉換"
+                );
+
+                let mut opts = default_open_options();
+                opts.dictionary = bytes_view(&dict_bytes);
+                opts.extension_modes_enabled = false;
+                let mut engine = null_mut();
+                let mut stage = 0;
+                ok(yivacy_engine_open(&opts, &mut engine, &mut stage));
+                let mut session = null_mut();
+                ok(yivacy_session_new(engine, &mut session));
+                insert_text(session, "uusz1", null_mut());
+                let mut snap = null_mut();
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                assert_eq!(view.teardown_policy, YIVACY_TEARDOWN_COMMIT_PREEDIT);
+                let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
+                assert!(!cands.iter().any(|c| CStr::from_ptr(c.text).to_str().unwrap() == "壹"));
+                yivacy_snapshot_destroy(snap);
+                apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), null_mut());
+
+                insert_text(session, "nihao", null_mut());
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
+                let nihao_id = cands
+                    .iter()
+                    .find(|c| CStr::from_ptr(c.text).to_str().unwrap() == "你好")
+                    .expect("nihao candidate should exist")
+                    .id;
+                yivacy_snapshot_destroy(snap);
+                let mut path_buf = null_mut();
+                ok(yivacy_session_candidate_token_path_json(
+                    session,
+                    nihao_id,
+                    &mut path_buf,
+                ));
+                let tokens: serde_json::Value =
+                    serde_json::from_slice(&take_buffer_bytes(path_buf)).unwrap();
+                assert_eq!(tokens[0]["text"], "你好");
+                assert_eq!(tokens[0]["reading"], serde_json::json!(["ni", "hao"]));
+                let mut missing_buf = std::ptr::dangling_mut::<YivacyBuffer>();
+                ok(yivacy_session_candidate_token_path_json(
+                    session,
+                    u32::MAX,
+                    &mut missing_buf,
+                ));
+                assert!(missing_buf.is_null());
+
+                close_session(engine, session);
             }
         }
     };

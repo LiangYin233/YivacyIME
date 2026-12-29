@@ -12,7 +12,9 @@ pub const VERSION: &str = match option_env!("YIVACY_BUILD_VERSION") {
 };
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-pub use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
+pub use yivacy_extensions::{
+    ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy, convert_opencc,
+};
 pub use yivacy_lm::{NeuralReranker, OctagramModel, validate_octagram_bytes};
 
 mod candidates;

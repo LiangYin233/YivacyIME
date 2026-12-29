@@ -9,7 +9,7 @@ use crate::{
     YIVACY_SNAPSHOT_STATUS_IDLE, YIVACY_TEARDOWN_CANCEL_COMPOSITION,
     YIVACY_TEARDOWN_COMMIT_PREEDIT,
 };
-use std::ffi::{CString, c_char};
+use std::ffi::c_char;
 use std::ptr::null;
 use yivacy_engine::{
     CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus, TeardownPolicy,
@@ -76,16 +76,6 @@ fn push_sanitized_cstr(arena: &mut Vec<u8>, value: &str) -> usize {
     }
     arena.push(0);
     offset
-}
-
-pub(crate) fn to_cstring_lossy(value: &str) -> CString {
-    match CString::new(value) {
-        Ok(cstr) => cstr,
-        Err(_) => {
-            let sanitized: String = value.chars().filter(|&ch| ch != '\0').collect();
-            CString::new(sanitized).unwrap_or_default()
-        }
-    }
 }
 
 /// Converts a UTF-16 code-unit offset inside `text` to a UTF-8 byte offset.

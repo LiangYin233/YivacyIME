@@ -51,6 +51,7 @@ pub struct NeuralRerankerInputs {
     pub tokenizer_bytes: SharedResourceBytes,
     pub weights_bytes: SharedResourceBytes,
     pub dylib_path: Option<PathBuf>,
+    pub intra_threads: Option<usize>,
 }
 
 /// In-memory resources, parameters, and shared runtime services used to open an [`Engine`].
@@ -62,6 +63,7 @@ pub struct EngineOpenOptions {
     pub reranker_inputs: Option<NeuralRerankerInputs>,
     pub parameters: Arc<EngineParameters>,
     pub extension_config: ExtensionConfig,
+    pub extension_modes_enabled: bool,
     pub extension_resources: Option<Arc<ExtensionResources>>,
     pub learning_sink: Option<Arc<dyn LearningSink>>,
 }
@@ -82,6 +84,7 @@ impl EngineOpenOptions {
             reranker_inputs: None,
             parameters: Arc::clone(default_engine_parameters()),
             extension_config: ExtensionConfig::default(),
+            extension_modes_enabled: true,
             extension_resources: None,
             learning_sink: None,
         }
@@ -170,11 +173,12 @@ impl Engine {
                 .reranker_inputs
                 .as_ref()
                 .map(|inputs| {
-                    NeuralReranker::open_from_bytes(
+                    NeuralReranker::open_from_bytes_with_threads(
                         inputs.onnx_bytes.as_ref().as_ref(),
                         inputs.tokenizer_bytes.as_ref().as_ref(),
                         inputs.weights_bytes.as_ref().as_ref(),
                         inputs.dylib_path.as_deref(),
+                        inputs.intra_threads,
                     )
                 })
                 .transpose()
@@ -201,7 +205,7 @@ impl Engine {
             reranker_model,
             learning_sink: options.learning_sink,
             extension_resources,
-            extension_modes_enabled: true,
+            extension_modes_enabled: options.extension_modes_enabled,
             extension_config: options.extension_config,
         })
     }

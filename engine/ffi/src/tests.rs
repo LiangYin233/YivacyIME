@@ -267,7 +267,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn version_and_last_error_message_work_without_engine_feature() {
+        fn version_and_last_error_message_work() {
             // SAFETY: Static version string returned by FFI.
             let ver = unsafe { CStr::from_ptr(yivacy_ffi_engine_version()) }
                 .to_str()
@@ -287,7 +287,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "user-learning")]
         #[test]
-        fn learning_store_standalone_round_trips_without_engine() {
+        fn learning_store_standalone_round_trips() {
             let dir = TempDir::new("learning-standalone");
             let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
             let mut store = null_mut();

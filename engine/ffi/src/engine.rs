@@ -131,6 +131,48 @@ impl Default for FfiEngineConfig {
     }
 }
 
+struct ParsedEngineConfig {
+    parameters: Arc<EngineParameters>,
+    extensions: ExtensionConfig,
+    extension_modes_enabled: bool,
+    reranker_intra_threads: u32,
+}
+
+fn parse_config_json(config_json: Option<&str>) -> Result<ParsedEngineConfig, (u32, YivacyError)> {
+    let default_params = default_engine_parameters();
+    let Some(json) = config_json else {
+        return Ok(ParsedEngineConfig {
+            parameters: Arc::clone(default_params),
+            extensions: ExtensionConfig::default(),
+            extension_modes_enabled: true,
+            reranker_intra_threads: 0,
+        });
+    };
+    let parsed: FfiEngineConfig = serde_json::from_str(json).map_err(|_| {
+        (
+            YIVACY_OPEN_STAGE_PARAMETERS,
+            YivacyError::new(ErrorCode::Parse),
+        )
+    })?;
+    let engine_params = EngineParameters {
+        pinyin: parsed.pinyin,
+        octagram: parsed.octagram,
+        reranker: parsed.reranker,
+        learning: parsed.learning,
+    };
+    let parameters = if engine_params == **default_params {
+        Arc::clone(default_params)
+    } else {
+        Arc::new(engine_params)
+    };
+    Ok(ParsedEngineConfig {
+        parameters,
+        extensions: parsed.extensions,
+        extension_modes_enabled: parsed.extension_modes_enabled,
+        reranker_intra_threads: parsed.reranker_intra_threads,
+    })
+}
+
 fn opencc_profile_from_u32(value: u32) -> Result<OpenCcProfile, YivacyError> {
     match value {
         YIVACY_OPENCC_UNCHANGED => Ok(OpenCcProfile::Unchanged),
@@ -353,35 +395,7 @@ unsafe fn parse_open_options(
     let ort_dylib_path = ort_dylib_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
     let config_json = config_json.map_err(|e| (YIVACY_OPEN_STAGE_PARAMETERS, e))?;
 
-    let (parameters, extension_config, extension_modes_enabled, reranker_intra_threads) =
-        match config_json {
-            Some(json) => {
-                let parsed: FfiEngineConfig = serde_json::from_str(json).map_err(|_| {
-                    (
-                        YIVACY_OPEN_STAGE_PARAMETERS,
-                        YivacyError::new(ErrorCode::Parse),
-                    )
-                })?;
-                let params = Arc::new(EngineParameters {
-                    pinyin: parsed.pinyin,
-                    octagram: parsed.octagram,
-                    reranker: parsed.reranker,
-                    learning: parsed.learning,
-                });
-                (
-                    params,
-                    parsed.extensions,
-                    parsed.extension_modes_enabled,
-                    parsed.reranker_intra_threads,
-                )
-            }
-            None => (
-                Arc::clone(default_engine_parameters()),
-                ExtensionConfig::default(),
-                true,
-                0,
-            ),
-        };
+    let config = parse_config_json(config_json)?;
 
     let reranker_inputs = match (reranker_onnx, reranker_tokenizer, reranker_weights) {
         (None, None, None) => None,
@@ -391,8 +405,8 @@ unsafe fn parse_open_options(
                 tokenizer_bytes,
                 weights_bytes,
                 dylib_path: ort_dylib_path,
-                intra_threads: (reranker_intra_threads != 0)
-                    .then_some(reranker_intra_threads as usize),
+                intra_threads: (config.reranker_intra_threads != 0)
+                    .then_some(config.reranker_intra_threads as usize),
             })
         }
         _ => {
@@ -415,9 +429,9 @@ unsafe fn parse_open_options(
     engine_opts.dictionary_bytes = dictionary_bytes;
     engine_opts.octagram_bytes = octagram_bytes;
     engine_opts.reranker_inputs = reranker_inputs;
-    engine_opts.parameters = parameters;
-    engine_opts.extension_config = extension_config;
-    engine_opts.extension_modes_enabled = extension_modes_enabled;
+    engine_opts.parameters = config.parameters;
+    engine_opts.extension_config = config.extensions;
+    engine_opts.extension_modes_enabled = config.extension_modes_enabled;
     engine_opts.extension_resources = Some(Arc::new(resources));
 
     if !opts.learning_store.is_null() {

@@ -271,16 +271,14 @@ impl Session {
         utf8_byte_offset: usize,
     ) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
-        let locked_bytes = self.locked_text_utf8_bytes();
-        let target = if utf8_byte_offset <= locked_bytes {
-            0
-        } else {
-            self.input
-                .scalar_index_for_utf8_bytes(utf8_byte_offset - locked_bytes)
-        };
-        let delta = i32::try_from(target as isize - self.input.cursor() as isize)
+        let suffix_offset = utf8_byte_offset.saturating_sub(self.locked_text_utf8_bytes());
+        let target = i32::try_from(self.input.scalar_index_for_utf8_bytes(suffix_offset))
             .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
-        self.edit(Action::MoveCursor { delta })
+        let cursor = i32::try_from(self.input.cursor())
+            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        self.edit(Action::MoveCursor {
+            delta: target - cursor,
+        })
     }
 
     /// Returns the current immutable snapshot.

@@ -133,10 +133,7 @@ impl Session {
         }
         self.committed_gram_context = next_gram;
         self.committed_reranker_context = next_reranker;
-        if !self.input.is_empty() {
-            self.input_changed();
-            self.candidates_current = false;
-        }
+        self.invalidate_composing_candidates();
         Ok(())
     }
 
@@ -150,11 +147,15 @@ impl Session {
         self.ensure_owner_thread()?;
         self.host_context_authoritative = false;
         self.clear_committed_contexts();
+        self.invalidate_composing_candidates();
+        Ok(())
+    }
+
+    fn invalidate_composing_candidates(&mut self) {
         if !self.input.is_empty() {
             self.input_changed();
             self.candidates_current = false;
         }
-        Ok(())
     }
 
     pub(super) fn clear_committed_contexts(&mut self) {

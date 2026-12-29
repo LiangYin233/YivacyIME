@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_engine::{
     Action, CandidateAction, CandidateQuery, CandidateQueryResult, ErrorCode, KeyStroke,
-    LeftContext, Session, Snapshot, YivacyError,
+    LeftContext, Session, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -72,24 +72,6 @@ fn parse_candidate_action(action: u32, delta: i64) -> Result<CandidateAction, Yi
     }
 }
 
-fn build_handle_snapshot(
-    session: &Session,
-    snapshot: &Snapshot,
-    candidates_changed: bool,
-    include_candidates: bool,
-) -> YivacySnapshot {
-    let raw_code = session.raw_code();
-    YivacySnapshot::from_engine(
-        snapshot,
-        &raw_code,
-        session.locked_text_utf8_bytes(),
-        session.candidates_current(),
-        candidates_changed,
-        session.teardown_policy(),
-        include_candidates,
-    )
-}
-
 /// # Safety
 ///
 /// `op.text` must be a valid NUL-terminated UTF-8 string when `op.kind` is
@@ -97,73 +79,77 @@ fn build_handle_snapshot(
 unsafe fn apply_session_op(
     session: &mut Session,
     op: &YivacySessionOp,
-) -> Result<(Option<Arc<Snapshot>>, bool), YivacyError> {
+) -> Result<bool, YivacyError> {
     let invalid = || YivacyError::new(ErrorCode::InvalidInput);
     match op.kind {
         YIVACY_SESSION_OP_EDIT_CHAR => {
             let scalar = u32::try_from(op.arg).map_err(|_| invalid())?;
             let ch = char::from_u32(scalar).ok_or_else(invalid)?;
-            let result = session.edit(Action::Key(KeyStroke::text(ch)))?;
-            Ok((Some(result.snapshot), result.candidates_changed))
+            Ok(session
+                .edit(Action::Key(KeyStroke::text(ch)))?
+                .candidates_changed)
         }
         YIVACY_SESSION_OP_EDIT_INSERT_TEXT => {
             // SAFETY: Caller guarantees `op.text` is NUL-terminated UTF-8 for insert ops.
             let text = unsafe { required_utf8_str(op.text) }?;
-            let result = session.edit(Action::InsertText(text.to_owned()))?;
-            Ok((Some(result.snapshot), result.candidates_changed))
+            Ok(session
+                .edit(Action::InsertText(text.to_owned()))?
+                .candidates_changed)
         }
-        YIVACY_SESSION_OP_EDIT_BACKSPACE => {
-            let result = session.edit(Action::Backspace)?;
-            Ok((Some(result.snapshot), result.candidates_changed))
-        }
-        YIVACY_SESSION_OP_EDIT_DELETE => {
-            let result = session.edit(Action::Delete)?;
-            Ok((Some(result.snapshot), result.candidates_changed))
-        }
+        YIVACY_SESSION_OP_EDIT_BACKSPACE => Ok(session.edit(Action::Backspace)?.candidates_changed),
+        YIVACY_SESSION_OP_EDIT_DELETE => Ok(session.edit(Action::Delete)?.candidates_changed),
         YIVACY_SESSION_OP_EDIT_MOVE_CURSOR => {
             let delta = i32::try_from(op.arg).map_err(|_| invalid())?;
-            let result = session.edit(Action::MoveCursor { delta })?;
-            Ok((Some(result.snapshot), result.candidates_changed))
+            Ok(session
+                .edit(Action::MoveCursor { delta })?
+                .candidates_changed)
         }
         YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO => {
             if op.arg < 0 {
                 return Err(invalid());
             }
             let offset = usize::try_from(op.arg).unwrap_or(usize::MAX);
-            let result = session.set_cursor_utf8_bytes(offset)?;
-            Ok((Some(result.snapshot), result.candidates_changed))
+            Ok(session.set_cursor_utf8_bytes(offset)?.candidates_changed)
         }
         YIVACY_SESSION_OP_BREAK_CONTEXT => {
             session.break_context()?;
-            Ok((None, false))
+            Ok(false)
         }
-        YIVACY_SESSION_OP_CANCEL => {
+        YIVACY_SESSION_OP_CANCEL | YIVACY_SESSION_OP_RESET => {
             let had_candidates = !session.snapshot().candidates.is_empty();
-            Ok((Some(session.handle(Action::Cancel)?), had_candidates))
+            let action = if op.kind == YIVACY_SESSION_OP_CANCEL {
+                Action::Cancel
+            } else {
+                Action::Reset
+            };
+            session.handle(action)?;
+            Ok(had_candidates)
         }
-        YIVACY_SESSION_OP_RESET => {
-            let had_candidates = !session.snapshot().candidates.is_empty();
-            Ok((Some(session.handle(Action::Reset)?), had_candidates))
+        YIVACY_SESSION_OP_REFRESH_CANDIDATES => {
+            session.refresh_candidates()?;
+            Ok(true)
         }
-        YIVACY_SESSION_OP_REFRESH_CANDIDATES => Ok((Some(session.refresh_candidates()?), true)),
-        YIVACY_SESSION_OP_COMMIT => Ok((Some(session.handle(Action::Commit)?), true)),
+        YIVACY_SESSION_OP_COMMIT => {
+            session.handle(Action::Commit)?;
+            Ok(true)
+        }
         YIVACY_SESSION_OP_COMMIT_TEXT => {
             // SAFETY: Caller guarantees `op.text` is NUL-terminated UTF-8 for commit_text ops.
             let text = unsafe { required_utf8_str(op.text) }?;
-            Ok((
-                Some(session.handle(Action::CommitText(text.to_owned()))?),
-                true,
-            ))
+            session.handle(Action::CommitText(text.to_owned()))?;
+            Ok(true)
         }
         YIVACY_SESSION_OP_COMMIT_CANDIDATE => {
             let candidate_id = u32::try_from(op.arg).map_err(|_| invalid())?;
-            Ok((Some(session.commit_candidate(candidate_id)?), true))
+            session.commit_candidate(candidate_id)?;
+            Ok(true)
         }
         YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED => {
             let candidate_id = u32::try_from(op.arg).map_err(|_| invalid())?;
-            let snapshot = session.select_candidate_deferred(candidate_id)?;
-            let changed = snapshot.committed.is_some();
-            Ok((Some(snapshot), changed))
+            Ok(session
+                .select_candidate_deferred(candidate_id)?
+                .committed
+                .is_some())
         }
         _ => Err(invalid()),
     }
@@ -302,9 +288,8 @@ pub unsafe extern "C" fn yivacy_session_snapshot(
                 }
                 let include_candidates = parse_snapshot_flags(flags)?;
                 let session = &*session;
-                Ok(build_handle_snapshot(
+                Ok(YivacySnapshot::from_session(
                     &session.inner,
-                    session.inner.snapshot(),
                     false,
                     include_candidates,
                 ))
@@ -344,13 +329,10 @@ pub unsafe extern "C" fn yivacy_session_apply(
         let op = unsafe { &*op };
         let include_candidates = parse_snapshot_flags(op.flags)?;
         // SAFETY: Forwarded from caller preconditions on `op.text`.
-        let (snapshot, changed) = unsafe { apply_session_op(&mut session.inner, op) }?;
+        let changed = unsafe { apply_session_op(&mut session.inner, op) }?;
         if !out_snapshot.is_null() {
-            let snap_ref = snapshot
-                .as_deref()
-                .unwrap_or_else(|| session.inner.snapshot());
             let projected =
-                build_handle_snapshot(&session.inner, snap_ref, changed, include_candidates);
+                YivacySnapshot::from_session(&session.inner, changed, include_candidates);
             // SAFETY: `out_snapshot` is non-null and writable per caller contract.
             unsafe {
                 write_optional_boxed_out(out_snapshot, projected);
@@ -543,7 +525,11 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
 
         // SAFETY: `session` is valid and uniquely borrowed for this call.
         let session = unsafe { &mut *session };
-        if let Some(snapshot) = session.inner.apply_candidate_query(boxed_result.inner)? {
+        if session
+            .inner
+            .apply_candidate_query(boxed_result.inner)?
+            .is_some()
+        {
             if !out_applied.is_null() {
                 // SAFETY: `out_applied` is valid and writable.
                 unsafe {
@@ -551,7 +537,7 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
                 }
             }
             if !out_snapshot.is_null() {
-                let projected = build_handle_snapshot(&session.inner, &snapshot, true, true);
+                let projected = YivacySnapshot::from_session(&session.inner, true, true);
                 // SAFETY: `out_snapshot` is non-null and writable per caller contract.
                 unsafe {
                     write_optional_boxed_out(out_snapshot, projected);

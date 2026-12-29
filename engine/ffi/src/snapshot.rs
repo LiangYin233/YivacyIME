@@ -11,9 +11,7 @@ use crate::{
 };
 use std::ffi::c_char;
 use std::ptr::null;
-use yivacy_engine::{
-    CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus, TeardownPolicy,
-};
+use yivacy_engine::{CandidateAttribute, CandidateSource, Session, SnapshotStatus, TeardownPolicy};
 
 /// C-compatible projection of one candidate row.
 #[repr(C)]
@@ -133,15 +131,16 @@ fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
 }
 
 impl YivacySnapshot {
-    pub(crate) fn from_engine(
-        snapshot: &Snapshot,
-        raw_code: &str,
-        locked_text_utf8_bytes: usize,
-        candidates_current: bool,
+    pub(crate) fn from_session(
+        session: &Session,
         candidates_changed: bool,
-        teardown_policy: TeardownPolicy,
         include_candidates: bool,
     ) -> Self {
+        let snapshot = session.snapshot();
+        let raw_code = session.raw_code();
+        let locked_text_utf8_bytes = session.locked_text_utf8_bytes();
+        let candidates_current = session.candidates_current();
+        let teardown_policy = session.teardown_policy();
         let committed = snapshot.committed.as_ref();
         let projected_candidates = if include_candidates {
             snapshot.candidates.as_slice()
@@ -160,7 +159,7 @@ impl YivacySnapshot {
         }
         let mut arena = Vec::with_capacity(total_bytes);
         let preedit_offset = push_sanitized_cstr(&mut arena, &snapshot.preedit);
-        let raw_code_offset = push_sanitized_cstr(&mut arena, raw_code);
+        let raw_code_offset = push_sanitized_cstr(&mut arena, &raw_code);
         let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
         let committed_offset = committed.map(|c| push_sanitized_cstr(&mut arena, &c.text));
 

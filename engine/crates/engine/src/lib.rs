@@ -24,7 +24,8 @@ mod session;
 pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{
     CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
-    EngineParameters, ExtensionConfig, NeuralRerankerInputs, NextPrediction, SharedResourceBytes,
+    EngineParameters, ExtensionConfig, LearningParameters, NeuralRerankerInputs, NextPrediction,
+    OctagramParameters, PinyinParameters, RerankerParameters, SharedResourceBytes,
     default_engine_parameters,
 };
 pub use session::{EditResult, LeftContext, Session};

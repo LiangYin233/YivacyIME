@@ -1,10 +1,19 @@
 macro_rules! yivacy_tests {
     (ffi) => {
         use super::*;
-        use std::ffi::{CStr, CString, c_void};
+        use std::ffi::CStr;
+        #[cfg(any(feature = "engine", feature = "user-learning", feature = "dict-compiler"))]
+        use std::ffi::CString;
+        #[cfg(feature = "engine")]
+        use std::ffi::c_void;
+        #[cfg(any(feature = "engine", feature = "user-learning"))]
         use std::path::PathBuf;
-        use std::ptr::{null, null_mut};
+        #[cfg(feature = "engine")]
+        use std::ptr::null;
+        use std::ptr::null_mut;
+        #[cfg(any(feature = "engine", feature = "user-learning"))]
         use std::sync::atomic::{AtomicU64, Ordering};
+        #[cfg(feature = "engine")]
         use yivacy_engine::{DictionaryEntry, MemoryDictionary};
 
         #[cfg(feature = "user-learning")]
@@ -29,6 +38,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         fn test_dictionary_bytes() -> Vec<u8> {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50_000),
@@ -40,14 +50,37 @@ macro_rules! yivacy_tests {
             dict.to_image_bytes().to_vec()
         }
 
+        #[cfg(any(feature = "engine", feature = "user-learning", feature = "dict-compiler"))]
         fn ok(code: u32) {
             assert_eq!(code, YIVACY_OK);
         }
 
+        #[cfg(feature = "engine")]
         fn op(kind: u32, arg: i64, text: *const std::ffi::c_char) -> YivacySessionOp {
-            YivacySessionOp { kind, arg, text }
+            YivacySessionOp {
+                kind,
+                flags: 0,
+                arg,
+                text,
+            }
         }
 
+        #[cfg(feature = "engine")]
+        fn op_with_flags(
+            kind: u32,
+            flags: u32,
+            arg: i64,
+            text: *const std::ffi::c_char,
+        ) -> YivacySessionOp {
+            YivacySessionOp {
+                kind,
+                flags,
+                arg,
+                text,
+            }
+        }
+
+        #[cfg(feature = "engine")]
         unsafe fn apply_op(
             session: *mut YivacySession,
             session_op: YivacySessionOp,
@@ -57,6 +90,7 @@ macro_rules! yivacy_tests {
             ok(unsafe { yivacy_session_apply(session, &session_op, out_snap) });
         }
 
+        #[cfg(feature = "engine")]
         unsafe fn insert_text(
             session: *mut YivacySession,
             text: &str,
@@ -73,6 +107,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(any(feature = "engine", feature = "user-learning", feature = "dict-compiler"))]
         fn take_buffer_bytes(buffer: *mut YivacyBuffer) -> Vec<u8> {
             // SAFETY: `buffer` is valid and owned; its view lives until destruction below.
             let view = unsafe { &*yivacy_buffer_view(buffer) };
@@ -105,6 +140,7 @@ macro_rules! yivacy_tests {
             serde_json::from_slice(&take_buffer_bytes(buffer)).unwrap()
         }
 
+        #[cfg(feature = "engine")]
         unsafe extern "C" fn fixed_clock(
             user_data: *mut c_void,
             out_time: *mut YivacyLocalDateTime,
@@ -135,6 +171,7 @@ macro_rules! yivacy_tests {
             true
         }
 
+        #[cfg(feature = "engine")]
         fn default_open_options() -> YivacyEngineOpenOptions {
             let mut opts = std::mem::MaybeUninit::<YivacyEngineOpenOptions>::uninit();
             // SAFETY: `opts` is writable storage initialized by the init function.
@@ -144,6 +181,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         unsafe extern "C" fn release_boxed_vec(user_data: *mut c_void) {
             if user_data.is_null() {
                 return;
@@ -158,6 +196,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         fn bytes_view(data: &[u8]) -> YivacyBytesView {
             YivacyBytesView {
                 data: data.as_ptr(),
@@ -167,6 +206,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         fn tracked_bytes(bytes: Vec<u8>, released: &AtomicU64) -> YivacyBytesView {
             let boxed = Box::new((bytes, std::ptr::from_ref::<AtomicU64>(released)));
             let (data, len) = (boxed.0.as_ptr(), boxed.0.len());
@@ -178,6 +218,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         fn open_test_engine(
             dict_bytes: &[u8],
             clock: bool,
@@ -202,6 +243,7 @@ macro_rules! yivacy_tests {
             engine
         }
 
+        #[cfg(feature = "engine")]
         fn close_session(engine: *mut YivacyEngine, session: *mut YivacySession) {
             // SAFETY: Both handles are uniquely owned and no snapshots remain.
             unsafe {
@@ -210,7 +252,7 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[cfg(feature = "user-learning")]
+        #[cfg(all(feature = "engine", feature = "user-learning"))]
         fn close_learning_handles(
             store: *mut YivacyLearningStore,
             engine: *mut YivacyEngine,
@@ -220,6 +262,55 @@ macro_rules! yivacy_tests {
             unsafe {
                 yivacy_session_destroy(session);
                 yivacy_engine_destroy(engine);
+                yivacy_learning_store_destroy(store);
+            }
+        }
+
+        #[test]
+        fn version_and_last_error_message_work_without_engine_feature() {
+            // SAFETY: Static version string returned by FFI.
+            let ver = unsafe { CStr::from_ptr(yivacy_ffi_engine_version()) }
+                .to_str()
+                .unwrap();
+            assert_eq!(ver, VERSION);
+            // SAFETY: Null learning store open triggers InvalidInput and records last error.
+            unsafe {
+                let mut store = null_mut();
+                assert_eq!(
+                    yivacy_learning_store_open(std::ptr::null(), &mut store),
+                    ErrorCode::InvalidInput.as_u32()
+                );
+                let msg = CStr::from_ptr(yivacy_last_error_message()).to_str().unwrap();
+                assert!(!msg.is_empty());
+            }
+        }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn learning_store_standalone_round_trips_without_engine() {
+            let dir = TempDir::new("learning-standalone");
+            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+            let mut store = null_mut();
+            // SAFETY: Valid path and writable output slot.
+            unsafe {
+                ok(yivacy_learning_store_open(db_path.as_ptr(), &mut store));
+                let stats = exec_store(store, &serde_json::json!({"op": "stats"}));
+                assert_eq!(stats["available"], true);
+                exec_store(
+                    store,
+                    &serde_json::json!({
+                        "op": "set_override",
+                        "code": "nihao",
+                        "text": "你好",
+                        "kind": "pinned"
+                    }),
+                );
+                let overrides = exec_store(
+                    store,
+                    &serde_json::json!({"op": "list_overrides", "page_size": 10}),
+                );
+                assert_eq!(overrides["total_count"], 1);
+                ok(yivacy_learning_store_flush(store));
                 yivacy_learning_store_destroy(store);
             }
         }
@@ -314,6 +405,7 @@ macro_rules! yivacy_tests {
             assert_eq!(report["errors"][0]["line"], 5);
         }
 
+        #[cfg(feature = "engine")]
         #[test]
         fn versions_and_engine_open_validation_work() {
             // SAFETY: Static version string returned by FFI.
@@ -344,14 +436,22 @@ macro_rules! yivacy_tests {
                 let dict_released = AtomicU64::new(0);
                 opts = default_open_options();
                 opts.dictionary = tracked_bytes(test_dictionary_bytes(), &dict_released);
-                let bad_params = CString::new("{invalid").unwrap();
-                opts.parameters_json = bad_params.as_ptr();
+                let bad_config = CString::new("{invalid").unwrap();
+                opts.config_json = bad_config.as_ptr();
                 assert_eq!(
                     yivacy_engine_open(&opts, &mut engine, &mut stage),
                     ErrorCode::Parse.as_u32()
                 );
                 assert_eq!(stage, YIVACY_OPEN_STAGE_PARAMETERS);
                 assert_eq!(dict_released.load(Ordering::SeqCst), 1);
+                let unknown_key = CString::new(r#"{"unknown_field":true}"#).unwrap();
+                opts = default_open_options();
+                opts.config_json = unknown_key.as_ptr();
+                assert_eq!(
+                    yivacy_engine_open(&opts, &mut engine, &mut stage),
+                    ErrorCode::Parse.as_u32()
+                );
+                assert_eq!(stage, YIVACY_OPEN_STAGE_PARAMETERS);
                 let retained = AtomicU64::new(0);
                 opts = default_open_options();
                 opts.dictionary = tracked_bytes(test_dictionary_bytes(), &retained);
@@ -368,6 +468,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         #[test]
         fn session_apply_cursor_partial_selection_and_commit_work() {
             let dict_bytes = test_dictionary_bytes();
@@ -381,6 +482,8 @@ macro_rules! yivacy_tests {
                 let view = &*yivacy_snapshot_view(snap);
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_COMPOSING);
                 assert!(!view.candidates_current);
+                assert_eq!(CStr::from_ptr(view.raw_code).to_str().unwrap(), "nihaoshijie");
+                assert_eq!(view.locked_text_utf8_bytes, 0);
                 assert_eq!((view.cursor_utf16, view.cursor_utf8_bytes), (11, 11));
                 yivacy_snapshot_destroy(snap);
 
@@ -423,6 +526,22 @@ macro_rules! yivacy_tests {
                     .id;
                 yivacy_snapshot_destroy(snap);
 
+                // Omitting candidates on snapshot preserves preedit/cursor metadata with 0 candidates.
+                ok(yivacy_session_snapshot(
+                    session,
+                    YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES,
+                    &mut snap,
+                ));
+                let view = &*yivacy_snapshot_view(snap);
+                assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE);
+                assert!(view.candidates.is_null());
+                assert_eq!(view.candidate_count, 0);
+                yivacy_snapshot_destroy(snap);
+                assert_eq!(
+                    yivacy_session_snapshot(session, 1u32 << 7, &mut snap),
+                    ErrorCode::InvalidInput.as_u32()
+                );
+
                 apply_op(
                     session,
                     op(
@@ -435,10 +554,56 @@ macro_rules! yivacy_tests {
                 let view = &*yivacy_snapshot_view(snap);
                 let preedit = CStr::from_ptr(view.preedit).to_str().unwrap();
                 assert_eq!(preedit, "你好shijie");
+                assert_eq!(CStr::from_ptr(view.raw_code).to_str().unwrap(), "nihaoshijie");
+                assert_eq!(view.locked_text_utf8_bytes, "你好".len());
                 assert_eq!(view.cursor_utf16, 8);
                 assert_eq!(view.cursor_utf8_bytes, "你好shijie".len());
                 assert!(!view.committed.has_commit);
                 yivacy_snapshot_destroy(snap);
+
+                // Absolute cursor move with OMIT_CANDIDATES: Home (0), middle, End (i64::MAX), negative rejected.
+                apply_op(
+                    session,
+                    op_with_flags(
+                        YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO,
+                        YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES,
+                        0,
+                        null(),
+                    ),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                assert_eq!(view.cursor_utf8_bytes, "你好".len());
+                assert_eq!(view.cursor_utf16, 2);
+                assert!(view.candidates.is_null());
+                assert_eq!(view.candidate_count, 0);
+                yivacy_snapshot_destroy(snap);
+
+                apply_op(
+                    session,
+                    op(
+                        YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO,
+                        ("你好".len() + 3) as i64,
+                        null(),
+                    ),
+                    &mut snap,
+                );
+                assert_eq!((*yivacy_snapshot_view(snap)).cursor_utf8_bytes, "你好".len() + 3);
+                yivacy_snapshot_destroy(snap);
+
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, i64::MAX, null()),
+                    &mut snap,
+                );
+                assert_eq!((*yivacy_snapshot_view(snap)).cursor_utf8_bytes, "你好shijie".len());
+                yivacy_snapshot_destroy(snap);
+
+                let bad_move = op(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, -1, null());
+                assert_eq!(
+                    yivacy_session_apply(session, &bad_move, null_mut()),
+                    ErrorCode::InvalidInput.as_u32()
+                );
 
                 apply_op(
                     session,
@@ -494,6 +659,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         #[test]
         fn async_query_cancellation_and_thread_affinity_work() {
             let dict_bytes = test_dictionary_bytes();
@@ -590,8 +756,9 @@ macro_rules! yivacy_tests {
             close_session(engine, session);
         }
 
+        #[cfg(feature = "engine")]
         #[test]
-        fn clock_callback_left_context_and_reset_work() {
+        fn clock_callback_left_context_break_and_reset_work() {
             let dict_bytes = test_dictionary_bytes();
             let mut year = 2027i32;
             let engine = open_test_engine(&dict_bytes, true, &mut year, null());
@@ -629,6 +796,18 @@ macro_rules! yivacy_tests {
                     yivacy_session_set_left_context(session, ctx_text.as_ptr(), 99),
                     ErrorCode::InvalidInput.as_u32()
                 );
+                // BREAK_CONTEXT preserves active preedit while marking candidates stale.
+                let mut broken = null_mut();
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_BREAK_CONTEXT, 0, null()),
+                    &mut broken,
+                );
+                let broken_view = &*yivacy_snapshot_view(broken);
+                assert_eq!(CStr::from_ptr(broken_view.preedit).to_str().unwrap(), "uusj");
+                assert!(!broken_view.candidates_current);
+                yivacy_snapshot_destroy(broken);
+
                 let mut cleared = null_mut();
                 apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), &mut cleared);
                 assert!((*yivacy_snapshot_view(cleared)).candidates_changed);
@@ -641,7 +820,7 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[cfg(feature = "user-learning")]
+        #[cfg(all(feature = "engine", feature = "user-learning"))]
         #[test]
         fn learning_store_exec_covers_entries_bigrams_overrides_and_transfer() {
             let dir = TempDir::new("learning-store");
@@ -821,6 +1000,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         fn open_test_engine_with_reranker(
             dict_bytes: &[u8],
             store: *const YivacyLearningStore,
@@ -838,6 +1018,7 @@ macro_rules! yivacy_tests {
             let onnx = std::fs::read(dir.join("yivacyime_lm_v6.int8.onnx")).unwrap();
             let tokenizer = std::fs::read(dir.join("tokenizer.json")).unwrap();
             let weights = std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap();
+            let config = CString::new(r#"{"reranker_intra_threads":1}"#).unwrap();
             let mut opts = default_open_options();
             opts.dictionary = bytes_view(dict_bytes);
             opts.learning_store = store;
@@ -845,7 +1026,7 @@ macro_rules! yivacy_tests {
             opts.reranker_tokenizer = bytes_view(&tokenizer);
             opts.reranker_weights = bytes_view(&weights);
             opts.ort_dylib_path = dylib.as_ref().map_or(null(), |path| path.as_ptr());
-            opts.reranker_intra_threads = 1;
+            opts.config_json = config.as_ptr();
             let mut engine = null_mut();
             let mut stage = 99;
             // SAFETY: Valid initialized options and writable output pointers.
@@ -856,6 +1037,7 @@ macro_rules! yivacy_tests {
             engine
         }
 
+        #[cfg(feature = "engine")]
         #[test]
         fn prediction_round_trips_fuses_sources_and_rejects_invalid_arguments() {
             let dict_bytes = test_dictionary_bytes();
@@ -967,7 +1149,7 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[cfg(feature = "user-learning")]
+        #[cfg(all(feature = "engine", feature = "user-learning"))]
         fn find_nihao(snap: *const YivacySnapshot) -> u32 {
             // SAFETY: `snap` is a valid snapshot for the duration of the call.
             let view = unsafe { &*yivacy_snapshot_view(snap) };
@@ -984,6 +1166,7 @@ macro_rules! yivacy_tests {
                 .expect("nihao should recall 你好")
         }
 
+        #[cfg(feature = "engine")]
         #[test]
         fn candidate_actions_reject_corrections_and_update_pinned_and_frequency_state() {
             let dict = MemoryDictionary::new([
@@ -1098,9 +1281,14 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "engine")]
         #[test]
-        fn error_message_octagram_opencc_extension_modes_and_token_path_work() {
-            let dict_bytes = test_dictionary_bytes();
+        fn error_message_octagram_opencc_config_json_and_token_path_work() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50_000),
+                DictionaryEntry::from_syllables("汉字", ["han", "zi"], 50_000),
+            ]);
+            let dict_bytes = dict.to_image_bytes().to_vec();
             // SAFETY: Every handle, pointer, and buffer is owned and released within this test.
             unsafe {
                 let bad_dict = b"BAD!";
@@ -1142,9 +1330,13 @@ macro_rules! yivacy_tests {
                     "漢字轉換"
                 );
 
+                let config = CString::new(
+                    r#"{"extension_modes_enabled":false,"extensions":{"opencc_profile":"s2t"}}"#,
+                )
+                .unwrap();
                 let mut opts = default_open_options();
                 opts.dictionary = bytes_view(&dict_bytes);
-                opts.extension_modes_enabled = false;
+                opts.config_json = config.as_ptr();
                 let mut engine = null_mut();
                 let mut stage = 0;
                 ok(yivacy_engine_open(&opts, &mut engine, &mut stage));
@@ -1161,6 +1353,18 @@ macro_rules! yivacy_tests {
                 assert_eq!(view.teardown_policy, YIVACY_TEARDOWN_COMMIT_PREEDIT);
                 let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
                 assert!(!cands.iter().any(|c| CStr::from_ptr(c.text).to_str().unwrap() == "壹"));
+                yivacy_snapshot_destroy(snap);
+                apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), null_mut());
+
+                insert_text(session, "hanzi", null_mut());
+                apply_op(
+                    session,
+                    op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()),
+                    &mut snap,
+                );
+                let view = &*yivacy_snapshot_view(snap);
+                let cands = std::slice::from_raw_parts(view.candidates, view.candidate_count);
+                assert_eq!(CStr::from_ptr(cands[0].text).to_str().unwrap(), "漢字");
                 yivacy_snapshot_destroy(snap);
                 apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), null_mut());
 

@@ -1,11 +1,15 @@
 #[cfg(feature = "dict-compiler")]
-use crate::engine::{YivacyBuffer, make_utf8_buffer};
+use crate::buffer::{YivacyBuffer, make_utf8_buffer};
+#[cfg(any(feature = "engine", feature = "dict-compiler"))]
 use crate::ffi_guard;
 #[cfg(feature = "dict-compiler")]
 use crate::required_utf8_str;
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{CString, c_char};
-use yivacy_engine::{ErrorCode, MemoryDictionary, YivacyError, validate_octagram_bytes};
+#[cfg(feature = "engine")]
+use yivacy_engine::validate_octagram_bytes;
+#[cfg(any(feature = "engine", feature = "dict-compiler"))]
+use yivacy_types::{ErrorCode, YivacyError};
 
 /// One in-memory `*.dict.yaml` source slice passed to [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
@@ -40,6 +44,7 @@ pub struct YivacyDictCompileResult {
 /// # Safety
 ///
 /// `bytes` must be null or point to `len` readable, immutable bytes.
+#[cfg(any(feature = "engine", feature = "dict-compiler"))]
 unsafe fn validate_bytes(
     bytes: *const u8,
     len: usize,
@@ -61,13 +66,18 @@ unsafe fn validate_bytes(
 ///
 /// `image_bytes` must point to at least `image_len` readable, immutable bytes
 /// for the duration of the call.
+#[cfg(any(feature = "engine", feature = "dict-compiler"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_dictionary_validate(
     image_bytes: *const u8,
     image_len: usize,
 ) -> u32 {
+    #[cfg(feature = "dict-compiler")]
+    let validate = yivacy_dict::MemoryDictionary::validate_bytes;
+    #[cfg(all(feature = "engine", not(feature = "dict-compiler")))]
+    let validate = yivacy_engine::MemoryDictionary::validate_bytes;
     // SAFETY: Forwarded from caller preconditions.
-    unsafe { validate_bytes(image_bytes, image_len, MemoryDictionary::validate_bytes) }
+    unsafe { validate_bytes(image_bytes, image_len, validate) }
 }
 
 /// Validates a compiled Rime Octagram `.gram` buffer without opening an engine.
@@ -76,6 +86,7 @@ pub unsafe extern "C" fn yivacy_dictionary_validate(
 ///
 /// `gram_bytes` must point to at least `gram_len` readable, immutable bytes
 /// for the duration of the call.
+#[cfg(feature = "engine")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_octagram_validate(gram_bytes: *const u8, gram_len: usize) -> u32 {
     // SAFETY: Forwarded from caller preconditions.

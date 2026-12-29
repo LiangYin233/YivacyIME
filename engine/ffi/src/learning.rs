@@ -1,15 +1,15 @@
 //! Local `SQLite` user learning store lifecycle and JSON command executor.
 
-use crate::engine::YivacyBuffer;
+use crate::buffer::YivacyBuffer;
 #[cfg(feature = "user-learning")]
-use crate::engine::make_utf8_buffer;
+use crate::buffer::make_utf8_buffer;
 #[cfg(feature = "user-learning")]
 use crate::write_optional_boxed_out;
 use crate::{clear_out, ffi_guard, required_utf8_str};
 use std::ffi::c_char;
 #[cfg(feature = "user-learning")]
 use std::sync::Arc;
-use yivacy_engine::{ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError};
 #[cfg(feature = "user-learning")]
 use yivacy_user::{
     CandidateOverrideKind, LearningStore, UserDictionaryClearScope, UserDictionaryLayer,

@@ -2195,6 +2195,101 @@ macro_rules! yivacy_tests {
             assert_eq!(after.candidates[0].text, "今天天气真好");
             assert!(after.candidates.iter().all(|c| c.text != "今天天气真"));
         }
+        #[test]
+        fn raw_code_locked_prefix_and_absolute_cursor_move_work() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+            assert_eq!(session.raw_code(), "");
+            assert_eq!(session.locked_text_utf8_bytes(), 0);
+
+            let res = insert(&mut session, "nihaohanyu");
+            assert_eq!(session.raw_code(), "nihaohanyu");
+            assert_eq!(session.locked_text_utf8_bytes(), 0);
+
+            let partial = session
+                .select_candidate_deferred(candidate_id(&res, "你好"))
+                .unwrap();
+            assert_eq!(partial.preedit, "你好hanyu");
+            assert_eq!(session.raw_code(), "nihaohanyu");
+            assert_eq!(session.locked_text_utf8_bytes(), "你好".len());
+
+            // Offset inside locked prefix clamps to the start of the active raw suffix.
+            let home = session.set_cursor_utf8_bytes(0).unwrap();
+            assert_eq!(home.snapshot.cursor_utf16, 2);
+            let mid_locked = session.set_cursor_utf8_bytes(3).unwrap();
+            assert_eq!(mid_locked.snapshot.cursor_utf16, 2);
+
+            // Offset inside the raw suffix moves directly there.
+            let mid_raw = session.set_cursor_utf8_bytes("你好".len() + 3).unwrap();
+            assert_eq!(mid_raw.snapshot.cursor_utf16, 5);
+
+            // Large offset clamps to the end of preedit.
+            let end = session.set_cursor_utf8_bytes(usize::MAX).unwrap();
+            assert_eq!(end.snapshot.cursor_utf16, 7);
+
+            // Backspace restores the locked segment back into the raw code.
+            let restored = session.edit(Action::Backspace).unwrap();
+            assert_eq!(restored.snapshot.preedit, "nihaohanyu");
+            assert_eq!(session.raw_code(), "nihaohanyu");
+            assert_eq!(session.locked_text_utf8_bytes(), 0);
+        }
+        #[test]
+        fn provided_left_context_self_echo_preserves_learning_and_break_context_clears_it() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+                DictionaryEntry::from_syllables("开新", ["kai", "xin"], 13),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10),
+            ]);
+            let db = TempDb::new("provided-echo-break");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let mut session = Engine::with_dictionary(dict)
+                .with_learning_sink(Arc::clone(&store))
+                .new_session();
+            for _ in 0..2 {
+                reset(&mut session);
+                let s = insert(&mut session, "kaixin");
+                select(&mut session, candidate_id(&s, "开新"));
+            }
+            reset(&mut session);
+            let s1 = insert(&mut session, "nihao");
+            select(&mut session, candidate_id(&s1, "你好"));
+            // Self-echo with matching surrounding text keeps cross-commit bigram learning intact.
+            session
+                .set_left_context(LeftContext::Provided("你好"))
+                .unwrap();
+            let s2 = insert(&mut session, "kaixin");
+            select(&mut session, candidate_id(&s2, "开心"));
+            store.flush().unwrap();
+            assert!(store.context_score_snapshot().unwrap().score_q16("你好", "开心") > 0);
+
+            // Re-establish context and confirm self-echo keeps cross-commit boost active.
+            reset(&mut session);
+            let s3 = insert(&mut session, "nihao");
+            select(&mut session, candidate_id(&s3, "你好"));
+            session
+                .set_left_context(LeftContext::Provided("你好"))
+                .unwrap();
+            let boosted = insert(&mut session, "kaixin");
+            assert_eq!(boosted.candidates[0].text, "开心");
+
+            // Explicit break_context clears committed context without wiping active preedit.
+            session.break_context().unwrap();
+            assert_eq!(session.snapshot().preedit, "kaixin");
+            assert!(!session.candidates_current());
+            let after_break = refresh(&mut session);
+            assert_eq!(after_break.candidates[0].text, "开新");
+            cancel(&mut session);
+
+            // Non-echo surrounding text change clears last_committed_learning_word.
+            let s4 = insert(&mut session, "nihao");
+            select(&mut session, candidate_id(&s4, "你好"));
+            session
+                .set_left_context(LeftContext::Provided("其他文本"))
+                .unwrap();
+            let after_other = insert(&mut session, "kaixin");
+            assert_eq!(after_other.candidates[0].text, "开新");
+        }
     };
     (engine) => {
         use super::*;

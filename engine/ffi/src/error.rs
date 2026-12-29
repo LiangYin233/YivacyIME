@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use yivacy_engine::YivacyError;
+use yivacy_types::YivacyError;
 
 thread_local! {
     static LAST_ERROR: Cell<Option<YivacyError>> = const { Cell::new(None) };

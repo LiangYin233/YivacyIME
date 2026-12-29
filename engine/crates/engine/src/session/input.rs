@@ -48,6 +48,25 @@ impl InputBuffer {
         self.symbols.is_empty()
     }
 
+    /// Returns the Unicode scalar cursor index inside the raw code buffer.
+    pub(super) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Maps a UTF-8 byte offset within the raw code buffer to the nearest
+    /// preceding Unicode scalar boundary, clamped to `0..=self.symbols.len()`.
+    pub(super) fn scalar_index_for_utf8_bytes(&self, byte_offset: usize) -> usize {
+        let mut byte_pos = 0usize;
+        for (index, &ch) in self.symbols.iter().enumerate() {
+            let next_byte = byte_pos + ch.len_utf8();
+            if byte_offset < next_byte {
+                return index;
+            }
+            byte_pos = next_byte;
+        }
+        self.symbols.len()
+    }
+
     /// Returns the UTF-16 code-unit cursor required by Windows text services.
     pub(super) fn cursor_utf16(&self) -> u32 {
         self.symbols[..self.cursor]

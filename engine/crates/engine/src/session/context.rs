@@ -82,42 +82,74 @@ impl Session {
     /// Replaces the committed left-context windows from an external surrounding-text
     /// prefix before the caret (e.g. Android `SurroundingText`).
     ///
-    /// Applies the engine's Octagram and neural-reranker truncation/break rules
-    /// and invalidates any stale candidate list when currently composing.
+    /// For [`LeftContext::Provided`], if the normalized Octagram and reranker
+    /// windows already match the session's current windows and `text` still
+    /// ends with `last_committed_learning_word` (when present), the call is an
+    /// idempotent self-echo no-op that preserves `last_committed_learning_word`
+    /// and the character logits cache.
     ///
     /// # Errors
     ///
     /// Returns [`YivacyError`] if called off the session owner thread.
     pub fn set_left_context(&mut self, left_context: LeftContext<'_>) -> Result<(), YivacyError> {
         self.ensure_owner_thread()?;
-        self.clear_model_left_context();
-        let text = match left_context {
-            LeftContext::Provided(text) => {
-                self.host_context_authoritative = false;
-                self.last_committed_learning_word = None;
-                text
-            }
-            LeftContext::Host(text) => {
-                self.host_context_authoritative = true;
-                text
-            }
+        let (authoritative, text) = match left_context {
+            LeftContext::Provided(text) => (false, text),
+            LeftContext::Host(text) => (true, text),
         };
+        let mut next_gram = String::new();
         if self.engine.parameters.octagram.context_enabled {
             push_context_text(
-                &mut self.committed_gram_context,
+                &mut next_gram,
                 text,
                 yivacy_lm::OCTAGRAM_CONTEXT_CHARS,
                 is_gram_context_break,
             );
         }
+        let mut next_reranker = String::new();
         if self.reranker_context_enabled() {
             push_context_text(
-                &mut self.committed_reranker_context,
+                &mut next_reranker,
                 text,
                 yivacy_lm::RERANKER_CONTEXT_CHARS,
                 is_reranker_context_break,
             );
         }
+        if !authoritative
+            && !self.host_context_authoritative
+            && next_gram == self.committed_gram_context
+            && next_reranker == self.committed_reranker_context
+            && self
+                .last_committed_learning_word
+                .as_deref()
+                .is_none_or(|word| text.ends_with(word))
+        {
+            return Ok(());
+        }
+        self.clear_model_left_context();
+        self.host_context_authoritative = authoritative;
+        if !authoritative {
+            self.last_committed_learning_word = None;
+        }
+        self.committed_gram_context = next_gram;
+        self.committed_reranker_context = next_reranker;
+        if !self.input.is_empty() {
+            self.input_changed();
+            self.candidates_current = false;
+        }
+        Ok(())
+    }
+
+    /// Explicitly clears committed rolling model contexts and the cross-commit
+    /// learning word without clearing the active composition buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if called off the session owner thread.
+    pub fn break_context(&mut self) -> Result<(), YivacyError> {
+        self.ensure_owner_thread()?;
+        self.host_context_authoritative = false;
+        self.clear_committed_contexts();
         if !self.input.is_empty() {
             self.input_changed();
             self.candidates_current = false;

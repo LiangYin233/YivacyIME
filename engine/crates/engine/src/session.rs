@@ -240,6 +240,49 @@ impl Session {
         std::mem::take(&mut self.last_candidate_timings)
     }
 
+    /// Returns the complete raw input code (locked segment codes followed by
+    /// the remaining raw code buffer).
+    #[must_use]
+    pub fn raw_code(&self) -> String {
+        let mut code = collect_selected_code(&self.selection_history);
+        code.push_str(&self.input.as_string());
+        code
+    }
+
+    /// Returns the UTF-8 byte length of the locked candidate text prefix at the
+    /// start of `snapshot().preedit`.
+    #[must_use]
+    pub fn locked_text_utf8_bytes(&self) -> usize {
+        self.selection_history
+            .iter()
+            .map(|selection| selection.rendered_text.len())
+            .sum()
+    }
+
+    /// Moves the raw-code cursor to the Unicode scalar boundary at or before
+    /// `utf8_byte_offset` inside `snapshot().preedit`, clamped to the active
+    /// raw-code suffix `[locked_text_utf8_bytes(), preedit.len()]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if called off the session owner thread.
+    pub fn set_cursor_utf8_bytes(
+        &mut self,
+        utf8_byte_offset: usize,
+    ) -> Result<EditResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        let locked_bytes = self.locked_text_utf8_bytes();
+        let target = if utf8_byte_offset <= locked_bytes {
+            0
+        } else {
+            self.input
+                .scalar_index_for_utf8_bytes(utf8_byte_offset - locked_bytes)
+        };
+        let delta = i32::try_from(target as isize - self.input.cursor() as isize)
+            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        self.edit(Action::MoveCursor { delta })
+    }
+
     /// Returns the current immutable snapshot.
     #[must_use]
     pub fn snapshot(&self) -> &Snapshot {

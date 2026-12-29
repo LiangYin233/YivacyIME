@@ -1,5 +1,6 @@
-//! Engine opening, extension resource construction, shared buffers, and `OpenCC` conversion.
+//! Engine opening, extension resource construction, and `OpenCC` conversion.
 
+use crate::buffer::{YivacyBuffer, make_utf8_buffer};
 use crate::learning::YivacyLearningStore;
 use crate::{
     YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE, YIVACY_OPEN_STAGE_OCTAGRAM,
@@ -15,8 +16,9 @@ use std::sync::Arc;
 use yivacy_engine::LearningSink;
 use yivacy_engine::{
     Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage, EngineParameters, ErrorCode,
-    ExtensionConfig, ExtensionResources, LocalDateTime, NeuralRerankerInputs, OpenCcProfile,
-    SharedResourceBytes, YivacyError, convert_opencc, default_engine_parameters,
+    ExtensionConfig, ExtensionResources, LearningParameters, LocalDateTime, NeuralRerankerInputs,
+    OctagramParameters, OpenCcProfile, PinyinParameters, RerankerParameters, SharedResourceBytes,
+    YivacyError, convert_opencc, default_engine_parameters,
 };
 
 /// C-compatible local date and time passed from the host clock callback.
@@ -55,25 +57,6 @@ pub type YivacyClockFn = Option<
     unsafe extern "C" fn(user_data: *mut c_void, out_time: *mut YivacyLocalDateTime) -> bool,
 >;
 
-/// C-compatible extension configuration mirroring [`ExtensionConfig`].
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct YivacyExtensionConfig {
-    pub emoji_enabled: bool,
-    pub symbol_enabled: bool,
-    pub opencc_profile: u32,
-}
-
-impl Default for YivacyExtensionConfig {
-    fn default() -> Self {
-        Self {
-            emoji_enabled: true,
-            symbol_enabled: true,
-            opencc_profile: YIVACY_OPENCC_UNCHANGED,
-        }
-    }
-}
-
 /// Optional host buffer release callback for zero-copy [`YivacyBytesView`].
 pub type YivacyBufferReleaseFn = Option<unsafe extern "C" fn(user_data: *mut c_void)>;
 
@@ -109,10 +92,7 @@ pub struct YivacyEngineOpenOptions {
     pub reranker_tokenizer: YivacyBytesView,
     pub reranker_weights: YivacyBytesView,
     pub ort_dylib_path: *const c_char,
-    pub reranker_intra_threads: u32,
-    pub parameters_json: *const c_char,
-    pub extension_config: YivacyExtensionConfig,
-    pub extension_modes_enabled: bool,
+    pub config_json: *const c_char,
     pub emoji_overrides_json: YivacyBytesView,
     pub symbol_overrides_json: YivacyBytesView,
     pub clock_fn: YivacyClockFn,
@@ -120,56 +100,36 @@ pub struct YivacyEngineOpenOptions {
     pub learning_store: *const YivacyLearningStore,
 }
 
-/// Borrowed view of an opaque [`YivacyBuffer`].
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct YivacyBufferView {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-/// Opaque handle owning a NUL-terminated UTF-8 byte buffer returned by the FFI.
-pub struct YivacyBuffer {
-    _bytes: Box<[u8]>,
-    view: YivacyBufferView,
-}
-
 /// Opaque handle owning an immutable [`Engine`].
 pub struct YivacyEngine {
     pub(crate) inner: Engine,
 }
 
-pub(crate) fn make_utf8_buffer(mut bytes: Vec<u8>) -> YivacyBuffer {
-    let len = bytes.len();
-    bytes.push(0);
-    let boxed = bytes.into_boxed_slice();
-    let view = YivacyBufferView {
-        data: boxed.as_ptr(),
-        len,
-    };
-    YivacyBuffer {
-        _bytes: boxed,
-        view,
-    }
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FfiEngineConfig {
+    pinyin: PinyinParameters,
+    octagram: OctagramParameters,
+    reranker: RerankerParameters,
+    learning: LearningParameters,
+    extensions: ExtensionConfig,
+    extension_modes_enabled: bool,
+    reranker_intra_threads: u32,
 }
 
-crate::ffi_view!(
-    /// Returns the borrowed view of a [`YivacyBuffer`].
-    ///
-    /// # Safety
-    ///
-    /// `handle` must be null or a valid [`YivacyBuffer`] pointer.
-    yivacy_buffer_view(YivacyBuffer) -> YivacyBufferView
-);
-
-crate::ffi_destroy!(
-    /// Destroys a [`YivacyBuffer`] handle.
-    ///
-    /// # Safety
-    ///
-    /// `handle` must be null or a unique [`YivacyBuffer`] pointer.
-    yivacy_buffer_destroy(YivacyBuffer)
-);
+impl Default for FfiEngineConfig {
+    fn default() -> Self {
+        Self {
+            pinyin: PinyinParameters::default(),
+            octagram: OctagramParameters::default(),
+            reranker: RerankerParameters::default(),
+            learning: LearningParameters::default(),
+            extensions: ExtensionConfig::default(),
+            extension_modes_enabled: true,
+            reranker_intra_threads: 0,
+        }
+    }
+}
 
 fn opencc_profile_from_u32(value: u32) -> Result<OpenCcProfile, YivacyError> {
     match value {
@@ -227,10 +187,7 @@ pub unsafe extern "C" fn yivacy_engine_open_options_init(
             reranker_tokenizer: YivacyBytesView::default(),
             reranker_weights: YivacyBytesView::default(),
             ort_dylib_path: std::ptr::null(),
-            reranker_intra_threads: 0,
-            parameters_json: std::ptr::null(),
-            extension_config: YivacyExtensionConfig::default(),
-            extension_modes_enabled: true,
+            config_json: std::ptr::null(),
             emoji_overrides_json: YivacyBytesView::default(),
             symbol_overrides_json: YivacyBytesView::default(),
             clock_fn: None,
@@ -372,7 +329,7 @@ unsafe fn parse_open_options(
         emoji_overrides,
         symbol_overrides,
         ort_dylib_path,
-        parameters_json,
+        config_json,
     ) = unsafe {
         (
             bytes_view_to_shared(opts.dictionary),
@@ -383,7 +340,7 @@ unsafe fn parse_open_options(
             bytes_view_to_shared(opts.emoji_overrides_json),
             bytes_view_to_shared(opts.symbol_overrides_json),
             optional_path(opts.ort_dylib_path),
-            optional_utf8_str(opts.parameters_json),
+            optional_utf8_str(opts.config_json),
         )
     };
     let dictionary_bytes = dictionary_bytes.map_err(|e| (YIVACY_OPEN_STAGE_DICTIONARY, e))?;
@@ -394,22 +351,37 @@ unsafe fn parse_open_options(
     let emoji_overrides = emoji_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
     let symbol_overrides = symbol_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
     let ort_dylib_path = ort_dylib_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let parameters_json = parameters_json.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
+    let config_json = config_json.map_err(|e| (YIVACY_OPEN_STAGE_PARAMETERS, e))?;
 
-    let parameters = match parameters_json {
-        Some(json) => serde_json::from_str::<EngineParameters>(json)
-            .map(Arc::new)
-            .map_err(|_| {
+    let (parameters, extension_config, extension_modes_enabled, reranker_intra_threads) =
+        match config_json {
+            Some(json) => {
+                let parsed: FfiEngineConfig = serde_json::from_str(json).map_err(|_| {
+                    (
+                        YIVACY_OPEN_STAGE_PARAMETERS,
+                        YivacyError::new(ErrorCode::Parse),
+                    )
+                })?;
+                let params = Arc::new(EngineParameters {
+                    pinyin: parsed.pinyin,
+                    octagram: parsed.octagram,
+                    reranker: parsed.reranker,
+                    learning: parsed.learning,
+                });
                 (
-                    YIVACY_OPEN_STAGE_PARAMETERS,
-                    YivacyError::new(ErrorCode::Parse),
+                    params,
+                    parsed.extensions,
+                    parsed.extension_modes_enabled,
+                    parsed.reranker_intra_threads,
                 )
-            })?,
-        None => Arc::clone(default_engine_parameters()),
-    };
-
-    let opencc_profile = opencc_profile_from_u32(opts.extension_config.opencc_profile)
-        .map_err(|error| (YIVACY_OPEN_STAGE_PARAMETERS, error))?;
+            }
+            None => (
+                Arc::clone(default_engine_parameters()),
+                ExtensionConfig::default(),
+                true,
+                0,
+            ),
+        };
 
     let reranker_inputs = match (reranker_onnx, reranker_tokenizer, reranker_weights) {
         (None, None, None) => None,
@@ -419,8 +391,8 @@ unsafe fn parse_open_options(
                 tokenizer_bytes,
                 weights_bytes,
                 dylib_path: ort_dylib_path,
-                intra_threads: (opts.reranker_intra_threads != 0)
-                    .then_some(opts.reranker_intra_threads as usize),
+                intra_threads: (reranker_intra_threads != 0)
+                    .then_some(reranker_intra_threads as usize),
             })
         }
         _ => {
@@ -444,12 +416,8 @@ unsafe fn parse_open_options(
     engine_opts.octagram_bytes = octagram_bytes;
     engine_opts.reranker_inputs = reranker_inputs;
     engine_opts.parameters = parameters;
-    engine_opts.extension_config = ExtensionConfig {
-        emoji_enabled: opts.extension_config.emoji_enabled,
-        symbol_enabled: opts.extension_config.symbol_enabled,
-        opencc_profile,
-    };
-    engine_opts.extension_modes_enabled = opts.extension_modes_enabled;
+    engine_opts.extension_config = extension_config;
+    engine_opts.extension_modes_enabled = extension_modes_enabled;
     engine_opts.extension_resources = Some(Arc::new(resources));
 
     if !opts.learning_store.is_null() {

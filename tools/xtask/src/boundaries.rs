@@ -168,6 +168,7 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
         &[
             "serde",
             "serde_json",
+            "yivacy-types",
             "yivacy-engine",
             "yivacy-dict",
             "yivacy-user",

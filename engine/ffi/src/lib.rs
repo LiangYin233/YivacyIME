@@ -1,36 +1,46 @@
-//! Portable C ABI facade for [`yivacy_engine`] and [`yivacy_user`].
+//! Portable C ABI facade for the Yivacy engine, dictionary compiler, and user store.
 
+mod buffer;
 mod dictionary;
+#[cfg(feature = "engine")]
 mod engine;
 mod error;
 mod learning;
+#[cfg(feature = "engine")]
 mod prediction;
+#[cfg(feature = "engine")]
 mod session;
+#[cfg(feature = "engine")]
 mod snapshot;
 
+pub use buffer::{YivacyBuffer, YivacyBufferView, yivacy_buffer_destroy, yivacy_buffer_view};
+#[cfg(any(feature = "engine", feature = "dict-compiler"))]
+pub use dictionary::yivacy_dictionary_validate;
+#[cfg(feature = "engine")]
+pub use dictionary::yivacy_octagram_validate;
 #[cfg(feature = "dict-compiler")]
 pub use dictionary::{
     YivacyDictCompileResult, YivacyDictCompileView, YivacyDictSourceSlice,
     yivacy_dict_compile_result_destroy, yivacy_dict_compile_result_view,
     yivacy_dictionary_compile_sources, yivacy_dictionary_sources_digest,
 };
-pub use dictionary::{yivacy_dictionary_validate, yivacy_octagram_validate};
+#[cfg(feature = "engine")]
 pub use engine::{
-    YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView, YivacyBytesView, YivacyClockFn,
-    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLocalDateTime,
-    yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
-    yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
-    yivacy_opencc_convert,
+    YivacyBufferReleaseFn, YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions,
+    YivacyLocalDateTime, yivacy_engine_destroy, yivacy_engine_dictionary_size, yivacy_engine_open,
+    yivacy_engine_open_options_init, yivacy_opencc_convert,
 };
 pub use error::yivacy_last_error_message;
 pub use learning::{
     YivacyLearningStore, yivacy_learning_store_destroy, yivacy_learning_store_exec,
     yivacy_learning_store_flush, yivacy_learning_store_open,
 };
+#[cfg(feature = "engine")]
 pub use prediction::{
     YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_engine_predict_next,
     yivacy_prediction_destroy, yivacy_prediction_view,
 };
+#[cfg(feature = "engine")]
 pub use session::{
     YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession, YivacySessionOp,
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run, yivacy_session_apply,
@@ -38,6 +48,7 @@ pub use session::{
     yivacy_session_candidate_token_path_json, yivacy_session_destroy, yivacy_session_new,
     yivacy_session_prepare_query, yivacy_session_set_left_context, yivacy_session_snapshot,
 };
+#[cfg(feature = "engine")]
 pub use snapshot::{
     YivacyCandidateView, YivacyCommitView, YivacySnapshot, YivacySnapshotView,
     yivacy_snapshot_destroy, yivacy_snapshot_view,
@@ -45,8 +56,15 @@ pub use snapshot::{
 
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(feature = "engine")]
 use std::path::PathBuf;
-use yivacy_engine::{ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError};
+
+/// Unified release version (overridden at build time via `YIVACY_BUILD_VERSION`).
+const VERSION: &str = match option_env!("YIVACY_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 /// Success return code shared across C ABI entry points.
 pub const YIVACY_OK: u32 = 0;
@@ -60,6 +78,9 @@ pub const YIVACY_OPEN_STAGE_PARAMETERS: u32 = 4;
 pub const YIVACY_SNAPSHOT_STATUS_IDLE: u32 = 0;
 pub const YIVACY_SNAPSHOT_STATUS_COMPOSING: u32 = 1;
 pub const YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE: u32 = 2;
+
+/// Snapshot projection flags accepted by `YivacySessionOp::flags` and `yivacy_session_snapshot`.
+pub const YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES: u32 = 1 << 0;
 
 pub const YIVACY_CANDIDATE_SOURCE_DICTIONARY: u32 = 0;
 pub const YIVACY_CANDIDATE_SOURCE_FALLBACK: u32 = 1;
@@ -98,6 +119,8 @@ pub const YIVACY_SESSION_OP_COMMIT: u32 = 8;
 pub const YIVACY_SESSION_OP_COMMIT_TEXT: u32 = 9;
 pub const YIVACY_SESSION_OP_COMMIT_CANDIDATE: u32 = 10;
 pub const YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED: u32 = 11;
+pub const YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO: u32 = 12;
+pub const YIVACY_SESSION_OP_BREAK_CONTEXT: u32 = 13;
 
 /// Candidate action accepted by `yivacy_session_candidate_action`.
 pub const YIVACY_CANDIDATE_ACTION_BLOCK: u32 = 0;
@@ -105,9 +128,9 @@ pub const YIVACY_CANDIDATE_ACTION_PIN: u32 = 1;
 pub const YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY: u32 = 4;
 pub const YIVACY_CANDIDATE_ACTION_ADJUST_COUNT: u32 = 5;
 
-const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
+const ENGINE_VERSION_LEN: usize = VERSION.len() + 1;
 const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {
-    let bytes = yivacy_engine::VERSION.as_bytes();
+    let bytes = VERSION.as_bytes();
     let mut out = [0u8; ENGINE_VERSION_LEN];
     let mut index = 0;
     while index < bytes.len() {
@@ -257,6 +280,7 @@ pub(crate) unsafe fn required_utf8_str<'a>(ptr: *const c_char) -> Result<&'a str
 /// # Safety
 ///
 /// `ptr` must be null or point to a valid NUL-terminated string.
+#[cfg(feature = "engine")]
 pub(crate) unsafe fn optional_path(ptr: *const c_char) -> Result<Option<PathBuf>, YivacyError> {
     // SAFETY: Forwarded from caller precondition.
     Ok(unsafe { optional_utf8_str(ptr) }?.map(PathBuf::from))

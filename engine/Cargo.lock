@@ -1072,6 +1072,7 @@ dependencies = [
  "serde_json",
  "yivacy-dict",
  "yivacy-engine",
+ "yivacy-types",
  "yivacy-user",
 ]
 

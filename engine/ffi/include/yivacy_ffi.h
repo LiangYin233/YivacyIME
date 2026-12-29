@@ -41,6 +41,12 @@ enum {
     YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE = 2u
 };
 
+/* Snapshot projection flags accepted by YivacySessionOp::flags and
+ * yivacy_session_snapshot. */
+enum {
+    YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES = 1u << 0
+};
+
 /* Candidate source classification carried by YivacyCandidateView::source. */
 enum {
     YIVACY_CANDIDATE_SOURCE_DICTIONARY = 0u,
@@ -81,18 +87,20 @@ enum {
 
 /* Foreground operation kind accepted by yivacy_session_apply. */
 enum {
-    YIVACY_SESSION_OP_EDIT_CHAR = 0u,                /* arg = unicode_scalar */
-    YIVACY_SESSION_OP_EDIT_INSERT_TEXT = 1u,         /* text = UTF-8 */
+    YIVACY_SESSION_OP_EDIT_CHAR = 0u,                 /* arg = unicode_scalar */
+    YIVACY_SESSION_OP_EDIT_INSERT_TEXT = 1u,          /* text = UTF-8 */
     YIVACY_SESSION_OP_EDIT_BACKSPACE = 2u,
     YIVACY_SESSION_OP_EDIT_DELETE = 3u,
-    YIVACY_SESSION_OP_EDIT_MOVE_CURSOR = 4u,         /* arg = i32 delta */
+    YIVACY_SESSION_OP_EDIT_MOVE_CURSOR = 4u,          /* arg = i32 delta */
     YIVACY_SESSION_OP_CANCEL = 5u,
     YIVACY_SESSION_OP_RESET = 6u,
     YIVACY_SESSION_OP_REFRESH_CANDIDATES = 7u,
     YIVACY_SESSION_OP_COMMIT = 8u,
-    YIVACY_SESSION_OP_COMMIT_TEXT = 9u,              /* text = UTF-8 */
-    YIVACY_SESSION_OP_COMMIT_CANDIDATE = 10u,        /* arg = u32 candidate_id */
-    YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED = 11u /* arg = u32 candidate_id */
+    YIVACY_SESSION_OP_COMMIT_TEXT = 9u,               /* text = UTF-8 */
+    YIVACY_SESSION_OP_COMMIT_CANDIDATE = 10u,         /* arg = u32 candidate_id */
+    YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED = 11u, /* arg = u32 candidate_id */
+    YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO = 12u,      /* arg = non-negative preedit UTF-8 byte offset */
+    YIVACY_SESSION_OP_BREAK_CONTEXT = 13u             /* clears committed contexts without clearing preedit */
 };
 
 /* Candidate action accepted by yivacy_session_candidate_action. */
@@ -132,12 +140,6 @@ typedef struct YivacyLocalDateTime {
  * thread. */
 typedef bool (*YivacyClockFn)(void *user_data, YivacyLocalDateTime *out_time);
 
-typedef struct YivacyExtensionConfig {
-    bool emoji_enabled;
-    bool symbol_enabled;
-    uint32_t opencc_profile;
-} YivacyExtensionConfig;
-
 /* Optional host buffer release callback for zero-copy YivacyBytesView.
  * Must be thread-safe: it may run on any thread that drops the last engine
  * reference. */
@@ -172,10 +174,15 @@ typedef struct YivacyEngineOpenOptions {
     YivacyBytesView reranker_tokenizer;
     YivacyBytesView reranker_weights;
     const char *ort_dylib_path;
-    uint32_t reranker_intra_threads; /* 0 = runtime default */
-    const char *parameters_json;
-    YivacyExtensionConfig extension_config;
-    bool extension_modes_enabled; /* true enables uu modes (uusz/uusj/uurq) */
+    /* Optional UTF-8 JSON object configuring the engine. Missing fields fall
+     * back to engine defaults; unknown fields return YIVACY_ERR_PARSE with
+     * YIVACY_OPEN_STAGE_PARAMETERS. Accepted top-level keys:
+     *   - pinyin, octagram, reranker, learning (EngineParameters sections)
+     *   - extensions: { emoji_enabled, symbol_enabled, opencc_profile }
+     *     (opencc_profile: "unchanged" | "s2t" | "s2tw" | "s2twp" | "s2hk")
+     *   - extension_modes_enabled: bool (default true; enables uu modes)
+     *   - reranker_intra_threads: uint32 (default 0 = runtime default) */
+    const char *config_json;
     YivacyBytesView emoji_overrides_json;
     YivacyBytesView symbol_overrides_json;
     /* `clock_fn` and `clock_user_data` form one callback contract. When
@@ -188,6 +195,7 @@ typedef struct YivacyEngineOpenOptions {
 
 typedef struct YivacySessionOp {
     uint32_t kind;
+    uint32_t flags; /* Bitmask of YIVACY_SNAPSHOT_FLAG_* (0 = default) */
     int64_t arg;
     const char *text; /* NULL unless kind is EDIT_INSERT_TEXT or COMMIT_TEXT */
 } YivacySessionOp;
@@ -212,6 +220,8 @@ typedef struct YivacyCommitView {
 
 typedef struct YivacySnapshotView {
     const char *preedit;
+    const char *raw_code; /* Full raw input code including locked prefix codes */
+    size_t locked_text_utf8_bytes; /* UTF-8 byte prefix of `preedit` already locked */
     size_t cursor_utf8_bytes;
     uint32_t cursor_utf16;
     uint32_t status;
@@ -246,6 +256,7 @@ typedef struct YivacyDictCompileView {
     size_t report_json_len;
 } YivacyDictCompileView;
 
+/* Always exported regardless of Cargo features. */
 const char *yivacy_ffi_engine_version(void);
 
 /* Returns the privacy-safe display string of the most recent FFI error on the
@@ -253,24 +264,14 @@ const char *yivacy_ffi_engine_version(void);
  * call on the same thread. */
 const char *yivacy_last_error_message(void);
 
-void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
-
 /* Shared UTF-8 byte buffer view and destructor. */
 const YivacyBufferView *yivacy_buffer_view(const YivacyBuffer *buffer);
 void yivacy_buffer_destroy(YivacyBuffer *buffer);
 
-/* Standalone OpenCC conversion returning a NUL-terminated UTF-8 YivacyBuffer. */
-uint32_t yivacy_opencc_convert(
-    const char *utf8_text,
-    uint32_t opencc_profile,
-    YivacyBuffer **out_text
-);
-
-/* Resource validators. Keep bytes immutable during the call. */
+/* Exported when Cargo feature "engine" or "dict-compiler" is enabled. */
 uint32_t yivacy_dictionary_validate(const uint8_t *image_bytes, size_t image_len);
-uint32_t yivacy_octagram_validate(const uint8_t *gram_bytes, size_t gram_len);
 
-/* Exported by builds with the Cargo feature "dict-compiler". */
+/* Exported when Cargo feature "dict-compiler" is enabled. */
 uint32_t yivacy_dictionary_sources_digest(
     const YivacyDictSourceSlice *sources,
     size_t source_count,
@@ -289,6 +290,8 @@ const YivacyDictCompileView *yivacy_dict_compile_result_view(
 void yivacy_dict_compile_result_destroy(YivacyDictCompileResult *result);
 
 /* Learning store lifecycle and JSON command channel.
+ * Functional when Cargo feature "user-learning" is enabled; otherwise returns
+ * YIVACY_ERR_UNSUPPORTED_PACK.
  * Supported `op` values in `req_json`: stats, export, merge, list_entries,
  * delete_entry, adjust_entry_count, list_bigrams, delete_bigram, set_override,
  * clear_override, clear_all_overrides, list_overrides, clear. */
@@ -302,7 +305,18 @@ uint32_t yivacy_learning_store_exec(
 );
 void yivacy_learning_store_destroy(YivacyLearningStore *store);
 
-/* Engine lifecycle and next-word prediction. */
+/* Engine, session, OpenCC, Octagram validator, and prediction APIs.
+ * Exported when Cargo feature "engine" is enabled (on by default). */
+void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
+
+uint32_t yivacy_opencc_convert(
+    const char *utf8_text,
+    uint32_t opencc_profile,
+    YivacyBuffer **out_text
+);
+
+uint32_t yivacy_octagram_validate(const uint8_t *gram_bytes, size_t gram_len);
+
 uint32_t yivacy_engine_open(
     const YivacyEngineOpenOptions *options,
     YivacyEngine **out_engine,
@@ -333,7 +347,11 @@ uint32_t yivacy_session_candidate_token_path_json(
     uint32_t candidate_id,
     YivacyBuffer **out_json
 );
-uint32_t yivacy_session_snapshot(const YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_snapshot(
+    const YivacySession *session,
+    uint32_t flags,
+    YivacySnapshot **out_snapshot
+);
 uint32_t yivacy_session_apply(
     YivacySession *session,
     const YivacySessionOp *op,

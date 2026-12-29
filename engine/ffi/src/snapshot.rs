@@ -44,6 +44,8 @@ pub struct YivacyCommitView {
 #[derive(Clone, Copy, Debug)]
 pub struct YivacySnapshotView {
     pub preedit: *const c_char,
+    pub raw_code: *const c_char,
+    pub locked_text_utf8_bytes: usize,
     pub cursor_utf8_bytes: usize,
     pub cursor_utf16: u32,
     pub status: u32,
@@ -133,16 +135,24 @@ fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
 impl YivacySnapshot {
     pub(crate) fn from_engine(
         snapshot: &Snapshot,
+        raw_code: &str,
+        locked_text_utf8_bytes: usize,
         candidates_current: bool,
         candidates_changed: bool,
         teardown_policy: TeardownPolicy,
+        include_candidates: bool,
     ) -> Self {
         let committed = snapshot.committed.as_ref();
-        let mut total_bytes = snapshot.preedit.len() + 1;
+        let projected_candidates = if include_candidates {
+            snapshot.candidates.as_slice()
+        } else {
+            &[]
+        };
+        let mut total_bytes = snapshot.preedit.len() + 1 + raw_code.len() + 1;
         if let Some(c) = committed {
             total_bytes += c.text.len() + 1;
         }
-        for candidate in &snapshot.candidates {
+        for candidate in projected_candidates {
             total_bytes += candidate.text.len() + 1 + candidate.code.len() + 1;
             if let Some(annotation) = candidate.annotation.as_deref() {
                 total_bytes += annotation.len() + 1;
@@ -150,11 +160,12 @@ impl YivacySnapshot {
         }
         let mut arena = Vec::with_capacity(total_bytes);
         let preedit_offset = push_sanitized_cstr(&mut arena, &snapshot.preedit);
+        let raw_code_offset = push_sanitized_cstr(&mut arena, raw_code);
         let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
         let committed_offset = committed.map(|c| push_sanitized_cstr(&mut arena, &c.text));
 
-        let mut candidate_offsets = Vec::with_capacity(snapshot.candidates.len());
-        for candidate in &snapshot.candidates {
+        let mut candidate_offsets = Vec::with_capacity(projected_candidates.len());
+        for candidate in projected_candidates {
             let text_offset = push_sanitized_cstr(&mut arena, &candidate.text);
             let code_offset = push_sanitized_cstr(&mut arena, &candidate.code);
             let annotation_offset = candidate
@@ -185,8 +196,7 @@ impl YivacySnapshot {
             },
         };
 
-        let candidates: Box<[YivacyCandidateView]> = snapshot
-            .candidates
+        let candidates: Box<[YivacyCandidateView]> = projected_candidates
             .iter()
             .zip(candidate_offsets)
             .map(
@@ -210,6 +220,8 @@ impl YivacySnapshot {
 
         let view = YivacySnapshotView {
             preedit: ptr_at(preedit_offset),
+            raw_code: ptr_at(raw_code_offset),
+            locked_text_utf8_bytes,
             cursor_utf8_bytes,
             cursor_utf16: snapshot.cursor_utf16,
             status: status_to_u32(snapshot.status),

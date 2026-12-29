@@ -10,14 +10,16 @@ name = "yivacy_ffi"
 crate-type = ["rlib", "staticlib"]
 
 [features]
-default = ["user-learning"]
+default = ["engine", "user-learning"]
+engine = ["dep:yivacy-engine"]
 user-learning = ["dep:yivacy-user"]
 dict-compiler = ["dep:yivacy-dict"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-yivacy-engine.workspace = true
+yivacy-types.workspace = true
+yivacy-engine = { workspace = true, optional = true }
 yivacy-dict = { workspace = true, features = ["compiler"], optional = true }
 yivacy-user = { workspace = true, optional = true }
 

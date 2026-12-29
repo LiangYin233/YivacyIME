@@ -15,11 +15,19 @@ pub use trie::{ReadingTrie, SyllableTrie};
 
 /// Shared Q16 spelling penalties used across pinyin graph matching, dictionary search, and decoding.
 pub mod scoring_penalties {
+    pub(crate) const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 16_384;
+    pub(crate) const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
     pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;
     pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
     pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
     pub const SPELLING_ABBREVIATION_PENALTY_Q16: i32 = 2_048;
     pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
+
+    pub(crate) fn partial_prefix(omitted: usize) -> i32 {
+        (omitted as i32)
+            .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
+            .saturating_add(PARTIAL_PREFIX_PENALTY_Q16)
+    }
 }
 
 /// Maximum number of letters in one built-in pinyin syllable.
@@ -213,14 +221,13 @@ fn rewrite_pinyin_aliases(code: &str, query: bool) -> String {
 fn rewrite_segment_aliases(segment: &str, out: &mut String, allow_partial: bool) {
     // First apply `jqxy + v -> u`, which never crosses a syllable boundary because
     // `v` is never a Pinyin initial.
-    let mut chars: Vec<char> = segment.chars().collect();
-    for i in 0..chars.len().saturating_sub(1) {
-        if matches!(chars[i], 'j' | 'q' | 'x' | 'y') && chars[i + 1] == 'v' {
-            chars[i + 1] = 'u';
-        }
+    let mut normalized = String::with_capacity(segment.len());
+    let mut normalize_v = false;
+    for ch in segment.chars() {
+        normalized.push(if normalize_v && ch == 'v' { 'u' } else { ch });
+        normalize_v = rules::uses_u_for_v(ch);
     }
-    let normalized: String = chars.into_iter().collect();
-    if !normalized.is_ascii() || (!normalized.contains("lue") && !normalized.contains("nue")) {
+    if !normalized.is_ascii() || !normalized.contains("ue") {
         out.push_str(&normalized);
         return;
     }
@@ -229,10 +236,7 @@ fn rewrite_segment_aliases(segment: &str, out: &mut String, allow_partial: bool)
     let mut bytes = normalized.into_bytes();
     let mut index = 0usize;
     while index + 3 <= bytes.len() {
-        let is_ln_ue = matches!(bytes[index], b'l' | b'n')
-            && bytes[index + 1] == b'u'
-            && bytes[index + 2] == b'e';
-        if is_ln_ue {
+        if let Some(alias) = rules::ue_alias(&bytes[index..index + 3]) {
             let prefix_ok =
                 index == 0 || can_split_pinyin(std::str::from_utf8(&bytes[..index]).unwrap_or(""));
             if prefix_ok {
@@ -245,7 +249,7 @@ fn rewrite_segment_aliases(segment: &str, out: &mut String, allow_partial: bool)
                         && can_split_with_terminal_prefix(after_ue))
                     || !can_split_with_terminal_prefix(from_e);
                 if starts_new_syllable {
-                    bytes[index + 1] = b'v';
+                    bytes[index..index + 3].copy_from_slice(alias.as_bytes());
                     index += 3;
                     continue;
                 }
@@ -256,11 +260,20 @@ fn rewrite_segment_aliases(segment: &str, out: &mut String, allow_partial: bool)
     out.push_str(std::str::from_utf8(&bytes).expect("ASCII alias rewrite preserves UTF-8"));
 }
 
+/// Returns whether a canonical syllable may match a raw prefix rewritten by
+/// u/v alias normalization (`lv`/`nv` are excluded so `lue -> lve` never
+/// matches `lv + e`).
+pub fn syllable_accepts_uv_alias(syllable: &str) -> bool {
+    is_pinyin_syllable(syllable) && !matches!(syllable, "lv" | "nv")
+}
+
 /// Returns whether a valid full syllable has exactly one written vowel final.
 pub fn is_single_vowel_syllable(syllable: &str) -> bool {
-    if !PINYIN_SYLLABLES.contains(syllable) {
-        return false;
-    }
+    is_pinyin_syllable(syllable) && has_single_vowel_final(syllable)
+}
+
+/// Checks the written final of an already validated syllable.
+pub fn has_single_vowel_final(syllable: &str) -> bool {
     let final_part = PINYIN_RULES
         .initials
         .iter()

@@ -2,6 +2,7 @@ use super::selection::RecallSelection;
 use super::{RecallOptions, empty_candidate, fill_candidate};
 use crate::defaults::{decoder_defaults, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
+use crate::policy::Query;
 use crate::scoring::PrefixScoreBounds;
 use crate::unigram::DictionaryWeightScale;
 use rustc_hash::FxHashSet as HashSet;
@@ -54,8 +55,7 @@ impl PrefixBaseScore {
 /// Passing bounds certifies that ranking stays at or below the upper score.
 pub(crate) fn prefix_candidates(
     dictionary: &MemoryDictionary,
-    code: &str,
-    canonical_code: &str,
+    query: &Query<'_>,
     options: RecallOptions<'_>,
     bounds_for: impl Fn(&str) -> Option<PrefixScoreBounds>,
     rank: impl FnMut(&mut Candidate),
@@ -66,6 +66,7 @@ pub(crate) fn prefix_candidates(
         has_context: _,
         cancellation,
     } = options;
+    let code = query.raw;
     let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -77,7 +78,7 @@ pub(crate) fn prefix_candidates(
         return Some(Vec::new());
     };
     let mut boundary_offsets = Vec::new();
-    let stripped_code: Cow<'_, str> = if code.contains('\'') {
+    let stripped_code: Cow<'_, str> = if query.len != query.flat_len {
         let mut stripped = String::with_capacity(code.len());
         for ch in code.chars() {
             if ch == '\'' {
@@ -96,18 +97,16 @@ pub(crate) fn prefix_candidates(
     if stripped_code.is_empty() {
         return Some(Vec::new());
     }
-    let input_len = code.chars().count();
-    let stripped_len = stripped_code.chars().count();
     let mut recall = PrefixRecall::new(
         dictionary,
-        input_len,
+        query.len,
         limit,
         excluded_texts,
         rank,
         cancellation,
     )
-    .with_stripped_query(stripped_len, &boundary_offsets);
-    if input_len == 1 {
+    .with_stripped_query(query.flat_len, &boundary_offsets);
+    if query.len == 1 {
         if let Some(initial) = code.chars().next() {
             for full_code in dictionary
                 .single_syllable_codes_for_initial(initial)
@@ -134,8 +133,15 @@ pub(crate) fn prefix_candidates(
             }
         };
         search(&stripped_code, false)?;
-        if canonical_code != code {
-            search(&yivacy_pinyin::strip_code_separators(canonical_code), true)?;
+        if query.canonical != code {
+            if let Some(alias) = &query.flat_alias {
+                search(alias, true)?;
+            } else {
+                search(
+                    &yivacy_pinyin::strip_code_separators(&query.canonical),
+                    true,
+                )?;
+            }
         }
     }
     let candidates = recall.selection.finish();
@@ -247,9 +253,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
             }
             let len = raw.len().min(syllable.len());
             if raw[..len] != syllable.as_bytes()[..len]
-                && (!yivacy_pinyin::is_pinyin_syllable(syllable)
-                    // The alias lue -> lve applies to one syllable, never lv + e.
-                    || matches!(syllable, "lv" | "nv"))
+                && !yivacy_pinyin::syllable_accepts_uv_alias(syllable)
             {
                 return false;
             }

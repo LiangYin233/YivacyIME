@@ -355,7 +355,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
         edge.start == 0
             && edge.end < code_len
             && edge.kind == SegmentKind::Exact
-            && !(analysis.full_spelling_coverage && edge.is_abbreviation)
+            && !(analysis.spelling.is_full() && edge.is_abbreviation)
             && !is_broken_syllable_boundary(analysis, edge.end)
     }) {
         if is_cancelled(cancellation) {

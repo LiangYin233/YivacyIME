@@ -1,30 +1,16 @@
 //! Single-edit and bounded multi-edit pinyin spelling correction generation.
 
-use crate::rules::SpellingRules;
+use crate::rules::{
+    FINAL_SPELLING_DERIVATIONS, MISSING_VOWEL_CANONICAL_FINALS, MISSING_VOWEL_INITIALS,
+    MISSING_VOWEL_MISSPELLED_FINAL, SpellingRules,
+};
+use crate::scoring_penalties::{
+    CROSS_ROW_NEIGHBOR_PENALTY_Q16, LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
+};
 use crate::{PINYIN_RULES, PINYIN_SYLLABLES, intern_syllable, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 16_384;
-const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
 const KEYBOARD_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-
-// Zero-penalty Ice and Wanxiang variants beyond adjacent swaps and same-row neighbors.
-const FINAL_SPELLING_DERIVATIONS: &[(&[&str], &str, &str)] = &[
-    (
-        &["q", "t", "p", "d", "j", "l", "x", "b", "n", "m"],
-        "iao",
-        "oia",
-    ),
-    (&["n", "l"], "ve", "eu"),
-    (&["g", "h", "k", "zh", "ch", "sh"], "uang", "augn"),
-    (&["j", "q", "x"], "iong", "oign"),
-    (PINYIN_RULES.initials, "ong", "on"),
-    (&["t", "l"], "eng", "en"),
-];
-
-const MISSING_VOWEL_INITIALS: &str = "qwrtypsdfghjklzxcbnm";
-const MISSING_VOWEL_MISSPELLED_FINAL: &str = "ng";
-const MISSING_VOWEL_CANONICAL_FINALS: &[&str] = &["ang", "eng", "ing", "ong"];
 
 type OneEditTable = HashMap<String, Vec<(&'static str, i32)>>;
 

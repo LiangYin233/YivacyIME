@@ -3,54 +3,20 @@
 //! Merging is pure bookkeeping over already-scored candidates and never applies
 //! display policy; the merged list goes back to [`super::CandidateRanker`].
 
-use super::{append_attribute, code_len_without_separators};
+use super::append_attribute;
 use crate::defaults::decoder_defaults;
 #[cfg(test)]
 use crate::entry::CandidateMatchKind;
 use crate::entry::{RankedEntry, candidate_order};
+use crate::policy::Query;
 use rustc_hash::FxHashMap as HashMap;
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, LearningToken};
 
-struct MergeContext<'a> {
-    input_code: &'a str,
-    canonical_code: &'a str,
-    flattened_input_code: Cow<'a, str>,
-    flattened_canonical_code: Cow<'a, str>,
-    input_code_len: usize,
-    flattened_input_len: usize,
-}
-
-impl<'a> MergeContext<'a> {
-    fn new(input_code: &'a str, canonical_code: &'a str) -> Self {
-        let flattened_input_code = flatten_code(input_code);
-        let flattened_canonical_code = if canonical_code == input_code {
-            flattened_input_code.clone()
-        } else {
-            flatten_code(canonical_code)
-        };
-        let input_code_len = input_code.chars().count();
-        let flattened_input_len = flattened_input_code.chars().count();
-        Self {
-            input_code,
-            canonical_code,
-            flattened_input_code,
-            flattened_canonical_code,
-            input_code_len,
-            flattened_input_len,
-        }
-    }
-}
-
-fn flatten_code(code: &str) -> Cow<'_, str> {
-    if code.contains('\'') {
-        Cow::Owned(yivacy_pinyin::strip_code_separators(code))
-    } else {
-        Cow::Borrowed(code)
-    }
+fn code_len_without_separators(code: &str) -> usize {
+    code.chars().filter(|&ch| ch != '\'').count()
 }
 
 fn token_path_matches_winner(
@@ -119,12 +85,12 @@ fn merge_entry_winner(
     }
 }
 
-fn is_committable(candidate: &Candidate, ctx: &MergeContext<'_>) -> bool {
-    candidate.code == ctx.input_code
-        || (usize::from(candidate.consumed_code_len) == ctx.input_code_len
-            && (candidate.code == ctx.flattened_input_code.as_ref()
-                || candidate.code == ctx.canonical_code
-                || candidate.code == ctx.flattened_canonical_code.as_ref()))
+fn is_committable(candidate: &Candidate, ctx: &Query<'_>) -> bool {
+    candidate.code == ctx.raw
+        || (usize::from(candidate.consumed_code_len) == ctx.len
+            && (candidate.code == ctx.canonical
+                || ctx.flat_raw.as_deref() == Some(candidate.code.as_str())
+                || ctx.flat_alias.as_deref() == Some(candidate.code.as_str())))
         || candidate.is_abbreviation()
 }
 
@@ -188,7 +154,7 @@ struct GroupedEntries<'a> {
     dups: Vec<(u32, u32)>,
 }
 
-fn group_entries<'a>(entries: &'a [RankedEntry], ctx: &MergeContext<'_>) -> GroupedEntries<'a> {
+fn group_entries<'a>(entries: &'a [RankedEntry], ctx: &Query<'_>) -> GroupedEntries<'a> {
     let mut map: HashMap<(u16, &'a str), usize> =
         HashMap::with_capacity_and_hasher(entries.len(), Default::default());
     let mut groups: Vec<GroupMeta> = Vec::with_capacity(entries.len());
@@ -276,20 +242,25 @@ fn retain_correction_budget(corrections: &mut Vec<RankedEntry>, limit: usize) {
 fn ordinary_score_bounds(
     entries: &[RankedEntry],
     heads: &[u32],
-    ctx: &MergeContext<'_>,
+    ctx: &Query<'_>,
 ) -> (Option<i32>, Option<i32>) {
+    // Flattening for merge also removes whitespace, unlike raw prefix matching.
+    let normalized_len = ctx
+        .flat_raw
+        .as_ref()
+        .map_or(ctx.len, |raw| raw.chars().count());
     let mut floor: Option<i32> = None;
     let mut best: Option<i32> = None;
     for &head in heads {
         let candidate = &entries[head as usize].candidate;
         if candidate.source == CandidateSource::Fallback
             || candidate.is_correction()
-            || usize::from(candidate.consumed_code_len) != ctx.input_code_len
+            || usize::from(candidate.consumed_code_len) != ctx.len
         {
             continue;
         }
         if !candidate.is_abbreviation()
-            && code_len_without_separators(&candidate.code) != ctx.flattened_input_len
+            && code_len_without_separators(&candidate.code) != normalized_len
         {
             continue;
         }
@@ -302,36 +273,33 @@ fn ordinary_score_bounds(
 
 fn merge_bucket(
     entries: &mut [RankedEntry],
-    ctx: &MergeContext<'_>,
+    ctx: &Query<'_>,
     dictionary: Option<&MemoryDictionary>,
 ) -> Vec<u32> {
     let GroupedEntries { map, groups, dups } = group_entries(entries, ctx);
     drop(map);
-    apply_merges_and_finalize(entries, groups, dups, ctx.input_code, dictionary)
+    apply_merges_and_finalize(entries, groups, dups, ctx.raw, dictionary)
 }
 
 /// Merges duplicate paths without moving `RankedEntry` structs, returning the
 /// surviving entries buffer together with their sorted winner indices.
 pub(super) fn merge_regular_and_corrections_indexed(
     entries: Vec<RankedEntry>,
-    input_code: &str,
-    canonical_code: &str,
+    ctx: &Query<'_>,
     correction_edit_penalty_q16: i32,
     full_spelling_best: Option<i32>,
-    rerank_variants: bool,
     dictionary: Option<&MemoryDictionary>,
 ) -> (Vec<RankedEntry>, Vec<u32>) {
     if entries.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let ctx = MergeContext::new(input_code, canonical_code);
     let correction_count = entries
         .iter()
         .filter(|entry| entry.candidate.is_correction())
         .count();
     if correction_count == 0 {
         let mut regular = entries;
-        let mut heads = merge_bucket(&mut regular, &ctx, dictionary);
+        let mut heads = merge_bucket(&mut regular, ctx, dictionary);
         sort_merged_indices(&regular, &mut heads);
         return (regular, heads);
     }
@@ -346,7 +314,7 @@ pub(super) fn merge_regular_and_corrections_indexed(
         }
     }
 
-    let corr_heads = merge_bucket(&mut corrections, &ctx, dictionary);
+    let corr_heads = merge_bucket(&mut corrections, ctx, dictionary);
     let mut corrections = gather_entries(corrections, corr_heads);
     retain_correction_budget(
         &mut corrections,
@@ -357,7 +325,7 @@ pub(super) fn merge_regular_and_corrections_indexed(
         map: regular_map,
         groups: regular_groups,
         dups: regular_dups,
-    } = group_entries(&regular, &ctx);
+    } = group_entries(&regular, ctx);
     let dup_flags: Vec<bool> = corrections
         .iter()
         .map(|entry| {
@@ -373,18 +341,17 @@ pub(super) fn merge_regular_and_corrections_indexed(
         &mut regular,
         regular_groups,
         regular_dups,
-        ctx.input_code,
+        ctx.raw,
         dictionary,
     );
 
-    let effective_full_best = full_spelling_best.filter(|_| !rerank_variants);
-    let (ordinary_floor, ordinary_best) = if effective_full_best.is_some() {
-        ordinary_score_bounds(&regular, &heads, &ctx)
+    let (ordinary_floor, ordinary_best) = if full_spelling_best.is_some() {
+        ordinary_score_bounds(&regular, &heads, ctx)
     } else {
         (None, None)
     };
     for (mut entry, is_dup) in corrections.into_iter().zip(dup_flags) {
-        if let Some(best_full) = effective_full_best {
+        if let Some(best_full) = full_spelling_best {
             let best_ordinary = ordinary_best.unwrap_or(best_full);
             let correction_can_compete = entry
                 .candidate
@@ -417,23 +384,22 @@ pub(super) fn rank_final_candidates(
     candidates: Vec<Candidate>,
     input_code: &str,
 ) -> Vec<Candidate> {
-    let input_code_len = input_code.chars().count();
-    let flattened_input_len = code_len_without_separators(input_code);
+    let query = Query::new(input_code);
     let full_spelling_best = candidates
         .iter()
         .filter(|candidate| {
             candidate.source != CandidateSource::Fallback
                 && !candidate.is_correction()
                 && !candidate.is_abbreviation()
-                && usize::from(candidate.consumed_code_len) == input_code_len
-                && code_len_without_separators(&candidate.code) == flattened_input_len
+                && usize::from(candidate.consumed_code_len) == query.len
+                && code_len_without_separators(&candidate.code) == query.flat_len
         })
         .map(|candidate| candidate.score_q16)
         .max();
-    let penalty_q16 = if full_spelling_best.is_some() {
-        crate::defaults::ranking_defaults::FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16
+    let spelling = if full_spelling_best.is_some() {
+        crate::policy::Spelling::Confident
     } else {
-        crate::defaults::ranking_defaults::CORRECTION_EDIT_PENALTY_Q16
+        crate::policy::Spelling::Incomplete
     };
     let entries = candidates
         .into_iter()
@@ -441,11 +407,9 @@ pub(super) fn rank_final_candidates(
         .collect();
     let (entries, heads) = merge_regular_and_corrections_indexed(
         entries,
-        input_code,
-        input_code,
-        penalty_q16,
+        &query,
+        spelling.edit_penalty_q16(),
         full_spelling_best,
-        false,
         None,
     );
     gather_entries(entries, heads)

@@ -1,13 +1,12 @@
 //! Arena-backed beam paths and text history.
 
 use super::learned::BeamEdge;
-use super::prune::MAX_RECOMBINED_ALTERNATIVES;
 pub(super) use super::prune::{
-    BeamPathReserve, BeamQuota, PruneScratch, candidate_has_permanent_user_entry,
-    embedded_ascii_reserve_slots, prune_paths,
+    BeamPathReserve, BeamQuota, PruneScratch, candidate_has_permanent_user_entry, prune_paths,
 };
 use super::word_pool::WordPool;
 use crate::analysis::SegmentEdge;
+use crate::defaults::decoder_defaults::MAX_RECOMBINED_ALTERNATIVES;
 use crate::scoring::{BeamEntry, HistorySnapshot, OctagramHistory, resolve_initial_octagram_words};
 use std::cmp::Ordering;
 use std::rc::Rc;

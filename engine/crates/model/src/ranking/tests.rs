@@ -287,8 +287,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                "re",
-                false,
+                Query::new("re"),
             );
             let bounds = ranker
                 .prefix_score_bounds("re")
@@ -309,7 +308,7 @@ macro_rules! yivacy_tests {
                 user_context: None,
             };
             let ranker =
-                CandidateRanker::new(&dict, &analysis, &model_settings, scoring, None, "ch", false);
+                CandidateRanker::new(&dict, &analysis, &model_settings, scoring, None, Query::new("ch"));
 
             let (previous, last) = resolve_initial_octagram_words(
                 ranker.scoring.initial_context,
@@ -330,8 +329,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring_with_user,
                 None,
-                "ch",
-                false,
+                Query::new("ch"),
             );
             assert_eq!(
                 ranker_with_user.root_history.as_ref().unwrap().tokens,
@@ -414,12 +412,35 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn zero_interleaving_keeps_exact_candidates_first() {
+            let exact = display::SINGLE_SYLLABLE_LEADING_EXACT + 1;
+            let mut word = merge_candidate("生活", "sh", 100);
+            word.attributes.push(CandidateAttribute::Abbreviation);
+            let entries = [RankedEntry::recalled(word, None, CandidateMatchKind::Abbreviation)];
+            let mut tagged = vec![(0, CandidateRole::SingleChar); exact];
+            tagged.push((0, CandidateRole::ExactWord));
+            let original = tagged.clone();
+            policy::interleave_abbreviations(&mut tagged, &entries, exact, 0);
+            assert_eq!(tagged, original);
+            policy::interleave_abbreviations(&mut tagged, &entries, exact, 1);
+            assert_eq!(tagged[exact - 1].1, CandidateRole::ExactWord);
+        }
+
+        #[test]
         fn merge_preserves_winner_fields_and_only_backfills_matching_reading() {
             let merge = |regular: Vec<RankedEntry>, code: &str, dict: Option<&MemoryDictionary>| {
                 let (entries, heads) =
-                    merge_regular_and_corrections_indexed(regular, code, code, 0, None, false, dict);
+                    merge_regular_and_corrections_indexed(regular, &Query::new(code), 0, None, dict);
                 gather_entries(entries, heads)
             };
+            for (code, consumed, expected) in [
+                ("jvzi", 5, "jv'zi"), ("ju'zi", 5, "jv'zi"), ("juzi", 5, "jv'zi"), ("juzi", 4, "juzi"),
+            ] {
+                let mut candidate = merge_candidate("橘子", code, 100);
+                candidate.consumed_code_len = consumed;
+                let entry = RankedEntry::recalled(candidate, None, CandidateMatchKind::FullSpelling);
+                assert_eq!(merge(vec![entry], "jv'zi", None)[0].candidate.code, expected);
+            }
             let mut incumbent = RankedEntry::recalled(
                 merge_candidate("甲乙", "jia", 500),
                 Some(7),
@@ -689,11 +710,9 @@ macro_rules! yivacy_tests {
                     RankedEntry::recalled(dup_long_gram, Some(3), CandidateMatchKind::Abbreviation),
                     RankedEntry::recalled(dup_long_ann, Some(4), CandidateMatchKind::FullSpelling),
                 ],
-                "niha",
-                "niha",
+                &Query::new("niha"),
                 0,
                 None,
-                false,
                 None,
             );
             let merged = gather_entries(merged_entries, merged_heads);
@@ -720,11 +739,9 @@ macro_rules! yivacy_tests {
             );
             let (abbr_entries, abbr_heads) = merge_regular_and_corrections_indexed(
                 vec![abbr_entry],
-                "nh",
-                "nh",
+                &Query::new("nh"),
                 0,
                 None,
-                false,
                 None,
             );
             let abbr_merged = gather_entries(abbr_entries, abbr_heads);
@@ -751,8 +768,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                "nihaoapp",
-                false,
+                Query::new("nihaoapp"),
             );
             let make_sentence = |text: &str, score_q16: i32| {
                 RankedEntry::decoded(
@@ -851,8 +867,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                "qingyuezai",
-                false,
+                Query::new("qingyuezai"),
             );
             let make_sent = |text: &str, path: Vec<yivacy_types::LearningToken>, score: i32| {
                 RankedEntry::decoded(
@@ -914,8 +929,7 @@ macro_rules! yivacy_tests {
                     &model_settings,
                     scoring,
                     None,
-                    code,
-                    false,
+                    Query::new(code),
                 );
                 let candidate = RankedEntry::recalled(
                     Candidate {
@@ -949,6 +963,7 @@ macro_rules! yivacy_tests {
         }
     };
     (rerank) => {
+        use crate::policy::Query;
         use crate::tests::tok;
         use crate::{
             refresh::CandidateInput,
@@ -1032,8 +1047,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                "tice",
-                false,
+                Query::new("tice"),
             );
             let candidate = |text: &str, score_q16: i32| Candidate {
                 id: 0,
@@ -1098,8 +1112,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                "nihaoma",
-                false,
+                Query::new("nihaoma"),
             );
             let make_entry = |text: String, onnx: bool| {
                 let attributes = onnx.then_some(CandidateAttribute::Onnx).into_iter().collect();
@@ -1142,7 +1155,7 @@ macro_rules! yivacy_tests {
                     false,
                 )
             }));
-            ranker.trim_final_sentences(&mut ranked, 12, &protected);
+            ranker.trim_final_sentences(&mut ranked, display::SentenceLimit { slots: 12, ..display::LONG_SENTENCES }, &protected);
 
             let reranked_count = ranked
                 .iter()
@@ -1169,7 +1182,7 @@ macro_rules! yivacy_tests {
             .collect();
             ranker.trim_final_sentences(
                 &mut short,
-                crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                display::SHORT_SENTENCES,
                 &[],
             );
             assert_eq!(
@@ -1185,10 +1198,8 @@ macro_rules! yivacy_tests {
             use crate::ranking::CandidateRanker;
             use crate::scoring::{BeamModelSettings, BeamScoringContext};
             use crate::tests::{make_dict, TestUserContext};
-            use crate::defaults::decoder_defaults::{
-                MAX_CORRECTION_CANDIDATES, MAX_LONG_SENTENCE_CANDIDATES,
-                MAX_SHORT_SENTENCE_CANDIDATES,
-            };
+            use crate::defaults::decoder_defaults::MAX_CORRECTION_CANDIDATES;
+            use crate::defaults::display::{LONG_SENTENCES, SHORT_SENTENCES};
             use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
             let dict = make_dict(&[
@@ -1219,8 +1230,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                long_code,
-                false,
+                Query::new(long_code),
             );
             let six_syllable_tokens = || {
                 vec![
@@ -1280,8 +1290,8 @@ macro_rules! yivacy_tests {
                         )
                     })
                     .collect();
-                ranker.trim_final_sentences(&mut entries, MAX_LONG_SENTENCE_CANDIDATES, &[]);
-                assert_eq!(entries.len(), MAX_LONG_SENTENCE_CANDIDATES, "onnx_count={onnx_count}");
+                ranker.trim_final_sentences(&mut entries, display::LONG_SENTENCES, &[]);
+                assert_eq!(entries.len(), LONG_SENTENCES.slots, "onnx_count={onnx_count}");
             }
 
             // 2. 4 ordinary + 4 full correction sentences share the cap of 4 even with user_context.
@@ -1314,13 +1324,13 @@ macro_rules! yivacy_tests {
                 "retain_unblocked_indexed must preserve correction token_path for quota checks"
             );
             let (tagged, limit) = ranker.apply_bucket_quotas_indexed(&mixed_corr, &heads, None, false);
-            assert_eq!(limit, MAX_LONG_SENTENCE_CANDIDATES);
+            assert_eq!(limit, display::LONG_SENTENCES);
             let mut retained = crate::ranking::merge::gather_entries(
                 mixed_corr,
                 tagged.into_iter().map(|(idx, _)| idx),
             );
             ranker.trim_final_sentences(&mut retained, limit, &[]);
-            assert_eq!(retained.len(), MAX_LONG_SENTENCE_CANDIDATES);
+            assert_eq!(retained.len(), LONG_SENTENCES.slots);
             assert!(retained.iter().all(|e| !e.candidate.is_correction()));
 
             // 3. All full correction long sentences -> limit 4 (not short default 5).
@@ -1341,8 +1351,8 @@ macro_rules! yivacy_tests {
                 .expect("not cancelled");
             let (tagged, limit) =
                 ranker.apply_bucket_quotas_indexed(&all_corr_long, &heads, None, false);
-            assert_eq!(limit, MAX_LONG_SENTENCE_CANDIDATES);
-            assert!(tagged.len() <= MAX_LONG_SENTENCE_CANDIDATES);
+            assert_eq!(limit, display::LONG_SENTENCES);
+            assert!(tagged.len() <= LONG_SENTENCES.slots);
 
             // 4. All full correction short sentences (5 syllables) -> limit 5.
             let short_code = "nihaomawomen";
@@ -1353,8 +1363,7 @@ macro_rules! yivacy_tests {
                 &model_settings,
                 scoring,
                 None,
-                short_code,
-                false,
+                Query::new(short_code),
             );
             let mut all_corr_short: Vec<_> = (0..8u32)
                 .map(|i| {
@@ -1373,8 +1382,8 @@ macro_rules! yivacy_tests {
                 .expect("not cancelled");
             let (tagged, limit) =
                 short_ranker.apply_bucket_quotas_indexed(&all_corr_short, &heads, None, false);
-            assert_eq!(limit, MAX_SHORT_SENTENCE_CANDIDATES);
-            assert!(tagged.len() <= MAX_SHORT_SENTENCE_CANDIDATES);
+            assert_eq!(limit, display::SHORT_SENTENCES);
+            assert!(tagged.len() <= SHORT_SENTENCES.slots);
 
             // 5. 3 protected + 10 ordinary long sentences -> total strictly 4.
             let protected: Vec<String> = (0..3u32)
@@ -1400,8 +1409,8 @@ macro_rules! yivacy_tests {
                     )
                 }))
                 .collect();
-            ranker.trim_final_sentences(&mut entries, MAX_LONG_SENTENCE_CANDIDATES, &protected);
-            assert_eq!(entries.len(), MAX_LONG_SENTENCE_CANDIDATES);
+            ranker.trim_final_sentences(&mut entries, display::LONG_SENTENCES, &protected);
+            assert_eq!(entries.len(), LONG_SENTENCES.slots);
             for text in &protected {
                 assert!(entries.iter().any(|entry| &entry.candidate.text == text));
             }
@@ -1427,8 +1436,8 @@ macro_rules! yivacy_tests {
                     )
                 }))
                 .collect();
-            ranker.trim_final_sentences(&mut ascii_entries, MAX_LONG_SENTENCE_CANDIDATES, &[]);
-            assert_eq!(ascii_entries.len(), MAX_LONG_SENTENCE_CANDIDATES);
+            ranker.trim_final_sentences(&mut ascii_entries, display::LONG_SENTENCES, &[]);
+            assert_eq!(ascii_entries.len(), LONG_SENTENCES.slots);
 
             // 7. Ordinary + correction sentences sharing a 4-char stem stay <= 2 combined.
             let mut shared_stem = vec![
@@ -1454,7 +1463,7 @@ macro_rules! yivacy_tests {
                     9_998,
                 ),
             ];
-            ranker.trim_final_sentences(&mut shared_stem, MAX_LONG_SENTENCE_CANDIDATES, &[]);
+            ranker.trim_final_sentences(&mut shared_stem, display::LONG_SENTENCES, &[]);
             assert_eq!(shared_stem.len(), 2);
 
             // 8. Partial matches and single chars do not consume sentence quota.
@@ -1497,8 +1506,8 @@ macro_rules! yivacy_tests {
                 None,
                 CandidateMatchKind::FullSpelling,
             ));
-            ranker.trim_final_sentences(&mut mixed_roles, MAX_LONG_SENTENCE_CANDIDATES, &[]);
-            assert_eq!(mixed_roles.len(), MAX_LONG_SENTENCE_CANDIDATES + 2);
+            ranker.trim_final_sentences(&mut mixed_roles, display::LONG_SENTENCES, &[]);
+            assert_eq!(mixed_roles.len(), LONG_SENTENCES.slots + 2);
 
             // 9. Sentence quota rejection of full corrections does not affect non-sentence correction words.
             let mut atomic_quota: Vec<_> = (0..4u32)
@@ -1571,8 +1580,13 @@ macro_rules! yivacy_tests {
                 Vec::new(),
                 9_000,
             ));
-            short_ranker.trim_final_sentences(&mut shape_entries, MAX_SHORT_SENTENCE_CANDIDATES, &[]);
-            assert_eq!(shape_entries.len(), MAX_SHORT_SENTENCE_CANDIDATES);
+            // Equal caps must not turn on short-sentence diversity for long sentences.
+            let mut long = shape_entries.clone();
+            let same_size = display::SentenceLimit { slots: SHORT_SENTENCES.slots, ..display::LONG_SENTENCES };
+            short_ranker.trim_final_sentences(&mut long, same_size, &[]);
+            assert!(!long.iter().any(|e| e.candidate.text == "异形短句"));
+            short_ranker.trim_final_sentences(&mut shape_entries, display::SHORT_SENTENCES, &[]);
+            assert_eq!(shape_entries.len(), SHORT_SENTENCES.slots);
             assert!(
                 shape_entries.iter().any(|e| e.candidate.text == "异形短句"),
                 "short sentence trim should reserve the last slot for an alternate segmentation shape"
@@ -1622,7 +1636,7 @@ macro_rules! yivacy_tests {
             ];
             short_ranker.trim_final_sentences(
                 &mut backfill_entries,
-                MAX_SHORT_SENTENCE_CANDIDATES,
+                display::SHORT_SENTENCES,
                 &protected,
             );
             let stem_count = backfill_entries
@@ -1784,7 +1798,7 @@ macro_rules! yivacy_tests {
                     .collect();
                 assert!(
                     sentences.len()
-                        <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                        <= crate::defaults::display::LONG_SENTENCES.slots,
                     "sentence limit exceeded: {sentences:?}"
                 );
                 assert_eq!(
@@ -1984,9 +1998,9 @@ macro_rules! yivacy_tests {
                 })
                 .collect();
             assert!(
-                composed_sentences.len() <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                composed_sentences.len() <= crate::defaults::display::LONG_SENTENCES.slots,
                 "expected at most {} final composed sentences, got {composed_sentences:?}",
-                crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+                crate::defaults::display::LONG_SENTENCES.slots
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.

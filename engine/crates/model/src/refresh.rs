@@ -13,6 +13,7 @@ use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
 use crate::defaults::{cache_defaults, decoder_defaults};
+use crate::policy::{Query, QueryShape};
 use crate::ranking::CandidateRanker;
 #[cfg(feature = "evaluation-diagnostics")]
 use crate::ranking::diagnostics;
@@ -26,8 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
-use yivacy_pinyin::{canonicalize_query_code, is_single_vowel_syllable};
-use yivacy_rules::{EngineParameters, PinyinParameters};
+use yivacy_rules::EngineParameters;
 use yivacy_types::{
     Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError, is_cancelled,
 };
@@ -155,17 +155,11 @@ pub fn refresh(
         return Ok(None);
     }
     let code = input.code;
-    let canonical_code = canonicalize_query_code(code);
-    let single_final_query = is_single_final_query(code, &canonical_code);
-    let per_syllable_edits = input
-        .parameters
-        .pinyin
-        .max_correction_edits
-        .min(PinyinParameters::CORRECTION_EDIT_LIMIT);
-    let correction_edits = if single_final_query {
+    let query = Query::new(code);
+    let correction_edits = if query.shape == QueryShape::SingleFinal {
         0
     } else {
-        per_syllable_edits
+        input.parameters.pinyin.max_correction_edits
     };
     let mut timings = CandidateStageTimings::default();
     let Some(analysis) = crate::measure_stage!(&mut timings, analysis_ns, {
@@ -196,7 +190,7 @@ pub fn refresh(
     }
     let user_context_for_ranking = user_context.filter(|snapshot| snapshot.has_ranking_data());
     let beam_settings = BeamSearchSettings::new(
-        decoder_defaults::beam_width_for_code_len(analysis.code().chars().count()),
+        decoder_defaults::beam_width_for_code_len(query.len),
         if analysis.correction_graph.is_none() {
             decoder_defaults::MAX_BEAM_CANDIDATES
         } else {
@@ -222,8 +216,7 @@ pub fn refresh(
             context: input.reranker_context,
             char_logits_cache: input.char_logits_cache,
         }),
-        &canonical_code,
-        single_final_query,
+        query,
     );
 
     // Exact texts and the presence of a complete match guide supplemental recall.
@@ -280,18 +273,18 @@ pub fn refresh(
     diagnostics::stage("beam_decoded", decoded_sentences.iter());
     ranker.merge_beam_results(&mut pool, decoded_sentences, &mut timings);
 
-    let allow_supplemental = !single_final_query || user_context_for_ranking.is_some();
-    let long_full_spelling = analysis.full_spelling_coverage
-        && code.len() > decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN;
+    let shape = ranker.query.shape;
+    let supplemental = shape != QueryShape::SingleFinal || user_context_for_ranking.is_some();
+    let full = analysis.spelling.is_full();
     let has_ranking_context = ranker.has_ranking_context();
-    let single_syllable_query = ranker.is_single_syllable_query();
     let recall_options = || RecallOptions {
         limit: decoder_defaults::MAX_PREFIX_ENTRIES,
         excluded_texts: Some(ranker.direct_texts()),
         has_context: has_ranking_context,
         cancellation,
     };
-    if allow_supplemental && !long_full_spelling {
+    if supplemental && (!full || code.len() <= decoder_defaults::MAX_FULL_SPELLING_ABBREVIATION_LEN)
+    {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -329,15 +322,14 @@ pub fn refresh(
         pool.extend(abbreviations);
     }
 
-    if allow_supplemental && (!analysis.full_spelling_coverage || single_syllable_query) {
+    if supplemental && (!full || shape != QueryShape::MultiUnit) {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
         let Some(mut prefixes) = crate::measure_stage!(&mut timings, prefix_recall_ns, {
             prefix_candidates(
                 dictionary,
-                analysis.code(),
-                &canonical_code,
+                &ranker.query,
                 recall_options(),
                 |prefix| ranker.prefix_score_bounds(prefix),
                 |candidate| {
@@ -359,7 +351,7 @@ pub fn refresh(
     ranker.finish_supplemental_candidates(&mut pool);
 
     // Leading selections are separate from whole-query prefix completions.
-    if !single_syllable_query {
+    if shape == QueryShape::MultiUnit {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -405,11 +397,6 @@ pub fn refresh(
         candidates,
         timings,
     }))
-}
-
-/// Returns whether the code can only ever resolve to one terminal vowel.
-fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
-    !code.contains('\'') && is_single_vowel_syllable(canonical_code)
 }
 
 #[cfg(test)]

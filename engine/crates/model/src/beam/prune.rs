@@ -1,43 +1,12 @@
 //! Beam path quotas, context recombination, and pruning.
 
 use super::path::{PartialPath, PathArena, PathFlags, RecombinedArc};
-use crate::defaults::decoder_defaults;
+use crate::defaults::decoder_defaults::{
+    self, MAX_RECOMBINED_ALTERNATIVES, RECOMBINATION_MARGIN_Q16,
+};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
-
-pub(super) const MAX_RECOMBINED_ALTERNATIVES: usize = 16;
-const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
-const EMBEDDED_ASCII_BEAM_RESERVE: usize = 2;
-/// Fraction of the beam protected for competing segmentation shapes.
-const SEGMENTATION_RESERVE_DIVISOR: usize = 8;
-const MIN_SEGMENTATION_RESERVE_SLOTS: usize = 2;
-const MAX_SEGMENTATION_RESERVE_SLOTS: usize = 5;
-
-pub(super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize {
-    if beam_width >= 8 {
-        EMBEDDED_ASCII_BEAM_RESERVE
-    } else {
-        0
-    }
-}
-
-fn segmentation_reserve_slots(beam_width: usize) -> usize {
-    (beam_width / SEGMENTATION_RESERVE_DIVISOR)
-        .clamp(
-            MIN_SEGMENTATION_RESERVE_SLOTS,
-            MAX_SEGMENTATION_RESERVE_SLOTS,
-        )
-        .min(beam_width / 3)
-}
-
-fn prefix_reserve_slots(beam_width: usize) -> usize {
-    if beam_width >= decoder_defaults::LONG_SENTENCE_BEAM_WIDTH {
-        (beam_width / 5).clamp(2, 8)
-    } else {
-        0
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum BeamPathReserve {
@@ -49,6 +18,23 @@ pub(super) enum BeamPathReserve {
 }
 
 impl BeamPathReserve {
+    // Reuse the same split for normal expansion, diversified starts and cached beams.
+    pub(super) fn new(full: bool, edits: u8, width: usize, len: usize) -> Self {
+        match (
+            edits,
+            full,
+            width / decoder_defaults::CORRECTION_SHARE_DIVISOR,
+        ) {
+            (0, _, _) | (_, false, 0) => Self::None,
+            (_, false, share) => Self::Correction(share),
+            (_, true, 0) => Self::Exact(1),
+            (_, true, share) if len <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN => {
+                Self::ExactWithOmission(width - share)
+            }
+            (_, true, share) => Self::Exact(width - share),
+        }
+    }
+
     pub(super) fn slots(self) -> usize {
         match self {
             Self::None => 0,
@@ -68,7 +54,6 @@ impl BeamPathReserve {
 /// Slot quotas shared by path pruning and the beam's retained-score floor.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BeamQuota {
-    pub(super) reserve_slots: usize,
     pub(super) embedded_slots: usize,
     pub(super) effective_beam: usize,
     pub(super) omission_count: usize,
@@ -81,44 +66,42 @@ impl BeamQuota {
     pub(super) fn new(
         beam_width: usize,
         reserve: BeamPathReserve,
-        embedded_count: usize,
-        segmentation_reserve: usize,
-        prefix_reserve: usize,
-        has_protected: bool,
-        omission_paths: usize,
+        paths: &[PartialPath],
+        diversity_slots: usize,
     ) -> Self {
-        let reserve_slots = reserve.slots();
-        let embedded_slots = if embedded_count > 0 {
-            embedded_ascii_reserve_slots(beam_width)
+        let mut has_embedded = false;
+        let mut has_protected = false;
+        let mut omission_paths = 0;
+        for path in paths {
+            has_embedded |= path.is_reservable_embedded_ascii();
+            has_protected |= reserve.protects(path);
+            omission_paths += usize::from(path.flags.length_changing_correction);
+        }
+        let embedded_slots = if has_embedded {
+            decoder_defaults::embedded_ascii_slots(beam_width)
         } else {
             0
         };
         let effective_beam = beam_width.saturating_sub(embedded_slots);
-        let omission_cap =
-            if matches!(reserve, BeamPathReserve::ExactWithOmission(_)) && beam_width >= 4 {
-                (beam_width / 8).max(1)
-            } else {
-                0
-            };
-        let normal_beam = effective_beam.saturating_sub(segmentation_reserve + prefix_reserve);
-        let protected_reserve = if reserve_slots > 0 && has_protected {
-            reserve_slots.min(normal_beam)
+        let omission_cap = if matches!(reserve, BeamPathReserve::ExactWithOmission(_)) {
+            decoder_defaults::omission_slots(beam_width)
         } else {
             0
         };
-        let omission_count = if omission_cap > 0 {
-            omission_paths
-                .min(omission_cap)
-                .min(normal_beam.saturating_sub(protected_reserve))
+        let normal_beam = effective_beam.saturating_sub(diversity_slots);
+        let protected_reserve = if has_protected {
+            reserve.slots().min(normal_beam)
         } else {
             0
         };
+        let omission_count = omission_paths
+            .min(omission_cap)
+            .min(normal_beam.saturating_sub(protected_reserve));
         let unprotected_cap = normal_beam
             .saturating_sub(protected_reserve)
             .saturating_sub(omission_count);
         let non_omission_cap = normal_beam.saturating_sub(omission_count);
         Self {
-            reserve_slots,
             embedded_slots,
             effective_beam,
             omission_count,
@@ -416,12 +399,12 @@ pub(super) fn prune_paths(
             .is_some_and(|dominant| paths.iter().any(|path| path.prefix_words != dominant));
         (
             if has_segmentation_alternatives {
-                segmentation_reserve_slots(beam_width)
+                decoder_defaults::segmentation_slots(beam_width)
             } else {
                 0
             },
             if has_prefix_alternatives {
-                prefix_reserve_slots(beam_width)
+                decoder_defaults::prefix_slots(beam_width)
             } else {
                 0
             },
@@ -432,17 +415,8 @@ pub(super) fn prune_paths(
     let quota = BeamQuota::new(
         beam_width,
         reserve,
-        paths
-            .iter()
-            .filter(|path| path.is_reservable_embedded_ascii())
-            .count(),
-        segmentation_reserve,
-        prefix_reserve,
-        paths.iter().any(|path| reserve.protects(path)),
-        paths
-            .iter()
-            .filter(|path| path.flags.length_changing_correction)
-            .count(),
+        paths,
+        segmentation_reserve + prefix_reserve,
     );
     let mut selected_unprotected = 0usize;
     let mut selected_omission = 0usize;
@@ -488,8 +462,7 @@ pub(super) fn prune_paths(
                 .unwrap_or(0)
                 >= 2
             && !scratch.selected_segments.contains(&segmentation);
-        let is_protected =
-            takes_omission_slot || (quota.reserve_slots > 0 && reserve.protects(path));
+        let is_protected = takes_omission_slot || reserve.protects(path);
         let regular_selected = scratch.selected.len().saturating_sub(
             selected_embedded + selected_prefix_reserved + selected_segmentation_reserved,
         );

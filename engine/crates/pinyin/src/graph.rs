@@ -1,7 +1,6 @@
 //! Bounded pinyin syllable graph construction and reading matching.
 
-use crate::correction::visit_syllable_variants;
-use crate::rules::{SpellingRules, default_spelling_rules};
+use crate::rules::{SpellingRules, default_spelling_rules, max_syllable_slice_len};
 use crate::scoring_penalties;
 use crate::trie::ReadingTrie;
 use crate::{
@@ -445,15 +444,8 @@ impl PinyinGraph {
                                 && edits >= min_edits
                                 && let Some(group_index) = trie.group_index(*child_node)
                             {
-                                let partial_penalty = penalty.saturating_add(
-                                    (omitted as i32)
-                                        .saturating_mul(
-                                            scoring_penalties::SPELLING_OMISSION_PENALTY_Q16,
-                                        )
-                                        .saturating_add(
-                                            scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16,
-                                        ),
-                                );
+                                let partial_penalty = penalty
+                                    .saturating_add(scoring_penalties::partial_prefix(omitted));
                                 scratch.record_best(
                                     (group_index, start, end, true),
                                     (
@@ -513,10 +505,6 @@ fn match_literal_token(chars: &[char], position: usize, token: &str) -> LiteralT
     LiteralTokenMatch::Complete(cursor)
 }
 
-fn max_syllable_slice_len(max_correction_edits: u8) -> usize {
-    MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits)
-}
-
 fn build_graph_edges_for_start(
     chars: &[char],
     start: usize,
@@ -537,40 +525,11 @@ fn build_graph_edges_for_start(
         ));
         return (edges, abbreviation_edges);
     }
-    if !chars[start].is_ascii_lowercase() {
-        return (edges, abbreviation_edges);
-    }
-
-    let max_slice_len = max_syllable_slice_len(max_correction_edits);
-    let mut end = start;
-    let mut typed = String::new();
-    let mut normalized_buf = String::new();
-    while end < chars.len() && chars[end].is_ascii_lowercase() && end - start < max_slice_len {
-        typed.push(chars[end]);
-        end += 1;
-        let query = if typed
-            .as_bytes()
-            .first()
-            .is_some_and(|b| matches!(b, b'j' | b'q' | b'x' | b'y'))
-            && typed.contains('v')
-        {
-            normalized_buf.clear();
-            normalized_buf.extend(typed.chars().map(|ch| if ch == 'v' { 'u' } else { ch }));
-            normalized_buf.as_str()
-        } else {
-            typed.as_str()
-        };
-        let edits = if query.len() == 1 && (start != 0 || chars.len() < 3) {
-            0
-        } else {
-            max_correction_edits
-        };
-        let mut add_variant = |variant: &str, correction_edits, match_penalty| {
-            let canonical = match variant {
-                "lue" => "lve",
-                "nue" => "nve",
-                other => other,
-            };
+    rules.visit_slices(
+        chars,
+        start,
+        max_correction_edits,
+        |end, canonical, correction_edits, match_penalty| {
             if let Some(syllable) = intern_syllable(canonical) {
                 edges.push(PinyinGraphEdge::new(
                     end,
@@ -621,19 +580,18 @@ fn build_graph_edges_for_start(
                         end,
                         Some(target),
                         correction_edits,
-                        (target.len().saturating_sub(canonical.len()) as i32)
-                            .saturating_mul(scoring_penalties::SPELLING_OMISSION_PENALTY_Q16)
-                            .saturating_add(scoring_penalties::PARTIAL_PREFIX_PENALTY_Q16)
-                            .saturating_add(match_penalty),
+                        scoring_penalties::partial_prefix(
+                            target.len().saturating_sub(canonical.len()),
+                        )
+                        .saturating_add(match_penalty),
                         true,
                         false,
                         false,
                     ));
                 }
             }
-        };
-        visit_syllable_variants(query, edits, rules, &mut add_variant);
-    }
+        },
+    );
     dedup_and_sort_edges(&mut edges, &mut abbreviation_edges);
     (edges, abbreviation_edges)
 }

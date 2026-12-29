@@ -1,4 +1,4 @@
-//! Beam position expansion, start-word diversification, and reserve policies.
+//! Beam position expansion, start-word diversification, and score floors.
 
 use super::cache::BeamPrefixSnapshot;
 use super::edge_ranking::{
@@ -17,69 +17,6 @@ use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 use yivacy_lm::OctagramContextCache;
 use yivacy_types::is_cancelled;
-
-pub(super) fn beam_path_reserve(
-    full_spelling_coverage: bool,
-    max_correction_edits: u8,
-    beam_width: usize,
-    allow_omission_slots: bool,
-) -> BeamPathReserve {
-    if max_correction_edits == 0 {
-        BeamPathReserve::None
-    } else if full_spelling_coverage {
-        if beam_width >= 3 {
-            let exact = beam_width - beam_width / 3;
-            if allow_omission_slots {
-                BeamPathReserve::ExactWithOmission(exact)
-            } else {
-                BeamPathReserve::Exact(exact)
-            }
-        } else {
-            BeamPathReserve::Exact(1)
-        }
-    } else if beam_width >= 3 {
-        BeamPathReserve::Correction(beam_width / 3)
-    } else {
-        BeamPathReserve::None
-    }
-}
-
-pub(super) fn class_floors(
-    target: &[PartialPath],
-    effective_beam: usize,
-    reserve: usize,
-    is_protected: impl Fn(&PartialPath) -> bool,
-) -> (Option<i64>, Option<i64>) {
-    let overall_floor = target
-        .iter()
-        .rev()
-        .find(|item| !item.is_reservable_embedded_ascii())
-        .map(|item| item.score_q16);
-    let mut protected_count = 0usize;
-    let mut unprotected_count = 0usize;
-    let mut unprotected_last = None;
-    for item in target
-        .iter()
-        .filter(|item| !item.is_reservable_embedded_ascii())
-    {
-        if is_protected(item) {
-            protected_count += 1;
-        } else {
-            unprotected_count += 1;
-            unprotected_last = Some(item.score_q16);
-        }
-    }
-    let unprotected_cap = effective_beam.saturating_sub(reserve);
-    let protected_floor = (protected_count >= reserve)
-        .then_some(overall_floor)
-        .flatten();
-    let unprotected_floor = if unprotected_count >= unprotected_cap && unprotected_count > 0 {
-        unprotected_last
-    } else {
-        overall_floor
-    };
-    (protected_floor, unprotected_floor)
-}
 
 pub(super) struct StartDiversification {
     pub(super) positions: Vec<bool>,
@@ -112,11 +49,11 @@ impl StartDiversification {
         let beam_width = decoder_defaults::OCTAGRAM_START_BEAM_WIDTH
             .max(search.beam_width)
             .min(search.beam_width.saturating_mul(2));
-        let reserve = beam_path_reserve(
-            analysis.full_spelling_coverage,
+        let reserve = BeamPathReserve::new(
+            analysis.spelling.is_full(),
             analysis.max_sentence_correction_edits,
             beam_width,
-            code_len <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
+            code_len,
         );
         Self {
             positions,

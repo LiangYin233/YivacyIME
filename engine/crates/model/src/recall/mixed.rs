@@ -76,7 +76,7 @@ pub(crate) fn mixed_spelling_candidates(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
     let len = analysis.pinyin_graph.input_len();
-    if analysis.full_spelling_coverage || len < MIN_HEAD_SYLLABLES + MIN_WORD_SYLLABLES {
+    if analysis.spelling.is_full() || len < MIN_HEAD_SYLLABLES + MIN_WORD_SYLLABLES {
         return Some(Vec::new());
     }
     let spelled: Vec<_> = analysis

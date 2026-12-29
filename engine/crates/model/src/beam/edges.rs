@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::OctagramModel;
-use yivacy_types::{ContextScoreSnapshot, LearnedWord, is_cancelled};
+use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
 
 /// Builds the per-position search edges from the analysis graphs.
 pub(super) fn build_beam_edges<'user>(
@@ -28,7 +28,7 @@ pub(super) fn build_beam_edges<'user>(
     scoring: &BeamScoringContext<'user>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Vec<BeamEdge<'user>>>> {
-    let full_spelling_coverage = analysis.full_spelling_coverage;
+    let full_spelling_coverage = analysis.spelling.is_full();
     let mut edges_by_start: Vec<Vec<BeamEdge<'user>>> = (0..code_len).map(|_| Vec::new()).collect();
     for edge in &analysis.edges {
         if is_cancelled(cancellation) {
@@ -106,14 +106,14 @@ pub(super) fn build_beam_edges<'user>(
                     .any(|edge| {
                         !edge.is_abbreviation
                             && edge.end - edge.start >= 4
-                            && edge.penalty_q16 == analysis.correction_edit_penalty_q16()
+                            && edge.penalty_q16 == analysis.spelling.edit_penalty_q16()
                     });
                 if has_same_length_correction {
                     for item in &mut edges_by_start[start] {
                         let edge = &mut item.edge;
                         if edge.is_abbreviation && edge.end == edge.start + 1 {
                             edge.penalty_q16 =
-                                edge.penalty_q16.max(analysis.correction_edit_penalty_q16());
+                                edge.penalty_q16.max(analysis.spelling.edit_penalty_q16());
                         }
                     }
                 }
@@ -162,6 +162,41 @@ pub(super) fn build_beam_edges<'user>(
         edges.sort_by(|left, right| edge_order(dictionary, &left.edge, &right.edge));
     }
     Some(edges_by_start)
+}
+
+/// True for an exact single-syllable edge without correction edits.
+fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
+    edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.syllable_len() == Some(1)
+}
+
+pub(super) fn suppress_redundant_beam_abbreviations(
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+) -> Vec<u8> {
+    // A longer syllable can strand the suffix (wan + pai vs w + anpai).
+    // Only prefer it if it can finish within the same remaining edit budget.
+    let len = edges_by_start.len();
+    let mut min_edits = vec![u8::MAX; len + 1];
+    min_edits[len] = 0;
+    for (start, edges) in edges_by_start.iter_mut().enumerate().rev() {
+        let mut full_edits = u8::MAX;
+        for item in edges.iter() {
+            let edge = &item.edge;
+            let edits = edge.correction_edits.saturating_add(min_edits[edge.end]);
+            min_edits[start] = min_edits[start].min(edits);
+            if is_single_syllable_exact(edge) && !edge.is_abbreviation && edge.penalty_q16 == 0 {
+                full_edits = full_edits.min(edits);
+            }
+        }
+        if full_edits != u8::MAX {
+            edges.retain(|item| {
+                let edge = &item.edge;
+                !edge.is_abbreviation
+                    || !is_single_syllable_exact(edge)
+                    || min_edits[edge.end] < full_edits
+            });
+        }
+    }
+    min_edits
 }
 
 fn correction_edge_order(

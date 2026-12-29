@@ -2,11 +2,8 @@
 
 use super::BeamLattice;
 use super::learned::BeamEdge;
-use super::path::{
-    BeamPathReserve, PathArena, PathFlags, candidate_has_permanent_user_entry,
-    embedded_ascii_reserve_slots,
-};
-use crate::defaults::decoder_defaults;
+use super::path::{BeamPathReserve, PathArena, PathFlags, candidate_has_permanent_user_entry};
+use crate::defaults::{decoder_defaults, k_best};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{BeamScoringContext, candidate_attributes};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -44,7 +41,7 @@ impl BeamLattice {
             }
             BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
         };
-        let embedded_reserve_cap = embedded_ascii_reserve_slots(candidate_limit);
+        let embedded_reserve_cap = decoder_defaults::embedded_ascii_slots(candidate_limit);
         let mut reserved_embedded = Vec::with_capacity(embedded_reserve_cap);
         let mut heap = BinaryHeap::with_capacity(complete.len());
         let mut structural_items: Vec<KBestDecodedItem> = Vec::new();
@@ -93,11 +90,11 @@ impl BeamLattice {
             profiles: Vec::with_capacity(candidate_limit),
         };
         let max_pops = candidate_limit
-            .saturating_mul(K_BEST_POPS_PER_CANDIDATE)
-            .max(K_BEST_MIN_POPS);
-        let deep_reserve = (candidate_limit / 4).clamp(1, K_BEST_DEEP_RESERVE_SLOTS);
+            .saturating_mul(k_best::POPS_PER_CANDIDATE)
+            .max(k_best::MIN_POPS);
+        let deep_reserve = k_best::deep_reserve(candidate_limit);
         let shallow_quota = candidate_limit.saturating_sub(deep_reserve);
-        let fork_quota = (candidate_limit.saturating_mul(K_BEST_FORK_SLOT_PERCENT) / 100)
+        let fork_quota = (candidate_limit.saturating_mul(k_best::FORK_SLOT_PERCENT) / 100)
             .min(shallow_quota.saturating_sub(1));
 
         // Slot 1 is always the highest-scoring complete path. Its single-point
@@ -174,7 +171,7 @@ fn emit_fork_alternatives(
             heap.push(child.clone());
         }
         local.sort_by(|left, right| right.cmp(left));
-        local.truncate(K_BEST_FORK_ALTERNATIVES_PER_BRANCH);
+        local.truncate(k_best::FORK_ALTERNATIVES_PER_BRANCH);
         branch_alternatives.push(local);
     }
     branch_alternatives.sort_by(|left, right| match (left.first(), right.first()) {
@@ -184,7 +181,7 @@ fn emit_fork_alternatives(
         (None, None) => Ordering::Equal,
     });
     let mut forks_emitted = 0usize;
-    for rank in 0..K_BEST_FORK_ALTERNATIVES_PER_BRANCH {
+    for rank in 0..k_best::FORK_ALTERNATIVES_PER_BRANCH {
         if forks_emitted >= fork_quota || sink.is_full() || sink.candidates.len() >= shallow_quota {
             break;
         }
@@ -226,7 +223,7 @@ fn emit_structural_diversity(
         if is_cancelled(cancellation) {
             return None;
         }
-        if structural_emitted >= K_BEST_STRUCTURAL_SLOTS / 2
+        if structural_emitted >= k_best::STRUCTURAL_SLOTS / 2
             || sink.is_full()
             || sink.candidates.len() >= shallow_quota
         {
@@ -249,7 +246,7 @@ fn emit_structural_diversity(
         if is_cancelled(cancellation) {
             return None;
         }
-        if structural_emitted >= K_BEST_STRUCTURAL_SLOTS
+        if structural_emitted >= k_best::STRUCTURAL_SLOTS
             || sink.is_full()
             || sink.candidates.len() >= shallow_quota
         {
@@ -333,7 +330,7 @@ fn emit_k_best_paths(
             deferred.push(item);
             if !filling_shallow {
                 consecutive_deferred += 1;
-                if consecutive_deferred >= K_BEST_DEFERRED_FLUSH_THRESHOLD {
+                if consecutive_deferred >= k_best::DEFERRED_FLUSH_THRESHOLD {
                     break;
                 }
             }
@@ -367,21 +364,9 @@ fn emit_k_best_paths(
     Some(())
 }
 
-const K_BEST_FORK_SLOT_PERCENT: usize = 60;
-const K_BEST_DEEP_RESERVE_SLOTS: usize = 8;
-const K_BEST_STRUCTURAL_SLOTS: usize = 6;
-const K_BEST_FORK_ALTERNATIVES_PER_BRANCH: usize = 2;
-const K_BEST_POPS_PER_CANDIDATE: usize = 32;
-const K_BEST_MIN_POPS: usize = 128;
-const K_BEST_SIMILAR_PREFIX_PERCENT: usize = 75;
-const K_BEST_MAX_SIMILAR_PREFIX_VARIANTS: usize = 4;
-const K_BEST_MAX_SAME_TAIL_VARIANTS: usize = 12;
-const K_BEST_SIMILAR_TAIL_CHARS: usize = 2;
-const K_BEST_DEFERRED_FLUSH_THRESHOLD: usize = 64;
-
 struct EmittedProfile {
     text: Rc<str>,
-    trailing: [char; K_BEST_SIMILAR_TAIL_CHARS],
+    trailing: [char; k_best::SIMILAR_TAIL_CHARS],
     trailing_len: u8,
 }
 
@@ -428,13 +413,13 @@ impl DecodedCandidateSink<'_> {
             let max_length = length.max(other_length);
             if max_length > 0
                 && common_prefix_chars(text, &profile.text) * 100
-                    > max_length * K_BEST_SIMILAR_PREFIX_PERCENT
+                    > max_length * k_best::SIMILAR_PREFIX_PERCENT
             {
                 similar_prefix += 1;
             }
         }
-        similar_prefix >= K_BEST_MAX_SIMILAR_PREFIX_VARIANTS
-            || same_tail >= K_BEST_MAX_SAME_TAIL_VARIANTS
+        similar_prefix >= k_best::MAX_SIMILAR_PREFIX_VARIANTS
+            || same_tail >= k_best::MAX_SAME_TAIL_VARIANTS
     }
 
     fn emit<'edge, 'scoring>(
@@ -553,10 +538,10 @@ fn common_prefix_chars(left: &str, right: &str) -> usize {
         .count()
 }
 
-fn trailing_chars(text: &str) -> ([char; K_BEST_SIMILAR_TAIL_CHARS], u8) {
-    let mut chars = ['\0'; K_BEST_SIMILAR_TAIL_CHARS];
+fn trailing_chars(text: &str) -> ([char; k_best::SIMILAR_TAIL_CHARS], u8) {
+    let mut chars = ['\0'; k_best::SIMILAR_TAIL_CHARS];
     let mut len = 0usize;
-    for ch in text.chars().rev().take(K_BEST_SIMILAR_TAIL_CHARS) {
+    for ch in text.chars().rev().take(k_best::SIMILAR_TAIL_CHARS) {
         chars[len] = ch;
         len += 1;
     }

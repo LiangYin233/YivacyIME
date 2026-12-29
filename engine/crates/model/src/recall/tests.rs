@@ -216,6 +216,8 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("西安", ["xi", "an"], 1_000),
                 DictionaryEntry::from_syllables("现代", ["xian", "dai"], 2_000),
+                DictionaryEntry::from_syllables("略胜", ["lve", "sheng"], 1_000),
+                DictionaryEntry::from_syllables("绿饿", ["lv", "e"], 2_000),
                 DictionaryEntry::from_syllables("5G手机", ["wu", "g", "shou", "ji"], 0),
                 DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 0),
                 DictionaryEntry::from_literal_code("A", "a", 500),
@@ -230,10 +232,12 @@ macro_rules! yivacy_tests {
 
             for (code, expected, unexpected) in [
                 ("xi'an", "西安", Some("现代")),
+                ("lue'sh", "略胜", None),
+                ("lue", "略胜", Some("绿饿")),
                 ("wu'g", "5G手机", None),
                 ("ad'ga", "AD钙奶", None),
             ] {
-                let hits = prefix_candidates(&dict, code, code, opts(8), |_| None, |_| {}).unwrap();
+                let hits = prefix_candidates(&dict, &crate::policy::Query::new(code), opts(8), |_| None, |_| {}).unwrap();
                 assert!(hits.iter().any(|c| c.candidate.text == expected), "code={code}");
                 if let Some(unexpected) = unexpected {
                     assert!(!hits.iter().any(|c| c.candidate.text == unexpected), "code={code}");
@@ -241,7 +245,7 @@ macro_rules! yivacy_tests {
             }
 
             // Literal single-letter ASCII "A" is retained via word budget rather than SingleChar.
-            let a_hits = prefix_candidates(&dict, "ai", "ai", opts(8), |_| None, |_| {}).unwrap();
+            let a_hits = prefix_candidates(&dict, &crate::policy::Query::new("ai"), opts(8), |_| None, |_| {}).unwrap();
             assert!(a_hits.iter().any(|c| c.candidate.text == "AI"));
         }
 
@@ -414,8 +418,7 @@ macro_rules! yivacy_tests {
                     user_context_word: None,
                 },
                 None,
-                "x",
-                false,
+                crate::policy::Query::new("x"),
             );
             let candidates = ranker
                 .finalize(rows, None, 0, None, &mut CandidateStageTimings::default())
@@ -495,8 +498,7 @@ macro_rules! yivacy_tests {
             let cancelled = AtomicBool::new(true);
             assert!(prefix_candidates(
                 &dict,
-                "ni",
-                "ni",
+                &crate::policy::Query::new("ni"),
                 RecallOptions {
                     limit: 4,
                     excluded_texts: None,

@@ -26,7 +26,7 @@ use crate::scoring::{
 pub use cache::BeamPrefixCache;
 use cache::{BeamPrefixSnapshot, SessionEnvKey, SnapshotEdgeBucket, SnapshotReuseQuery};
 use edge_ranking::{BeamRankCache, RankEdgeScratch};
-use learned::{PreparedBeamEdgeData, suppress_redundant_beam_abbreviations};
+use learned::PreparedBeamEdgeData;
 #[cfg(test)]
 use path::candidate_has_permanent_user_entry;
 use path::{BeamPathReserve, BeamQuota, PartialPath, PathArena, PruneScratch, prune_paths};
@@ -40,8 +40,8 @@ use yivacy_types::is_cancelled;
 #[cfg(test)]
 use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearningToken};
 
-use edges::build_beam_edges;
-use expand::{StartDiversification, beam_path_reserve, class_floors};
+use edges::{build_beam_edges, suppress_redundant_beam_abbreviations};
+use expand::StartDiversification;
 pub use timings::BeamStageTimings;
 
 /// Search limits for one beam decode.
@@ -286,28 +286,24 @@ impl BeamLattice {
                 let mut embedded_count = 0usize;
                 let mut embedded_floor = None;
                 let mut regular_floor = None;
+                let mut protected = 0;
+                let mut other_floor = None;
                 for item in target.iter() {
                     if item.is_reservable_embedded_ascii() {
                         embedded_count += 1;
                         embedded_floor = Some(item.score_q16);
                     } else {
                         regular_floor = Some(item.score_q16);
+                        if reserve.protects(item) {
+                            protected += 1;
+                        } else {
+                            other_floor = regular_floor;
+                        }
                     }
                 }
                 // A filled target covers the reserved embedded slots, so the
                 // pruning quota also describes its retained-score floors.
-                let quota = BeamQuota::new(
-                    beam_width,
-                    reserve,
-                    embedded_count,
-                    0,
-                    0,
-                    target.iter().any(|item| reserve.protects(item)),
-                    target
-                        .iter()
-                        .filter(|item| item.flags.length_changing_correction)
-                        .count(),
-                );
+                let quota = BeamQuota::new(beam_width, reserve, target, 0);
                 self.retained_embedded_ascii_score_floors[end] = (quota.embedded_slots > 0
                     && embedded_count >= quota.embedded_slots)
                     .then_some(embedded_floor)
@@ -316,43 +312,26 @@ impl BeamLattice {
                 let (exact_floor, correction_floor) = if regular_target_len < quota.effective_beam {
                     (None, None)
                 } else {
-                    let (raw_exact_floor, correction_floor) = match reserve {
-                        BeamPathReserve::None => (regular_floor, regular_floor),
-                        BeamPathReserve::Correction(reserve_slots) => {
-                            let (correction_floor, exact_floor) =
-                                class_floors(target, quota.effective_beam, reserve_slots, |item| {
-                                    item.flags.correction_edits > 0
-                                });
-                            (exact_floor, correction_floor)
-                        }
-                        BeamPathReserve::Exact(reserve_slots) => {
-                            class_floors(target, quota.effective_beam, reserve_slots, |item| {
-                                item.flags.correction_edits == 0
-                            })
-                        }
-                        BeamPathReserve::ExactWithOmission(reserve_slots) => {
-                            if quota.omission_count == 0 {
-                                class_floors(target, quota.effective_beam, reserve_slots, |item| {
-                                    item.flags.correction_edits == 0
-                                })
-                            } else {
-                                let exact_count = target
-                                    .iter()
-                                    .filter(|item| !item.is_reservable_embedded_ascii())
-                                    .filter(|item| item.flags.correction_edits == 0)
-                                    .count();
-                                let correction_count = target
-                                    .iter()
-                                    .filter(|item| !item.is_reservable_embedded_ascii())
-                                    .filter(|item| item.flags.correction_edits > 0)
-                                    .count();
-                                (
-                                    (exact_count >= reserve_slots)
-                                        .then_some(regular_floor)
-                                        .flatten(),
-                                    (correction_count > 0).then_some(regular_floor).flatten(),
-                                )
-                            }
+                    let (raw_exact_floor, correction_floor) = if reserve == BeamPathReserve::None {
+                        (regular_floor, regular_floor)
+                    } else {
+                        let other = regular_target_len - protected;
+                        let protected_floor = (protected >= reserve.slots())
+                            .then_some(regular_floor)
+                            .flatten();
+                        let other_floor = if quota.omission_count > 0 {
+                            (other > 0).then_some(regular_floor).flatten()
+                        } else if other > 0
+                            && other >= quota.effective_beam.saturating_sub(reserve.slots())
+                        {
+                            other_floor
+                        } else {
+                            regular_floor
+                        };
+                        if matches!(reserve, BeamPathReserve::Correction(_)) {
+                            (other_floor, protected_floor)
+                        } else {
+                            (protected_floor, other_floor)
                         }
                     };
                     let exact_floor =
@@ -396,15 +375,15 @@ impl BeamLattice {
             return None;
         }
         let env_key = SessionEnvKey::from_env(env);
-        let code_len = code.chars().count();
+        let code_len = analysis.pinyin_graph.input_len();
         let max_correction_edits = analysis.max_sentence_correction_edits;
-        let reserve = beam_path_reserve(
-            analysis.full_spelling_coverage,
+        let reserve = BeamPathReserve::new(
+            analysis.spelling.is_full(),
             max_correction_edits,
             search.beam_width,
-            code_len <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
+            code_len,
         );
-        let long_sentence_diversity = code_len >= decoder_defaults::LONG_SENTENCE_BEAM_MIN_CODE_LEN;
+        let long_sentence_diversity = decoder_defaults::is_long_input(code_len);
         let allow_recombination = env
             .scoring
             .user_context
@@ -590,7 +569,7 @@ impl BeamLattice {
             octagram_context: env.scoring.octagram_context.into(),
             user_context_word: env.scoring.user_context_word.map(Box::from),
             search,
-            full_spelling_coverage: analysis.full_spelling_coverage,
+            full_spelling_coverage: analysis.spelling.is_full(),
             max_correction_edits,
             start_beam_width: lattice.start.beam_width,
             start_positions: Arc::from(std::mem::take(&mut lattice.start.positions)),

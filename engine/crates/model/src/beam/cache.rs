@@ -7,7 +7,7 @@
 
 use super::learned::BeamEdge;
 use super::path::{BeamPathReserve, PartialPath, PathArena};
-use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification, beam_path_reserve};
+use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::defaults::{cache_defaults, decoder_defaults};
 use crate::entry::RankedEntry;
@@ -152,16 +152,12 @@ impl BeamPrefixSnapshot {
         self.edges_by_start.len()
     }
 
-    fn long_sentence_diversity(&self) -> bool {
-        self.code_len() >= decoder_defaults::LONG_SENTENCE_BEAM_MIN_CODE_LEN
-    }
-
     fn reserve_for_width(&self, beam_width: usize) -> BeamPathReserve {
-        beam_path_reserve(
+        BeamPathReserve::new(
             self.full_spelling_coverage,
             self.max_correction_edits,
             beam_width,
-            self.code_len() <= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN,
+            self.code_len(),
         )
     }
 
@@ -307,10 +303,10 @@ impl BeamPrefixSnapshot {
     pub(super) fn reusable_horizon(&self, query: &SnapshotReuseQuery<'_>) -> usize {
         if self.session_env_key() != query.env_key
             || self.search != query.search
-            || self.full_spelling_coverage != query.analysis.full_spelling_coverage
+            || self.full_spelling_coverage != query.analysis.spelling.is_full()
             || self.max_correction_edits != query.analysis.max_sentence_correction_edits
             || self.reserve_for_width(self.search.beam_width) != query.reserve
-            || self.long_sentence_diversity() != query.long_sentence_diversity
+            || decoder_defaults::is_long_input(self.code_len()) != query.long_sentence_diversity
             || self.start_beam_width != query.start.beam_width
             || self.reserve_for_width(self.start_beam_width) != query.start.reserve
         {

@@ -6,13 +6,13 @@
 
 use super::CandidateRanker;
 use super::merge::gather_entries;
-use crate::defaults::decoder_defaults;
+use crate::defaults::display::{
+    self, MAX_RESERVED_FRONT_ASCII_WORDS, SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS,
+    SINGLE_SYLLABLE_LEADING_EXACT,
+};
 use crate::entry::RankedEntry;
+use crate::policy::{QueryShape, Spelling};
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
-
-const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
-const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
-const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CandidateRole {
@@ -22,6 +22,27 @@ pub(super) enum CandidateRole {
     PartialWord,
     PrefixCompletion,
     ExactWord,
+}
+
+/// Move abbreviated words into the exact group without disturbing other ties.
+pub(super) fn interleave_abbreviations(
+    tagged: &mut [(u32, CandidateRole)],
+    candidates: &[RankedEntry],
+    exact_len: usize,
+    limit: usize,
+) {
+    let mut promoted = 0;
+    for i in exact_len..tagged.len() {
+        let (idx, role) = tagged[i];
+        let candidate = &candidates[idx as usize].candidate;
+        if promoted >= limit || candidate.is_correction() || !candidate.is_abbreviation() {
+            break;
+        }
+        if role != CandidateRole::SingleChar {
+            tagged[SINGLE_SYLLABLE_LEADING_EXACT + promoted..=i].rotate_right(1);
+            promoted += 1;
+        }
+    }
 }
 
 fn contains_ascii_letter(text: &str) -> bool {
@@ -132,7 +153,7 @@ pub(super) fn candidate_has_learning_preference(
 
 impl<'a> CandidateRanker<'a> {
     fn is_composed_sentence(&self, entry: &RankedEntry) -> bool {
-        usize::from(entry.candidate.consumed_code_len) == self.input_code_len
+        usize::from(entry.candidate.consumed_code_len) == self.query.len
             && !self.direct_texts.contains(entry.candidate.text.as_str())
             && entry.token_path.len() > 1
     }
@@ -155,7 +176,7 @@ impl<'a> CandidateRanker<'a> {
         if candidate.is_correction() {
             return CandidateRole::Correction;
         }
-        if usize::from(candidate.consumed_code_len) < self.input_code_len {
+        if usize::from(candidate.consumed_code_len) < self.query.len {
             return CandidateRole::PartialWord;
         }
         if self.is_composed_sentence(entry) {
@@ -180,9 +201,8 @@ impl<'a> CandidateRanker<'a> {
         candidates: &[RankedEntry],
         tagged: &[(u32, CandidateRole)],
     ) -> (bool, bool) {
-        let has_separator = self.analysis.code().contains('\'');
         let mut has_complete_exact = false;
-        let mut demote_corrections = self.analysis.full_spelling_coverage;
+        let mut demote_corrections = self.analysis.spelling.is_full();
         for &(idx, role) in tagged {
             let entry = &candidates[idx as usize];
             if !self.is_complete_exact_non_abbr(entry, role) {
@@ -190,7 +210,7 @@ impl<'a> CandidateRanker<'a> {
             }
             has_complete_exact = true;
             if role == CandidateRole::ExactWord
-                || has_separator
+                || self.query.len != self.query.flat_len
                 || !contains_ascii_letter(&entry.candidate.text)
             {
                 demote_corrections = true;
@@ -219,7 +239,7 @@ impl<'a> CandidateRanker<'a> {
                 }
                 let literal = role == CandidateRole::ComposedSentence
                     && entry.uses_penalized_embedded_literal;
-                let abbreviation = self.analysis.full_spelling_coverage
+                let abbreviation = self.analysis.spelling.is_full()
                     && entry.candidate.is_abbreviation()
                     && !candidate_has_learning_preference(
                         &entry.candidate,
@@ -229,7 +249,7 @@ impl<'a> CandidateRanker<'a> {
                 u8::from(literal || abbreviation)
             }
             CandidateRole::PrefixCompletion => {
-                let learned = !self.single_syllable_query
+                let learned = self.query.shape == QueryShape::MultiUnit
                     && candidate_has_learning_preference(
                         &entry.candidate,
                         entry.token_path_opt(),
@@ -238,7 +258,7 @@ impl<'a> CandidateRanker<'a> {
                 if learned { 2 } else { 3 }
             }
             CandidateRole::Correction => {
-                if self.analysis.weak_full_spelling
+                if self.analysis.spelling == Spelling::Weak
                     && self.reranker.is_some_and(|binding| binding.params.enabled)
                 {
                     1
@@ -260,127 +280,103 @@ impl<'a> CandidateRanker<'a> {
         candidates: Vec<RankedEntry>,
         mut tagged: Vec<(u32, CandidateRole)>,
     ) -> Vec<RankedEntry> {
-        let len = tagged.len();
-        let mut arranged: Vec<(u32, CandidateRole)> = if self.single_canonical_syllable {
-            #[cfg(feature = "evaluation-diagnostics")]
-            yivacy_lm::diagnostics::update(|trace| {
-                trace["arrange_rule"] = "single_canonical_syllable".into();
-                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
-            });
-            tagged.sort_by_key(|&(idx, role)| {
-                let candidate = &candidates[idx as usize].candidate;
-                if self.is_exact_single_syllable_match(candidate, role) {
-                    0u8
-                } else if !candidate.is_correction() && candidate.is_abbreviation() {
-                    1
-                } else if role == CandidateRole::PrefixCompletion {
-                    3
-                } else if role == CandidateRole::Correction {
-                    4
-                } else {
-                    2
-                }
-            });
-            let exact_len = tagged
-                .iter()
-                .take_while(|&&(idx, role)| {
-                    self.is_exact_single_syllable_match(&candidates[idx as usize].candidate, role)
-                })
-                .count();
-            if exact_len > SINGLE_SYLLABLE_LEADING_EXACT {
-                let abbr_len = tagged[exact_len..]
-                    .iter()
-                    .take_while(|&&(idx, _)| {
-                        let candidate = &candidates[idx as usize].candidate;
-                        !candidate.is_correction() && candidate.is_abbreviation()
-                    })
-                    .count();
-                let mut out = Vec::with_capacity(len);
-                out.extend_from_slice(&tagged[..SINGLE_SYLLABLE_LEADING_EXACT]);
-                let mut promoted_abbrs = 0usize;
-                let mut rest_abbrs = Vec::with_capacity(abbr_len);
-                for &item in &tagged[exact_len..exact_len + abbr_len] {
-                    let is_abbr_word = !yivacy_types::is_single_candidate_char(
-                        &candidates[item.0 as usize].candidate.text,
-                    );
-                    if is_abbr_word && promoted_abbrs < SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS {
-                        promoted_abbrs += 1;
-                        out.push(item);
+        match self.query.shape {
+            QueryShape::SingleFinal | QueryShape::SingleSyllable => {
+                #[cfg(feature = "evaluation-diagnostics")]
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["arrange_rule"] = "single_canonical_syllable".into();
+                    trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+                });
+                tagged.sort_by_key(|&(idx, role)| {
+                    let candidate = &candidates[idx as usize].candidate;
+                    if self.is_exact_single_syllable_match(candidate, role) {
+                        0u8
+                    } else if !candidate.is_correction() && candidate.is_abbreviation() {
+                        1
+                    } else if role == CandidateRole::PrefixCompletion {
+                        3
+                    } else if role == CandidateRole::Correction {
+                        4
                     } else {
-                        rest_abbrs.push(item);
+                        2
                     }
+                });
+                let exact_len = tagged.partition_point(|&(idx, role)| {
+                    self.is_exact_single_syllable_match(&candidates[idx as usize].candidate, role)
+                });
+                if exact_len > SINGLE_SYLLABLE_LEADING_EXACT {
+                    interleave_abbreviations(
+                        &mut tagged,
+                        &candidates,
+                        exact_len,
+                        SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS,
+                    );
                 }
-                out.extend_from_slice(&tagged[SINGLE_SYLLABLE_LEADING_EXACT..exact_len]);
-                out.extend(rest_abbrs);
-                out.extend_from_slice(&tagged[exact_len + abbr_len..]);
-                out
-            } else {
-                tagged
             }
-        } else if self.single_syllable_query {
-            #[cfg(feature = "evaluation-diagnostics")]
-            yivacy_lm::diagnostics::update(|trace| {
-                trace["arrange_rule"] = "single_initial".into();
-                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
-            });
-            tagged
-        } else {
-            let (has_complete_exact_non_abbr, demote_corrections) =
-                self.display_tier_gates_indexed(&candidates, &tagged);
-            #[cfg(feature = "evaluation-diagnostics")]
-            yivacy_lm::diagnostics::update(|trace| {
-                trace["arrange_rule"] = "display_tier".into();
-                trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
-                for &(idx, role) in &tagged {
-                    let entry = &candidates[idx as usize];
-                    if super::diagnostics::matches(trace, entry) {
-                        trace["display_tier"] = self
-                            .display_tier(
-                                entry,
-                                role,
-                                has_complete_exact_non_abbr,
-                                demote_corrections,
-                            )
-                            .into();
-                        break;
+            QueryShape::SingleInitial => {
+                #[cfg(feature = "evaluation-diagnostics")]
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["arrange_rule"] = "single_initial".into();
+                    trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+                });
+            }
+            QueryShape::MultiUnit => {
+                let (has_complete_exact_non_abbr, demote_corrections) =
+                    self.display_tier_gates_indexed(&candidates, &tagged);
+                #[cfg(feature = "evaluation-diagnostics")]
+                yivacy_lm::diagnostics::update(|trace| {
+                    trace["arrange_rule"] = "display_tier".into();
+                    trace["display_tier"] = yivacy_lm::diagnostics::Value::Null;
+                    for &(idx, role) in &tagged {
+                        let entry = &candidates[idx as usize];
+                        if super::diagnostics::matches(trace, entry) {
+                            trace["display_tier"] = self
+                                .display_tier(
+                                    entry,
+                                    role,
+                                    has_complete_exact_non_abbr,
+                                    demote_corrections,
+                                )
+                                .into();
+                            break;
+                        }
                     }
-                }
-            });
-            tagged.sort_by_key(|&(idx, role)| {
-                self.display_tier(
-                    &candidates[idx as usize],
-                    role,
-                    has_complete_exact_non_abbr,
-                    demote_corrections,
-                )
-            });
-            tagged
-        };
-        if self.input_code_len >= 2 {
-            let max_reserved = if self.single_canonical_syllable {
+                });
+                tagged.sort_by_key(|&(idx, role)| {
+                    self.display_tier(
+                        &candidates[idx as usize],
+                        role,
+                        has_complete_exact_non_abbr,
+                        demote_corrections,
+                    )
+                });
+            }
+        }
+        if self.query.len >= 2 {
+            let max_reserved = if self.query.is_canonical_syllable() {
                 1
             } else {
                 MAX_RESERVED_FRONT_ASCII_WORDS
             };
-            let input_code_len = self.input_code_len;
+            let input_code_len = self.query.len;
             promote_exact_ascii_words_by(
-                &mut arranged,
-                decoder_defaults::WORDS_BEFORE_SINGLE_CHARS,
+                &mut tagged,
+                display::WORDS_BEFORE_SINGLE_CHARS,
                 max_reserved,
                 |&idx, role| {
                     is_exact_ascii_word(&candidates[idx as usize].candidate, role, input_code_len)
                 },
             );
         }
-        gather_entries(candidates, arranged.into_iter().map(|(idx, _)| idx))
+        gather_entries(candidates, tagged.into_iter().map(|(idx, _)| idx))
     }
 
     fn is_exact_single_syllable_match(&self, candidate: &Candidate, role: CandidateRole) -> bool {
-        usize::from(candidate.consumed_code_len) == self.input_code_len
+        usize::from(candidate.consumed_code_len) == self.query.len
             && !candidate.is_abbreviation()
             && !candidate.is_correction()
             && matches!(role, CandidateRole::SingleChar | CandidateRole::ExactWord)
             && !contains_ascii_letter(&candidate.text)
-            && (candidate.code == self.analysis.code() || candidate.code == self.canonical_code)
+            && (candidate.code == self.analysis.code() || candidate.code == self.query.canonical)
     }
 }

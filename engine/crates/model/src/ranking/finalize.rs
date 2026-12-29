@@ -66,7 +66,7 @@ impl<'a> CandidateRanker<'a> {
         })
     }
 
-    pub(super) fn insert_composed_prefix_partial(&self, ranked: &mut Vec<RankedEntry>) {
+    pub(super) fn insert_composed_prefix_partial(&self, ranked: &mut Vec<RankedEntry>) -> bool {
         let Some(top) = ranked.iter().find(|entry| {
             self.classify_candidate(entry) == CandidateRole::ComposedSentence
                 && !entry.candidate.is_correction()
@@ -75,19 +75,19 @@ impl<'a> CandidateRanker<'a> {
                 && !entry.uses_penalized_embedded_literal
                 && entry.token_path.len() >= 2
         }) else {
-            return;
+            return false;
         };
         let Some(last_token) = top.token_path.last() else {
-            return;
+            return false;
         };
         let prefix_tokens = &top.token_path[..top.token_path.len() - 1];
         let Some(consumed_code_len) = align_composed_prefix_code(
             self.analysis.code(),
             prefix_tokens,
             last_token,
-            self.input_code_len,
+            self.query.len,
         ) else {
-            return;
+            return false;
         };
 
         let mut prefix_text = String::new();
@@ -101,7 +101,7 @@ impl<'a> CandidateRanker<'a> {
             entry.candidate.text == prefix_text
                 && entry.candidate.consumed_code_len == consumed_code_len
         }) {
-            return;
+            return false;
         }
 
         let mut entry = RankedEntry {
@@ -127,7 +127,7 @@ impl<'a> CandidateRanker<'a> {
             mixed_spelling: false,
         };
         match self.override_kind(&entry) {
-            Some(CandidateOverrideKind::Blocked) => return,
+            Some(CandidateOverrideKind::Blocked) => return false,
             Some(CandidateOverrideKind::Pinned) => {
                 append_attribute(&mut entry.candidate.attributes, CandidateAttribute::Pinned);
             }
@@ -138,6 +138,7 @@ impl<'a> CandidateRanker<'a> {
             .position(|entry| self.classify_candidate(entry) == CandidateRole::PartialWord)
             .unwrap_or(ranked.len());
         ranked.insert(insert_idx, entry);
+        true
     }
 
     pub(super) fn resolve_final_candidates(
@@ -146,6 +147,7 @@ impl<'a> CandidateRanker<'a> {
         projection: Option<&dyn Fn(&str) -> String>,
         prior_utf16_len: usize,
         code: &str,
+        inserted_composed_prefix: bool,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
@@ -167,7 +169,7 @@ impl<'a> CandidateRanker<'a> {
             };
             let consumed = usize::from(entry.candidate.consumed_code_len);
             let display_utf16 = prior_utf16_len + entry.candidate.text.encode_utf16().count();
-            let within_limit = if consumed == self.input_code_len {
+            let within_limit = if consumed == self.query.len {
                 display_utf16 <= MAX_COMMIT_UTF16
             } else {
                 let remaining = if ascii {
@@ -192,13 +194,15 @@ impl<'a> CandidateRanker<'a> {
                 },
             ));
         }
-        // Projection and composed prefixes can introduce new collisions after quotas.
-        let mut keep = display_span_winners(
-            final_candidates.iter().map(|(candidate, _)| candidate),
-            self.analysis,
-            self.dictionary,
-        );
-        final_candidates.retain(|_| keep.next().expect("one decision per candidate"));
+        if projection.is_some() || inserted_composed_prefix {
+            // Projection and composed prefixes can introduce new collisions after quotas.
+            let mut keep = display_span_winners(
+                final_candidates.iter().map(|(candidate, _)| candidate),
+                self.analysis,
+                self.dictionary,
+            );
+            final_candidates.retain(|_| keep.next().expect("one decision per candidate"));
+        }
         Some(final_candidates)
     }
 

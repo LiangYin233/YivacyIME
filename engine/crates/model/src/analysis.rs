@@ -3,6 +3,7 @@
 mod edges;
 
 use crate::defaults::{decoder_defaults, ranking_defaults};
+use crate::policy::Spelling;
 use crate::unigram::DictionaryWeightScale;
 pub(crate) use edges::edge_order;
 #[cfg(test)]
@@ -263,8 +264,7 @@ pub struct SegmentationAnalysis {
     parameters: Arc<EngineParameters>,
     pub(crate) edges: Vec<SegmentEdge>,
     pub(crate) correction_edges: Vec<SegmentEdge>,
-    pub(crate) full_spelling_coverage: bool,
-    pub(crate) weak_full_spelling: bool,
+    pub(crate) spelling: Spelling,
     /// Input positions covered by low-confidence full-spelling tokens.
     pub(crate) fragile_positions: Vec<bool>,
     pub(crate) max_sentence_correction_edits: u8,
@@ -272,14 +272,6 @@ pub struct SegmentationAnalysis {
     pub(crate) correction_graph: Option<PinyinGraph>,
     pub(crate) pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
     correction_match_caches: [Option<Arc<yivacy_dict::PinyinGraphMatchCache>>; 2],
-}
-
-fn effective_correction_edit_penalty_q16(full_spelling_coverage: bool) -> i32 {
-    if full_spelling_coverage {
-        ranking_defaults::FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16
-    } else {
-        ranking_defaults::CORRECTION_EDIT_PENALTY_Q16
-    }
 }
 
 impl SegmentationAnalysis {
@@ -364,29 +356,18 @@ impl SegmentationAnalysis {
             return None;
         }
         let input_char_len = graph.input_len();
-        let weight_scale = DictionaryWeightScale::new(dictionary);
-        let confidence = if full_spelling_coverage {
-            confident_path_info(dictionary, weight_scale, input_char_len, &edges)
+        let (spelling, fragile_positions) = if full_spelling_coverage {
+            confident_path_info(
+                dictionary,
+                DictionaryWeightScale::new(dictionary),
+                input_char_len,
+                &edges,
+            )
         } else {
-            PathConfidence::default()
+            (Spelling::Incomplete, Vec::new())
         };
-        let weak_full_spelling = full_spelling_coverage && !confidence.confident;
-        let confident = full_spelling_coverage && !weak_full_spelling;
-        let confident_local_correction = confident
-            && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
-            && input_char_len <= decoder_defaults::CONFIDENT_LOCAL_CORRECTION_MAX_LEN
-            && confidence.fragile_positions.iter().any(|&fragile| fragile);
-        let effective_sentence_edits = if max_correction_edits == 0
-            || (confident
-                && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
-                && !confident_local_correction)
-        {
-            0
-        } else if full_spelling_coverage {
-            max_correction_edits
-        } else {
-            PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS.max(max_correction_edits)
-        };
+        let (effective_sentence_edits, local_only) =
+            spelling.correction_budget(input_char_len, max_correction_edits, &fragile_positions);
         let mut correction_match_caches = if max_correction_edits == 0 {
             [None, None]
         } else {
@@ -400,8 +381,8 @@ impl SegmentationAnalysis {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let cache_slot = usize::from(confident);
-            let correction_edit_penalty_q16 = effective_correction_edit_penalty_q16(confident);
+            let cache_slot = usize::from(spelling == Spelling::Confident);
+            let correction_edit_penalty_q16 = spelling.edit_penalty_q16();
             let correction_graph = PinyinGraph::new_incremental_with_rules(
                 code,
                 max_correction_edits,
@@ -428,19 +409,13 @@ impl SegmentationAnalysis {
             )?;
             (Some(correction_graph), correction_edges)
         };
-        if (weak_full_spelling
-            && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
-            || confident_local_correction
-        {
+        if local_only {
             if is_cancelled(cancellation) {
                 return None;
             }
             correction_edges.retain(|edge| {
-                let end = edge.end.min(confidence.fragile_positions.len());
-                edge.start < end
-                    && confidence.fragile_positions[edge.start..end]
-                        .iter()
-                        .any(|&fragile| fragile)
+                let end = edge.end.min(fragile_positions.len());
+                edge.start < end && fragile_positions[edge.start..end].contains(&true)
             });
         }
         Some(Self {
@@ -451,9 +426,8 @@ impl SegmentationAnalysis {
             parameters,
             edges,
             correction_edges,
-            full_spelling_coverage,
-            weak_full_spelling,
-            fragile_positions: confidence.fragile_positions,
+            spelling,
+            fragile_positions,
             max_sentence_correction_edits: effective_sentence_edits,
             pinyin_graph: graph,
             correction_graph,
@@ -475,10 +449,9 @@ impl SegmentationAnalysis {
         max_segment_edges: usize,
     ) -> bool {
         let clamped_edits = max_correction_edits.min(PinyinParameters::CORRECTION_EDIT_LIMIT);
-        self.dictionary_owner_id == dictionary.owner_id()
-            && self.requested_correction_edits == clamped_edits
+        self.requested_correction_edits == clamped_edits
             && self.max_segment_edges == max_segment_edges
-            && (Arc::ptr_eq(&self.parameters, parameters) || self.parameters == *parameters)
+            && self.compatible_with(dictionary, parameters)
             && self.code() == code
     }
 
@@ -497,14 +470,6 @@ impl SegmentationAnalysis {
             dictionary.owner_id(),
             "SegmentationAnalysis used with a mismatched MemoryDictionary"
         );
-    }
-
-    pub(crate) fn has_confident_full_spelling(&self) -> bool {
-        self.full_spelling_coverage && !self.weak_full_spelling
-    }
-
-    pub(crate) fn correction_edit_penalty_q16(&self) -> i32 {
-        effective_correction_edit_penalty_q16(self.has_confident_full_spelling())
     }
 
     pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
@@ -559,18 +524,12 @@ pub(crate) fn pure_pinyin_full_spelling_ends<'a>(
     ends_by_start
 }
 
-#[derive(Default)]
-struct PathConfidence {
-    confident: bool,
-    fragile_positions: Vec<bool>,
-}
-
 fn confident_path_info(
     dictionary: &MemoryDictionary,
     weight_scale: DictionaryWeightScale,
     input_len: usize,
     edges: &[SegmentEdge],
-) -> PathConfidence {
+) -> (Spelling, Vec<bool>) {
     let mut paths = vec![Vec::new(); input_len];
     let mut weak_prefix = vec![false; input_len + 1];
     let mut weak_suffix = vec![false; input_len + 1];
@@ -584,13 +543,7 @@ fn confident_path_info(
         };
         let syllables = reading.len();
         let single = syllables == 1;
-        // Keep neighbor correction open for e.g. fiaochajieguo (覅查结果 → 调查结果).
-        if !reading.all(|part| {
-            yivacy_pinyin::is_pinyin_syllable(part)
-                && !(single
-                    && (part == "fiao"
-                        || (edge.start > 0 && matches!(part, "a" | "o" | "e" | "ang"))))
-        }) {
+        if !reading.all(|part| Spelling::supports_confidence(part, single, edge.start)) {
             continue;
         }
         let weight = lookup_edge_entries(dictionary, edge, 1)
@@ -601,10 +554,7 @@ fn confident_path_info(
             && edge.end == input_len
             && score_q16 >= ranking_defaults::WHOLE_SPAN_CONFIDENT_LOG2_MASS_Q16
         {
-            return PathConfidence {
-                confident: true,
-                fragile_positions: Vec::new(),
-            };
+            return (Spelling::Confident, Vec::new());
         }
         let fragile = single && score_q16 < ranking_defaults::FRAGILE_SINGLE_SYLLABLE_LOG2_MASS_Q16;
         let weak_compound =
@@ -626,12 +576,12 @@ fn confident_path_info(
     for (start, end) in fragile_spans {
         fragile_positions[start..end.min(input_len)].fill(true);
     }
-    let strong_prefix_and_suffix = weak_prefix
+    let weak_prefix_and_suffix = weak_prefix
         .iter()
         .zip(weak_suffix)
         .any(|(&prefix, suffix)| prefix && suffix);
     let mut best = vec![2; input_len + 1];
-    if !strong_prefix_and_suffix {
+    if !weak_prefix_and_suffix {
         best[0] = 0;
         for (start, outgoing) in paths.iter().enumerate() {
             for &(end, cost) in outgoing {
@@ -639,10 +589,12 @@ fn confident_path_info(
             }
         }
     }
-    PathConfidence {
-        confident: !strong_prefix_and_suffix && best[input_len] < 2,
-        fragile_positions,
-    }
+    let spelling = if best[input_len] < 2 {
+        Spelling::Confident
+    } else {
+        Spelling::Weak
+    };
+    (spelling, fragile_positions)
 }
 
 pub(super) fn has_zero_penalty_full_spelling_path(

@@ -303,6 +303,33 @@ impl TestSnapshot {
 }
 
 macro_rules! yivacy_tests {
+    (policy) => {
+        use super::*;
+
+        #[test]
+        fn separators_affect_segmentation_but_not_rerank_length() {
+            let query = Query::new("xi'an");
+            assert_eq!(query.shape, QueryShape::MultiUnit);
+            assert_eq!(Query::new("xian").shape, QueryShape::SingleSyllable);
+            assert_eq!(Query::new("x").shape, QueryShape::SingleInitial);
+            assert_eq!(Query::new("jv").shape, QueryShape::SingleFinal);
+            let params = RerankerParameters { min_code_len: 5, ..Default::default() };
+            let channel = |s| RerankChannel::select(s, query.flat_len, params, true);
+            assert_eq!(channel(Spelling::Confident), Some(RerankChannel::Contextual));
+            assert_eq!(channel(Spelling::Weak), Some(RerankChannel::Variant));
+        }
+
+        #[test]
+        fn long_full_spelling_restricts_edits_to_fragile_tokens() {
+            let budget = |len, fragile| Spelling::Confident.correction_budget(len, 1, &[fragile]);
+            assert_eq!(budget(10, false), (1, false));
+            assert_eq!(budget(11, false), (0, false));
+            assert_eq!(budget(16, true), (1, true));
+            assert_eq!(budget(17, true), (0, false));
+            assert_eq!(Spelling::Weak.correction_budget(17, 1, &[true]), (1, true));
+            assert_eq!(Spelling::Incomplete.correction_budget(17, 0, &[]), (0, false));
+        }
+    };
     (refresh) => {
         use super::*;
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
@@ -468,7 +495,7 @@ macro_rules! yivacy_tests {
 
             assert_eq!(
                 sentence_count,
-                crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+                crate::defaults::display::SHORT_SENTENCES.slots
             );
             assert_eq!(partial_count, crate::defaults::decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
             assert_eq!(single_count, 7);
@@ -512,7 +539,7 @@ macro_rules! yivacy_tests {
             assert!(exact_texts[first_single..].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
 
             // Exact words are not limited by the sentence caps, while long full-spelling
-            // sentences use MAX_LONG_SENTENCE_CANDIDATES (the short cap is exercised above).
+            // sentences use the long cap (the short cap is exercised above).
             let mut entries = vec![
                 ("ni", "你", 9_000, &["ni"][..]),
                 ("ni", "泥", 8_000, &["ni"][..]),
@@ -558,7 +585,7 @@ macro_rules! yivacy_tests {
                 .count();
             assert_eq!(
                 long_sentence_count,
-                crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+                crate::defaults::display::LONG_SENTENCES.slots
             );
         }
 
@@ -1528,7 +1555,7 @@ macro_rules! yivacy_tests {
                 })
                 .count();
             assert!(
-                explicit_sentences <= crate::defaults::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                explicit_sentences <= crate::defaults::display::LONG_SENTENCES.slots,
                 "explicit mixed sentence input must obey the hard long-sentence cap, got {explicit_sentences}"
             );
             assert!(explicit
@@ -1551,7 +1578,7 @@ macro_rules! yivacy_tests {
                 })
                 .count();
             assert!(
-                bug_sentences <= crate::defaults::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                bug_sentences <= crate::defaults::display::SHORT_SENTENCES.slots,
                 "mixed sentence input must obey the hard short-sentence cap, got {bug_sentences}"
             );
 
@@ -1565,7 +1592,7 @@ macro_rules! yivacy_tests {
             assert_eq!(typo_in.candidates[0].0.text, "进度通知");
 
             let typo_jinf = run("jinfyingfanwei");
-            assert!(!typo_jinf.cache.analysis().full_spelling_coverage);
+            assert!(!typo_jinf.cache.analysis().spelling.is_full());
             assert_eq!(typo_jinf.candidates[0].0.text, "经营范围");
         }
     };

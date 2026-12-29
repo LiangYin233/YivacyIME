@@ -11,41 +11,6 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
 use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
 
-/// True for an exact single-syllable edge without correction edits.
-fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
-    edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.syllable_len() == Some(1)
-}
-
-pub(super) fn suppress_redundant_beam_abbreviations(
-    edges_by_start: &mut [Vec<BeamEdge<'_>>],
-) -> Vec<u8> {
-    // A longer syllable can strand the suffix (wan + pai vs w + anpai).
-    // Only prefer it if it can finish within the same remaining edit budget.
-    let len = edges_by_start.len();
-    let mut min_edits = vec![u8::MAX; len + 1];
-    min_edits[len] = 0;
-    for (start, edges) in edges_by_start.iter_mut().enumerate().rev() {
-        let mut full_edits = u8::MAX;
-        for item in edges.iter() {
-            let edge = &item.edge;
-            let edits = edge.correction_edits.saturating_add(min_edits[edge.end]);
-            min_edits[start] = min_edits[start].min(edits);
-            if is_single_syllable_exact(edge) && !edge.is_abbreviation && edge.penalty_q16 == 0 {
-                full_edits = full_edits.min(edits);
-            }
-        }
-        if full_edits != u8::MAX {
-            edges.retain(|item| {
-                let edge = &item.edge;
-                !edge.is_abbreviation
-                    || !is_single_syllable_exact(edge)
-                    || min_edits[edge.end] < full_edits
-            });
-        }
-    }
-    min_edits
-}
-
 /// Immutable beam-search edge specification after graph construction completes.
 pub(super) struct BeamEdge<'a> {
     pub(super) edge: SegmentEdge,
@@ -215,7 +180,7 @@ pub(super) fn add_learned_edges<'a>(
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     let graph = &analysis.pinyin_graph;
-    let correction_edit_penalty_q16 = analysis.correction_edit_penalty_q16();
+    let correction_edit_penalty_q16 = analysis.spelling.edit_penalty_q16();
     if graph.input_len() == 0 {
         return Some(());
     }

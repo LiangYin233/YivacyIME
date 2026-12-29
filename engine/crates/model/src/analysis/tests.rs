@@ -40,7 +40,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
 
-            assert!(analysis.full_spelling_coverage);
+            assert!(analysis.spelling.is_full());
             assert!(has_zero_penalty_full_spelling_path(&dict, code.len(), &analysis.edges));
             assert!(
                 analysis
@@ -128,7 +128,7 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            assert!(long_analysis.full_spelling_coverage);
+            assert!(long_analysis.spelling.is_full());
             assert!(long_analysis.correction_graph.is_none());
             assert!(long_analysis.correction_edges.is_empty());
 
@@ -148,7 +148,7 @@ macro_rules! yivacy_tests {
 
             // Short literal edge `dc` must not flip abbreviated Chinese query to full_spelling_coverage.
             let abbr = SegmentationAnalysis::new_incremental(&dict, "zhongdckou", 1, None, Arc::clone(&params), None).unwrap();
-            assert!(!abbr.full_spelling_coverage);
+            assert!(!abbr.spelling.is_full());
 
             // Sub-word literal fragment `rd` inside valid covering literal `word` gets penalized.
             let subword = SegmentationAnalysis::new_incremental(&dict, "kanyixiaword", 0, None, params, None).unwrap();

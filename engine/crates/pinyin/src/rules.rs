@@ -1,13 +1,43 @@
 //! Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 
-use crate::correction::build_one_edit_table;
+use crate::correction::{build_one_edit_table, visit_syllable_variants};
 use crate::scoring_penalties;
-use crate::{PINYIN_RULES, is_erased_spelling};
+use crate::{MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use yivacy_rules::{
     AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, fuzzy_syllable_equivalents,
 };
+
+// Zero-penalty Ice and Wanxiang variants beyond adjacent swaps and same-row neighbors.
+pub(crate) const FINAL_SPELLING_DERIVATIONS: &[(&[&str], &str, &str)] = &[
+    (
+        &["q", "t", "p", "d", "j", "l", "x", "b", "n", "m"],
+        "iao",
+        "oia",
+    ),
+    (&["n", "l"], "ve", "eu"),
+    (&["g", "h", "k", "zh", "ch", "sh"], "uang", "augn"),
+    (&["j", "q", "x"], "iong", "oign"),
+    (PINYIN_RULES.initials, "ong", "on"),
+    (&["t", "l"], "eng", "en"),
+];
+
+pub(crate) const MISSING_VOWEL_INITIALS: &str = "qwrtypsdfghjklzxcbnm";
+pub(crate) const MISSING_VOWEL_MISSPELLED_FINAL: &str = "ng";
+pub(crate) const MISSING_VOWEL_CANONICAL_FINALS: &[&str] = &["ang", "eng", "ing", "ong"];
+
+pub(crate) fn uses_u_for_v(initial: char) -> bool {
+    matches!(initial, 'j' | 'q' | 'x' | 'y')
+}
+
+pub(crate) fn ue_alias(slice: &[u8]) -> Option<&'static str> {
+    match slice {
+        b"lue" => Some("lve"),
+        b"nue" => Some("nve"),
+        _ => None,
+    }
+}
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug)]
@@ -28,7 +58,42 @@ impl PartialEq for SpellingRules {
 
 impl Eq for SpellingRules {}
 
+pub(crate) fn max_syllable_slice_len(max_correction_edits: u8) -> usize {
+    MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits)
+}
+
 impl SpellingRules {
+    /// Enumerate typed syllables and their corrections up to the first hard boundary.
+    pub(crate) fn visit_slices(
+        &self,
+        chars: &[char],
+        start: usize,
+        max_edits: u8,
+        mut visit: impl FnMut(usize, &str, u8, i32),
+    ) {
+        let mut typed = String::new();
+        let normalize_v = uses_u_for_v(chars[start]);
+        for &ch in chars[start..]
+            .iter()
+            .take(max_syllable_slice_len(max_edits))
+        {
+            if !ch.is_ascii_lowercase() {
+                break;
+            }
+            typed.push(if normalize_v && ch == 'v' { 'u' } else { ch });
+            // Only a leading initial in a longer query can use a single-letter correction.
+            let edits = if typed.len() == 1 && (start != 0 || chars.len() < 3) {
+                0
+            } else {
+                max_edits
+            };
+            visit_syllable_variants(&typed, edits, self, |variant, edits, penalty| {
+                let canonical = ue_alias(variant.as_bytes()).unwrap_or(variant);
+                visit(start + typed.len(), canonical, edits, penalty);
+            });
+        }
+    }
+
     pub(crate) const FUZZY_PENALTY_Q16: i32 = {
         let penalty = scoring_penalties::CORRECTION_EDIT_PENALTY_Q16 / 4;
         if penalty < 1 { 1 } else { penalty }

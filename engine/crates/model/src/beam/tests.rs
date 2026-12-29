@@ -20,6 +20,16 @@ macro_rules! yivacy_tests {
         use yivacy_types::LearnedWord;
 
         #[test]
+        fn path_reservations_follow_spelling_and_omission_budget() {
+            use BeamPathReserve as Reserve;
+            assert_eq!(Reserve::new(true, 0, 8, 10), Reserve::None);
+            assert_eq!(Reserve::new(false, 1, 8, 10), Reserve::Correction(2));
+            assert_eq!(Reserve::new(true, 1, 8, 10), Reserve::ExactWithOmission(6));
+            assert_eq!(Reserve::new(true, 1, 8, 11), Reserve::Exact(6));
+            assert_eq!(Reserve::new(true, 1, 2, 10), Reserve::Exact(1));
+        }
+
+        #[test]
         fn permanent_attribute_uses_the_decoded_reading_for_partial_input() {
             let mut model = TestUserContext::default();
             model.permanent.insert(("de".into(), "得".into()), true);
@@ -74,7 +84,7 @@ macro_rules! yivacy_tests {
                 ("zhuang", "壮", 1_500_000_000, &["zhuang"]),
             ]);
             let analysis = SegmentationAnalysis::new(&dictionary, "huanjiexianlu", 1);
-            assert!(analysis.full_spelling_coverage && analysis.weak_full_spelling);
+            assert_eq!(analysis.spelling, crate::policy::Spelling::Weak);
             assert_eq!(analysis.max_sentence_correction_edits, 1);
 
             let dictionary = make_dict(&[
@@ -333,7 +343,7 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            assert!(analysis.full_spelling_coverage);
+            assert!(analysis.spelling.is_full());
 
             let decoded = beam_candidates_with_analysis(
                 &dict,

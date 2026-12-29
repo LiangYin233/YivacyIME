@@ -1,9 +1,9 @@
 use super::CandidateRanker;
 use super::policy::CandidateRole;
-use super::rerank::{RerankChannel, RerankScoring, RerankerBinding};
+use super::rerank::{RerankScoring, RerankerBinding};
 use crate::analysis::SegmentationAnalysis;
-use crate::defaults::decoder_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
+use crate::policy::{RerankChannel, Spelling};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use yivacy_dict::MemoryDictionary;
@@ -179,9 +179,9 @@ pub(super) fn coverage(dict: &MemoryDictionary, analysis: &SegmentationAnalysis)
             let corrected = search(&analysis.correction_edges);
             trace["dictionary"] = dictionary;
             trace["analysis"] = json!({
-                "full_spelling_coverage": analysis.full_spelling_coverage,
-                "weak_full_spelling": analysis.weak_full_spelling,
-                "has_confident_full_spelling": analysis.has_confident_full_spelling(),
+                "full_spelling_coverage": analysis.spelling.is_full(),
+                "weak_full_spelling": analysis.spelling == Spelling::Weak,
+                "has_confident_full_spelling": analysis.spelling == Spelling::Confident,
                 "correction_budget": analysis.max_sentence_correction_edits,
                 "edges_len": analysis.edges.len(),
                 "correction_edges_len": analysis.correction_edges.len(),
@@ -359,7 +359,7 @@ impl CandidateRanker<'_> {
                     self.exclusion(
                         &ranked[index],
                         binding,
-                        name,
+                        channel,
                         scoring,
                         ranked[0].candidate.text.chars().count(),
                     )
@@ -373,44 +373,27 @@ impl CandidateRanker<'_> {
         &self,
         entry: &RankedEntry,
         binding: RerankerBinding<'_>,
-        name: &str,
+        channel: RerankChannel,
         scoring: RerankScoring,
         first_len: usize,
     ) -> &'static str {
         let candidate = &entry.candidate;
         let len = candidate.text.chars().count();
-        let confident = self.analysis.has_confident_full_spelling();
-        let lexical = matches!(name, "ContextualLexical" | "ContextualChar");
-        if usize::from(candidate.consumed_code_len) != self.input_code_len {
-            "partial_input"
-        } else if candidate.source != CandidateSource::Dictionary {
-            "non_dictionary"
-        } else if confident && candidate.is_correction() {
-            "correction_under_confident"
-        } else if confident && candidate.is_abbreviation() {
-            "abbr_under_confident"
-        } else if entry.is_prefix_completion {
-            "prefix_completion"
-        } else if entry.uses_penalized_embedded_literal {
-            "embedded_literal"
-        } else if candidate.has_attribute(CandidateAttribute::User) {
-            "user_attr"
-        } else if len > Self::max_rerank_candidate_chars(binding) {
-            "max_chars"
+        let lexical = matches!(
+            scoring,
+            RerankScoring::Lexical | RerankScoring::NextCharacter
+        );
+        if let Err(reason) =
+            self.rerank_eligibility(entry, Self::max_rerank_candidate_chars(binding))
+        {
+            reason
         } else if lexical && entry.match_kind != CandidateMatchKind::FullSpelling {
             "not_full_spelling"
         } else if lexical && len != first_len {
             "length_mismatch"
         } else if lexical && !scoring.accepts_lexical_role(self.classify_candidate(entry)) {
             "lexical_role"
-        } else if len
-            < match name {
-                "Variant" => 2,
-                "Long" => usize::from(binding.params.min_chars),
-                "ContextualShort" => decoder_defaults::SHORT_RERANK_MIN_CHARS,
-                _ => 0,
-            }
-        {
+        } else if !lexical && len < channel.min_chars(binding.params) {
             "min_chars"
         } else if lexical && !binding.model.supports_lexical_text(&candidate.text) {
             "unsupported_lexical_text"

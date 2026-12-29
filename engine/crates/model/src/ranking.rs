@@ -19,8 +19,9 @@ mod rerank;
 pub use char_readings::DictionaryReranker;
 
 use crate::analysis::SegmentationAnalysis;
-use crate::defaults::decoder_defaults;
+use crate::defaults::{decoder_defaults, display};
 use crate::entry::{CandidateMatchKind, RankedEntry};
+use crate::policy::{Query, QueryShape, RerankChannel};
 use crate::scoring::{
     BeamModelSettings, BeamScoringContext, HistorySnapshot, OctagramHistory, PrefixScoreBounds,
     apply_incomplete_code_penalty, prefix_score_q16, score_dictionary_text_with_context,
@@ -28,7 +29,6 @@ use crate::scoring::{
 use crate::timings::CandidateStageTimings;
 use merge::merge_regular_and_corrections_indexed;
 use policy::{CandidateRole, candidate_has_learning_preference};
-use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
 use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::AtomicBool;
@@ -37,9 +37,6 @@ use yivacy_lm::PreparedOctagramContext;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, is_cancelled,
 };
-
-/// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
-const RERANK_PROTECTED_TOP_RANKS: usize = 3;
 
 /// Coordinates candidate scoring, supplemental capping, and final merging for one refresh.
 pub(crate) struct CandidateRanker<'a> {
@@ -53,12 +50,7 @@ pub(crate) struct CandidateRanker<'a> {
     root_history: Option<HistorySnapshot>,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<&'a str>,
-    canonical_code: &'a str,
-    input_code_len: usize,
-    flattened_code_len: usize,
-    single_final_query: bool,
-    single_syllable_query: bool,
-    single_canonical_syllable: bool,
+    pub(crate) query: Query<'a>,
     complete_code_exists: bool,
 }
 
@@ -69,19 +61,10 @@ impl<'a> CandidateRanker<'a> {
         model_settings: &'a BeamModelSettings,
         scoring: BeamScoringContext<'a>,
         reranker: Option<RerankerBinding<'a>>,
-        canonical_code: &'a str,
-        single_final_query: bool,
+        query: Query<'a>,
     ) -> Self {
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::coverage(dictionary, analysis);
-        let code = analysis.code();
-        let input_code_len = code.chars().count();
-        let flattened_code_len = code_len_without_separators(code);
-        let has_separator = code.contains('\'');
-        let single_canonical_syllable =
-            !has_separator && yivacy_pinyin::is_pinyin_syllable(canonical_code);
-        let single_syllable_query =
-            single_canonical_syllable || (!has_separator && input_code_len == 1);
         let root_octagram_history =
             OctagramHistory::from_initial(scoring.initial_context, scoring.octagram_context);
         let root_history = scoring.user_context.map(|_| {
@@ -102,18 +85,9 @@ impl<'a> CandidateRanker<'a> {
             root_history,
             root_octagram_context,
             direct_texts: HashSet::default(),
-            canonical_code,
-            input_code_len,
-            flattened_code_len,
-            single_final_query,
-            single_syllable_query,
-            single_canonical_syllable,
+            query,
             complete_code_exists: false,
         }
-    }
-
-    pub(crate) fn is_single_syllable_query(&self) -> bool {
-        self.single_syllable_query
     }
 
     pub(crate) fn has_ranking_context(&self) -> bool {
@@ -131,7 +105,7 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) {
         self.apply_dictionary_context_rank(candidate, cancellation);
-        apply_incomplete_code_penalty(candidate, self.input_code_len);
+        apply_incomplete_code_penalty(candidate, self.query.len);
     }
 
     /// Only exact matches can influence subsequent exclusions and prefix scores.
@@ -169,7 +143,7 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn prefix_score_bounds(&self, prefix: &str) -> Option<PrefixScoreBounds> {
-        if self.input_code_len <= 1 {
+        if self.query.len <= 1 {
             return None;
         }
         let user_upper = if let (Some(snapshot), Some(root_history)) =
@@ -196,7 +170,7 @@ impl<'a> CandidateRanker<'a> {
             // Clipping the dictionary base plus the user score can
             // make a negative adjustment closer to zero.
             context_adjustment_upper_q16: user_upper.max(0).saturating_add(octagram_upper),
-            flattened_code_len: self.flattened_code_len,
+            flattened_code_len: self.query.flat_len,
             complete_code_exists: self.complete_code_exists,
         })
     }
@@ -210,21 +184,21 @@ impl<'a> CandidateRanker<'a> {
         candidate.score_q16 = prefix_score_q16(
             candidate.score_q16,
             candidate.code.chars().count(),
-            self.flattened_code_len,
+            self.query.flat_len,
             self.complete_code_exists,
         );
     }
 
     pub(crate) fn mark_prefix_completions(&self, prefixes: &mut [RankedEntry]) {
         for entry in prefixes {
-            if entry.candidate.code.chars().count() > self.flattened_code_len {
+            if entry.candidate.code.chars().count() > self.query.flat_len {
                 entry.is_prefix_completion = true;
             }
         }
     }
 
     pub(crate) fn finish_supplemental_candidates(&self, candidates: &mut Vec<RankedEntry>) {
-        if self.single_final_query {
+        if self.query.shape == QueryShape::SingleFinal {
             self.prune_for_single_final_query(candidates);
         }
         self.ensure_fallback_candidate(candidates);
@@ -258,7 +232,7 @@ impl<'a> CandidateRanker<'a> {
                 Candidate {
                     id: 0,
                     text: code.to_owned(),
-                    consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
+                    consumed_code_len: u16::try_from(self.query.len).unwrap_or(u16::MAX),
                     code: code.to_owned(),
                     source: CandidateSource::Fallback,
                     score_q16: i32::MIN,
@@ -284,7 +258,7 @@ impl<'a> CandidateRanker<'a> {
         if is_cancelled(cancellation) {
             return;
         }
-        let ends_input = usize::from(candidate.consumed_code_len) >= self.input_code_len;
+        let ends_input = usize::from(candidate.consumed_code_len) >= self.query.len;
         let (context_adjustment, attributes) = score_dictionary_text_with_context(
             &candidate.code,
             &candidate.text,
@@ -305,28 +279,24 @@ impl<'a> CandidateRanker<'a> {
         all_candidates: Vec<RankedEntry>,
         rerank_variants: bool,
     ) -> (Vec<RankedEntry>, Vec<u32>) {
-        let full_spelling_best = self
-            .analysis
-            .full_spelling_coverage
-            .then(|| {
-                all_candidates
-                    .iter()
-                    .filter(|entry| {
-                        !entry.uses_penalized_embedded_literal
-                            && !entry.candidate.is_correction()
-                            && entry.match_kind == CandidateMatchKind::FullSpelling
-                    })
-                    .map(|entry| entry.candidate.score_q16)
-                    .max()
-            })
-            .flatten();
+        let full_spelling_best = if self.analysis.spelling.is_full() && !rerank_variants {
+            all_candidates
+                .iter()
+                .filter(|entry| {
+                    !entry.uses_penalized_embedded_literal
+                        && !entry.candidate.is_correction()
+                        && entry.match_kind == CandidateMatchKind::FullSpelling
+                })
+                .map(|entry| entry.candidate.score_q16)
+                .max()
+        } else {
+            None
+        };
         merge_regular_and_corrections_indexed(
             all_candidates,
-            self.analysis.code(),
-            self.canonical_code,
-            self.analysis.correction_edit_penalty_q16(),
+            &self.query,
+            self.analysis.spelling.edit_penalty_q16(),
             full_spelling_best,
-            rerank_variants,
             Some(self.dictionary),
         )
     }
@@ -336,7 +306,7 @@ impl<'a> CandidateRanker<'a> {
         candidates: Vec<RankedEntry>,
         rerank_channel: Option<(RerankerBinding<'_>, RerankChannel)>,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<(Vec<RankedEntry>, usize)> {
+    ) -> Option<(Vec<RankedEntry>, display::SentenceLimit)> {
         let (pre_rerank_sentence_limit, defer_stem_dedup) = match rerank_channel {
             Some((binding, RerankChannel::Long)) => (
                 Some(
@@ -352,18 +322,19 @@ impl<'a> CandidateRanker<'a> {
                     .filter(|entry| entry.mixed_spelling)
                     .count();
                 (
-                    Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES + mixed),
+                    Some(display::RERANK_SHORT_SENTENCE_CANDIDATES + mixed),
                     mixed > 0,
                 )
             }
-            Some((_, RerankChannel::Contextual)) => (
-                Some(decoder_defaults::RERANK_SHORT_SENTENCE_CANDIDATES),
-                false,
-            ),
+            Some((_, RerankChannel::Contextual)) => {
+                (Some(display::RERANK_SHORT_SENTENCE_CANDIDATES), false)
+            }
             _ => (None, false),
         };
-        let variants = matches!(rerank_channel, Some((_, RerankChannel::Variant)));
-        let (mut merged, mut heads) = self.merge_candidates(candidates, variants);
+        let (mut merged, mut heads) = self.merge_candidates(
+            candidates,
+            matches!(rerank_channel, Some((_, RerankChannel::Variant))),
+        );
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_merge", heads.iter().map(|&i| &merged[i as usize]));
         self.retain_unblocked_indexed(&mut merged, &mut heads, cancellation)?;
@@ -421,7 +392,7 @@ impl<'a> CandidateRanker<'a> {
         self.trim_final_sentences(&mut ranked, sentence_limit, &protected_sentences);
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_trim", ranked.iter());
-        self.insert_composed_prefix_partial(&mut ranked);
+        let inserted_prefix = self.insert_composed_prefix_partial(&mut ranked);
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_compose", ranked.iter());
         let ranked = crate::measure_stage!(timings, learning_paths_ns, {
@@ -430,6 +401,7 @@ impl<'a> CandidateRanker<'a> {
                 projection,
                 prior_utf16_len,
                 self.analysis.code(),
+                inserted_prefix,
                 cancellation,
             )
         })?;
@@ -438,10 +410,6 @@ impl<'a> CandidateRanker<'a> {
         });
         Some(ranked)
     }
-}
-
-fn code_len_without_separators(code: &str) -> usize {
-    code.chars().filter(|&ch| ch != '\'').count()
 }
 
 fn append_attribute(attributes: &mut Vec<CandidateAttribute>, attribute: CandidateAttribute) {

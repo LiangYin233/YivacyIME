@@ -466,17 +466,19 @@ macro_rules! yivacy_tests {
             assert!(!entry.has_reservable_embedded_ascii);
             assert!(entry.is_prefix_completion);
 
-            let better_incoming = RankedEntry::decoded(
+            let mut better_incoming = RankedEntry::decoded(
                 merge_candidate("甲乙", "yi", 900),
                 CandidateMatchKind::Abbreviation,
                 vec![tok("yi", "甲乙", &["yi"])],
                 true,
                 true,
             );
+            better_incoming.beam_fork = true;
             let merged = merge(vec![incumbent, better_incoming], "jia", None);
             assert_eq!(merged.len(), 1);
             let entry = &merged[0];
             assert_eq!(entry.candidate.score_q16, 900);
+            assert!(entry.beam_fork);
             assert_eq!(entry.key_id, None);
             assert_eq!(entry.match_kind, CandidateMatchKind::Abbreviation);
             assert_eq!(entry.token_path[0].code, "yi");
@@ -1107,39 +1109,16 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn protected_sentences_reserve_slots_but_share_the_stem_limit() {
+        fn long_sentence_trim_keeps_reranked_leaders_and_exempts_pinned_rows() {
             with_ranker(LONG_CODE, |ranker| {
-                let protected = ["今天田气好吗", "今天田气好嘛", "今天田气好马"].map(String::from);
-                let mut rows = sentences(LONG_CODE, 18);
-                let tail = rows.split_off(15);
-                rows.extend(protected.iter().map(|text| sentence(LONG_CODE, text, &[])));
-                for row in &mut rows {
+                let mut rows = sentences(LONG_CODE, 8);
+                for row in &mut rows[..7] {
                     row.candidate.attributes.push(CandidateAttribute::Onnx);
                 }
-                rows.extend(tail);
-                ranker.trim_final_sentences(
-                    &mut rows, display::SentenceLimit { slots: 12, ..display::LONG_SENTENCES }, &protected,
-                );
-                assert_eq!(rows.len(), 11);
-                assert!(rows.iter().all(|e| e.candidate.has_attribute(CandidateAttribute::Onnx)));
-                assert_eq!(rows[9].candidate.text, protected[0]);
-                assert_eq!(rows[10].candidate.text, protected[1]);
-                assert!(!rows.iter().any(|e| e.candidate.text == protected[2]));
-            });
-        }
-
-        #[test]
-        fn only_unpinned_reranked_sentences_reserve_slots() {
-            with_ranker(LONG_CODE, |ranker| {
-                let mut rows = sentences(LONG_CODE, 7);
-                rows[4].candidate.attributes.extend([CandidateAttribute::Pinned, CandidateAttribute::Onnx]);
-                rows[6].candidate.attributes.push(CandidateAttribute::Onnx);
-                let protected: Vec<_> = rows[4..].iter().map(|row| row.candidate.text.clone()).collect();
-                let mut ordinary = rows.clone();
-                ranker.trim_final_sentences(&mut ordinary, display::LONG_SENTENCES, &[]);
-                assert_eq!(ordinary, rows[..5]);
-                let expected = [0, 1, 2, 4, 6].map(|i| rows[i].clone());
-                ranker.trim_final_sentences(&mut rows, display::LONG_SENTENCES, &protected);
+                rows[7].candidate.attributes.push(CandidateAttribute::Pinned);
+                let expected = [3, 4, 5, 6, 7].map(|i| rows[i].clone());
+                permute_selected_in_place(&mut rows, &[0, 1, 2, 3, 4, 5, 6], &[3, 4, 5, 6, 0, 1, 2]);
+                ranker.trim_final_sentences(&mut rows, display::LONG_SENTENCES);
                 assert_eq!(rows, expected);
             });
         }
@@ -1154,7 +1133,7 @@ macro_rules! yivacy_tests {
                 for row in &mut rows[..7] {
                     row.candidate.attributes.push(CandidateAttribute::Onnx);
                 }
-                ranker.trim_final_sentences(&mut rows, display::SHORT_SENTENCES, &[]);
+                ranker.trim_final_sentences(&mut rows, display::SHORT_SENTENCES);
                 assert_eq!(
                     rows.iter().map(|e| e.candidate.text.as_str()).collect::<Vec<_>>(),
                     ["你号码", "你好吗", "拟好吗", "泥好吗", "倪好吗", "你豪吗", "你好嘛"]
@@ -1163,7 +1142,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn long_sentence_cap_includes_reranked_protected_and_ascii_entries() {
+        fn long_sentence_cap_includes_reranked_and_ascii_entries() {
             with_ranker(LONG_CODE, |ranker| {
                 let limit = display::LONG_SENTENCES;
                 for onnx_count in [32, 8, 0] {
@@ -1171,26 +1150,18 @@ macro_rules! yivacy_tests {
                     for row in &mut rows[..onnx_count] {
                         row.candidate.attributes.push(CandidateAttribute::Onnx);
                     }
-                    ranker.trim_final_sentences(&mut rows, limit, &[]);
+                    ranker.trim_final_sentences(&mut rows, limit);
                     assert_eq!(rows.len(), limit.slots, "onnx_count={onnx_count}");
                 }
 
-                let mut rows = sentences(LONG_CODE, 13);
-                for row in &mut rows {
-                    row.candidate.attributes.push(CandidateAttribute::Onnx);
-                }
-                let protected: Vec<_> = rows[10..].iter().map(|e| e.candidate.text.clone()).collect();
-                ranker.trim_final_sentences(&mut rows, limit, &protected);
-                assert_eq!(rows.len(), limit.slots);
-                assert!(protected.iter().all(|text| rows.iter().any(|e| &e.candidate.text == text)));
-
+                let mut rows = sentences(LONG_CODE, limit.slots);
                 for name in ["Jin", "JIN", "jin"] {
                     let mut row = sentence(LONG_CODE, "今天天气好吗", &[CandidateAttribute::Onnx]);
                     row.candidate.text = format!("{name}天天气好吗");
                     row.token_path[0] = tok("jin", name, &[]);
                     rows.push(row);
                 }
-                ranker.trim_final_sentences(&mut rows, limit, &[]);
+                ranker.trim_final_sentences(&mut rows, limit);
                 assert_eq!(rows.len(), limit.slots);
             });
         }
@@ -1214,7 +1185,7 @@ macro_rules! yivacy_tests {
                         let mut kept = crate::ranking::merge::gather_entries(
                             rows, tagged.into_iter().map(|(idx, _)| idx),
                         );
-                        ranker.trim_final_sentences(&mut kept, limit, &[]);
+                        ranker.trim_final_sentences(&mut kept, limit);
                         assert_eq!(kept.len(), limit.slots);
                         assert_eq!(kept.iter().filter(|e| !e.candidate.is_correction()).count(), ordinary);
                     }
@@ -1226,7 +1197,7 @@ macro_rules! yivacy_tests {
                     sentence(LONG_CODE, "今天天气好嘛", &[CandidateAttribute::Correction]),
                     sentence(LONG_CODE, "今天天气好马", &[CandidateAttribute::Correction]),
                 ];
-                ranker.trim_final_sentences(&mut rows, display::LONG_SENTENCES, &[]);
+                ranker.trim_final_sentences(&mut rows, display::LONG_SENTENCES);
                 assert_eq!(rows.len(), 2);
             });
         }
@@ -1248,7 +1219,7 @@ macro_rules! yivacy_tests {
                 let heads: Vec<_> = (0..rows.len() as u32).collect();
                 let (tagged, _) = ranker.apply_bucket_quotas_indexed(&rows, &heads, None);
                 assert_eq!(tagged.len(), rows.len());
-                ranker.trim_final_sentences(&mut rows, limit, &[]);
+                ranker.trim_final_sentences(&mut rows, limit);
                 assert_eq!(rows.len(), limit.slots + 3);
 
                 let mut rows = sentences(LONG_CODE, limit.slots + MAX_CORRECTION_CANDIDATES);
@@ -1278,25 +1249,21 @@ macro_rules! yivacy_tests {
                 rows.push(alternate_shape(SHORT_CODE));
                 let mut long = rows.clone();
                 let same_size = display::SentenceLimit { slots: short.slots, ..display::LONG_SENTENCES };
-                ranker.trim_final_sentences(&mut long, same_size, &[]);
+                ranker.trim_final_sentences(&mut long, same_size);
                 assert!(!long.iter().any(|e| e.candidate.text == "今天天气号"));
-                ranker.trim_final_sentences(&mut rows, short, &[]);
+                ranker.trim_final_sentences(&mut rows, short);
                 assert_eq!(rows.len(), short.slots);
                 assert_eq!(rows.last().unwrap().candidate.text, "今天天气号");
             });
         }
 
         #[test]
-        fn backfill_rechecks_stems_after_protected_sentences() {
+        fn short_sentence_trim_backfills_the_last_slot_if_no_alternate_shape_exists() {
             with_ranker(SHORT_CODE, |ranker| {
-                let mut rows: Vec<_> = ["今天天气好", "金田天气好", "津田天气好", "今天天气号", "今天天气浩"]
-                    .into_iter().map(|text| sentence(SHORT_CODE, text, &[])).collect();
-                rows[4].candidate.attributes.push(CandidateAttribute::Onnx);
-                ranker.trim_final_sentences(&mut rows, display::SHORT_SENTENCES, &["今天天气浩".into()]);
-                assert_eq!(
-                    rows.iter().map(|e| e.candidate.text.as_str()).collect::<Vec<_>>(),
-                    ["今天天气好", "金田天气好", "津田天气好", "今天天气浩"]
-                );
+                let limit = display::SHORT_SENTENCES;
+                let mut rows = sentences(SHORT_CODE, limit.slots + 1);
+                ranker.trim_final_sentences(&mut rows, limit);
+                assert_eq!(rows, sentences(SHORT_CODE, limit.slots));
             });
         }
 
@@ -1322,6 +1289,37 @@ macro_rules! yivacy_tests {
             });
         }
 
+        fn long_batch_rows() -> Vec<RankedEntry> {
+            // Rows 4 and 5 combine earlier prefixes with the ending of row 3.
+            let mut rows: Vec<_> = [
+                "今天天气好嘛", "金天天气好嘛", "津天天气好嘛", "今天天气好马",
+                "金天天气好马", "津天天气好马", "今天天气好吗", "今天天气好妈",
+                "今天田气好嘛", "今天天齐好嘛", "今天添气好嘛", "近天天气好嘛",
+            ].into_iter().map(|text| sentence(LONG_CODE, text, &[])).collect();
+            rows[6].token_path.clear(); // A direct word.
+            rows[7].candidate.attributes.push(CandidateAttribute::User);
+            for i in [3, 7, 8, 9, 10] {
+                rows[i].beam_fork = true;
+            }
+            rows
+        }
+
+        #[test]
+        fn long_batch_only_replaces_recombined_tails_with_eligible_forks() {
+            with_ranker(LONG_CODE, |ranker| {
+                let model = DictionaryReranker::new(Arc::new(open_test_reranker()), ranker.dictionary);
+                let select = |rows: &[RankedEntry]| {
+                    ranker.select_batch(binding(&model, 7), RerankChannel::Long, rows, 0).unwrap()
+                };
+                let mut rows = long_batch_rows();
+                assert_eq!(select(&rows[..8]), [0, 1, 2, 3, 4, 5, 6]);
+                assert_eq!(select(&rows[..9]), [0, 1, 2, 3, 4, 6, 8]);
+                assert_eq!(select(&rows), [0, 1, 2, 3, 6, 8, 9]);
+                rows.swap(5, 11);
+                assert_eq!(select(&rows), [0, 1, 2, 3, 4, 5, 6]);
+            });
+        }
+
         #[test]
         fn full_variant_batch_only_reserves_the_first_eligible_correction() {
             with_ranker(MIXED_CODE, |ranker| {
@@ -1336,6 +1334,36 @@ macro_rules! yivacy_tests {
                 assert_eq!(select(&rows), [0, 1, 2, 3, 4, 5, 6, 17]);
                 rows[2].candidate.attributes.push(CandidateAttribute::Correction);
                 assert_eq!(select(&rows), [0, 1, 2, 3, 4, 5, 6, 7]);
+            });
+        }
+
+        #[cfg(feature = "evaluation-diagnostics")]
+        fn check_batch_exclusion(
+            ranker: &CandidateRanker<'_>, binding: RerankerBinding<'_>, channel: RerankChannel,
+            ranked: &[RankedEntry], index: usize, reason: Option<&str>,
+        ) {
+            use yivacy_lm::diagnostics;
+            diagnostics::enable(true);
+            diagnostics::begin("batch", ranker.analysis.code(), &ranked[index].candidate.text);
+            ranker.record_pre_rerank(ranked, Some((binding, channel)));
+            let batch = ranker.select_batch(binding, channel, ranked, 0).unwrap();
+            ranker.record_batch(binding, ranked, &batch, channel);
+            let trace = diagnostics::snapshot(&[]).unwrap();
+            diagnostics::enable(false);
+            assert_eq!(trace["in_rerank_batch"], reason.is_none(), "{batch:?}");
+            assert_eq!(trace["exclusion_reason"].as_str(), reason, "{batch:?}");
+        }
+
+        #[cfg(feature = "evaluation-diagnostics")]
+        #[test]
+        fn long_batch_distinguishes_displaced_sentences_from_the_cutoff() {
+            with_ranker(LONG_CODE, |ranker| {
+                let model = DictionaryReranker::new(Arc::new(open_test_reranker()), ranker.dictionary);
+                let binding = binding(&model, 7);
+                let rows = long_batch_rows();
+                for (index, reason) in [(5, Some("beam_fork_reserve")), (10, Some("outside_top_k")), (8, None)] {
+                    check_batch_exclusion(&ranker, binding, RerankChannel::Long, &rows, index, reason);
+                }
             });
         }
 
@@ -1359,7 +1387,6 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "evaluation-diagnostics")]
         #[test]
         fn variant_exclusions_distinguish_full_batches_from_sentence_limits() {
-            use yivacy_lm::diagnostics;
             let code = MIXED_CODE;
             with_ranker(code, |ranker| {
                 let model = DictionaryReranker::new(Arc::new(open_test_reranker()), ranker.dictionary);
@@ -1369,7 +1396,6 @@ macro_rules! yivacy_tests {
                 rows[8].candidate.attributes.push(CandidateAttribute::Correction);
                 rows[9].mixed_spelling = true;
 
-                diagnostics::enable(true);
                 for (limit, len, index, reason) in [
                     (6, 6, 5, None), // Backfilled when the alternate shape is absent.
                     (6, 10, 5, Some("shape_reserve")),
@@ -1379,17 +1405,8 @@ macro_rules! yivacy_tests {
                     (6, 10, 4, Some("mixed_reserve")),
                     (6, 10, 8, None),
                 ] {
-                    let ranked = &rows[..len];
-                    let binding = binding(&model, limit);
-                    diagnostics::begin("variant", code, &ranked[index].candidate.text);
-                    ranker.record_pre_rerank(ranked, Some((binding, channel)));
-                    let batch = ranker.select_batch(binding, channel, ranked, 0).unwrap();
-                    ranker.record_batch(binding, ranked, &batch, channel);
-                    let trace = diagnostics::snapshot(&[]).unwrap();
-                    assert_eq!(trace["in_rerank_batch"], reason.is_none(), "{batch:?}");
-                    assert_eq!(trace["exclusion_reason"].as_str(), reason, "{batch:?}");
+                    check_batch_exclusion(&ranker, binding(&model, limit), channel, &rows[..len], index, reason);
                 }
-                diagnostics::enable(false);
             });
         }
 

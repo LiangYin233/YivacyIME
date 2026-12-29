@@ -38,21 +38,6 @@ impl<'a> SentenceQuota<'a> {
         }
     }
 
-    fn check_stem(&self, stem: Option<&str>) -> Result<(), &'static str> {
-        if let Some(stem) = stem
-            && self
-                .stems
-                .iter()
-                .filter(|&&s| s == stem)
-                .take(MAX_SENTENCES_PER_STEM)
-                .count()
-                == MAX_SENTENCES_PER_STEM
-        {
-            return Err("stem_dedup");
-        }
-        Ok(())
-    }
-
     fn accept(
         &mut self,
         entry: &'a RankedEntry,
@@ -70,8 +55,16 @@ impl<'a> SentenceQuota<'a> {
             if stem.is_some_and(|stem| self.stems.contains(&stem)) {
                 return Ok(());
             }
-        } else {
-            self.check_stem(stem)?;
+        } else if let Some(stem) = stem
+            && self
+                .stems
+                .iter()
+                .filter(|&&s| s == stem)
+                .take(MAX_SENTENCES_PER_STEM)
+                .count()
+                == MAX_SENTENCES_PER_STEM
+        {
+            return Err("stem_dedup");
         }
         if self.remaining == 0 {
             return Err("role_quota");
@@ -81,13 +74,6 @@ impl<'a> SentenceQuota<'a> {
         }
         self.stems.extend(stem);
         self.remaining -= 1;
-        Ok(())
-    }
-
-    fn accept_protected(&mut self, text: &'a str, ascii: bool) -> Result<(), &'static str> {
-        let stem = sentence_stem(text, ascii);
-        self.check_stem(stem)?;
-        self.stems.extend(stem);
         Ok(())
     }
 }
@@ -464,30 +450,9 @@ impl<'a> CandidateRanker<'a> {
         &self,
         ranked: &mut Vec<RankedEntry>,
         limit: display::SentenceLimit,
-        protected: &[String],
     ) {
-        let is_protected_sentence = |entry: &RankedEntry| {
-            entry.candidate.has_attribute(CandidateAttribute::Onnx)
-                && protected.iter().any(|text| text == &entry.candidate.text)
-        };
-        let sentence_limit = limit.slots;
-        let reserved = if protected.is_empty() {
-            0
-        } else {
-            ranked
-                .iter()
-                .filter(|entry| {
-                    is_protected_sentence(entry)
-                        && !entry.candidate.has_attribute(CandidateAttribute::Pinned)
-                        && self.counts_toward_sentence_quota(entry)
-                })
-                .take(sentence_limit)
-                .count()
-        };
-        let ordinary_limit = sentence_limit - reserved;
         let mut rejected = vec![None; ranked.len()];
-        let mut sentences = SentenceQuota::new(ordinary_limit, 0, limit.reserve_shape);
-        let mut kept_protected = 0usize;
+        let mut sentences = SentenceQuota::new(limit.slots, 0, limit.reserve_shape);
         for (pos, (entry, rejection)) in ranked.iter().zip(&mut rejected).enumerate() {
             if !self.counts_toward_sentence_quota(entry)
                 || entry.candidate.has_attribute(CandidateAttribute::Pinned)
@@ -499,17 +464,6 @@ impl<'a> CandidateRanker<'a> {
                 CandidateRole::ComposedSentence,
                 self.query.len,
             );
-            if reserved > 0 && is_protected_sentence(entry) {
-                *rejection = if kept_protected >= sentence_limit {
-                    Some("role_quota")
-                } else {
-                    sentences
-                        .accept_protected(&entry.candidate.text, ascii_reserved)
-                        .err()
-                };
-                kept_protected += usize::from(rejection.is_none());
-                continue;
-            }
             *rejection = sentences
                 .accept(entry, ascii_reserved, false, Some(pos))
                 .err();

@@ -97,18 +97,9 @@ pub(crate) mod decoder_defaults {
 /// K-best expansion and diversity of completed paths.
 pub(crate) mod k_best {
     pub(crate) const FORK_SLOT_PERCENT: usize = 60;
-    pub(crate) fn deep_reserve(limit: usize) -> usize {
-        (limit / 4).clamp(1, 8)
-    }
-    pub(crate) const STRUCTURAL_SLOTS: usize = 6;
     pub(crate) const FORK_ALTERNATIVES_PER_BRANCH: usize = 2;
     pub(crate) const POPS_PER_CANDIDATE: usize = 32;
     pub(crate) const MIN_POPS: usize = 128;
-    pub(crate) const SIMILAR_PREFIX_PERCENT: usize = 75;
-    pub(crate) const MAX_SIMILAR_PREFIX_VARIANTS: usize = 4;
-    pub(crate) const MAX_SAME_TAIL_VARIANTS: usize = 12;
-    pub(crate) const SIMILAR_TAIL_CHARS: usize = 2;
-    pub(crate) const DEFERRED_FLUSH_THRESHOLD: usize = 64;
 }
 
 /// Display order, sentence diversity and neural batch limits.
@@ -164,8 +155,8 @@ pub(crate) mod display {
     pub(crate) const MAX_RERANK_LEXICAL_WORDS: usize = 8;
     pub(crate) const MAX_RERANK_VARIANT_WORDS: usize = 16;
 
-    /// Pre-rerank leaders that must remain visible even if neural ordering demotes them.
-    pub(crate) const RERANK_PROTECTED_TOP_RANKS: usize = 3;
+    /// Leading candidates retained when adding mixed paths to a Variant batch.
+    pub(crate) const VARIANT_RESERVED_LEADERS: usize = 3;
 }
 
 /// Internal Q16 scoring weights and penalties.

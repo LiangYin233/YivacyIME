@@ -351,14 +351,13 @@ impl<'a> CandidateRanker<'a> {
         })?;
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("arranged", ranked.iter());
-        let protected_sentences =
-            self.apply_rerank(rerank_channel, &mut ranked, cancellation, timings)?;
+        self.apply_rerank(rerank_channel, &mut ranked, cancellation, timings)?;
         if is_cancelled(cancellation) {
             return None;
         }
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_rerank", ranked.iter());
-        self.trim_final_sentences(&mut ranked, sentence_limit, &protected_sentences);
+        self.trim_final_sentences(&mut ranked, sentence_limit);
         #[cfg(feature = "evaluation-diagnostics")]
         diagnostics::stage("post_trim", ranked.iter());
         let inserted_prefix = self.insert_composed_prefix_partial(&mut ranked);

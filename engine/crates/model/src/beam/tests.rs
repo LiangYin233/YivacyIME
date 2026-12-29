@@ -1196,6 +1196,28 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn k_best_keeps_high_scoring_endings_with_a_shared_prefix() {
+            let dict = make_dict(&[
+                ("wo", "我", 50000, &["wo"]),
+                ("jintian", "今天", 50000, &["jin", "tian"]),
+                ("xiang", "想", 50000, &["xiang"]),
+                ("xiang", "向", 5000, &["xiang"]),
+                ("shi", "是", 50000, &["shi"]),
+                ("shi", "时", 49000, &["shi"]),
+                ("shi", "事", 48000, &["shi"]),
+                ("shi", "市", 47000, &["shi"]),
+                ("shi", "试", 46000, &["shi"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "wojintianxiangshi", 0);
+            let rows = beam_candidates_with_analysis(
+                &dict, &analysis, BeamSearchSettings::new(16, 5),
+                &BeamModelSettings::for_dictionary(&dict, 0, 16), None, &[], None, None,
+            ).unwrap();
+            assert_eq!(rows.len(), 5);
+            assert!(rows.iter().any(|row| row.candidate.text == "我今天想试"));
+        }
+
+        #[test]
         fn markov_recombination_kbest_recovers_pruned_prefix_ambiguities() {
             let dict = make_dict(&[
                 ("ta", "他", 50_000, &["ta"]),
@@ -1225,6 +1247,9 @@ macro_rules! yivacy_tests {
             assert!(texts.contains(&"他在看书"), "{texts:?}");
             assert!(texts.contains(&"她在看书"), "{texts:?}");
             assert!(texts.contains(&"它在看书"), "{texts:?}");
+            for row in &decoded {
+                assert_eq!(row.beam_fork, row.candidate.text != "他在看书", "{texts:?}");
+            }
 
             // Bounded 1-word user context (e.g. UserOverlay) keeps Markov recombination enabled,
             // whereas unbounded or multi-word windows conservatively disable it.

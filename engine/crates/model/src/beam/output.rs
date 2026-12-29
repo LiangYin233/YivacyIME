@@ -44,7 +44,6 @@ impl BeamLattice {
         let embedded_reserve_cap = decoder_defaults::embedded_ascii_slots(candidate_limit);
         let mut reserved_embedded = Vec::with_capacity(embedded_reserve_cap);
         let mut heap = BinaryHeap::with_capacity(complete.len());
-        let mut structural_items: Vec<KBestDecodedItem> = Vec::new();
         for path in complete {
             if is_cancelled(cancellation) {
                 return None;
@@ -58,14 +57,11 @@ impl BeamLattice {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
                 flags: path.flags,
-                prefix_words: path.prefix_words,
                 nodes,
                 token_key,
                 branch_limit,
-                deviation_depth: 0,
                 text,
             };
-            structural_items.push(item.clone());
             if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
                 reserved_embedded.push(item.clone());
             }
@@ -87,16 +83,10 @@ impl BeamLattice {
             correction_words: 0,
             correction_first_words: HashMap::default(),
             embedded_emitted: 0,
-            profiles: Vec::with_capacity(candidate_limit),
         };
         let max_pops = candidate_limit
             .saturating_mul(k_best::POPS_PER_CANDIDATE)
             .max(k_best::MIN_POPS);
-        let deep_reserve = k_best::deep_reserve(candidate_limit);
-        let shallow_quota = candidate_limit.saturating_sub(deep_reserve);
-        let fork_quota = (candidate_limit.saturating_mul(k_best::FORK_SLOT_PERCENT) / 100)
-            .min(shallow_quota.saturating_sub(1));
-
         // Slot 1 is always the highest-scoring complete path. Its single-point
         // alternatives are then admitted round-robin before greedy K-best so a
         // Cartesian cluster cannot crowd out a one-branch recovery.
@@ -112,48 +102,43 @@ impl BeamLattice {
             &best,
             &mut heap,
             &mut sink,
-            fork_quota,
-            shallow_quota,
             edges_by_start,
             scoring,
             cancellation,
         )?;
-        emit_structural_diversity(
-            &mut structural_items,
-            &best,
-            &mut sink,
-            shallow_quota,
-            edges_by_start,
-            scoring,
-            cancellation,
-        )?;
-        emit_k_best_paths(
-            &self.arena,
-            &mut heap,
-            &mut sink,
-            shallow_quota,
-            candidate_limit,
-            max_pops,
-            reserved_embedded,
-            edges_by_start,
-            scoring,
-            cancellation,
-        )?;
+        // Keep distinct texts in score order. A common prefix or suffix can
+        // hide the one word that distinguishes the intended sentence.
+        for _ in 1..max_pops {
+            if sink.is_full() {
+                break;
+            }
+            let Some(item) = heap.pop() else { break };
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            sink.emit(&item, edges_by_start, scoring);
+            if !sink.is_full() {
+                push_recombined_children(&self.arena, &item, &mut heap);
+            }
+        }
+        for item in reserved_embedded {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            if sink.candidates.len() >= candidate_limit {
+                break;
+            }
+            sink.emit(&item, edges_by_start, scoring);
+        }
         Some(sink.candidates)
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal k-best fork emitter passes borrowed decode state directly"
-)]
 fn emit_fork_alternatives(
     arena: &PathArena,
     best: &KBestDecodedItem,
     heap: &mut BinaryHeap<KBestDecodedItem>,
     sink: &mut DecodedCandidateSink<'_>,
-    fork_quota: usize,
-    shallow_quota: usize,
     edges_by_start: &[Vec<BeamEdge<'_>>],
     scoring: &BeamScoringContext<'_>,
     cancellation: Option<&AtomicBool>,
@@ -174,206 +159,26 @@ fn emit_fork_alternatives(
         local.truncate(k_best::FORK_ALTERNATIVES_PER_BRANCH);
         branch_alternatives.push(local);
     }
-    branch_alternatives.sort_by(|left, right| match (left.first(), right.first()) {
-        (Some(left), Some(right)) => right.cmp(left),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    });
-    let mut forks_emitted = 0usize;
+    branch_alternatives.sort_by(|left, right| right[0].cmp(&left[0]));
+    let mut remaining = (sink
+        .candidate_limit
+        .saturating_mul(k_best::FORK_SLOT_PERCENT)
+        / 100)
+        .min(sink.candidate_limit.saturating_sub(2));
     for rank in 0..k_best::FORK_ALTERNATIVES_PER_BRANCH {
-        if forks_emitted >= fork_quota || sink.is_full() || sink.candidates.len() >= shallow_quota {
-            break;
-        }
         for group in &branch_alternatives {
-            if forks_emitted >= fork_quota
-                || sink.is_full()
-                || sink.candidates.len() >= shallow_quota
+            if remaining == 0 || sink.is_full() {
+                return Some(());
+            }
+            if let Some(item) = group.get(rank)
+                && let Some(entry) = sink.emit(item, edges_by_start, scoring)
             {
-                break;
-            }
-            let Some(item) = group.get(rank) else {
-                continue;
-            };
-            if sink.emit(item, edges_by_start, scoring) {
-                forks_emitted += 1;
+                entry.beam_fork = true;
+                remaining -= 1;
             }
         }
     }
     Some(())
-}
-
-/// Keeps one terminal candidate from other segmentation shapes, then one
-/// from other opening-word groups, before score-greedy filling.
-fn emit_structural_diversity(
-    structural_items: &mut [KBestDecodedItem],
-    best: &KBestDecodedItem,
-    sink: &mut DecodedCandidateSink<'_>,
-    shallow_quota: usize,
-    edges_by_start: &[Vec<BeamEdge<'_>>],
-    scoring: &BeamScoringContext<'_>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<()> {
-    structural_items.sort_by(|left, right| right.cmp(left));
-    let mut used_edge_counts = vec![best.nodes.len()];
-    let mut used_prefixes = vec![best.prefix_words];
-    let mut seen_structural_texts: HashSet<&str> = HashSet::default();
-    let mut structural_emitted = 0usize;
-    for item in structural_items.iter() {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if structural_emitted >= k_best::STRUCTURAL_SLOTS / 2
-            || sink.is_full()
-            || sink.candidates.len() >= shallow_quota
-        {
-            break;
-        }
-        if !seen_structural_texts.insert(item.text.as_ref()) {
-            continue;
-        }
-        if used_edge_counts.contains(&item.nodes.len()) {
-            continue;
-        }
-        if sink.emit(item, edges_by_start, scoring) {
-            structural_emitted += 1;
-        }
-        used_edge_counts.push(item.nodes.len());
-        used_prefixes.push(item.prefix_words);
-    }
-    let mut seen_prefix_texts: HashSet<&str> = HashSet::default();
-    for item in structural_items.iter() {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if structural_emitted >= k_best::STRUCTURAL_SLOTS
-            || sink.is_full()
-            || sink.candidates.len() >= shallow_quota
-        {
-            break;
-        }
-        if !seen_prefix_texts.insert(item.text.as_ref()) {
-            continue;
-        }
-        if used_prefixes.contains(&item.prefix_words)
-            || (item.prefix_words == best.prefix_words && item.nodes.len() == best.nodes.len())
-        {
-            continue;
-        }
-        if sink.emit(item, edges_by_start, scoring) {
-            structural_emitted += 1;
-        }
-        used_prefixes.push(item.prefix_words);
-    }
-    Some(())
-}
-
-/// Fills shallow slots from single-deviation paths, lets multi-point paths
-/// compete once the shallow quota is reached, then flushes deferred variants
-/// and reserved embedded ASCII candidates.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal k-best emitter passes borrowed decode state directly"
-)]
-fn emit_k_best_paths(
-    arena: &PathArena,
-    heap: &mut BinaryHeap<KBestDecodedItem>,
-    sink: &mut DecodedCandidateSink<'_>,
-    shallow_quota: usize,
-    candidate_limit: usize,
-    max_pops: usize,
-    reserved_embedded: Vec<KBestDecodedItem>,
-    edges_by_start: &[Vec<BeamEdge<'_>>],
-    scoring: &BeamScoringContext<'_>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<()> {
-    let mut pops = 1usize;
-    let mut deferred: Vec<KBestDecodedItem> = Vec::new();
-    let mut consecutive_deferred = 0usize;
-    let mut deep_heap: BinaryHeap<KBestDecodedItem> = BinaryHeap::new();
-    while !sink.is_full() {
-        let filling_shallow = sink.candidates.len() < shallow_quota && !heap.is_empty();
-        let item = if filling_shallow {
-            heap.pop()
-        } else {
-            let take_shallow = match (heap.peek(), deep_heap.peek()) {
-                (Some(shallow), Some(deep)) => shallow >= deep,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            if take_shallow {
-                heap.pop()
-            } else {
-                deep_heap.pop()
-            }
-        };
-        let Some(item) = item else {
-            break;
-        };
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        pops += 1;
-        if pops > max_pops {
-            break;
-        }
-        if item.deviation_depth == 0 {
-            push_recombined_children(arena, &item, heap);
-        } else {
-            push_recombined_children(arena, &item, &mut deep_heap);
-        }
-        if sink.seen_texts.contains(item.text.as_ref()) {
-            continue;
-        }
-        if sink.is_similar_variant(item.text.as_ref()) {
-            deferred.push(item);
-            if !filling_shallow {
-                consecutive_deferred += 1;
-                if consecutive_deferred >= k_best::DEFERRED_FLUSH_THRESHOLD {
-                    break;
-                }
-            }
-            continue;
-        }
-        if sink.emit(&item, edges_by_start, scoring) {
-            consecutive_deferred = 0;
-        }
-    }
-    if !sink.is_full() && !deferred.is_empty() {
-        deferred.sort_by(|left, right| right.cmp(left));
-        for item in deferred {
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            if sink.is_full() {
-                break;
-            }
-            sink.emit(&item, edges_by_start, scoring);
-        }
-    }
-    for item in reserved_embedded {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if sink.candidates.len() >= candidate_limit {
-            break;
-        }
-        sink.emit(&item, edges_by_start, scoring);
-    }
-    Some(())
-}
-
-struct EmittedProfile {
-    text: Rc<str>,
-    trailing: [char; k_best::SIMILAR_TAIL_CHARS],
-    trailing_len: u8,
-}
-
-impl EmittedProfile {
-    fn trailing_slice(&self) -> &[char] {
-        &self.trailing[..usize::from(self.trailing_len)]
-    }
 }
 
 struct DecodedCandidateSink<'a> {
@@ -390,7 +195,6 @@ struct DecodedCandidateSink<'a> {
     correction_words: usize,
     correction_first_words: HashMap<String, usize>,
     embedded_emitted: usize,
-    profiles: Vec<EmittedProfile>,
 }
 
 impl DecodedCandidateSink<'_> {
@@ -399,44 +203,21 @@ impl DecodedCandidateSink<'_> {
             || self.candidates.len().saturating_sub(self.embedded_emitted) >= self.regular_limit
     }
 
-    fn is_similar_variant(&self, text: &str) -> bool {
-        let length = text.chars().count();
-        let (trailing, trailing_len) = trailing_chars(text);
-        let trailing = &trailing[..usize::from(trailing_len)];
-        let mut similar_prefix = 0usize;
-        let mut same_tail = 0usize;
-        for profile in &self.profiles {
-            if profile.trailing_slice() == trailing {
-                same_tail += 1;
-            }
-            let other_length = profile.text.chars().count();
-            let max_length = length.max(other_length);
-            if max_length > 0
-                && common_prefix_chars(text, &profile.text) * 100
-                    > max_length * k_best::SIMILAR_PREFIX_PERCENT
-            {
-                similar_prefix += 1;
-            }
-        }
-        similar_prefix >= k_best::MAX_SIMILAR_PREFIX_VARIANTS
-            || same_tail >= k_best::MAX_SAME_TAIL_VARIANTS
-    }
-
     fn emit<'edge, 'scoring>(
         &mut self,
         item: &KBestDecodedItem,
         edges_by_start: &[Vec<BeamEdge<'edge>>],
         scoring: &BeamScoringContext<'scoring>,
-    ) -> bool {
+    ) -> Option<&mut RankedEntry> {
         let text = item.text.as_ref();
         if self.seen_texts.contains(text) {
-            return false;
+            return None;
         }
         let is_correction_word =
             item.flags.correction_edits > 0 && !yivacy_types::is_single_candidate_char(text);
         if is_correction_word {
             if self.correction_words >= self.max_correction_words {
-                return false;
+                return None;
             }
             let first_word = self
                 .arena
@@ -449,7 +230,7 @@ impl DecodedCandidateSink<'_> {
                 .copied()
                 .unwrap_or(0);
             if first_word_slots >= decoder_defaults::MAX_CORRECTION_CANDIDATES_PER_FIRST_WORD {
-                return false;
+                return None;
             }
             *self.correction_first_words.entry(first_word).or_default() += 1;
             self.correction_words += 1;
@@ -460,16 +241,10 @@ impl DecodedCandidateSink<'_> {
             && item.flags.correction_edits == 0
             && self.embedded_emitted < self.reserved_embedded_len;
         self.embedded_emitted += usize::from(counts_toward_embedded);
-        let (trailing, trailing_len) = trailing_chars(text);
-        self.profiles.push(EmittedProfile {
-            text: Rc::clone(&item.text),
-            trailing,
-            trailing_len,
-        });
         let candidate =
             self.build_decoded_candidate(item, text.to_owned(), edges_by_start, scoring);
         self.candidates.push(candidate);
-        true
+        self.candidates.last_mut()
     }
 
     fn build_decoded_candidate(
@@ -531,24 +306,6 @@ impl DecodedCandidateSink<'_> {
     }
 }
 
-fn common_prefix_chars(left: &str, right: &str) -> usize {
-    left.chars()
-        .zip(right.chars())
-        .take_while(|(left, right)| left == right)
-        .count()
-}
-
-fn trailing_chars(text: &str) -> ([char; k_best::SIMILAR_TAIL_CHARS], u8) {
-    let mut chars = ['\0'; k_best::SIMILAR_TAIL_CHARS];
-    let mut len = 0usize;
-    for ch in text.chars().rev().take(k_best::SIMILAR_TAIL_CHARS) {
-        chars[len] = ch;
-        len += 1;
-    }
-    chars[..len].reverse();
-    (chars, len as u8)
-}
-
 fn recombined_children<'a>(
     arena: &'a PathArena,
     item: &'a KBestDecodedItem,
@@ -564,11 +321,9 @@ fn recombined_children<'a>(
             score_q16: item.score_q16.saturating_sub(arc.score_gap),
             octagram_score_q16: item.octagram_score_q16.saturating_sub(arc.octagram_gap),
             flags: item.flags,
-            prefix_words: item.prefix_words,
             nodes,
             token_key,
             branch_limit,
-            deviation_depth: item.deviation_depth.saturating_add(1),
             text,
         }
     })
@@ -589,11 +344,9 @@ struct KBestDecodedItem {
     score_q16: i64,
     octagram_score_q16: i64,
     flags: PathFlags,
-    prefix_words: [u32; 3],
     nodes: Vec<u32>,
     token_key: Rc<[u32]>,
     branch_limit: usize,
-    deviation_depth: u8,
     text: Rc<str>,
 }
 

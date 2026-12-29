@@ -52,6 +52,7 @@ fn merge_entry_winner(
     let replaces = candidate_order(&incoming.candidate, &current.candidate) == Ordering::Less;
     current.is_prefix_completion |= incoming.is_prefix_completion;
     current.mixed_spelling |= incoming.mixed_spelling;
+    current.beam_fork |= incoming.beam_fork;
     if replaces {
         if incoming.candidate.annotation.is_none() {
             incoming.candidate.annotation = current.candidate.annotation.take();

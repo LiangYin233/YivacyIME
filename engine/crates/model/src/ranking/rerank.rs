@@ -8,8 +8,7 @@ use super::policy::CandidateRole;
 use super::quota::SentenceSlots;
 use super::{CandidateRanker, append_attribute};
 use crate::DictionaryReranker;
-use crate::defaults::display::{self, RERANK_PROTECTED_TOP_RANKS};
-use crate::defaults::ranking_defaults;
+use crate::defaults::{display, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::policy::{RerankChannel, Spelling};
 use crate::timings::CandidateStageTimings;
@@ -36,7 +35,7 @@ fn include_mixed_paths(
     limit: usize,
     correction: Option<usize>,
 ) {
-    let reserve = RERANK_PROTECTED_TOP_RANKS + 1;
+    let reserve = display::VARIANT_RESERVED_LEADERS + 1;
     let capacity = limit.saturating_sub(reserve);
     let mut mixed: Vec<_> = extra
         .filter(|i| !selected.contains(i))
@@ -73,6 +72,19 @@ impl RerankChannel {
             _ => false,
         }
     }
+}
+
+/// Both sides of this word boundary already occur in higher-ranked paths.
+fn recombined(
+    path: &[yivacy_types::LearningToken],
+    earlier: &[usize],
+    ranked: &[RankedEntry],
+) -> bool {
+    let paths = earlier.iter().map(|&i| &ranked[i].token_path);
+    (1..path.len()).any(|cut| {
+        let (prefix, suffix) = path.split_at(cut);
+        paths.clone().any(|p| p.starts_with(prefix)) && paths.clone().any(|p| p.ends_with(suffix))
+    })
 }
 
 /// Applies `order` to the slots named by `indices`, following permutation cycles.
@@ -339,6 +351,36 @@ impl<'a> CandidateRanker<'a> {
         if selected.len() < limit {
             selected.extend(sentence_cap.backfill());
         }
+        if channel == RerankChannel::Long && selected.len() == limit {
+            // Score sorting can bury a single fork under combinations of other
+            // forks. Replace only trailing ordinary sentences, never the leader.
+            let mut slots = (1..selected.len()).rev();
+            for (index, entry) in remaining.by_ref() {
+                if !entry.beam_fork
+                    || self.batch_role(entry, binding, channel)
+                        != Ok(CandidateRole::ComposedSentence)
+                {
+                    continue;
+                }
+                let Some(slot) = slots.find(|&slot| {
+                    let row = &ranked[selected[slot]];
+                    !row.beam_fork && self.is_composed_sentence(row)
+                }) else {
+                    break;
+                };
+                if !recombined(
+                    &ranked[selected[slot]].token_path,
+                    &selected[..slot],
+                    ranked,
+                ) {
+                    break;
+                }
+                #[cfg(feature = "evaluation-diagnostics")]
+                super::diagnostics::batch_exclusion(selected[slot], "beam_fork_reserve");
+                selected.remove(slot);
+                selected.push(index);
+            }
+        }
         if channel == RerankChannel::Variant {
             // A full batch only needs the next eligible correction. Ordinary
             // rows beyond the cutoff must not consume or report sentence slots.
@@ -392,23 +434,12 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
-    ) -> Option<Vec<String>> {
+    ) -> Option<()> {
         #[cfg(feature = "evaluation-diagnostics")]
         self.record_pre_rerank(ranked, rerank_channel);
         if yivacy_types::is_cancelled(cancellation) {
             return None;
         }
-        let protected_sentences: Vec<String> =
-            if matches!(rerank_channel, Some((_, RerankChannel::Long))) {
-                ranked
-                    .iter()
-                    .take(RERANK_PROTECTED_TOP_RANKS)
-                    .filter(|entry| self.counts_toward_sentence_quota(entry))
-                    .map(|entry| entry.candidate.text.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
         if let Some((binding, channel)) = rerank_channel
             && let Some((selected, channel)) = self.rerank_batch(binding, channel, ranked)
         {
@@ -443,7 +474,7 @@ impl<'a> CandidateRanker<'a> {
             #[cfg(feature = "evaluation-diagnostics")]
             super::diagnostics::skipped_batch();
         }
-        Some(protected_sentences)
+        Some(())
     }
 }
 

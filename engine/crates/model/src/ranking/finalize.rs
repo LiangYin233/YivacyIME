@@ -125,6 +125,7 @@ impl<'a> CandidateRanker<'a> {
             has_reservable_embedded_ascii: false,
             is_prefix_completion: false,
             mixed_spelling: false,
+            beam_fork: false,
         };
         match self.override_kind(&entry) {
             Some(CandidateOverrideKind::Blocked) => return false,

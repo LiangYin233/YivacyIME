@@ -23,6 +23,8 @@ pub(crate) struct RankedEntry {
     pub(crate) is_prefix_completion: bool,
     /// Recalled from an abbreviated word followed by fully spelled words.
     pub(crate) mixed_spelling: bool,
+    /// Emitted in the round-robin pass over the best path’s single forks.
+    pub(crate) beam_fork: bool,
 }
 
 impl RankedEntry {
@@ -40,6 +42,7 @@ impl RankedEntry {
             has_reservable_embedded_ascii: false,
             is_prefix_completion: false,
             mixed_spelling: false,
+            beam_fork: false,
         }
     }
 
@@ -59,6 +62,7 @@ impl RankedEntry {
             has_reservable_embedded_ascii,
             is_prefix_completion: false,
             mixed_spelling: false,
+            beam_fork: false,
         }
     }
 

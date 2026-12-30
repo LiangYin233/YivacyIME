@@ -3,10 +3,10 @@
 use crate::buffer::{YivacyBuffer, make_utf8_buffer};
 use crate::learning::YivacyLearningStore;
 use crate::{
-    YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE, YIVACY_OPEN_STAGE_OCTAGRAM,
-    YIVACY_OPEN_STAGE_PARAMETERS, YIVACY_OPEN_STAGE_RERANKER, YIVACY_OPENCC_S2HK,
-    YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW, YIVACY_OPENCC_S2TWP, YIVACY_OPENCC_UNCHANGED, ffi_guard,
-    optional_path, optional_utf8_str, required_utf8_str,
+    INVALID_INPUT, YIVACY_OPEN_STAGE_DICTIONARY, YIVACY_OPEN_STAGE_NONE,
+    YIVACY_OPEN_STAGE_OCTAGRAM, YIVACY_OPEN_STAGE_PARAMETERS, YIVACY_OPEN_STAGE_RERANKER,
+    YIVACY_OPENCC_S2HK, YIVACY_OPENCC_S2T, YIVACY_OPENCC_S2TW, YIVACY_OPENCC_S2TWP,
+    YIVACY_OPENCC_UNCHANGED, ffi_boxed_out, optional_utf8_str, required_utf8_str,
 };
 use std::ffi::{c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,7 +18,7 @@ use yivacy_engine::{
     Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage, EngineParameters, ErrorCode,
     ExtensionConfig, ExtensionResources, LearningParameters, LocalDateTime, NeuralRerankerInputs,
     OctagramParameters, OpenCcProfile, PinyinParameters, RerankerParameters, SharedResourceBytes,
-    YivacyError, convert_opencc, default_engine_parameters,
+    YivacyError, convert_opencc,
 };
 
 /// C-compatible local date and time passed from the host clock callback.
@@ -131,48 +131,6 @@ impl Default for FfiEngineConfig {
     }
 }
 
-struct ParsedEngineConfig {
-    parameters: Arc<EngineParameters>,
-    extensions: ExtensionConfig,
-    extension_modes_enabled: bool,
-    reranker_intra_threads: u32,
-}
-
-fn parse_config_json(config_json: Option<&str>) -> Result<ParsedEngineConfig, (u32, YivacyError)> {
-    let default_params = default_engine_parameters();
-    let Some(json) = config_json else {
-        return Ok(ParsedEngineConfig {
-            parameters: Arc::clone(default_params),
-            extensions: ExtensionConfig::default(),
-            extension_modes_enabled: true,
-            reranker_intra_threads: 0,
-        });
-    };
-    let parsed: FfiEngineConfig = serde_json::from_str(json).map_err(|_| {
-        (
-            YIVACY_OPEN_STAGE_PARAMETERS,
-            YivacyError::new(ErrorCode::Parse),
-        )
-    })?;
-    let engine_params = EngineParameters {
-        pinyin: parsed.pinyin,
-        octagram: parsed.octagram,
-        reranker: parsed.reranker,
-        learning: parsed.learning,
-    };
-    let parameters = if engine_params == **default_params {
-        Arc::clone(default_params)
-    } else {
-        Arc::new(engine_params)
-    };
-    Ok(ParsedEngineConfig {
-        parameters,
-        extensions: parsed.extensions,
-        extension_modes_enabled: parsed.extension_modes_enabled,
-        reranker_intra_threads: parsed.reranker_intra_threads,
-    })
-}
-
 fn opencc_profile_from_u32(value: u32) -> Result<OpenCcProfile, YivacyError> {
     match value {
         YIVACY_OPENCC_UNCHANGED => Ok(OpenCcProfile::Unchanged),
@@ -180,7 +138,7 @@ fn opencc_profile_from_u32(value: u32) -> Result<OpenCcProfile, YivacyError> {
         YIVACY_OPENCC_S2TW => Ok(OpenCcProfile::S2tw),
         YIVACY_OPENCC_S2TWP => Ok(OpenCcProfile::S2twp),
         YIVACY_OPENCC_S2HK => Ok(OpenCcProfile::S2hk),
-        _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
+        _ => Err(INVALID_INPUT),
     }
 }
 
@@ -237,9 +195,7 @@ pub unsafe extern "C" fn yivacy_engine_open_options_init(
             learning_store: std::ptr::null(),
         };
         // SAFETY: Caller guarantees `out_options` is valid and writable.
-        unsafe {
-            *out_options = defaults;
-        }
+        unsafe { out_options.write(defaults) };
     }));
 }
 
@@ -269,9 +225,7 @@ impl AsRef<[u8]> for HostBufferGuard {
 impl Drop for HostBufferGuard {
     fn drop(&mut self) {
         // SAFETY: Host provided a valid `release` callback and matching `user_data`.
-        unsafe {
-            (self.release)(self.user_data as *mut c_void);
-        }
+        unsafe { (self.release)(self.user_data as *mut c_void) };
     }
 }
 
@@ -294,7 +248,7 @@ unsafe fn bytes_view_to_shared(
         return if view.len == 0 {
             Ok(None)
         } else {
-            Err(YivacyError::new(ErrorCode::InvalidInput))
+            Err(INVALID_INPUT)
         };
     }
     if let Some(guard) = guard {
@@ -311,10 +265,7 @@ unsafe fn bytes_view_to_shared(
 
 fn shared_utf8(bytes: Option<&SharedResourceBytes>) -> Result<Option<&str>, YivacyError> {
     bytes
-        .map(|bytes| {
-            std::str::from_utf8(bytes.as_ref().as_ref())
-                .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
-        })
+        .map(|bytes| std::str::from_utf8(bytes.as_ref().as_ref()).map_err(|_| INVALID_INPUT))
         .transpose()
 }
 
@@ -331,7 +282,7 @@ fn build_extension_resources(
         Arc::new(move || {
             let mut time = YivacyLocalDateTime::default();
             // SAFETY: `callback` and `user_data_addr` remain valid and thread-safe
-            // for the lifetime of the opened engine per host contract.
+            // until the engine and all derived sessions and queries are gone.
             let ok = unsafe { callback(user_data_addr as *mut c_void, &raw mut time) };
             if ok {
                 LocalDateTime::from(time)
@@ -346,9 +297,7 @@ fn build_extension_resources(
 fn set_stage(out_stage: *mut u32, stage: u32) {
     if !out_stage.is_null() {
         // SAFETY: Caller passed a valid writable pointer when non-null.
-        unsafe {
-            *out_stage = stage;
-        }
+        unsafe { out_stage.write(stage) };
     }
 }
 
@@ -360,61 +309,71 @@ fn set_stage(out_stage: *mut u32, stage: u32) {
 unsafe fn parse_open_options(
     opts: &YivacyEngineOpenOptions,
 ) -> Result<EngineOpenOptions, (u32, YivacyError)> {
-    // Capture all release callbacks upfront so any validation failure releases them once.
-    // SAFETY: Caller guarantees all `YivacyBytesView` and C string pointers are valid.
-    let (
-        dictionary_bytes,
-        octagram_bytes,
-        reranker_onnx,
-        reranker_tokenizer,
-        reranker_weights,
-        emoji_overrides,
-        symbol_overrides,
-        ort_dylib_path,
-        config_json,
-    ) = unsafe {
-        (
-            bytes_view_to_shared(opts.dictionary),
-            bytes_view_to_shared(opts.octagram),
-            bytes_view_to_shared(opts.reranker_onnx),
-            bytes_view_to_shared(opts.reranker_tokenizer),
-            bytes_view_to_shared(opts.reranker_weights),
-            bytes_view_to_shared(opts.emoji_overrides_json),
-            bytes_view_to_shared(opts.symbol_overrides_json),
-            optional_path(opts.ort_dylib_path),
-            optional_utf8_str(opts.config_json),
-        )
+    // Take all seven release callbacks before the first early return.
+    let read = |view, stage| {
+        // SAFETY: Each view satisfies the caller's resource lifetime contract.
+        unsafe { bytes_view_to_shared(view) }.map_err(|error| (stage, error))
     };
-    let dictionary_bytes = dictionary_bytes.map_err(|e| (YIVACY_OPEN_STAGE_DICTIONARY, e))?;
-    let octagram_bytes = octagram_bytes.map_err(|e| (YIVACY_OPEN_STAGE_OCTAGRAM, e))?;
-    let reranker_onnx = reranker_onnx.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
-    let reranker_tokenizer = reranker_tokenizer.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
-    let reranker_weights = reranker_weights.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
-    let emoji_overrides = emoji_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let symbol_overrides = symbol_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let ort_dylib_path = ort_dylib_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let config_json = config_json.map_err(|e| (YIVACY_OPEN_STAGE_PARAMETERS, e))?;
+    let dictionary = read(opts.dictionary, YIVACY_OPEN_STAGE_DICTIONARY);
+    let octagram = read(opts.octagram, YIVACY_OPEN_STAGE_OCTAGRAM);
+    let onnx = read(opts.reranker_onnx, YIVACY_OPEN_STAGE_RERANKER);
+    let tokenizer = read(opts.reranker_tokenizer, YIVACY_OPEN_STAGE_RERANKER);
+    let weights = read(opts.reranker_weights, YIVACY_OPEN_STAGE_RERANKER);
+    let emoji = read(opts.emoji_overrides_json, YIVACY_OPEN_STAGE_NONE);
+    let symbol = read(opts.symbol_overrides_json, YIVACY_OPEN_STAGE_NONE);
 
-    let config = parse_config_json(config_json)?;
+    let dictionary_bytes = dictionary?;
+    let octagram_bytes = octagram?;
+    let onnx = onnx?;
+    let tokenizer = tokenizer?;
+    let weights = weights?;
+    let emoji_overrides = emoji?;
+    let symbol_overrides = symbol?;
+    // SAFETY: Both strings are null or NUL-terminated and live through this call.
+    let ort_dylib_path = unsafe { optional_utf8_str(opts.ort_dylib_path) }
+        .map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
+    // SAFETY: The same string contract applies to the configuration.
+    let config_json = unsafe { optional_utf8_str(opts.config_json) }
+        .map_err(|e| (YIVACY_OPEN_STAGE_PARAMETERS, e))?;
 
-    let reranker_inputs = match (reranker_onnx, reranker_tokenizer, reranker_weights) {
+    let mut engine_opts = EngineOpenOptions::new();
+    engine_opts.dictionary_bytes = dictionary_bytes;
+    engine_opts.octagram_bytes = octagram_bytes;
+    let mut intra_threads = None;
+    if let Some(json) = config_json {
+        let config: FfiEngineConfig = serde_json::from_str(json).map_err(|_| {
+            (
+                YIVACY_OPEN_STAGE_PARAMETERS,
+                YivacyError::new(ErrorCode::Parse),
+            )
+        })?;
+        let parameters = EngineParameters {
+            pinyin: config.pinyin,
+            octagram: config.octagram,
+            reranker: config.reranker,
+            learning: config.learning,
+        };
+        if parameters != *engine_opts.parameters {
+            engine_opts.parameters = Arc::new(parameters);
+        }
+        engine_opts.extension_config = config.extensions;
+        engine_opts.extension_modes_enabled = config.extension_modes_enabled;
+        intra_threads =
+            (config.reranker_intra_threads != 0).then_some(config.reranker_intra_threads as usize);
+    }
+
+    engine_opts.reranker_inputs = match (onnx, tokenizer, weights) {
         (None, None, None) => None,
         (Some(onnx_bytes), Some(tokenizer_bytes), Some(weights_bytes)) => {
             Some(NeuralRerankerInputs {
                 onnx_bytes,
                 tokenizer_bytes,
                 weights_bytes,
-                dylib_path: ort_dylib_path,
-                intra_threads: (config.reranker_intra_threads != 0)
-                    .then_some(config.reranker_intra_threads as usize),
+                dylib_path: ort_dylib_path.map(Into::into),
+                intra_threads,
             })
         }
-        _ => {
-            return Err((
-                YIVACY_OPEN_STAGE_RERANKER,
-                YivacyError::new(ErrorCode::InvalidInput),
-            ));
-        }
+        _ => return Err((YIVACY_OPEN_STAGE_RERANKER, INVALID_INPUT)),
     };
 
     let resources = build_extension_resources(
@@ -425,13 +384,6 @@ unsafe fn parse_open_options(
     )
     .map_err(|error| (YIVACY_OPEN_STAGE_NONE, error))?;
 
-    let mut engine_opts = EngineOpenOptions::new();
-    engine_opts.dictionary_bytes = dictionary_bytes;
-    engine_opts.octagram_bytes = octagram_bytes;
-    engine_opts.reranker_inputs = reranker_inputs;
-    engine_opts.parameters = config.parameters;
-    engine_opts.extension_config = config.extensions;
-    engine_opts.extension_modes_enabled = config.extension_modes_enabled;
     engine_opts.extension_resources = Some(Arc::new(resources));
 
     if !opts.learning_store.is_null() {
@@ -457,40 +409,37 @@ unsafe fn parse_open_options(
 ///
 /// # Safety
 ///
-/// `options` must point to a valid [`YivacyEngineOpenOptions`] initialized with
-/// `struct_size == sizeof(YivacyEngineOpenOptions)`, `out_engine` must be writable,
-/// and `out_stage` must be null or writable.
+/// Non-null options must be readable and non-null outputs writable. Null options,
+/// null `out_engine` or an incorrect `struct_size` leave the buffers with the caller.
+/// Otherwise each release callback is taken over even if opening fails. Clock
+/// callbacks and their data must remain thread-safe and valid for the lifetime
+/// of the engine, all derived sessions and any outstanding queries.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_open(
     options: *const YivacyEngineOpenOptions,
     out_engine: *mut *mut YivacyEngine,
     out_stage: *mut u32,
 ) -> u32 {
-    ffi_guard(|| {
-        set_stage(out_stage, YIVACY_OPEN_STAGE_NONE);
-        // SAFETY: `out_engine` is checked by `write_boxed_out`; `options` is validated below.
-        unsafe {
-            crate::write_boxed_out(out_engine, || {
-                if options.is_null() {
-                    return Err(YivacyError::new(ErrorCode::InvalidInput));
-                }
-                let opts = &*options;
-                if opts.struct_size as usize != std::mem::size_of::<YivacyEngineOpenOptions>() {
-                    return Err(YivacyError::new(ErrorCode::InvalidInput));
-                }
-                let engine_opts = parse_open_options(opts).map_err(|(stage, error)| {
-                    set_stage(out_stage, stage);
+    set_stage(out_stage, YIVACY_OPEN_STAGE_NONE);
+    // SAFETY: `out_engine` is checked by `ffi_boxed_out`; `options` is validated below.
+    unsafe {
+        ffi_boxed_out(out_engine, || {
+            let opts = options.as_ref().ok_or(INVALID_INPUT)?;
+            if opts.struct_size as usize != std::mem::size_of::<YivacyEngineOpenOptions>() {
+                return Err(INVALID_INPUT);
+            }
+            let engine_opts = parse_open_options(opts).map_err(|(stage, error)| {
+                set_stage(out_stage, stage);
+                error
+            })?;
+            let engine =
+                Engine::open(engine_opts).map_err(|EngineOpenError { stage, error }| {
+                    set_stage(out_stage, stage_to_u32(stage));
                     error
                 })?;
-                let engine =
-                    Engine::open(engine_opts).map_err(|EngineOpenError { stage, error }| {
-                        set_stage(out_stage, stage_to_u32(stage));
-                        error
-                    })?;
-                Ok(YivacyEngine { inner: engine })
-            })
-        }
-    })
+            Ok(YivacyEngine { inner: engine })
+        })
+    }
 }
 
 /// Returns the number of candidate rows in the loaded dictionary.
@@ -500,14 +449,11 @@ pub unsafe extern "C" fn yivacy_engine_open(
 /// `engine` must be null or a valid pointer returned by [`yivacy_engine_open`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_engine_dictionary_size(engine: *const YivacyEngine) -> usize {
-    if engine.is_null() {
+    // SAFETY: A non-null engine is readable for this call.
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
         return 0;
-    }
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `engine` is non-null and valid per contract.
-        unsafe { &*engine }.inner.dictionary_size()
-    }))
-    .unwrap_or(0)
+    };
+    catch_unwind(AssertUnwindSafe(|| engine.inner.dictionary_size())).unwrap_or(0)
 }
 
 /// Converts `utf8_text` with the selected built-in `OpenCC` profile and returns
@@ -523,17 +469,15 @@ pub unsafe extern "C" fn yivacy_opencc_convert(
     opencc_profile: u32,
     out_text: *mut *mut YivacyBuffer,
 ) -> u32 {
-    ffi_guard(|| {
-        // SAFETY: `out_text` is checked by `write_boxed_out`; `utf8_text` by `required_utf8_str`.
-        unsafe {
-            crate::write_boxed_out(out_text, || {
-                let text = required_utf8_str(utf8_text)?;
-                let profile = opencc_profile_from_u32(opencc_profile)?;
-                let converted = convert_opencc(text, profile);
-                Ok(make_utf8_buffer(converted.into_bytes()))
-            })
-        }
-    })
+    // SAFETY: `out_text` is checked by `ffi_boxed_out`; `utf8_text` by `required_utf8_str`.
+    unsafe {
+        ffi_boxed_out(out_text, || {
+            let text = required_utf8_str(utf8_text)?;
+            let profile = opencc_profile_from_u32(opencc_profile)?;
+            let converted = convert_opencc(text, profile);
+            Ok(make_utf8_buffer(converted.into_bytes()))
+        })
+    }
 }
 
 crate::ffi_destroy!(

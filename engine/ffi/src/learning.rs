@@ -3,9 +3,9 @@
 use crate::buffer::YivacyBuffer;
 #[cfg(feature = "user-learning")]
 use crate::buffer::make_utf8_buffer;
-#[cfg(feature = "user-learning")]
-use crate::write_optional_boxed_out;
-use crate::{clear_out, ffi_guard, required_utf8_str};
+use crate::{
+    INVALID_HANDLE, INVALID_INPUT, clear_out, ffi_boxed_out, ffi_guard, required_utf8_str,
+};
 use std::ffi::c_char;
 #[cfg(feature = "user-learning")]
 use std::sync::Arc;
@@ -204,26 +204,24 @@ pub unsafe extern "C" fn yivacy_learning_store_open(
     db_path: *const c_char,
     out_store: *mut *mut YivacyLearningStore,
 ) -> u32 {
-    ffi_guard(|| {
-        // SAFETY: `out_store` is checked by `write_boxed_out`; `db_path` by `required_utf8_str`.
-        unsafe {
-            crate::write_boxed_out(out_store, || {
-                let path = required_utf8_str(db_path)?;
-                #[cfg(feature = "user-learning")]
-                {
-                    let store = LearningStore::open(path)?;
-                    Ok(YivacyLearningStore {
-                        inner: Arc::new(store),
-                    })
-                }
-                #[cfg(not(feature = "user-learning"))]
-                {
-                    let _ = path;
-                    Err(YivacyError::new(ErrorCode::UnsupportedPack))
-                }
-            })
-        }
-    })
+    // SAFETY: `out_store` is checked by `ffi_boxed_out`; `db_path` by `required_utf8_str`.
+    unsafe {
+        ffi_boxed_out(out_store, || {
+            let path = required_utf8_str(db_path)?;
+            #[cfg(feature = "user-learning")]
+            {
+                let store = LearningStore::open(path)?;
+                Ok(YivacyLearningStore {
+                    inner: Arc::new(store),
+                })
+            }
+            #[cfg(not(feature = "user-learning"))]
+            {
+                let _ = path;
+                Err(YivacyError::new(ErrorCode::UnsupportedPack))
+            }
+        })
+    }
 }
 
 /// Flushes buffered learning writes to `SQLite`.
@@ -234,16 +232,15 @@ pub unsafe extern "C" fn yivacy_learning_store_open(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_learning_store_flush(store: *const YivacyLearningStore) -> u32 {
     ffi_guard(|| {
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        // SAFETY: A non-null store is readable for this call.
+        let store = unsafe { store.as_ref() }.ok_or(INVALID_HANDLE)?;
         #[cfg(feature = "user-learning")]
         {
-            // SAFETY: `store` is non-null and valid per contract.
-            unsafe { &(*store).inner }.flush()
+            store.inner.flush()
         }
         #[cfg(not(feature = "user-learning"))]
         {
+            let _ = store;
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })
@@ -270,31 +267,27 @@ pub unsafe extern "C" fn yivacy_learning_store_exec(
 ) -> u32 {
     ffi_guard(|| {
         // SAFETY: Caller guarantees `out_resp_json` is null or writable.
-        unsafe {
-            clear_out(out_resp_json);
-        }
-        if store.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidHandle));
-        }
+        unsafe { clear_out(out_resp_json) };
+        // SAFETY: A non-null store is readable for this call.
+        let store = unsafe { store.as_ref() }.ok_or(INVALID_HANDLE)?;
         if req_json.is_null() || req_len == 0 {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
+            return Err(INVALID_INPUT);
         }
         #[cfg(feature = "user-learning")]
         {
             // SAFETY: `store` is valid and `req_json` covers `req_len` readable bytes.
             let slice = unsafe { std::slice::from_raw_parts(req_json, req_len) };
-            // SAFETY: `store` is non-null and valid per contract.
-            let response = execute_command(unsafe { &(*store).inner }, slice)?;
+            let response = execute_command(&store.inner, slice)?;
             if !out_resp_json.is_null() {
+                let buffer = make_utf8_buffer(response);
                 // SAFETY: `out_resp_json` is non-null and writable per contract.
-                unsafe {
-                    write_optional_boxed_out(out_resp_json, make_utf8_buffer(response));
-                }
+                unsafe { out_resp_json.write(Box::into_raw(Box::new(buffer))) };
             }
             Ok(())
         }
         #[cfg(not(feature = "user-learning"))]
         {
+            let _ = store;
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })

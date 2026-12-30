@@ -1,4 +1,37 @@
 macro_rules! yivacy_tests {
+    (snapshot) => {
+        use super::*;
+
+        #[test]
+        fn embedded_nuls_do_not_truncate_text_or_overwrite_the_next_string() {
+            let mut storage = [0u8; 12];
+            let mut remaining = storage.as_mut_slice();
+            let first = write_cstr(&mut remaining, "\0你\0好");
+            let next = write_cstr(&mut remaining, "ni");
+            assert!(remaining.is_empty());
+            // SAFETY: Both strings occupy distinct NUL-terminated slots in storage.
+            unsafe {
+                assert_eq!(std::ffi::CStr::from_ptr(first), c"你好");
+                assert_eq!(std::ffi::CStr::from_ptr(next), c"ni");
+            }
+        }
+    };
+    (prediction) => {
+        use super::*;
+
+        #[test]
+        fn empty_list_and_embedded_nul_are_distinct() {
+            let empty = YivacyPrediction::from_predictions(&[]).unwrap();
+            assert!(empty.view.predictions.is_null());
+            assert_eq!(empty.view.count, 0);
+            let invalid = NextPrediction {
+                text: "你\0好".into(),
+                logit: 0.0,
+            };
+            let result = YivacyPrediction::from_predictions(&[invalid]);
+            assert!(matches!(result, Err(err) if err.code() == ErrorCode::Internal));
+        }
+    };
     (ffi) => {
         use super::*;
         use std::ffi::CStr;
@@ -275,11 +308,14 @@ macro_rules! yivacy_tests {
             assert_eq!(ver, VERSION);
             // SAFETY: Null learning store open triggers InvalidInput and records last error.
             unsafe {
-                let mut store = null_mut();
+                let mut store = std::ptr::dangling_mut::<YivacyLearningStore>();
                 assert_eq!(
                     yivacy_learning_store_open(std::ptr::null(), &mut store),
                     ErrorCode::InvalidInput.as_u32()
                 );
+                assert!(store.is_null());
+                yivacy_learning_store_destroy(null_mut());
+                assert!(yivacy_buffer_view(std::ptr::null()).is_null());
                 let msg = CStr::from_ptr(yivacy_last_error_message()).to_str().unwrap();
                 assert!(!msg.is_empty());
             }
@@ -407,6 +443,24 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "engine")]
         #[test]
+        fn open_releases_later_views_even_when_the_first_view_is_invalid() {
+            let released = AtomicU64::new(0);
+            let mut opts = default_open_options();
+            opts.dictionary = tracked_bytes(vec![1], &released);
+            opts.dictionary.data = null();
+            opts.symbol_overrides_json = tracked_bytes(b"{}".to_vec(), &released);
+            let mut engine = std::ptr::dangling_mut();
+            let mut stage = YIVACY_OPEN_STAGE_NONE;
+            // SAFETY: Both callbacks own their buffers. The invalid null/length pair is rejected.
+            let code = unsafe { yivacy_engine_open(&opts, &mut engine, &mut stage) };
+            assert_eq!(code, ErrorCode::InvalidInput.as_u32());
+            assert_eq!(stage, YIVACY_OPEN_STAGE_DICTIONARY);
+            assert!(engine.is_null());
+            assert_eq!(released.load(Ordering::SeqCst), 2);
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
         fn versions_and_engine_open_validation_work() {
             // SAFETY: Static version string returned by FFI.
             let ver = unsafe { CStr::from_ptr(yivacy_ffi_engine_version()) }
@@ -418,15 +472,21 @@ macro_rules! yivacy_tests {
                 let mut opts = default_open_options();
                 let mut engine = null_mut();
                 let mut stage = 0;
+                let released = AtomicU64::new(0);
+                opts.dictionary = tracked_bytes(b"bad".to_vec(), &released);
+                let size = opts.struct_size;
                 opts.struct_size = 1;
                 assert_eq!(
                     yivacy_engine_open(&opts, &mut engine, &mut stage),
                     ErrorCode::InvalidInput.as_u32()
                 );
                 assert!(engine.is_null());
-                let released = AtomicU64::new(0);
-                opts = default_open_options();
-                opts.dictionary = tracked_bytes(b"bad".to_vec(), &released);
+                opts.struct_size = size;
+                assert_eq!(
+                    yivacy_engine_open(&opts, null_mut(), &mut stage),
+                    ErrorCode::InvalidInput.as_u32()
+                );
+                assert_eq!(released.load(Ordering::SeqCst), 0);
                 assert_eq!(
                     yivacy_engine_open(&opts, &mut engine, &mut stage),
                     ErrorCode::CorruptPack.as_u32()
@@ -458,7 +518,17 @@ macro_rules! yivacy_tests {
                 ok(yivacy_engine_open(&opts, &mut engine, &mut stage));
                 assert_eq!(retained.load(Ordering::SeqCst), 0);
                 assert_eq!(yivacy_engine_dictionary_size(engine), 4);
+                let mut session = null_mut();
+                ok(yivacy_session_new(engine, &mut session));
+                let mut query = null_mut();
+                ok(yivacy_session_prepare_query(session, &mut query));
                 yivacy_engine_destroy(engine);
+                yivacy_session_destroy(session);
+                assert_eq!(retained.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    yivacy_query_run(query, null_mut()),
+                    ErrorCode::InvalidInput.as_u32()
+                );
                 assert_eq!(retained.load(Ordering::SeqCst), 1);
                 opts = default_open_options();
                 engine = null_mut();
@@ -484,6 +554,7 @@ macro_rules! yivacy_tests {
                 assert!(!view.candidates_current);
                 assert_eq!(CStr::from_ptr(view.raw_code).to_str().unwrap(), "nihaoshijie");
                 assert_eq!(view.locked_text_utf8_bytes, 0);
+                assert_eq!(view.raw_code, view.preedit);
                 assert_eq!((view.cursor_utf16, view.cursor_utf8_bytes), (11, 11));
                 yivacy_snapshot_destroy(snap);
 
@@ -556,6 +627,10 @@ macro_rules! yivacy_tests {
                 assert_eq!(preedit, "你好shijie");
                 assert_eq!(CStr::from_ptr(view.raw_code).to_str().unwrap(), "nihaoshijie");
                 assert_eq!(view.locked_text_utf8_bytes, "你好".len());
+                assert!(view.candidates_changed);
+                assert!(!view.candidates_current);
+                assert_eq!(view.candidate_count, 0);
+                assert!(view.candidates.is_null());
                 assert_eq!(view.cursor_utf16, 8);
                 assert_eq!(view.cursor_utf8_bytes, "你好shijie".len());
                 assert!(!view.committed.has_commit);
@@ -656,6 +731,37 @@ macro_rules! yivacy_tests {
                 assert!((*yivacy_snapshot_view(snap)).committed.has_commit);
                 yivacy_snapshot_destroy(snap);
                 close_session(engine, session);
+            }
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
+        fn null_arguments_preserve_error_priority_and_clear_outputs() {
+            let mut result = std::ptr::dangling_mut();
+            let mut snapshot = std::ptr::dangling_mut();
+            let mut applied = true;
+            // SAFETY: Null inputs exercise rejection paths. Non-null outputs are writable.
+            unsafe {
+                assert_eq!(
+                    yivacy_query_run(null_mut(), null_mut()),
+                    ErrorCode::InvalidInput.as_u32()
+                );
+                assert_eq!(
+                    yivacy_query_run(null_mut(), &mut result),
+                    ErrorCode::InvalidHandle.as_u32()
+                );
+                assert!(result.is_null());
+                assert_eq!(
+                    yivacy_session_apply_query(null_mut(), null_mut(), &mut applied, &mut snapshot),
+                    ErrorCode::InvalidHandle.as_u32()
+                );
+                assert!(!applied && snapshot.is_null());
+                snapshot = std::ptr::dangling_mut();
+                assert_eq!(
+                    yivacy_session_apply(null_mut(), null(), &mut snapshot),
+                    ErrorCode::InvalidHandle.as_u32()
+                );
+                assert!(snapshot.is_null());
             }
         }
 
@@ -766,6 +872,7 @@ macro_rules! yivacy_tests {
             // SAFETY: All handles, strings, and snapshot outputs stay live for each call below.
             unsafe {
                 ok(yivacy_session_new(engine, &mut session));
+                yivacy_engine_destroy(engine);
                 insert_text(session, "uusj", null_mut());
                 let mut snap = null_mut();
                 apply_op(
@@ -815,8 +922,9 @@ macro_rules! yivacy_tests {
                 apply_op(session, op(YIVACY_SESSION_OP_RESET, 0, null()), &mut cleared);
                 assert!(!(*yivacy_snapshot_view(cleared)).candidates_changed);
                 yivacy_snapshot_destroy(cleared);
+                yivacy_session_destroy(session);
+                assert_eq!(CStr::from_ptr(view.preedit), c"uusj");
                 yivacy_snapshot_destroy(snap);
-                close_session(engine, session);
             }
         }
 

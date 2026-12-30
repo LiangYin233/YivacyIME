@@ -135,9 +135,9 @@ typedef struct YivacyLocalDateTime {
 
 /* Optional local-clock callback invoked by the `uusj`/`uurq` time mode.
  * When non-NULL, both this function's code and `clock_user_data` MUST remain
- * valid and thread-safe from `yivacy_engine_open` until
- * `yivacy_engine_destroy` returns. The callback may run on an engine worker
- * thread. */
+ * valid and thread-safe through engine destruction AND the end of all
+ * sessions and queries created from it (including running queries).
+ * The callback may run on a worker thread. */
 typedef bool (*YivacyClockFn)(void *user_data, YivacyLocalDateTime *out_time);
 
 /* Optional host buffer release callback for zero-copy YivacyBytesView.
@@ -150,8 +150,8 @@ typedef void (*YivacyBufferReleaseFn)(void *user_data);
  * - release == NULL: engine copies `data[0..len]` before returning; host may
  *   free or unmap its buffer immediately after the call returns.
  * - release != NULL: zero-copy borrow. `data[0..len]` must remain valid and
- *   immutable until `release(user_data)` is called. When non-NULL, the engine
- *   guarantees `release(user_data)` is called exactly once (even on failure). */
+ *   immutable until `release(user_data)` is called. See yivacy_engine_open
+ *   for when responsibility for release transfers to the engine. */
 typedef struct YivacyBytesView {
     const uint8_t *data;
     size_t len;
@@ -185,9 +185,7 @@ typedef struct YivacyEngineOpenOptions {
     const char *config_json;
     YivacyBytesView emoji_overrides_json;
     YivacyBytesView symbol_overrides_json;
-    /* `clock_fn` and `clock_user_data` form one callback contract. When
-     * `clock_fn` is non-NULL, both remain valid and thread-safe from
-     * `yivacy_engine_open` until `yivacy_engine_destroy` returns. */
+    /* Both fields follow the lifetime rules of YivacyClockFn. */
     YivacyClockFn clock_fn;
     void *clock_user_data;
     const YivacyLearningStore *learning_store;
@@ -226,8 +224,8 @@ typedef struct YivacySnapshotView {
     uint32_t cursor_utf16;
     uint32_t status;
     uint64_t generation;
-    bool candidates_current;
-    bool candidates_changed;
+    bool candidates_current; /* Candidates are valid for the current input. */
+    bool candidates_changed; /* Refresh the displayed list, including when cleared. */
     uint32_t teardown_policy;
     const YivacyCandidateView *candidates;
     size_t candidate_count;
@@ -259,9 +257,11 @@ typedef struct YivacyDictCompileView {
 /* Always exported regardless of Cargo features. */
 const char *yivacy_ffi_engine_version(void);
 
-/* Returns the privacy-safe display string of the most recent FFI error on the
- * calling thread, or "" when the last call succeeded. Valid until the next FFI
- * call on the same thread. */
+/* All *_view pointers and their contents are borrowed until the corresponding
+ * handle is destroyed. All *_destroy functions accept NULL. */
+
+/* The last error is set by uint32_t status-returning calls on this thread.
+ * Returns "" on success. Copy the text before the next FFI call on this thread. */
 const char *yivacy_last_error_message(void);
 
 /* Shared UTF-8 byte buffer view and destructor. */
@@ -277,6 +277,8 @@ uint32_t yivacy_dictionary_sources_digest(
     size_t source_count,
     YivacyBuffer **out_digest
 );
+/* Row errors return YIVACY_ERR_PARSE with a report and no image. Destroy
+ * every non-NULL *out_result, including on failure. */
 uint32_t yivacy_dictionary_compile_sources(
     const YivacyDictSourceSlice *sources,
     size_t source_count,
@@ -317,6 +319,10 @@ uint32_t yivacy_opencc_convert(
 
 uint32_t yivacy_octagram_validate(const uint8_t *gram_bytes, size_t gram_len);
 
+/* Initialize options with yivacy_engine_open_options_init. NULL options,
+ * NULL out_engine or a struct_size mismatch leave all resources with the
+ * caller. Otherwise each non-NULL release callback is taken over and called
+ * exactly once per view, even if opening fails. out_stage is optional. */
 uint32_t yivacy_engine_open(
     const YivacyEngineOpenOptions *options,
     YivacyEngine **out_engine,
@@ -352,6 +358,9 @@ uint32_t yivacy_session_snapshot(
     uint32_t flags,
     YivacySnapshot **out_snapshot
 );
+/* EDIT operations can leave previous candidates visible but stale. Check
+ * candidates_current before selecting. Use REFRESH_CANDIDATES or the query
+ * pipeline to recompute. Pass NULL for out_snapshot to skip projection. */
 uint32_t yivacy_session_apply(
     YivacySession *session,
     const YivacySessionOp *op,
@@ -367,17 +376,23 @@ uint32_t yivacy_session_candidate_action(
     YivacyBuffer **out_result_json
 );
 
-/* Cancellable off-thread candidate query pipeline. */
+/* Prepare, cancel and apply on the session's creator thread. Only run may
+ * execute on a worker. Cancellation does not transfer handle ownership. */
 uint32_t yivacy_session_prepare_query(
     YivacySession *session,
     YivacyCandidateQuery **out_query
 );
 uint32_t yivacy_session_cancel_query(YivacySession *session);
+/* Consumes query even on error. Cancellation returns OK with *out_result
+ * set to NULL. Destroy only queries never passed to run. */
 uint32_t yivacy_query_run(
     YivacyCandidateQuery *query,
     YivacyCandidateQueryResult **out_result
 );
 void yivacy_query_destroy(YivacyCandidateQuery *query);
+/* Consumes result even on error. Stale or cancelled results return OK with
+ * false and NULL. Both outputs are optional. Destroy only results never
+ * passed to apply_query. */
 uint32_t yivacy_session_apply_query(
     YivacySession *session,
     YivacyCandidateQueryResult *result,

@@ -1,15 +1,17 @@
 #[cfg(feature = "dict-compiler")]
 use crate::buffer::{YivacyBuffer, make_utf8_buffer};
 #[cfg(any(feature = "engine", feature = "dict-compiler"))]
-use crate::ffi_guard;
+use crate::{INVALID_INPUT, ffi_guard};
 #[cfg(feature = "dict-compiler")]
-use crate::required_utf8_str;
+use crate::{ffi_boxed_out, required_utf8_str};
 #[cfg(feature = "dict-compiler")]
 use std::ffi::{CString, c_char};
 #[cfg(feature = "engine")]
 use yivacy_engine::validate_octagram_bytes;
+#[cfg(feature = "dict-compiler")]
+use yivacy_types::ErrorCode;
 #[cfg(any(feature = "engine", feature = "dict-compiler"))]
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::YivacyError;
 
 /// One in-memory `*.dict.yaml` source slice passed to [`yivacy_dictionary_compile_sources`].
 #[cfg(feature = "dict-compiler")]
@@ -52,7 +54,7 @@ unsafe fn validate_bytes(
 ) -> u32 {
     ffi_guard(|| {
         if bytes.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
+            return Err(INVALID_INPUT);
         }
         // SAFETY: Caller guarantees `bytes[0..len]` is readable and immutable for this call.
         let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
@@ -103,7 +105,7 @@ unsafe fn parse_dict_sources<'a>(
     source_count: usize,
 ) -> Result<Vec<yivacy_dict::importer::DictionarySourceInput<'a>>, YivacyError> {
     if source_count != 0 && sources.is_null() {
-        return Err(YivacyError::new(ErrorCode::InvalidInput));
+        return Err(INVALID_INPUT);
     }
     let raw_sources = if source_count == 0 {
         &[]
@@ -118,7 +120,7 @@ unsafe fn parse_dict_sources<'a>(
         let bytes = if entry.len == 0 {
             &[]
         } else if entry.bytes.is_null() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
+            return Err(INVALID_INPUT);
         } else {
             // SAFETY: Caller guarantees `entry.bytes[0..entry.len]` is readable.
             unsafe { std::slice::from_raw_parts(entry.bytes, entry.len) }
@@ -147,16 +149,14 @@ pub unsafe extern "C" fn yivacy_dictionary_sources_digest(
     source_count: usize,
     out_digest: *mut *mut YivacyBuffer,
 ) -> u32 {
-    ffi_guard(|| {
-        // SAFETY: `out_digest` is checked by `write_boxed_out`; sources per caller contract.
-        unsafe {
-            crate::write_boxed_out(out_digest, || {
-                let inputs = parse_dict_sources(sources, source_count)?;
-                let digest = yivacy_dict::importer::sources_digest(inputs);
-                Ok(make_utf8_buffer(digest.into_bytes()))
-            })
-        }
-    })
+    // SAFETY: `out_digest` is checked by `ffi_boxed_out`; sources per caller contract.
+    unsafe {
+        ffi_boxed_out(out_digest, || {
+            let inputs = parse_dict_sources(sources, source_count)?;
+            let digest = yivacy_dict::importer::sources_digest(inputs);
+            Ok(make_utf8_buffer(digest.into_bytes()))
+        })
+    }
 }
 
 /// Compiles in-memory `*.dict.yaml` sources into a [`YivacyDictCompileResult`].
@@ -191,54 +191,56 @@ pub unsafe extern "C" fn yivacy_dictionary_compile_sources(
     }
 
     ffi_guard(|| {
-        let mut has_errors = false;
-        // SAFETY: `out_result` is checked by `write_boxed_out`; sources per caller contract.
-        unsafe {
-            crate::write_boxed_out(out_result, || {
-                let inputs = parse_dict_sources(sources, source_count)?;
-                let options = BuildOptions {
-                    max_warnings,
-                    max_errors,
-                };
-                let report = build_sources_to_bytes(inputs, options)?;
-                has_errors = report.error_count != 0;
-                let json_bytes = serde_json::to_vec(&CompileReport {
-                    manifest: &report.manifest,
-                    warning_count: report.warning_count,
-                    error_count: report.error_count,
-                    errors: report
-                        .diagnostics
-                        .iter()
-                        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-                        .collect(),
-                })
-                .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-                let report_json_len = json_bytes.len();
-                let report_json =
-                    CString::new(json_bytes).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-
-                let (image_box, image_data, image_len) = if has_errors {
-                    (None, std::ptr::null(), 0)
-                } else {
-                    let boxed = report.dictionary.into_boxed_slice();
-                    let ptr = boxed.as_ptr();
-                    let len = boxed.len();
-                    (Some(boxed), ptr, len)
-                };
-
-                let view = YivacyDictCompileView {
-                    image_data,
-                    image_len,
-                    report_json: report_json.as_ptr(),
-                    report_json_len,
-                };
-                Ok(YivacyDictCompileResult {
-                    _image: image_box,
-                    _report_json: report_json,
-                    view,
-                })
-            })?;
+        if out_result.is_null() {
+            return Err(INVALID_INPUT);
         }
+        // SAFETY: The caller supplies writable output and valid input slices.
+        unsafe { out_result.write(std::ptr::null_mut()) };
+        // SAFETY: Source slices remain valid throughout compilation.
+        let inputs = unsafe { parse_dict_sources(sources, source_count) }?;
+        let options = BuildOptions {
+            max_warnings,
+            max_errors,
+        };
+        let report = build_sources_to_bytes(inputs, options)?;
+        let has_errors = report.error_count != 0;
+        let json_bytes = serde_json::to_vec(&CompileReport {
+            manifest: &report.manifest,
+            warning_count: report.warning_count,
+            error_count: report.error_count,
+            errors: report
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                .collect(),
+        })
+        .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        let report_json_len = json_bytes.len();
+        let report_json =
+            CString::new(json_bytes).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+
+        let (image_box, image_data, image_len) = if has_errors {
+            (None, std::ptr::null(), 0)
+        } else {
+            let boxed = report.dictionary.into_boxed_slice();
+            let ptr = boxed.as_ptr();
+            let len = boxed.len();
+            (Some(boxed), ptr, len)
+        };
+
+        let view = YivacyDictCompileView {
+            image_data,
+            image_len,
+            report_json: report_json.as_ptr(),
+            report_json_len,
+        };
+        let result = YivacyDictCompileResult {
+            _image: image_box,
+            _report_json: report_json,
+            view,
+        };
+        // SAFETY: The report belongs to the caller even on row errors.
+        unsafe { out_result.write(Box::into_raw(Box::new(result))) };
         if has_errors {
             return Err(YivacyError::new(ErrorCode::Parse));
         }

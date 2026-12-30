@@ -63,19 +63,19 @@ pub struct YivacySnapshot {
     _candidates: Box<[YivacyCandidateView]>,
 }
 
-fn push_sanitized_cstr(arena: &mut Vec<u8>, value: &str) -> usize {
-    let offset = arena.len();
+// The zero-filled block includes a terminator for every string.
+fn write_cstr(remaining: &mut &mut [u8], value: &str) -> *const c_char {
+    let slot = remaining
+        .split_off_mut(..value.len() + 1)
+        .expect("snapshot size includes every string and terminator");
     if value.as_bytes().contains(&0) {
-        for &byte in value.as_bytes() {
-            if byte != 0 {
-                arena.push(byte);
-            }
+        for (dst, byte) in slot.iter_mut().zip(value.bytes().filter(|&b| b != 0)) {
+            *dst = byte;
         }
     } else {
-        arena.extend_from_slice(value.as_bytes());
+        slot[..value.len()].copy_from_slice(value.as_bytes());
     }
-    arena.push(0);
-    offset
+    slot.as_ptr().cast()
 }
 
 /// Converts a UTF-16 code-unit offset inside `text` to a UTF-8 byte offset.
@@ -137,8 +137,9 @@ impl YivacySnapshot {
         include_candidates: bool,
     ) -> Self {
         let snapshot = session.snapshot();
-        let raw_code = session.raw_code();
         let locked_text_utf8_bytes = session.locked_text_utf8_bytes();
+        // Without a locked prefix, preedit already contains the full input code.
+        let raw_code = (locked_text_utf8_bytes != 0).then(|| session.raw_code());
         let candidates_current = session.candidates_current();
         let teardown_policy = session.teardown_policy();
         let committed = snapshot.committed.as_ref();
@@ -147,7 +148,10 @@ impl YivacySnapshot {
         } else {
             &[]
         };
-        let mut total_bytes = snapshot.preedit.len() + 1 + raw_code.len() + 1;
+        let mut total_bytes = snapshot.preedit.len() + 1;
+        if let Some(code) = &raw_code {
+            total_bytes += code.len() + 1;
+        }
         if let Some(c) = committed {
             total_bytes += c.text.len() + 1;
         }
@@ -157,37 +161,19 @@ impl YivacySnapshot {
                 total_bytes += annotation.len() + 1;
             }
         }
-        let mut arena = Vec::with_capacity(total_bytes);
-        let preedit_offset = push_sanitized_cstr(&mut arena, &snapshot.preedit);
-        let raw_code_offset = push_sanitized_cstr(&mut arena, &raw_code);
-        let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
-        let committed_offset = committed.map(|c| push_sanitized_cstr(&mut arena, &c.text));
-
-        let mut candidate_offsets = Vec::with_capacity(projected_candidates.len());
-        for candidate in projected_candidates {
-            let text_offset = push_sanitized_cstr(&mut arena, &candidate.text);
-            let code_offset = push_sanitized_cstr(&mut arena, &candidate.code);
-            let annotation_offset = candidate
-                .annotation
-                .as_deref()
-                .map(|value| push_sanitized_cstr(&mut arena, value));
-            candidate_offsets.push((text_offset, code_offset, annotation_offset));
-        }
-
-        let strings = arena.into_boxed_slice();
-        let base = strings.as_ptr();
-        // SAFETY: Every recorded offset lies strictly inside `strings` (ending with a NUL byte),
-        // and `Box<[u8]>` keeps the heap allocation at a stable address until drop.
-        let ptr_at = |offset: usize| unsafe { base.add(offset).cast::<c_char>() };
-
-        let committed_view = match (committed, committed_offset) {
-            (Some(c), Some(offset)) => YivacyCommitView {
+        let mut strings = vec![0; total_bytes].into_boxed_slice();
+        let mut remaining = strings.as_mut();
+        let mut store = |value: &str| write_cstr(&mut remaining, value);
+        let preedit = store(&snapshot.preedit);
+        let raw_code = raw_code.as_deref().map_or(preedit, &mut store);
+        let committed_view = match committed {
+            Some(c) => YivacyCommitView {
                 has_commit: true,
-                text: ptr_at(offset),
+                text: store(&c.text),
                 source: source_to_u32(c.source),
                 candidate_id: c.candidate_id,
             },
-            _ => YivacyCommitView {
+            None => YivacyCommitView {
                 has_commit: false,
                 text: null(),
                 source: YIVACY_CANDIDATE_SOURCE_DICTIONARY,
@@ -197,19 +183,16 @@ impl YivacySnapshot {
 
         let candidates: Box<[YivacyCandidateView]> = projected_candidates
             .iter()
-            .zip(candidate_offsets)
-            .map(
-                |(candidate, (text_offset, code_offset, annotation_offset))| YivacyCandidateView {
-                    id: candidate.id,
-                    text: ptr_at(text_offset),
-                    code: ptr_at(code_offset),
-                    annotation: annotation_offset.map_or(null(), ptr_at),
-                    consumed_code_len: candidate.consumed_code_len,
-                    source: source_to_u32(candidate.source),
-                    score_q16: candidate.score_q16,
-                    attributes_mask: attributes_mask(&candidate.attributes),
-                },
-            )
+            .map(|candidate| YivacyCandidateView {
+                id: candidate.id,
+                text: store(&candidate.text),
+                code: store(&candidate.code),
+                annotation: candidate.annotation.as_deref().map_or(null(), &mut store),
+                consumed_code_len: candidate.consumed_code_len,
+                source: source_to_u32(candidate.source),
+                score_q16: candidate.score_q16,
+                attributes_mask: attributes_mask(&candidate.attributes),
+            })
             .collect();
         let candidates_ptr = if candidates.is_empty() {
             null()
@@ -218,10 +201,10 @@ impl YivacySnapshot {
         };
 
         let view = YivacySnapshotView {
-            preedit: ptr_at(preedit_offset),
-            raw_code: ptr_at(raw_code_offset),
+            preedit,
+            raw_code,
             locked_text_utf8_bytes,
-            cursor_utf8_bytes,
+            cursor_utf8_bytes: utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16),
             cursor_utf16: snapshot.cursor_utf16,
             status: status_to_u32(snapshot.status),
             generation: snapshot.generation,
@@ -259,3 +242,9 @@ crate::ffi_destroy!(
     /// `handle` must be null or a unique pointer returned by a `yivacy_session_*` function.
     yivacy_snapshot_destroy(YivacySnapshot)
 );
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(snapshot);
+}

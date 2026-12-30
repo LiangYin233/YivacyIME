@@ -14,8 +14,8 @@ pub(crate) fn set_last_error(error: Option<YivacyError>) {
     LAST_ERROR.with(|slot| slot.set(error));
 }
 
-/// Returns the privacy-safe display string of the most recent FFI error on the
-/// calling thread, or `""` when the last call succeeded.
+/// Returns the privacy-safe error from the last status-returning call on this
+/// thread, or `""` when that call succeeded.
 ///
 /// The returned pointer remains valid until the next FFI call on the same thread.
 #[unsafe(no_mangle)]

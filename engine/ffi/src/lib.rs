@@ -56,9 +56,10 @@ pub use snapshot::{
 
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-#[cfg(feature = "engine")]
-use std::path::PathBuf;
 use yivacy_types::{ErrorCode, YivacyError};
+
+const INVALID_HANDLE: YivacyError = YivacyError::new(ErrorCode::InvalidHandle);
+const INVALID_INPUT: YivacyError = YivacyError::new(ErrorCode::InvalidInput);
 
 /// Unified release version (overridden at build time via `YIVACY_BUILD_VERSION`).
 const VERSION: &str = match option_env!("YIVACY_BUILD_VERSION") {
@@ -169,44 +170,28 @@ pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {
 pub(crate) unsafe fn clear_out<T>(out: *mut *mut T) {
     if !out.is_null() {
         // SAFETY: Caller guarantees `out` is writable when non-null.
-        unsafe {
-            *out = std::ptr::null_mut();
-        }
-    }
-}
-
-/// # Safety
-///
-/// `out` must be null or a valid writable pointer.
-pub(crate) unsafe fn write_optional_boxed_out<T>(out: *mut *mut T, value: T) {
-    if !out.is_null() {
-        // SAFETY: Caller guarantees `out` is writable when non-null.
-        unsafe {
-            *out = Box::into_raw(Box::new(value));
-        }
+        unsafe { out.write(std::ptr::null_mut()) };
     }
 }
 
 /// # Safety
 ///
 /// `out` must be a valid writable pointer when non-null.
-pub(crate) unsafe fn write_boxed_out<T>(
+pub(crate) unsafe fn ffi_boxed_out<T>(
     out: *mut *mut T,
     build: impl FnOnce() -> Result<T, YivacyError>,
-) -> Result<(), YivacyError> {
-    if out.is_null() {
-        return Err(YivacyError::new(ErrorCode::InvalidInput));
-    }
-    // SAFETY: `out` is non-null and writable per caller contract.
-    unsafe {
-        clear_out(out);
-    }
-    let value = build()?;
-    // SAFETY: `out` remains valid and writable per caller contract.
-    unsafe {
-        write_optional_boxed_out(out, value);
-    }
-    Ok(())
+) -> u32 {
+    ffi_guard(|| {
+        if out.is_null() {
+            return Err(INVALID_INPUT);
+        }
+        // SAFETY: The caller supplies writable storage, including on failure.
+        unsafe { out.write(std::ptr::null_mut()) };
+        let value = build()?;
+        // SAFETY: The same output slot remains writable until return.
+        unsafe { out.write(Box::into_raw(Box::new(value))) };
+        Ok(())
+    })
 }
 
 macro_rules! ffi_view {
@@ -229,9 +214,7 @@ macro_rules! ffi_destroy {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(handle: *mut $handle) {
             // SAFETY: Caller passes null or a unique heap handle created via `Box::into_raw`.
-            unsafe {
-                crate::destroy_boxed(handle);
-            }
+            unsafe { crate::destroy_boxed(handle) };
         }
     };
 }
@@ -247,9 +230,7 @@ pub(crate) unsafe fn destroy_boxed<T>(ptr: *mut T) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees `ptr` is uniquely owned and heap-allocated via `Box`.
-        unsafe {
-            drop(Box::from_raw(ptr));
-        }
+        unsafe { drop(Box::from_raw(ptr)) };
     }));
 }
 
@@ -264,9 +245,7 @@ pub(crate) unsafe fn optional_utf8_str<'a>(
     }
     // SAFETY: Caller guarantees `ptr` points to a valid NUL-terminated C string.
     let cstr = unsafe { CStr::from_ptr(ptr) };
-    cstr.to_str()
-        .map(Some)
-        .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
+    cstr.to_str().map(Some).map_err(|_| INVALID_INPUT)
 }
 
 /// # Safety
@@ -274,16 +253,7 @@ pub(crate) unsafe fn optional_utf8_str<'a>(
 /// `ptr` must point to a valid NUL-terminated string when non-null.
 pub(crate) unsafe fn required_utf8_str<'a>(ptr: *const c_char) -> Result<&'a str, YivacyError> {
     // SAFETY: Forwarded from caller precondition.
-    unsafe { optional_utf8_str(ptr) }?.ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))
-}
-
-/// # Safety
-///
-/// `ptr` must be null or point to a valid NUL-terminated string.
-#[cfg(feature = "engine")]
-pub(crate) unsafe fn optional_path(ptr: *const c_char) -> Result<Option<PathBuf>, YivacyError> {
-    // SAFETY: Forwarded from caller precondition.
-    Ok(unsafe { optional_utf8_str(ptr) }?.map(PathBuf::from))
+    unsafe { optional_utf8_str(ptr) }?.ok_or(INVALID_INPUT)
 }
 
 #[cfg(test)]

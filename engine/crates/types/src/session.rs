@@ -224,7 +224,7 @@ pub struct CommitResult {
 }
 
 /// Result of one applied [`yivacy_rules::CandidateAction`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CandidateActionOutcome {
     /// Canonical reading the engine recomputed for the candidate.
     pub code: String,

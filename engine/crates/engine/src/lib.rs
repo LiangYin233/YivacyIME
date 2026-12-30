@@ -28,7 +28,7 @@ pub use engine::{
     OctagramParameters, PinyinParameters, RerankerParameters, SharedResourceBytes,
     default_engine_parameters,
 };
-pub use session::{EditResult, LeftContext, Session};
+pub use session::{EditResult, LeftContext, LogicalKey, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
     CandidateNav as ConfigCandidateNav, CandidateOverrideKind, CandidateSource, CommitResult,

@@ -30,21 +30,31 @@ impl Session {
         action: Action,
         refresh: CandidateRefresh,
     ) -> Result<(Arc<Snapshot>, bool), YivacyError> {
+        // The caret is absent from CandidateInput. Keep both the projected
+        // text and any pending query while moving within an active buffer.
+        if let Action::MoveCursor { delta } = action
+            && !self.input.is_empty()
+        {
+            if self.input.move_cursor(delta) {
+                let locked = selected_utf16_len(&self.selection_history) as u32;
+                Arc::make_mut(&mut self.snapshot).cursor_utf16 = locked + self.input.cursor_utf16();
+            }
+            return Ok((self.unchanged(), false));
+        }
+
         let was_mode = self.mode;
         let raw_input = self.input.as_string();
-        let cursor_only = matches!(&action, Action::MoveCursor { .. });
         let resets_session = matches!(&action, Action::Reset);
         let (input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
-        let next_mode =
-            self.resolve_next_mode(&code, &raw_input, cursor_only, effective_history_len);
+        let next_mode = self.resolve_next_mode(&code, &raw_input, effective_history_len);
         let extension_boundary_crossed = was_mode.is_extension() != next_mode.is_extension();
         let clear_refresh_cache = extension_boundary_crossed
             || (refresh == CandidateRefresh::Immediate
                 && (code.is_empty() || next_mode.is_extension()));
         enum PlannedPublish {
             Clear { candidates_current: bool },
-            Retain { candidates_current: bool },
+            Retain,
             Computed(Box<CandidateComputation>),
         }
 
@@ -56,15 +66,12 @@ impl Session {
             PlannedPublish::Clear {
                 candidates_current: true,
             }
-        } else if cursor_only
-            || (refresh == CandidateRefresh::Immediate
-                && code == raw_input
-                && effective_history_len == self.selection_history.len()
-                && self.candidates_current)
+        } else if code == raw_input
+            && effective_history_len == self.selection_history.len()
+            && (refresh == CandidateRefresh::Deferred || self.candidates_current)
         {
-            PlannedPublish::Retain {
-                candidates_current: self.candidates_current,
-            }
+            // Backspace at the start and delete at the end are no-ops.
+            return Ok((self.unchanged(), false));
         } else if refresh == CandidateRefresh::Deferred && !next_mode.is_selecting() {
             if was_mode.is_selecting() {
                 // Leaving the menu for a provider mode: drop the menu labels
@@ -76,9 +83,7 @@ impl Session {
                 // Edits arrive on the foreground key path. Keep that path bounded:
                 // both segmentation and candidate ranking run once the input has
                 // settled in `refresh_candidates`.
-                PlannedPublish::Retain {
-                    candidates_current: false,
-                }
+                PlannedPublish::Retain
             }
         } else {
             PlannedPublish::Computed(Box::new(self.compute_candidates_for(
@@ -107,9 +112,7 @@ impl Session {
                 status: None,
                 committed: None,
             }),
-            PlannedPublish::Retain { candidates_current } => {
-                self.publish_retained(candidates_current, clear_refresh_cache)
-            }
+            PlannedPublish::Retain => self.publish_retained(clear_refresh_cache),
         };
         let candidates_changed =
             snapshot.preedit.is_empty() || extension_boundary_crossed || was_mode != next_mode;
@@ -120,12 +123,11 @@ impl Session {
         &self,
         code: &str,
         raw_input: &str,
-        cursor_only: bool,
         effective_history_len: usize,
     ) -> CompositionMode {
         if code.is_empty() {
             CompositionMode::Normal
-        } else if cursor_only || code == raw_input {
+        } else if code == raw_input {
             self.mode
         } else if effective_history_len > 0 {
             CompositionMode::Normal

@@ -120,6 +120,33 @@ macro_rules! yivacy_tests {
                 .find(|candidate| candidate.text == text)
                 .unwrap_or_else(|| panic!("missing candidate {text}"))
         }
+        #[test]
+        fn preview_is_read_only_and_commit_current_learns_once() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink.clone(), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+            let before = session.snapshot().clone();
+            assert_eq!(session.interrupt_preview(true).unwrap(), "nihao");
+            assert_eq!(&before, session.snapshot());
+            assert!(!session.candidates_current());
+            session.refresh_candidates().unwrap();
+            let before = session.snapshot().clone();
+            assert_eq!(session.interrupt_preview(false).unwrap(), "nihao");
+            assert_eq!(session.interrupt_preview(true).unwrap(), before.candidates[0].text);
+            assert_eq!(&before, session.snapshot());
+            assert!(sink.take().is_empty());
+            let committed = session.commit_current().unwrap();
+            assert_eq!(committed.generation, before.generation + 1);
+            assert_eq!(sink.take().len(), 1);
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+            let generation = session.snapshot().generation;
+            let stale = session.commit_current().unwrap();
+            assert_eq!(stale.generation, generation + 1);
+            assert_eq!(stale.committed.as_ref().unwrap().text, committed.committed.as_ref().unwrap().text);
+            assert_eq!(sink.take().len(), 1);
+        }
+
         fn candidate_id(snapshot: &Snapshot, text: &str) -> u32 {
             candidate(snapshot, text).id
         }
@@ -903,6 +930,26 @@ macro_rules! yivacy_tests {
             assert_eq!(committed.disposition, KeyDisposition::Consume);
             assert_eq!(committed_text(&committed), Some("你好"));
         }
+        #[test]
+        fn stale_extension_commit_opens_menu_choice_and_preserves_empty_input() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink.clone(), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            insert(&mut session, "uu");
+            session.break_context().unwrap();
+            let entered = session.commit_current().unwrap();
+            assert_eq!(entered.preedit, "uusj");
+            assert!(entered.committed.is_none());
+            session.handle(Action::Cancel).unwrap();
+            let _ = session.edit(Action::InsertText("uusz-".into())).unwrap();
+            let empty = session.commit_current().unwrap();
+            assert!(empty.candidates.is_empty() && empty.committed.is_none());
+            assert_eq!(empty.preedit, "uusz-");
+            assert!(session.candidates_current());
+            assert!(session.interrupt_preview(true).unwrap().is_empty());
+            assert!(sink.take().is_empty());
+        }
+
         #[test]
         fn extension_menu_and_mid_buffer_provider_transitions_work() {
             let sink = Arc::new(RecordingSink::default());
@@ -2233,6 +2280,13 @@ macro_rules! yivacy_tests {
             assert_eq!(restored.snapshot.preedit, "nihaohanyu");
             assert_eq!(session.raw_code(), "nihaohanyu");
             assert_eq!(session.locked_text_utf8_bytes(), 0);
+            session.handle(Action::Cancel).unwrap();
+            let _ = session.edit(Action::InsertText("你😀a".into())).unwrap();
+            let after_emoji = session.set_cursor_chars(2).unwrap();
+            assert_eq!(after_emoji.snapshot.cursor_utf16, 3);
+            assert_eq!(session.set_cursor_chars(1).unwrap().snapshot.cursor_utf16, 1);
+            assert_eq!(after_emoji.snapshot.cursor_utf16, 3);
+            assert_eq!(session.set_cursor_chars(usize::MAX).unwrap().snapshot.cursor_utf16, 4);
         }
         #[test]
         fn provided_left_context_self_echo_preserves_learning_and_break_context_clears_it() {

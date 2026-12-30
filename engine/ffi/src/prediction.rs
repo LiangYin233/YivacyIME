@@ -69,12 +69,13 @@ impl YivacyPrediction {
 
 /// Predicts the `top_k` most likely next characters or words after `left_context`.
 ///
-/// `left_context` may be null (empty context). `top_k == 0` yields an empty list.
+/// `left_context` may be null (empty context). With a prediction source, `top_k == 0` yields
+/// an empty list. Without a source the engine returns `UnsupportedPack`.
 /// `logit` is unnormalized, descending, and may be negative.
 ///
 /// # Safety
 ///
-/// `engine` must be null or a valid pointer returned by [`yivacy_engine_open`],
+/// `engine` must be null or a valid pointer returned by [`crate::yivacy_engine_open`],
 /// `left_context` must be null or a valid NUL-terminated UTF-8 string, and
 /// `out_prediction` must be writable.
 #[unsafe(no_mangle)]

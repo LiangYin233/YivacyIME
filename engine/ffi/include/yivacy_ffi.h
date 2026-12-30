@@ -100,7 +100,9 @@ enum {
     YIVACY_SESSION_OP_COMMIT_CANDIDATE = 10u,         /* arg = u32 candidate_id */
     YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED = 11u, /* arg = u32 candidate_id */
     YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO = 12u,      /* arg = non-negative preedit UTF-8 byte offset */
-    YIVACY_SESSION_OP_BREAK_CONTEXT = 13u             /* clears committed contexts without clearing preedit */
+    YIVACY_SESSION_OP_BREAK_CONTEXT = 13u,            /* clears committed contexts without clearing preedit */
+    YIVACY_SESSION_OP_COMMIT_CURRENT = 14u, /* refresh if stale, then commit */
+    YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR = 15u /* arg = preedit Unicode scalar index, clamped to editable suffix */
 };
 
 /* Candidate action accepted by yivacy_session_candidate_action. */
@@ -232,6 +234,56 @@ typedef struct YivacySnapshotView {
     YivacyCommitView committed;
 } YivacySnapshotView;
 
+enum {
+    YIVACY_INTERRUPT_RAW = 1u,
+    YIVACY_INTERRUPT_FIRST = 2u,
+    YIVACY_QUERY_SYNC = 0u,
+    YIVACY_QUERY_ASYNC = 1u,
+    YIVACY_KEY_BACKSPACE = 1114112u,
+    YIVACY_KEY_DELETE = 1114113u,
+    YIVACY_KEY_LEFT = 1114114u,
+    YIVACY_KEY_RIGHT = 1114115u,
+    YIVACY_KEY_HOME = 1114116u,
+    YIVACY_KEY_END = 1114117u,
+    YIVACY_KEY_ESCAPE = 1114118u,
+    YIVACY_KEY_ENTER = 1114119u
+};
+
+/* Length-delimited UTF-8. No NUL terminator is required. */
+typedef struct YivacyStr {
+    const char *data;
+    size_t len;
+} YivacyStr;
+
+typedef struct YivacyTokenView {
+    YivacyStr code;
+    YivacyStr text;
+    const YivacyStr *reading; /* syllables, NULL if inferred */
+    size_t reading_count;
+} YivacyTokenView;
+
+typedef struct YivacyTokenPathView {
+    const YivacyTokenView *tokens;
+    size_t count;
+} YivacyTokenPathView;
+
+/* Zero-initialize. Pass a Unicode scalar (including space) or YIVACY_KEY_*.
+ * Handle shortcuts, releases and page navigation before routing. */
+typedef struct YivacyKeyEvent {
+    uint32_t key;
+    uint64_t generation; /* snapshot that supplied the displayed page */
+    uint32_t page_start;
+    uint16_t page_len; /* numbered slots per page, zero = engine default */
+    uint16_t selected_index; /* zero-based within page */
+} YivacyKeyEvent;
+
+typedef struct YivacyUpdate {
+    YivacySnapshot *snapshot;
+    YivacyCandidateQuery *query;
+    bool consumed;
+    bool allow_punctuation; /* host punctuation policy may handle this key */
+} YivacyUpdate;
+
 typedef struct YivacyBufferView {
     const uint8_t *data;
     size_t len;
@@ -342,12 +394,44 @@ void yivacy_prediction_destroy(YivacyPrediction *prediction);
 
 /* Session lifecycle, hot-path operations, and candidate actions (creator thread). */
 uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_session);
+/* Cancels pending work. Query/result handles remain owned by the caller.
+ * Never race destruction or any other session call against a session call. */
 void yivacy_session_destroy(YivacySession *session);
 uint32_t yivacy_session_set_left_context(
     YivacySession *session,
     const char *utf8_text,
     uint32_t source
 );
+/* Borrowed views, including nested arrays and strings, expire on the next
+ * non-const call on this session or destruction. Never free them. Unknown
+ * candidate or absent path returns OK with {NULL, 0}. Preview never refreshes
+ * or learns. Extension modes return empty and stale candidates use raw code. */
+uint32_t yivacy_session_candidate_token_path(
+    YivacySession *session, uint32_t candidate_id, YivacyTokenPathView *out
+);
+uint32_t yivacy_session_interrupt_preview(
+    YivacySession *session, uint32_t policy, YivacyStr *out
+);
+
+/* Required out is cleared on error. Both handles transfer independently to
+ * the caller. Destroy snapshot after rendering. Run or destroy query once.
+ * SYNC resolves edits inline. ASYNC returns optional work. Selection keys
+ * and COMMIT_CURRENT resolve stale candidates inline even in ASYNC mode.
+ * Stale rows are omitted and composition remains visible. A null query means no new work: a cursor move
+ * can retain an outstanding query. Render any returned snapshot.
+ * Release or transfer both handles before reusing the output slot.
+ * REFRESH_CANDIDATES follows mode in update (always synchronous in apply).
+ * No snapshot for unchanged pass-through or idle BREAK_CONTEXT/refresh. Enter commits
+ * displayed preedit, space selects, digits 1..9,0 select positions 1..10
+ * outside extensions. A digit without a matching row edits the composition.
+ * Unmapped punctuation stays with the host. */
+uint32_t yivacy_session_update(
+    YivacySession *session, const YivacySessionOp *op, uint32_t mode, YivacyUpdate *out
+);
+uint32_t yivacy_session_route_key(
+    YivacySession *session, const YivacyKeyEvent *event, uint32_t mode, YivacyUpdate *out
+);
+
 uint32_t yivacy_session_candidate_token_path_json(
     const YivacySession *session,
     uint32_t candidate_id,

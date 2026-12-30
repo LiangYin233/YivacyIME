@@ -18,8 +18,9 @@ use edit::CandidateRefresh;
 pub use edit::EditResult;
 use input::InputBuffer;
 use key_routing::KeyRouteState;
-use std::sync::Arc;
+pub use key_routing::LogicalKey;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_extensions::{ExtensionModeKind, TeardownPolicy};
@@ -53,7 +54,7 @@ impl CompositionMode {
 pub struct Session {
     instance: u64,
     revision: u64,
-    refresh_cancellation: Option<Arc<AtomicBool>>,
+    refresh_cancellation: Weak<AtomicBool>,
     engine: Engine,
     owner_thread: ThreadId,
     input: InputBuffer,
@@ -117,7 +118,7 @@ fn selected_code_char_len(selections: &[PartialSelection]) -> usize {
 fn preedit_and_cursor(selections: &[PartialSelection], input: &InputBuffer) -> (String, u32) {
     let mut preedit = collect_selected_text(selections);
     let selected_utf16 = u32::try_from(preedit.encode_utf16().count()).unwrap_or(u32::MAX);
-    preedit.push_str(&input.as_string());
+    input.append_to(&mut preedit);
     (preedit, selected_utf16.saturating_add(input.cursor_utf16()))
 }
 
@@ -168,7 +169,7 @@ impl Session {
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
             revision: 0,
-            refresh_cancellation: None,
+            refresh_cancellation: Weak::new(),
             engine,
             owner_thread: thread::current().id(),
             input: InputBuffer::default(),
@@ -227,8 +228,17 @@ impl Session {
         self.cancel_candidate_query();
     }
 
+    /// A query and its completed result keep the token alive until consumed
+    /// or discarded. The session itself must not keep dropped work pending.
+    #[must_use]
+    pub fn candidate_query_pending(&self) -> bool {
+        self.refresh_cancellation
+            .upgrade()
+            .is_some_and(|token| !token.load(AtomicOrdering::Acquire))
+    }
+
     pub fn cancel_candidate_query(&mut self) {
-        if let Some(token) = self.refresh_cancellation.take() {
+        if let Some(token) = std::mem::take(&mut self.refresh_cancellation).upgrade() {
             token.store(true, AtomicOrdering::Release);
             self.engine.terminate_cancellable_rerank_for(&token);
         }
@@ -245,8 +255,34 @@ impl Session {
     #[must_use]
     pub fn raw_code(&self) -> String {
         let mut code = collect_selected_code(&self.selection_history);
-        code.push_str(&self.input.as_string());
+        self.input.append_to(&mut code);
         code
+    }
+
+    /// Previews interruption without refreshing, committing or learning.
+    /// A stale table cannot describe the remaining input.
+    ///
+    /// # Errors
+    /// Returns an error off the owner thread.
+    pub fn interrupt_preview(&self, first_candidate: bool) -> Result<String, YivacyError> {
+        self.ensure_owner_thread()?;
+        if self.teardown_policy() == TeardownPolicy::CancelComposition {
+            return Ok(String::new());
+        }
+        if first_candidate
+            && self.candidates_current
+            && let Some(first) = self.snapshot.candidates.first()
+        {
+            let mut text = self.snapshot.preedit.clone();
+            let start = self.locked_text_utf8_bytes();
+            let end = text[start..]
+                .char_indices()
+                .nth(usize::from(first.consumed_code_len))
+                .map_or(text.len(), |(offset, _)| start + offset);
+            text.replace_range(start..end, &first.text);
+            return Ok(text);
+        }
+        Ok(self.raw_code())
     }
 
     /// Returns the UTF-8 byte length of the locked candidate text prefix at the
@@ -272,8 +308,25 @@ impl Session {
     ) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         let suffix_offset = utf8_byte_offset.saturating_sub(self.locked_text_utf8_bytes());
-        let target = i32::try_from(self.input.scalar_index_for_utf8_bytes(suffix_offset))
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        self.set_input_cursor(self.input.scalar_index_for_utf8_bytes(suffix_offset))
+    }
+
+    /// Move to a Unicode scalar offset in the displayed preedit. Positions
+    /// within locked text resolve to the start of the editable suffix.
+    ///
+    /// # Errors
+    /// Returns an error off the session owner thread.
+    pub fn set_cursor_chars(&mut self, offset: usize) -> Result<EditResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        let locked = self.snapshot.preedit[..self.locked_text_utf8_bytes()]
+            .chars()
+            .count();
+        self.set_input_cursor(offset.saturating_sub(locked).min(self.input.len()))
+    }
+
+    fn set_input_cursor(&mut self, target: usize) -> Result<EditResult, YivacyError> {
+        let target =
+            i32::try_from(target).map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
         let cursor = i32::try_from(self.input.cursor())
             .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
         self.edit(Action::MoveCursor {
@@ -375,15 +428,11 @@ impl Session {
         snapshot
     }
 
-    fn publish_retained(
-        &mut self,
-        candidates_current: bool,
-        clear_refresh_cache: bool,
-    ) -> Arc<Snapshot> {
+    fn publish_retained(&mut self, clear_refresh_cache: bool) -> Arc<Snapshot> {
         if clear_refresh_cache {
             self.refresh_cache = None;
         }
-        self.candidates_current = candidates_current;
+        self.candidates_current = false;
         let (preedit, cursor_utf16) = preedit_and_cursor(&self.selection_history, &self.input);
         let status = derive_status(
             self.input.is_empty(),
@@ -450,10 +499,8 @@ impl Session {
         cancellation: Arc<AtomicBool>,
     ) -> Result<CandidateQuery, YivacyError> {
         self.ensure_owner_thread()?;
-        if let Some(previous) = self.refresh_cancellation.replace(Arc::clone(&cancellation)) {
-            previous.store(true, AtomicOrdering::Release);
-            self.engine.terminate_cancellable_rerank_for(&previous);
-        }
+        self.cancel_candidate_query();
+        self.refresh_cancellation = Arc::downgrade(&cancellation);
         Ok(CandidateQuery::new(
             self.engine.clone(),
             self.candidate_input(self.input.as_string(), &self.selection_history),
@@ -474,20 +521,15 @@ impl Session {
     ) -> Result<Option<Arc<Snapshot>>, YivacyError> {
         self.ensure_owner_thread()?;
         if result.cancellation.load(AtomicOrdering::Acquire)
+            || !self
+                .refresh_cancellation
+                .ptr_eq(&Arc::downgrade(&result.cancellation))
             || result.instance != self.instance
             || result.revision != self.revision
         {
             return Ok(None);
         }
-        // A finished query must permit a retry even if its post-commit fails,
-        // without clearing a newer token that replaced this one.
-        if self
-            .refresh_cancellation
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &result.cancellation))
-        {
-            self.refresh_cancellation = None;
-        }
+        self.refresh_cancellation = Weak::new();
         Ok(Some(self.publish_computation(result.computation, None)))
     }
 
@@ -509,7 +551,7 @@ impl Session {
                 if !self.candidates_current {
                     return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
                 }
-                self.commit_default_candidate(self.mode, "")
+                self.commit_default_candidate("")
             }
             Action::CommitText(text) => self.commit_literal_text(text, ""),
             other => self
@@ -602,7 +644,11 @@ impl Session {
         Ok(Some(self.publish_computation(result, None)))
     }
 
-    fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
+    /// Checks the calling thread before borrowing session-owned data.
+    ///
+    /// # Errors
+    /// Returns an error on a different thread.
+    pub fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
         if thread::current().id() != self.owner_thread {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
         }

@@ -75,12 +75,40 @@ fn is_direct_selection_auto_learnable(
 }
 
 impl Session {
+    /// Commit with current candidates, computing a stale batch directly into
+    /// the commit draft. Only an empty extension needs to display that batch.
+    ///
+    /// # Errors
+    /// Reports owner-thread, computation and commit errors.
+    pub fn commit_current(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
+        self.ensure_owner_thread()?;
+        if !self.composing_with_stale_candidates() {
+            return self.handle(Action::Commit);
+        }
+        let batch = self.compute_candidates_sync()?;
+        if self.mode.is_extension() && batch.candidates.is_empty() {
+            return Ok(self.publish_computation(batch, None));
+        }
+        if self.mode.is_selecting() {
+            let selector = batch
+                .learning
+                .mode_option(batch.candidates[0].id)
+                .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+            return self.apply_mode_option(selector);
+        }
+        let prepared = self.prepare_default(&batch.candidates, &batch.learning)?;
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.last_candidate_timings = batch.timings;
+        }
+        self.finish_commit(prepared, "")
+    }
+
     pub(super) fn commit_default_candidate(
         &mut self,
-        mode: CompositionMode,
         suffix: &str,
     ) -> Result<Arc<Snapshot>, YivacyError> {
-        if mode.is_selecting() {
+        if self.mode.is_selecting() {
             let Some(candidate) = self.snapshot.candidates.first() else {
                 return Ok(self.unchanged());
             };
@@ -89,11 +117,19 @@ impl Session {
         if self.input.is_empty() && self.selection_history.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
-        let snapshot = Arc::clone(&self.snapshot);
-        let candidate = if mode.is_extension() {
-            snapshot.candidates.first()
+        let prepared = self.prepare_default(&self.snapshot.candidates, &self.candidate_learning)?;
+        self.finish_commit(prepared, suffix)
+    }
+
+    fn prepare_default(
+        &self,
+        candidates: &[Candidate],
+        learning: &CandidateLearning,
+    ) -> Result<PreparedCommit, YivacyError> {
+        let candidate = if self.mode.is_extension() {
+            candidates.first()
         } else {
-            default_commit_candidate(&snapshot.candidates, self.input.len())
+            default_commit_candidate(candidates, self.input.len())
         };
         let selection = if let Some(candidate) = candidate {
             CommitSelection::Candidate(candidate)
@@ -102,7 +138,13 @@ impl Session {
         } else {
             CommitSelection::RawInput
         };
-        self.commit_selection(selection, suffix)
+        self.prepare_commit(
+            &self.input,
+            &self.selection_history,
+            selection,
+            candidates,
+            learning,
+        )
     }
 
     fn commit_mode_option(
@@ -474,6 +516,9 @@ impl Session {
                 sink.adjust_candidate_count(&code, &text, permanent, delta)?
             }
         }
+        // Results computed before the override must never replace the list.
+        // Keep the displayed IDs actionable until the host requests a refresh.
+        self.cancel_candidate_query();
         Ok(CandidateActionOutcome {
             code,
             text,

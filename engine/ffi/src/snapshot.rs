@@ -9,8 +9,10 @@ use crate::{
     YIVACY_SNAPSHOT_STATUS_IDLE, YIVACY_TEARDOWN_CANCEL_COMPOSITION,
     YIVACY_TEARDOWN_COMMIT_PREEDIT,
 };
+use std::cell::RefCell;
 use std::ffi::c_char;
 use std::ptr::null;
+use std::sync::Arc;
 use yivacy_engine::{CandidateAttribute, CandidateSource, Session, SnapshotStatus, TeardownPolicy};
 
 /// C-compatible projection of one candidate row.
@@ -60,7 +62,7 @@ pub struct YivacySnapshotView {
 pub struct YivacySnapshot {
     view: YivacySnapshotView,
     _strings: Box<[u8]>,
-    _candidates: Box<[YivacyCandidateView]>,
+    _candidates: Option<Arc<CandidateBlock>>,
 }
 
 // The zero-filled block includes a terminator for every string.
@@ -130,9 +132,86 @@ fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
     mask
 }
 
+// Only the owner thread accesses the cache. A snapshot can outlive the session.
+#[derive(Default)]
+pub(crate) struct CandidateCache(RefCell<Option<Arc<CandidateBlock>>>);
+
+struct CandidateBlock {
+    generation: u64,
+    rows: Box<[YivacyCandidateView]>,
+    _strings: Box<[u8]>,
+}
+
+// SAFETY: All non-null pointers in rows refer to this block's immutable,
+// fixed-address string allocation. No mutable access escapes construction.
+unsafe impl Send for CandidateBlock {}
+// SAFETY: Concurrent snapshots only read rows and their backing strings.
+unsafe impl Sync for CandidateBlock {}
+
+impl CandidateCache {
+    fn project(&self, snapshot: &yivacy_engine::Snapshot) -> Arc<CandidateBlock> {
+        let mut cached = self.0.borrow_mut();
+        if let Some(block) = cached
+            .as_ref()
+            .filter(|b| b.generation == snapshot.generation)
+        {
+            return Arc::clone(block);
+        }
+        let projected_candidates = &snapshot.candidates;
+        let mut total_bytes = 0;
+        for candidate in projected_candidates {
+            total_bytes += candidate.text.len() + 1 + candidate.code.len() + 1;
+            if let Some(annotation) = candidate.annotation.as_deref() {
+                total_bytes += annotation.len() + 1;
+            }
+        }
+        let mut strings = vec![0; total_bytes].into_boxed_slice();
+        let mut remaining = strings.as_mut();
+        let mut store = |value: &str| write_cstr(&mut remaining, value);
+        let candidates: Box<[YivacyCandidateView]> = projected_candidates
+            .iter()
+            .map(|candidate| YivacyCandidateView {
+                id: candidate.id,
+                text: store(&candidate.text),
+                code: store(&candidate.code),
+                annotation: candidate.annotation.as_deref().map_or(null(), &mut store),
+                consumed_code_len: candidate.consumed_code_len,
+                source: source_to_u32(candidate.source),
+                score_q16: candidate.score_q16,
+                attributes_mask: attributes_mask(&candidate.attributes),
+            })
+            .collect();
+        let block = Arc::new(CandidateBlock {
+            generation: snapshot.generation,
+            rows: candidates,
+            _strings: strings,
+        });
+        *cached = Some(Arc::clone(&block));
+        block
+    }
+}
+
 impl YivacySnapshot {
+    /// A portable update only displays current rows. An old batch can still
+    /// back a legacy snapshot while its replacement runs on another thread.
+    pub(crate) fn for_update(
+        session: &Session,
+        cache: &CandidateCache,
+        changed: bool,
+        include: bool,
+    ) -> Self {
+        let current = session.candidates_current();
+        let mut snapshot = Self::from_session(session, cache, changed, include && current);
+        if !current && snapshot.view.status != YIVACY_SNAPSHOT_STATUS_IDLE {
+            snapshot.view.status = YIVACY_SNAPSHOT_STATUS_COMPOSING;
+            snapshot.view.candidates_changed |= !session.snapshot().candidates.is_empty();
+        }
+        snapshot
+    }
+
     pub(crate) fn from_session(
         session: &Session,
+        cache: &CandidateCache,
         candidates_changed: bool,
         include_candidates: bool,
     ) -> Self {
@@ -143,10 +222,11 @@ impl YivacySnapshot {
         let candidates_current = session.candidates_current();
         let teardown_policy = session.teardown_policy();
         let committed = snapshot.committed.as_ref();
-        let projected_candidates = if include_candidates {
-            snapshot.candidates.as_slice()
+        let candidates = if snapshot.candidates.is_empty() {
+            cache.0.borrow_mut().take();
+            None
         } else {
-            &[]
+            include_candidates.then(|| cache.project(snapshot))
         };
         let mut total_bytes = snapshot.preedit.len() + 1;
         if let Some(code) = &raw_code {
@@ -154,12 +234,6 @@ impl YivacySnapshot {
         }
         if let Some(c) = committed {
             total_bytes += c.text.len() + 1;
-        }
-        for candidate in projected_candidates {
-            total_bytes += candidate.text.len() + 1 + candidate.code.len() + 1;
-            if let Some(annotation) = candidate.annotation.as_deref() {
-                total_bytes += annotation.len() + 1;
-            }
         }
         let mut strings = vec![0; total_bytes].into_boxed_slice();
         let mut remaining = strings.as_mut();
@@ -181,25 +255,6 @@ impl YivacySnapshot {
             },
         };
 
-        let candidates: Box<[YivacyCandidateView]> = projected_candidates
-            .iter()
-            .map(|candidate| YivacyCandidateView {
-                id: candidate.id,
-                text: store(&candidate.text),
-                code: store(&candidate.code),
-                annotation: candidate.annotation.as_deref().map_or(null(), &mut store),
-                consumed_code_len: candidate.consumed_code_len,
-                source: source_to_u32(candidate.source),
-                score_q16: candidate.score_q16,
-                attributes_mask: attributes_mask(&candidate.attributes),
-            })
-            .collect();
-        let candidates_ptr = if candidates.is_empty() {
-            null()
-        } else {
-            candidates.as_ptr()
-        };
-
         let view = YivacySnapshotView {
             preedit,
             raw_code,
@@ -211,8 +266,10 @@ impl YivacySnapshot {
             candidates_current,
             candidates_changed,
             teardown_policy: teardown_to_u32(teardown_policy),
-            candidates: candidates_ptr,
-            candidate_count: candidates.len(),
+            candidates: candidates
+                .as_ref()
+                .map_or(null(), |block| block.rows.as_ptr()),
+            candidate_count: candidates.as_ref().map_or(0, |block| block.rows.len()),
             committed: committed_view,
         };
 

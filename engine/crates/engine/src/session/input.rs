@@ -16,6 +16,10 @@ impl InputBuffer {
         self.symbols.iter().collect()
     }
 
+    pub(super) fn append_to(&self, text: &mut String) {
+        text.extend(&self.symbols);
+    }
+
     /// Returns the number of Unicode scalars in the code buffer.
     pub(super) fn len(&self) -> usize {
         self.symbols.len()
@@ -113,7 +117,7 @@ impl InputBuffer {
     }
 
     /// Moves the cursor by scalar boundaries and clamps it to the buffer.
-    fn move_cursor(&mut self, delta: i32) -> bool {
+    pub(super) fn move_cursor(&mut self, delta: i32) -> bool {
         let old = self.cursor;
         let next = (self.cursor as i64 + i64::from(delta)).clamp(0, self.symbols.len() as i64);
         self.cursor = next as usize;

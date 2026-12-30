@@ -133,8 +133,7 @@ impl Session {
         }
         self.committed_gram_context = next_gram;
         self.committed_reranker_context = next_reranker;
-        self.invalidate_composing_candidates();
-        Ok(())
+        self.defer_candidate_refresh()
     }
 
     /// Explicitly clears committed rolling model contexts and the cross-commit
@@ -147,15 +146,20 @@ impl Session {
         self.ensure_owner_thread()?;
         self.host_context_authoritative = false;
         self.clear_committed_contexts();
-        self.invalidate_composing_candidates();
-        Ok(())
+        self.defer_candidate_refresh()
     }
 
-    fn invalidate_composing_candidates(&mut self) {
+    /// Retire a displayed ranking without computing its replacement.
+    ///
+    /// # Errors
+    /// Returns an error off the session owner thread.
+    pub fn defer_candidate_refresh(&mut self) -> Result<(), YivacyError> {
+        self.ensure_owner_thread()?;
         if !self.input.is_empty() {
             self.input_changed();
             self.candidates_current = false;
         }
+        Ok(())
     }
 
     pub(super) fn clear_committed_contexts(&mut self) {

@@ -42,11 +42,14 @@ pub use prediction::{
 };
 #[cfg(feature = "engine")]
 pub use session::{
-    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession, YivacySessionOp,
+    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacyKeyEvent, YivacySession,
+    YivacySessionOp, YivacyStr, YivacyTokenPathView, YivacyTokenView, YivacyUpdate,
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run, yivacy_session_apply,
     yivacy_session_apply_query, yivacy_session_cancel_query, yivacy_session_candidate_action,
-    yivacy_session_candidate_token_path_json, yivacy_session_destroy, yivacy_session_new,
-    yivacy_session_prepare_query, yivacy_session_set_left_context, yivacy_session_snapshot,
+    yivacy_session_candidate_token_path, yivacy_session_candidate_token_path_json,
+    yivacy_session_destroy, yivacy_session_interrupt_preview, yivacy_session_new,
+    yivacy_session_prepare_query, yivacy_session_route_key, yivacy_session_set_left_context,
+    yivacy_session_snapshot, yivacy_session_update,
 };
 #[cfg(feature = "engine")]
 pub use snapshot::{
@@ -122,6 +125,21 @@ pub const YIVACY_SESSION_OP_COMMIT_CANDIDATE: u32 = 10;
 pub const YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED: u32 = 11;
 pub const YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO: u32 = 12;
 pub const YIVACY_SESSION_OP_BREAK_CONTEXT: u32 = 13;
+pub const YIVACY_SESSION_OP_COMMIT_CURRENT: u32 = 14;
+pub const YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR: u32 = 15;
+
+pub const YIVACY_INTERRUPT_RAW: u32 = 1;
+pub const YIVACY_INTERRUPT_FIRST: u32 = 2;
+pub const YIVACY_QUERY_SYNC: u32 = 0;
+pub const YIVACY_QUERY_ASYNC: u32 = 1;
+pub const YIVACY_KEY_BACKSPACE: u32 = 1114112;
+pub const YIVACY_KEY_DELETE: u32 = 1114113;
+pub const YIVACY_KEY_LEFT: u32 = 1114114;
+pub const YIVACY_KEY_RIGHT: u32 = 1114115;
+pub const YIVACY_KEY_HOME: u32 = 1114116;
+pub const YIVACY_KEY_END: u32 = 1114117;
+pub const YIVACY_KEY_ESCAPE: u32 = 1114118;
+pub const YIVACY_KEY_ENTER: u32 = 1114119;
 
 /// Candidate action accepted by `yivacy_session_candidate_action`.
 pub const YIVACY_CANDIDATE_ACTION_BLOCK: u32 = 0;

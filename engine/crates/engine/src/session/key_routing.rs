@@ -115,7 +115,112 @@ fn is_limit_error(error: &YivacyError) -> bool {
     )
 }
 
+/// Logical key-down after host shortcuts, modifiers and page navigation.
+#[derive(Clone, Copy, Debug)]
+pub enum LogicalKey {
+    Character(char),
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    Escape,
+    Enter,
+}
+
 impl Session {
+    /// Whether a passed-through character is available to host punctuation rules.
+    #[must_use]
+    pub fn allows_punctuation(&self, key: LogicalKey) -> bool {
+        !self.mode.is_extension()
+            && matches!(key, LogicalKey::Character(ch)
+            if !ch.is_control() && !ch.is_alphanumeric() && !ch.is_whitespace())
+    }
+
+    fn accepts_code_character(&self, ch: char) -> bool {
+        match ch {
+            'a'..='z' => true,
+            'A'..='Z' | '\'' => self.is_composing(),
+            '0'..='9' | '.' | '-' => self.mode.is_extension(),
+            _ => false,
+        }
+    }
+
+    /// Routes portable input through the physical router's commands.
+    /// Unmapped punctuation stays with the host, including its commit policy.
+    ///
+    /// # Errors
+    /// Reports owner-thread, edit or candidate computation failures.
+    pub fn route_logical_key(
+        &mut self,
+        key: LogicalKey,
+        viewport: Option<yivacy_rules::KeyCandidateViewport>,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        use ConfigKeyOutput as Output;
+        self.ensure_owner_thread()?;
+        let stroke = KeyStroke::default();
+        let identity = KeyIdentity::from(stroke);
+        let composing = self.is_composing();
+        let context = KeyRoutingContext {
+            viewport,
+            ..Default::default()
+        };
+        let output = match key {
+            LogicalKey::Character(' ') => Output::SelectCandidate,
+            LogicalKey::Character(ch) if self.accepts_code_character(ch) => {
+                return self.execute_edit(
+                    identity,
+                    Action::Key(KeyStroke::text(ch.to_ascii_lowercase())),
+                );
+            }
+            LogicalKey::Character(ch @ '0'..='9') if composing => {
+                let offset = if ch == '0' {
+                    9
+                } else {
+                    usize::from(ch as u8 - b'1')
+                };
+                // A stale page loses its offset, but its numbered-key range
+                // still limits selection. Other digits edit the code.
+                if context
+                    .viewport
+                    .as_ref()
+                    .is_none_or(|page| offset < usize::from(page.page_len))
+                {
+                    if self.composing_with_stale_candidates() {
+                        self.refresh_candidates()?;
+                    }
+                    if let Some(id) = self.candidate_id_at(&context, offset) {
+                        return self.select_routed_candidate(identity, id);
+                    }
+                }
+                return self.execute_edit(identity, Action::Key(KeyStroke::text(ch)));
+            }
+            LogicalKey::Character(_) => return Ok(self.pass_through(identity)),
+            LogicalKey::Backspace => Output::Backspace,
+            LogicalKey::Delete => Output::Delete,
+            LogicalKey::Left => Output::MoveCursor { delta: -1 },
+            LogicalKey::Right => Output::MoveCursor { delta: 1 },
+            LogicalKey::Home => Output::MoveCursor { delta: i32::MIN },
+            LogicalKey::End => Output::MoveCursor { delta: i32::MAX },
+            LogicalKey::Escape => Output::Cancel,
+            LogicalKey::Enter if composing => {
+                let result = self.commit_selection(CommitSelection::RawInput, "");
+                return self.finish_handle_on_limit(identity, result, |_| true);
+            }
+            LogicalKey::Enter => return Ok(self.pass_through(identity)),
+        };
+        let generation = self.snapshot.generation;
+        let mut decision = self.execute_key_down(0, output, stroke, &context)?;
+        // Selecting from an empty extension can consume the key after an inline
+        // refresh without producing a second edit. Publish the refreshed table.
+        if decision.snapshot.is_none() && generation != self.snapshot.generation {
+            decision.snapshot = Some(self.unchanged());
+            decision.candidates_changed = true;
+        }
+        Ok(decision)
+    }
+
     /// Evaluates one physical key event against key mappings and session state.
     ///
     /// A key that needs current candidates computes them inline, so the
@@ -158,7 +263,9 @@ impl Session {
         )
     }
 
-    fn composing_with_stale_candidates(&self) -> bool {
+    /// Whether the foreground composition needs a candidate query.
+    #[must_use]
+    pub fn composing_with_stale_candidates(&self) -> bool {
         self.is_composing() && !self.candidates_current
     }
 
@@ -168,12 +275,6 @@ impl Session {
         } else {
             None
         }
-    }
-
-    fn refresh_routing_candidates(&mut self) -> Result<(), YivacyError> {
-        let computation = self.compute_candidates_sync()?;
-        self.publish_computation(computation, None);
-        Ok(())
     }
 
     /// Returns whether routing `event` requires up-to-date candidates.
@@ -256,8 +357,19 @@ impl Session {
             return Ok(self.pass_through(identity));
         }
 
+        self.execute_key_down(mapping_index, output, stroke, context)
+    }
+
+    fn execute_key_down(
+        &mut self,
+        mapping_index: usize,
+        output: ConfigKeyOutput,
+        stroke: KeyStroke,
+        context: &KeyRoutingContext,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        let identity = KeyIdentity::from(stroke);
         if self.composing_with_stale_candidates() && output_requires_candidates(&output) {
-            self.refresh_routing_candidates()?;
+            self.refresh_candidates()?;
         }
         self.execute_key_output(
             mapping_index,
@@ -276,7 +388,7 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
         if self.key_up_needs_candidates(stroke, context) {
-            self.refresh_routing_candidates()?;
+            self.refresh_candidates()?;
         }
         let Some((mapping_index, output)) = self
             .key_state
@@ -513,7 +625,7 @@ impl Session {
         suffix: &str,
         candidates_changed_on_clear: bool,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.commit_default_candidate(self.mode, suffix);
+        let result = self.commit_default_candidate(suffix);
         self.finish_handle(identity, result, |snapshot| {
             snapshot.committed.is_some() || candidates_changed_on_clear
         })
@@ -539,6 +651,15 @@ impl Session {
         self.commit_default(identity, suffix, !before_candidates_empty)
     }
 
+    fn select_routed_candidate(
+        &mut self,
+        identity: KeyIdentity,
+        candidate_id: u32,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        let result = self.select_candidate_deferred(candidate_id);
+        self.finish_handle_on_limit(identity, result, |_| true)
+    }
+
     fn select_current_candidate(
         &mut self,
         context: &KeyRoutingContext,
@@ -552,8 +673,7 @@ impl Session {
             return self.or_consume_on_limit(identity, outcome);
         };
 
-        let result = self.select_candidate_deferred(candidate_id);
-        self.finish_handle_on_limit(identity, result, |_| true)
+        self.select_routed_candidate(identity, candidate_id)
     }
 
     fn select_candidate_at(
@@ -571,8 +691,7 @@ impl Session {
             let snapshot = Some(self.handle(Action::Cancel)?);
             return Ok(self.decision(identity, KeyDisposition::PassThrough, None, snapshot, true));
         };
-        let result = self.select_candidate_deferred(candidate_id);
-        self.finish_handle_on_limit(identity, result, |_| true)
+        self.select_routed_candidate(identity, candidate_id)
     }
 
     fn pass_key_to_host(
@@ -614,7 +733,9 @@ impl Session {
         viewport: &yivacy_rules::KeyCandidateViewport,
         offset: usize,
     ) -> Option<usize> {
-        (offset < usize::from(viewport.page_len)).then(|| viewport.page_start as usize + offset)
+        (offset < usize::from(viewport.page_len))
+            .then_some(viewport.page_start as usize)?
+            .checked_add(offset)
     }
 
     fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {

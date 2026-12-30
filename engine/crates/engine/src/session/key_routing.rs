@@ -1,7 +1,7 @@
 //! Key routing, tap-gesture tracking, and execution for [`Session`].
 
 use super::commit::CommitSelection;
-use super::{CompositionMode, Session};
+use super::{CompositionMode, EditResult, Session};
 use crate::candidates::first_selectable_candidate;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -187,9 +187,7 @@ impl Session {
                     .as_ref()
                     .is_none_or(|page| offset < usize::from(page.page_len))
                 {
-                    if self.composing_with_stale_candidates() {
-                        self.refresh_candidates()?;
-                    }
+                    self.refresh_if_stale()?;
                     if let Some(id) = self.candidate_id_at(&context, offset) {
                         return self.select_routed_candidate(identity, id);
                     }
@@ -206,7 +204,7 @@ impl Session {
             LogicalKey::Escape => Output::Cancel,
             LogicalKey::Enter if composing => {
                 let result = self.commit_selection(CommitSelection::RawInput, "");
-                return self.finish_handle_on_limit(identity, result, |_| true);
+                return self.finish_edit_on_limit(identity, result);
             }
             LogicalKey::Enter => return Ok(self.pass_through(identity)),
         };
@@ -369,7 +367,7 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
         if self.composing_with_stale_candidates() && output_requires_candidates(&output) {
-            self.refresh_candidates()?;
+            let _ = self.refresh_candidates()?;
         }
         self.execute_key_output(
             mapping_index,
@@ -388,7 +386,7 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
         if self.key_up_needs_candidates(stroke, context) {
-            self.refresh_candidates()?;
+            let _ = self.refresh_candidates()?;
         }
         let Some((mapping_index, output)) = self
             .key_state
@@ -482,14 +480,18 @@ impl Session {
             }
             ConfigKeyOutput::CommitText { text } => {
                 let was_composing = self.is_composing();
-                let result = self.handle(Action::CommitText(text));
-                self.finish_handle_on_limit(identity, result, |_| was_composing)
+                let result = self
+                    .handle(Action::CommitText(text))
+                    .map(|edit| edit.with_changed(was_composing));
+                self.finish_edit_on_limit(identity, result)
             }
             ConfigKeyOutput::Backspace => self.execute_edit(identity, Action::Backspace),
             ConfigKeyOutput::Delete => self.execute_edit(identity, Action::Delete),
             ConfigKeyOutput::Cancel => {
-                let result = self.handle(Action::Cancel);
-                self.finish_handle_on_limit(identity, result, |_| true)
+                let result = self
+                    .handle(Action::Cancel)
+                    .map(|edit| edit.with_changed(true));
+                self.finish_edit_on_limit(identity, result)
             }
             ConfigKeyOutput::Commit => {
                 let outcome = self.commit_active_with_suffix(context, "", identity);
@@ -517,7 +519,7 @@ impl Session {
                     KeyDisposition::Consume
                 };
                 let snapshot = if self.mode.is_extension() {
-                    Some(self.handle(Action::Cancel)?)
+                    Some(self.handle(Action::Cancel)?.snapshot)
                 } else {
                     None
                 };
@@ -542,16 +544,8 @@ impl Session {
         identity: KeyIdentity,
         action: Action,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let outcome = self.edit(action).map(|edited| {
-            self.decision(
-                identity,
-                KeyDisposition::Consume,
-                None,
-                Some(edited.snapshot),
-                edited.candidates_changed,
-            )
-        });
-        self.or_consume_on_limit(identity, outcome)
+        let result = self.edit(action);
+        self.finish_edit_on_limit(identity, result)
     }
 
     fn execute_mapped_text(
@@ -566,8 +560,10 @@ impl Session {
             } else {
                 text
             };
-            let result = self.handle(Action::CommitText(text));
-            self.finish_handle(identity, result, |_| false)
+            let result = self
+                .handle(Action::CommitText(text))
+                .map(|edit| edit.with_changed(false));
+            self.finish_edit(identity, result)
         } else {
             self.commit_active_with_suffix(context, &text, identity)
         }
@@ -591,31 +587,28 @@ impl Session {
         }
     }
 
-    fn finish_handle(
+    fn finish_edit(
         &mut self,
         identity: KeyIdentity,
-        result: Result<Arc<Snapshot>, YivacyError>,
-        candidates_changed: impl FnOnce(&Snapshot) -> bool,
+        result: Result<EditResult, YivacyError>,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        result.map(|snapshot| {
-            let changed = candidates_changed(&snapshot);
+        result.map(|edit| {
             self.decision(
                 identity,
                 KeyDisposition::Consume,
                 None,
-                Some(snapshot),
-                changed,
+                Some(edit.snapshot),
+                edit.candidates_changed,
             )
         })
     }
 
-    fn finish_handle_on_limit(
+    fn finish_edit_on_limit(
         &mut self,
         identity: KeyIdentity,
-        result: Result<Arc<Snapshot>, YivacyError>,
-        candidates_changed: impl FnOnce(&Snapshot) -> bool,
+        result: Result<EditResult, YivacyError>,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let outcome = self.finish_handle(identity, result, candidates_changed);
+        let outcome = self.finish_edit(identity, result);
         self.or_consume_on_limit(identity, outcome)
     }
 
@@ -625,10 +618,11 @@ impl Session {
         suffix: &str,
         candidates_changed_on_clear: bool,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.commit_default_candidate(suffix);
-        self.finish_handle(identity, result, |snapshot| {
-            snapshot.committed.is_some() || candidates_changed_on_clear
-        })
+        let result = self.commit_default_candidate(suffix).map(|edit| {
+            let changed = edit.snapshot.committed.is_some() || candidates_changed_on_clear;
+            edit.with_changed(changed)
+        });
+        self.finish_edit(identity, result)
     }
 
     fn commit_active_with_suffix(
@@ -642,10 +636,13 @@ impl Session {
             return Ok(self.decision(identity, KeyDisposition::Consume, None, None, false));
         }
         if let Some(candidate_id) = self.active_candidate(context) {
-            let result = self.commit_candidate_with_suffix(candidate_id, suffix);
-            return self.finish_handle(identity, result, |snapshot| {
-                snapshot.committed.is_some() || !before_candidates_empty
-            });
+            let result = self
+                .commit_candidate_with_suffix(candidate_id, suffix)
+                .map(|edit| {
+                    let changed = edit.snapshot.committed.is_some() || !before_candidates_empty;
+                    edit.with_changed(changed)
+                });
+            return self.finish_edit(identity, result);
         }
 
         self.commit_default(identity, suffix, !before_candidates_empty)
@@ -656,8 +653,10 @@ impl Session {
         identity: KeyIdentity,
         candidate_id: u32,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.select_candidate_deferred(candidate_id);
-        self.finish_handle_on_limit(identity, result, |_| true)
+        let result = self
+            .select_candidate_deferred(candidate_id)
+            .map(|edit| edit.with_changed(true));
+        self.finish_edit_on_limit(identity, result)
     }
 
     fn select_current_candidate(
@@ -688,7 +687,7 @@ impl Session {
         let Some(candidate_id) = candidate_id else {
             // Ends the composition without committing its raw code and lets the host
             // insert the digit itself: a numbered key is a selection intent, never text.
-            let snapshot = Some(self.handle(Action::Cancel)?);
+            let snapshot = Some(self.handle(Action::Cancel)?.snapshot);
             return Ok(self.decision(identity, KeyDisposition::PassThrough, None, snapshot, true));
         };
         self.select_routed_candidate(identity, candidate_id)
@@ -700,14 +699,14 @@ impl Session {
         stroke: KeyStroke,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let snapshot = if self.mode.is_extension() {
-            Some(self.handle(Action::Cancel)?)
+            Some(self.handle(Action::Cancel)?.snapshot)
         } else if self.is_composing() && is_text_key(stroke) {
             let selection = if self.input.is_empty() {
                 CommitSelection::SelectedText
             } else {
                 CommitSelection::RawInput
             };
-            Some(self.commit_selection(selection, "")?)
+            Some(self.commit_selection(selection, "")?.snapshot)
         } else {
             None
         };

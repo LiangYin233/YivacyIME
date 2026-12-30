@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_extensions::ExtensionResources;
-pub use yivacy_lm::NextPrediction;
 use yivacy_lm::{NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
 pub use yivacy_rules::{
@@ -283,30 +282,6 @@ impl Engine {
     {
         self.learning_sink = Some(sink);
         self
-    }
-
-    /// Predicts characters and learned words independently of the rerank gates.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::UnsupportedPack`] without either prediction source
-    /// and [`ErrorCode::Internal`] when neural inference fails.
-    pub fn predict_next(
-        &self,
-        left_context: &str,
-        max_candidates: usize,
-    ) -> Result<Vec<NextPrediction>, YivacyError> {
-        self.prediction_sources(true)
-            .predict_next(left_context, max_candidates)
-    }
-
-    pub(super) fn prediction_sources(
-        &self,
-        user_learning: bool,
-    ) -> yivacy_lm::NextPredictionSources<'_> {
-        yivacy_lm::NextPredictionSources {
-            reranker: self.reranker_model.as_deref().map(|model| &**model),
-            learning_sink: self.learning_sink.as_deref().filter(|_| user_learning),
-        }
     }
 
     pub(crate) fn terminate_cancellable_rerank_for(

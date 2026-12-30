@@ -560,12 +560,13 @@ fn spawn_workers<T>(
         .collect()
 }
 
-pub(crate) fn run_with_workers<R: Send>(
+pub(crate) fn run_with_workers<R: Send, S>(
     worker_engine_0: &Engine,
     shared_reranker: Option<(&RerankerBytes, &NeuralReranker)>,
     schedule: &[usize],
     worker_count: usize,
-    eval_one: impl Fn(&Engine, usize, &mut Vec<f64>) -> Result<R, String> + Sync,
+    initialize: impl Fn(&Engine) -> S + Sync,
+    eval_one: impl Fn(&Engine, &mut S, usize, &mut Vec<f64>) -> Result<R, String> + Sync,
 ) -> Result<(Vec<R>, Vec<f64>), String> {
     type WorkerOutput<T> = (Vec<(usize, T)>, Vec<f64>);
 
@@ -574,6 +575,7 @@ pub(crate) fn run_with_workers<R: Send>(
         let handles = spawn_workers(worker_count, &next_index, schedule.len(), |worker_id| {
             let next_index = &next_index;
             let eval_one = &eval_one;
+            let initialize = &initialize;
             std::thread::Builder::new().spawn_scoped(
                 scope,
                 move || -> Result<WorkerOutput<R>, String> {
@@ -585,6 +587,7 @@ pub(crate) fn run_with_workers<R: Send>(
                     } else {
                         worker_engine_0.clone()
                     };
+                    let mut state = initialize(&worker_engine);
                     let mut local_results = Vec::new();
                     let mut local_times = Vec::new();
                     loop {
@@ -592,7 +595,7 @@ pub(crate) fn run_with_workers<R: Send>(
                         let Some(&index) = schedule.get(slot) else {
                             break;
                         };
-                        let result = eval_one(&worker_engine, index, &mut local_times)?;
+                        let result = eval_one(&worker_engine, &mut state, index, &mut local_times)?;
                         local_results.push((index, result));
                     }
                     Ok((local_results, local_times))
@@ -898,27 +901,30 @@ fn replay_before(
                 continue;
             }
             ReplayStep::Reset => {
-                session.handle(Action::Reset)?;
+                let _ = session.handle(Action::Reset)?;
                 needs_refresh = false;
                 continue;
             }
             ReplayStep::Commit { expected } => {
                 if needs_refresh && !session.snapshot().preedit.is_empty() {
-                    session.refresh_candidates()?;
+                    let _ = session.refresh_candidates()?;
                     needs_refresh = false;
                 }
-                (Some(expected.clone()), session.handle(Action::Commit)?)
+                (
+                    Some(expected.clone()),
+                    session.handle(Action::Commit)?.snapshot,
+                )
             }
             ReplayStep::Literal { text } => {
                 needs_refresh = false;
                 (
                     Some(text.clone()),
-                    session.handle(Action::CommitText(text.clone()))?,
+                    session.handle(Action::CommitText(text.clone()))?.snapshot,
                 )
             }
             ReplayStep::Select { text, expected } => {
                 if needs_refresh && !session.snapshot().preedit.is_empty() {
-                    session.refresh_candidates()?;
+                    let _ = session.refresh_candidates()?;
                 }
                 let Some(candidate) = session
                     .snapshot()
@@ -934,7 +940,7 @@ fn replay_before(
                     });
                     break;
                 };
-                let snapshot = session.select_candidate_deferred(candidate.id)?;
+                let snapshot = session.select_candidate_deferred(candidate.id)?.snapshot;
                 needs_refresh = snapshot.status != SnapshotStatus::Idle;
                 (expected.clone(), snapshot)
             }
@@ -1213,7 +1219,7 @@ fn evaluate_single_case(
                 yivacy_engine::diagnostics::begin(&case.id, &case.code, &case.expected);
             }
             let start = Instant::now();
-            session.refresh_candidates()?;
+            let _ = session.refresh_candidates()?;
             let elapsed = start.elapsed();
             let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
             refresh_max_ms = refresh_max_ms.max(elapsed_ms);
@@ -1252,6 +1258,7 @@ fn evaluate_single_case(
         }
         let committed = session
             .handle(Action::Commit)?
+            .snapshot
             .committed
             .as_ref()
             .map(|commit| commit.text.clone());
@@ -1327,7 +1334,8 @@ fn evaluate_engine_with_workers(
             shared_reranker,
             &schedule,
             worker_count,
-            |worker_engine, index, local_times| {
+            |_| (),
+            |worker_engine, _, index, local_times| {
                 evaluate_single_case(
                     worker_engine,
                     &cases[index],

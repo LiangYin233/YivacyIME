@@ -16,7 +16,7 @@ pub(super) enum CandidateRefresh {
     Deferred,
 }
 
-/// Result of a foreground composition edit without candidate recomputation.
+/// Result of a foreground session operation.
 #[must_use]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditResult {
@@ -24,12 +24,30 @@ pub struct EditResult {
     pub candidates_changed: bool,
 }
 
+impl EditResult {
+    pub(super) fn new(snapshot: Arc<Snapshot>, candidates_changed: bool) -> Self {
+        Self {
+            snapshot,
+            candidates_changed,
+        }
+    }
+
+    pub(super) fn changed(snapshot: Arc<Snapshot>) -> Self {
+        Self::new(snapshot, true)
+    }
+
+    pub(super) fn with_changed(mut self, candidates_changed: bool) -> Self {
+        self.candidates_changed = candidates_changed;
+        self
+    }
+}
+
 impl Session {
     pub(super) fn apply_composition_edit(
         &mut self,
         action: Action,
         refresh: CandidateRefresh,
-    ) -> Result<(Arc<Snapshot>, bool), YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         // The caret is absent from CandidateInput. Keep both the projected
         // text and any pending query while moving within an active buffer.
         if let Action::MoveCursor { delta } = action
@@ -39,12 +57,14 @@ impl Session {
                 let locked = selected_utf16_len(&self.selection_history) as u32;
                 Arc::make_mut(&mut self.snapshot).cursor_utf16 = locked + self.input.cursor_utf16();
             }
-            return Ok((self.unchanged(), false));
+            return Ok(EditResult::new(self.unchanged(), false));
         }
 
         let was_mode = self.mode;
         let raw_input = self.input.as_string();
         let resets_session = matches!(&action, Action::Reset);
+        let cancels = matches!(&action, Action::Cancel | Action::Reset);
+        let had_candidates = !self.snapshot.candidates.is_empty();
         let (input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode = self.resolve_next_mode(&code, &raw_input, effective_history_len);
@@ -71,7 +91,7 @@ impl Session {
             && (refresh == CandidateRefresh::Deferred || self.candidates_current)
         {
             // Backspace at the start and delete at the end are no-ops.
-            return Ok((self.unchanged(), false));
+            return Ok(EditResult::new(self.unchanged(), false));
         } else if refresh == CandidateRefresh::Deferred && !next_mode.is_selecting() {
             if was_mode.is_selecting() {
                 // Leaving the menu for a provider mode: drop the menu labels
@@ -103,7 +123,7 @@ impl Session {
         }
         let snapshot = match plan {
             PlannedPublish::Computed(result) => {
-                return Ok((self.publish_computation(*result, None), true));
+                return Ok(self.publish_computation(*result, None));
             }
             PlannedPublish::Clear { candidates_current } => self.publish_cleared(ClearPublish {
                 next_candidate_id: None,
@@ -114,9 +134,12 @@ impl Session {
             }),
             PlannedPublish::Retain => self.publish_retained(clear_refresh_cache),
         };
-        let candidates_changed =
-            snapshot.preedit.is_empty() || extension_boundary_crossed || was_mode != next_mode;
-        Ok((snapshot, candidates_changed))
+        let candidates_changed = if cancels {
+            had_candidates
+        } else {
+            snapshot.preedit.is_empty() || extension_boundary_crossed || was_mode != next_mode
+        };
+        Ok(EditResult::new(snapshot, candidates_changed))
     }
 
     fn resolve_next_mode(

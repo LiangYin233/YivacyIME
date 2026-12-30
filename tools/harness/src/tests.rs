@@ -101,9 +101,15 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn parallel_workers_restore_fixture_order() {
-            let (results, _) =
-                run_with_workers(&eval_engine(), None, &[2, 0, 1], 2, |_, index, _| Ok(index))
-                    .unwrap();
+            let (results, _) = run_with_workers(
+                &eval_engine(),
+                None,
+                &[2, 0, 1],
+                2,
+                |_| (),
+                |_, _, index, _| Ok(index),
+            )
+            .unwrap();
             assert_eq!(results, [0, 1, 2]);
         }
 

@@ -130,18 +130,18 @@ macro_rules! yivacy_tests {
             assert_eq!(session.interrupt_preview(true).unwrap(), "nihao");
             assert_eq!(&before, session.snapshot());
             assert!(!session.candidates_current());
-            session.refresh_candidates().unwrap();
+            let _ = session.refresh_candidates().unwrap();
             let before = session.snapshot().clone();
             assert_eq!(session.interrupt_preview(false).unwrap(), "nihao");
             assert_eq!(session.interrupt_preview(true).unwrap(), before.candidates[0].text);
             assert_eq!(&before, session.snapshot());
             assert!(sink.take().is_empty());
-            let committed = session.commit_current().unwrap();
+            let committed = session.commit_current().unwrap().snapshot;
             assert_eq!(committed.generation, before.generation + 1);
             assert_eq!(sink.take().len(), 1);
             let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
             let generation = session.snapshot().generation;
-            let stale = session.commit_current().unwrap();
+            let stale = session.commit_current().unwrap().snapshot;
             assert_eq!(stale.generation, generation + 1);
             assert_eq!(stale.committed.as_ref().unwrap().text, committed.committed.as_ref().unwrap().text);
             assert_eq!(sink.take().len(), 1);
@@ -266,31 +266,31 @@ macro_rules! yivacy_tests {
             }
         }
         fn insert(session: &mut Session, text: &str) -> Arc<Snapshot> {
-            session.handle(Action::InsertText(text.to_owned())).unwrap()
+            session.handle(Action::InsertText(text.to_owned())).unwrap().snapshot
         }
         fn commit(session: &mut Session) -> Arc<Snapshot> {
-            session.handle(Action::Commit).unwrap()
+            session.handle(Action::Commit).unwrap().snapshot
         }
         fn commit_text(session: &mut Session, text: &str) -> Arc<Snapshot> {
-            session.handle(Action::CommitText(text.to_owned())).unwrap()
+            session.handle(Action::CommitText(text.to_owned())).unwrap().snapshot
         }
         fn cancel(session: &mut Session) -> Arc<Snapshot> {
-            session.handle(Action::Cancel).unwrap()
+            session.handle(Action::Cancel).unwrap().snapshot
         }
         fn reset(session: &mut Session) -> Arc<Snapshot> {
-            session.handle(Action::Reset).unwrap()
+            session.handle(Action::Reset).unwrap().snapshot
         }
         fn backspace(session: &mut Session) -> Arc<Snapshot> {
-            session.handle(Action::Backspace).unwrap()
+            session.handle(Action::Backspace).unwrap().snapshot
         }
         fn move_cursor(session: &mut Session, delta: i32) -> Arc<Snapshot> {
-            session.handle(Action::MoveCursor { delta }).unwrap()
+            session.handle(Action::MoveCursor { delta }).unwrap().snapshot
         }
         fn refresh(session: &mut Session) -> Arc<Snapshot> {
-            session.refresh_candidates().unwrap()
+            session.refresh_candidates().unwrap().snapshot
         }
         fn select(session: &mut Session, candidate_id: u32) -> Arc<Snapshot> {
-            session.commit_candidate(candidate_id).unwrap()
+            session.commit_candidate(candidate_id).unwrap().snapshot
         }
         fn apply_action(
             session: &mut Session,
@@ -435,7 +435,7 @@ macro_rules! yivacy_tests {
             );
             assert!(session.candidates_current());
             assert_eq!(session.snapshot().preedit, "nihao");
-            let partial = session.commit_candidate_with_suffix(ni_id, "").unwrap();
+            let partial = session.commit_candidate_with_suffix(ni_id, "").unwrap().snapshot;
             assert_eq!(partial.preedit, "你hao");
             assert!(!session.candidates_current());
             move_cursor(&mut session, -3);
@@ -443,7 +443,7 @@ macro_rules! yivacy_tests {
             let res = refresh(&mut session);
             let partial = session
                 .select_candidate_deferred(candidate_id(&res, "你"))
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(partial.preedit, "你hao");
             move_cursor(&mut session, -3);
             assert_eq!(backspace(&mut session).preedit, "nihao");
@@ -634,12 +634,12 @@ macro_rules! yivacy_tests {
             let res = insert(&mut session, "nihaoni");
             let partial = session
                 .select_candidate_deferred(candidate_id(&res, "你"))
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(partial.preedit, "你haoni");
             let refreshed = refresh(&mut session);
             let partial = session
                 .select_candidate_deferred(candidate_id(&refreshed, "好"))
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(partial.preedit, "你好ni");
             let restored = session.edit(Action::Backspace).unwrap();
             assert_eq!(restored.snapshot.preedit, "nihaoni");
@@ -757,6 +757,38 @@ macro_rules! yivacy_tests {
             assert!(!zero_context.has_learned_phrase("jiayi", "甲乙"));
             assert!(zero_context.score_q16("甲", "乙") > 0);
         }
+        #[test]
+        fn foreground_results_and_pending_queries_share_one_update_policy() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            assert!(session.prepare_pending_query().unwrap().is_none());
+            let edit = session.edit(Action::InsertText("nihaoni".into())).unwrap();
+            assert!(!edit.candidates_changed);
+            let query = session.prepare_pending_query().unwrap().unwrap();
+            let edit = session.edit(Action::MoveCursor { delta: -1 }).unwrap();
+            assert!(!edit.candidates_changed);
+            assert!(session.prepare_pending_query().unwrap().is_none());
+            let result = query.run().unwrap().unwrap();
+            let applied = session.apply_candidate_query(result).unwrap().unwrap();
+            assert!(applied.candidates_changed);
+            assert!(session.candidates_current());
+            assert!(!session.refresh_if_stale().unwrap());
+
+            let partial = session.select_candidate_deferred(candidate_id(&applied.snapshot, "你")).unwrap();
+            assert!(partial.candidates_changed);
+            assert_eq!(partial.snapshot.preedit, "你haoni");
+            assert!(!session.candidates_current());
+            let pending = session.prepare_pending_query().unwrap().unwrap();
+            assert!(session.refresh_if_stale().unwrap());
+            assert!(pending.run().unwrap().is_none());
+            assert!(session.prepare_pending_query().unwrap().is_none());
+
+            let cancelled = session.handle(Action::Cancel).unwrap();
+            assert!(cancelled.candidates_changed);
+            assert!(cancelled.snapshot.preedit.is_empty());
+            assert!(!session.handle(Action::Reset).unwrap().candidates_changed);
+        }
+
         #[test]
         fn deferred_query_cancellation_and_stale_revision_reject_stale_results() {
             let sink = Arc::new(RecordingSink::default());
@@ -937,12 +969,12 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session();
             insert(&mut session, "uu");
             session.break_context().unwrap();
-            let entered = session.commit_current().unwrap();
+            let entered = session.commit_current().unwrap().snapshot;
             assert_eq!(entered.preedit, "uusj");
             assert!(entered.committed.is_none());
-            session.handle(Action::Cancel).unwrap();
+            let _ = session.handle(Action::Cancel).unwrap();
             let _ = session.edit(Action::InsertText("uusz-".into())).unwrap();
-            let empty = session.commit_current().unwrap();
+            let empty = session.commit_current().unwrap().snapshot;
             assert!(empty.candidates.is_empty() && empty.committed.is_none());
             assert_eq!(empty.preedit, "uusz-");
             assert!(session.candidates_current());
@@ -998,7 +1030,7 @@ macro_rules! yivacy_tests {
             let menu = insert(&mut session, "uu");
             let with_punctuation = session
                 .commit_candidate_with_suffix(candidate_id(&menu, "数字"), "，")
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(
                 with_punctuation
                     .committed
@@ -1076,7 +1108,7 @@ macro_rules! yivacy_tests {
             assert_eq!(session.gram_context(), "");
             insert(&mut session, "nihao");
             let nihao_id = candidate_id(session.snapshot(), "你好");
-            session
+            let _ = session
                 .commit_candidate_with_suffix(nihao_id, "。")
                 .unwrap();
             assert_eq!(session.gram_context(), "");
@@ -1149,11 +1181,11 @@ macro_rules! yivacy_tests {
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            session.commit_candidate_with_suffix(id, "。").unwrap();
+            let _ = session.commit_candidate_with_suffix(id, "。").unwrap();
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            session.commit_candidate_with_suffix(id, "，").unwrap();
+            let _ = session.commit_candidate_with_suffix(id, "，").unwrap();
             assert_eq!(session.committed_reranker_context, "汉语，");
             let back = route(
                 &mut session,
@@ -1335,12 +1367,12 @@ macro_rules! yivacy_tests {
             };
 
             // Repeated refresh and backspace-retype preserve identical candidates and commit text.
-            let snap_a_refresh = session_a.refresh_candidates().unwrap();
+            let snap_a_refresh = session_a.refresh_candidates().unwrap().snapshot;
             assert_eq!(
                 projection(&snap_a_refresh.candidates),
                 projection(&snap_a1.candidates)
             );
-            session_a.handle(Action::Backspace).unwrap();
+            let _ = session_a.handle(Action::Backspace).unwrap();
             let snap_a_retype = insert(&mut session_a, "u");
             assert_eq!(
                 projection(&snap_a_retype.candidates),
@@ -1368,7 +1400,7 @@ macro_rules! yivacy_tests {
 
             // Context invalidation (Reset) clears and replaces the session cache.
             let weak_before_reset = Arc::downgrade(&session_a.char_logits_cache);
-            session_a.handle(Action::Reset).unwrap();
+            let _ = session_a.handle(Action::Reset).unwrap();
             assert!(weak_before_reset.upgrade().is_none());
             assert!(session_a.char_logits_cache.is_empty());
 
@@ -1678,7 +1710,7 @@ macro_rules! yivacy_tests {
                 .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
                 .unwrap();
             let result = query.run().unwrap().unwrap();
-            num_session.apply_candidate_query(result).unwrap().unwrap();
+            let _ = num_session.apply_candidate_query(result).unwrap().unwrap();
             let num_snap = num_session.snapshot();
             assert_eq!(num_snap.preedit, "uusz-100.5");
             assert_eq!(num_snap.candidates[0].text, "負壹佰點伍");
@@ -1881,7 +1913,7 @@ macro_rules! yivacy_tests {
                     .new_session()
                     .handle(Action::InsertText(code.into()))
                     .unwrap()
-                    .candidates
+                    .snapshot.candidates
                     .iter()
                     .find(|c| c.text == "行")
                     .unwrap()
@@ -2199,7 +2231,7 @@ macro_rules! yivacy_tests {
                 let make = || {
                     let mut session =
                         engine.new_session_with_key_mappings(vec![punctuation_mapping()]);
-                    let snapshot = session.handle(Action::InsertText(code.to_owned())).unwrap();
+                    let snapshot = session.handle(Action::InsertText(code.to_owned())).unwrap().snapshot;
                     let index = snapshot
                         .candidates
                         .iter()
@@ -2209,7 +2241,7 @@ macro_rules! yivacy_tests {
                 };
                 let (mut split, index) = make();
                 let id = split.snapshot().candidates[index].id;
-                split.select_candidate_deferred(id).unwrap();
+                let _ = split.select_candidate_deferred(id).unwrap();
                 assert!(sink.take().is_empty());
                 assert_eq!(refresh(&mut split).candidates[0].is_correction(), corrected);
                 let separate = route_comma(&mut split, None);
@@ -2249,7 +2281,7 @@ macro_rules! yivacy_tests {
             let typed = session
                 .handle(Action::Cancel)
                 .and_then(|_| session.handle(Action::InsertText("wo'jintian".into())))
-                .unwrap();
+                .unwrap().snapshot;
             let leading = typed
                 .candidates
                 .iter()
@@ -2336,7 +2368,7 @@ macro_rules! yivacy_tests {
 
             let partial = session
                 .select_candidate_deferred(candidate_id(&res, "你好"))
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(partial.preedit, "你好hanyu");
             assert_eq!(session.raw_code(), "nihaohanyu");
             assert_eq!(session.locked_text_utf8_bytes(), "你好".len());
@@ -2360,7 +2392,7 @@ macro_rules! yivacy_tests {
             assert_eq!(restored.snapshot.preedit, "nihaohanyu");
             assert_eq!(session.raw_code(), "nihaohanyu");
             assert_eq!(session.locked_text_utf8_bytes(), 0);
-            session.handle(Action::Cancel).unwrap();
+            let _ = session.handle(Action::Cancel).unwrap();
             let _ = session.edit(Action::InsertText("你😀a".into())).unwrap();
             let after_emoji = session.set_cursor_chars(2).unwrap();
             assert_eq!(after_emoji.snapshot.cursor_utf16, 3);
@@ -2475,18 +2507,18 @@ macro_rules! yivacy_tests {
                 Engine::open(EngineOpenOptions::with_dictionary_bytes(dict_bytes)).unwrap();
             assert_eq!(engine.dictionary_size(), 2);
             let mut session = engine.new_session();
-            let result = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let result = session.handle(Action::InsertText("nihao".into())).unwrap().snapshot;
             assert_eq!(result.candidates[0].text, "你好");
             assert_eq!(result.candidates[0].annotation, None);
-            session.handle(Action::Cancel).unwrap();
-            let annotated = session.handle(Action::InsertText("bisai".into())).unwrap();
+            let _ = session.handle(Action::Cancel).unwrap();
+            let annotated = session.handle(Action::InsertText("bisai".into())).unwrap().snapshot;
             assert_eq!(annotated.candidates[0].text, "鼻塞");
             assert_eq!(
                 annotated.candidates[0].annotation.as_deref(),
                 Some("鼻塞(sè)")
             );
-            session.handle(Action::Cancel).unwrap();
-            let num_res = session.handle(Action::InsertText("uusz1".into())).unwrap();
+            let _ = session.handle(Action::Cancel).unwrap();
+            let num_res = session.handle(Action::InsertText("uusz1".into())).unwrap().snapshot;
             assert!(num_res.candidates.iter().any(|c| c.text == "壹"));
         }
         #[test]
@@ -2506,12 +2538,12 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session();
             let typed = session
                 .handle(Action::InsertText("tangzhuangma".into()))
-                .unwrap();
+                .unwrap().snapshot;
             assert_eq!(typed.candidates[0].text, "唐装吗");
             assert!(!typed.candidates[0]
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::Correction));
-            let committed = session.handle(Action::Commit).unwrap();
+            let committed = session.handle(Action::Commit).unwrap().snapshot;
             let result = committed
                 .committed
                 .as_ref()

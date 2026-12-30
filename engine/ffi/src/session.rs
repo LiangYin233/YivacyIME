@@ -17,8 +17,6 @@ use crate::{
     YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES, clear_out, ffi_boxed_out, ffi_guard, required_utf8_str,
 };
 use std::ffi::c_char;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use yivacy_engine::{
     Action, CandidateAction, CandidateQuery, CandidateQueryResult, ErrorCode, KeyStroke,
     LeftContext, Session, SessionCapabilities, YivacyError,
@@ -31,12 +29,6 @@ pub struct YivacySession {
     tokens: Vec<YivacyTokenView>,
     readings: Vec<YivacyStr>,
     preview: String,
-}
-
-impl Drop for YivacySession {
-    fn drop(&mut self) {
-        self.inner.cancel_candidate_query();
-    }
 }
 
 /// Opaque handle owning an isolated off-thread [`CandidateQuery`].
@@ -101,34 +93,20 @@ pub struct YivacyUpdate {
 }
 
 impl YivacySession {
-    fn project(&self, changed: bool, include: bool) -> YivacySnapshot {
-        YivacySnapshot::from_session(&self.inner, &self.cache, changed, include)
-    }
-
-    fn prepare_query(&mut self) -> Result<YivacyCandidateQuery, YivacyError> {
-        let inner = self
-            .inner
-            .prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-        Ok(YivacyCandidateQuery { inner })
-    }
-
     fn update(
         &mut self,
         mut changed: bool,
         include: bool,
         asynchronous: bool,
     ) -> Result<YivacyUpdate, YivacyError> {
-        let mut query = None;
-        if self.inner.composing_with_stale_candidates() {
-            if asynchronous {
-                if !self.inner.candidate_query_pending() {
-                    query = Some(Box::new(self.prepare_query()?));
-                }
-            } else {
-                self.inner.refresh_candidates()?;
-                changed = true;
-            }
-        }
+        let query = if asynchronous {
+            self.inner
+                .prepare_pending_query()?
+                .map(|inner| Box::new(YivacyCandidateQuery { inner }))
+        } else {
+            changed |= self.inner.refresh_if_stale()?;
+            None
+        };
         let snapshot = YivacySnapshot::for_update(&self.inner, &self.cache, changed, include);
         Ok(YivacyUpdate {
             snapshot: Box::into_raw(Box::new(snapshot)),
@@ -248,7 +226,8 @@ fn asynchronous(mode: u32) -> Result<bool, YivacyError> {
 /// Applies an operation and resolves any necessary query inline or returns it.
 ///
 /// # Safety
-/// Same inputs as yivacy_session_apply, with disjoint writable output.
+/// Supply a live session, a readable operation (including any required UTF-8
+/// text), and a disjoint writable output.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yivacy_session_update(
     session: *mut YivacySession,
@@ -332,7 +311,7 @@ pub unsafe extern "C" fn yivacy_session_route_key(
     }
 }
 
-/// Tagged foreground operation passed to [`yivacy_session_apply`].
+/// Tagged foreground operation passed to [`yivacy_session_update`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct YivacySessionOp {
@@ -367,80 +346,63 @@ unsafe fn apply_session_op(
     session: &mut Session,
     op: &YivacySessionOp,
 ) -> Result<bool, YivacyError> {
-    let action = match op.kind {
+    let result = match op.kind {
         YIVACY_SESSION_OP_EDIT_CHAR => {
             let scalar = u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?;
-            Action::Key(KeyStroke::text(
+            session.edit(Action::Key(KeyStroke::text(
                 char::from_u32(scalar).ok_or(INVALID_INPUT)?,
-            ))
+            )))
         }
         YIVACY_SESSION_OP_EDIT_INSERT_TEXT | YIVACY_SESSION_OP_COMMIT_TEXT => {
             // SAFETY: Both text operations require a valid string.
             let text = unsafe { required_utf8_str(op.text) }?.to_owned();
             if op.kind == YIVACY_SESSION_OP_COMMIT_TEXT {
-                session.handle(Action::CommitText(text))?;
-                return Ok(true);
+                session.handle(Action::CommitText(text))
+            } else {
+                session.edit(Action::InsertText(text))
             }
-            Action::InsertText(text)
         }
-        YIVACY_SESSION_OP_EDIT_BACKSPACE => Action::Backspace,
-        YIVACY_SESSION_OP_EDIT_DELETE => Action::Delete,
-        YIVACY_SESSION_OP_EDIT_MOVE_CURSOR => Action::MoveCursor {
+        YIVACY_SESSION_OP_EDIT_BACKSPACE => session.edit(Action::Backspace),
+        YIVACY_SESSION_OP_EDIT_DELETE => session.edit(Action::Delete),
+        YIVACY_SESSION_OP_EDIT_MOVE_CURSOR => session.edit(Action::MoveCursor {
             delta: i32::try_from(op.arg).map_err(|_| INVALID_INPUT)?,
-        },
+        }),
         YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO
         | crate::YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR => {
             if op.arg < 0 {
                 return Err(INVALID_INPUT);
             }
             let offset = usize::try_from(op.arg).unwrap_or(usize::MAX);
-            let edit = if op.kind == YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO {
-                session.set_cursor_utf8_bytes(offset)?
+            if op.kind == YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO {
+                session.set_cursor_utf8_bytes(offset)
             } else {
-                session.set_cursor_chars(offset)?
-            };
-            return Ok(edit.candidates_changed);
+                session.set_cursor_chars(offset)
+            }
         }
         YIVACY_SESSION_OP_BREAK_CONTEXT => {
             session.break_context()?;
             return Ok(false);
         }
-        YIVACY_SESSION_OP_CANCEL | YIVACY_SESSION_OP_RESET => {
-            let had_candidates = !session.snapshot().candidates.is_empty();
-            let action = if op.kind == YIVACY_SESSION_OP_CANCEL {
-                Action::Cancel
-            } else {
-                Action::Reset
-            };
-            session.handle(action)?;
-            return Ok(had_candidates);
-        }
-        YIVACY_SESSION_OP_REFRESH_CANDIDATES => {
-            session.refresh_candidates()?;
-            return Ok(true);
-        }
-        crate::YIVACY_SESSION_OP_COMMIT_CURRENT => {
-            let generation = session.snapshot().generation;
-            return Ok(session.commit_current()?.generation != generation);
-        }
-        YIVACY_SESSION_OP_COMMIT => {
-            session.handle(Action::Commit)?;
-            return Ok(true);
-        }
+        YIVACY_SESSION_OP_CANCEL => session.handle(Action::Cancel),
+        YIVACY_SESSION_OP_RESET => session.handle(Action::Reset),
+        YIVACY_SESSION_OP_REFRESH_CANDIDATES => session.refresh_candidates(),
+        crate::YIVACY_SESSION_OP_COMMIT_CURRENT => session.commit_current(),
+        YIVACY_SESSION_OP_COMMIT => session.handle(Action::Commit),
         YIVACY_SESSION_OP_COMMIT_CANDIDATE => {
-            let candidate_id = u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?;
-            session.commit_candidate(candidate_id)?;
-            return Ok(true);
+            session.commit_candidate(u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?)
         }
         YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED => {
-            let candidate_id = u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?;
-            // Partial selection clears the previous list without committing text.
-            let generation = session.snapshot().generation;
-            return Ok(session.select_candidate_deferred(candidate_id)?.generation != generation);
+            session.select_candidate_deferred(u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?)
         }
         _ => return Err(INVALID_INPUT),
     };
-    Ok(session.edit(action)?.candidates_changed)
+    // Explicit commit opcodes historically report a replacement even for
+    // an empty extension result. Keep that projection flag at the ABI boundary.
+    Ok(result?.candidates_changed
+        || matches!(
+            op.kind,
+            YIVACY_SESSION_OP_COMMIT | YIVACY_SESSION_OP_COMMIT_CANDIDATE
+        ))
 }
 
 /// Opens a new session pinned to the calling thread.
@@ -540,97 +502,6 @@ pub unsafe extern "C" fn yivacy_session_set_left_context(
     })
 }
 
-/// Serializes the decoded `LearningToken` path for `candidate_id` as UTF-8 JSON
-/// into `out_json`, or sets `*out_json = NULL` when no token path exists for
-/// that candidate.
-///
-/// # Safety
-///
-/// `session` must be valid on its creator thread, and `out_json` must be
-/// non-null and writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_candidate_token_path_json(
-    session: *const YivacySession,
-    candidate_id: u32,
-    out_json: *mut *mut YivacyBuffer,
-) -> u32 {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(INVALID_INPUT);
-        }
-        // SAFETY: `out_json` is non-null and writable per contract.
-        unsafe { out_json.write(std::ptr::null_mut()) };
-        // SAFETY: Non-null session is readable for this call.
-        let session = unsafe { session.as_ref() }.ok_or(INVALID_HANDLE)?;
-        session.inner.ensure_owner_thread()?;
-        let Some(tokens) = session.inner.candidate_token_path(candidate_id) else {
-            return Ok(());
-        };
-        let bytes =
-            serde_json::to_vec(tokens).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        // SAFETY: `out_json` remains valid and writable per contract.
-        unsafe { out_json.write(Box::into_raw(Box::new(make_utf8_buffer(bytes)))) };
-        Ok(())
-    })
-}
-
-/// Projects the current session state into a new [`YivacySnapshot`].
-///
-/// Pass `flags = YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES` to skip copying the
-/// candidate list when only preedit/cursor/status metadata is needed.
-///
-/// # Safety
-///
-/// `session` must be valid, and `out_snapshot` must be a valid writable pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_snapshot(
-    session: *const YivacySession,
-    flags: u32,
-    out_snapshot: *mut *mut YivacySnapshot,
-) -> u32 {
-    // SAFETY: `out_snapshot` is checked by `ffi_boxed_out`; `session` is validated below.
-    unsafe {
-        ffi_boxed_out(out_snapshot, || {
-            let session = session.as_ref().ok_or(INVALID_HANDLE)?;
-            session.inner.ensure_owner_thread()?;
-            let include_candidates = parse_snapshot_flags(flags)?;
-            Ok(session.project(false, include_candidates))
-        })
-    }
-}
-
-/// Applies one foreground [`YivacySessionOp`] to `session` and optionally writes
-/// the resulting [`YivacySnapshot`] into `out_snapshot`.
-///
-/// # Safety
-///
-/// A non-null `session` must be valid on its creator thread. A non-null `op`
-/// must point to a valid [`YivacySessionOp`]. `out_snapshot` must be null or writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_apply(
-    session: *mut YivacySession,
-    op: *const YivacySessionOp,
-    out_snapshot: *mut *mut YivacySnapshot,
-) -> u32 {
-    ffi_guard(|| {
-        // SAFETY: Caller guarantees `out_snapshot` is null or writable.
-        unsafe { clear_out(out_snapshot) };
-        // SAFETY: Non-null session is uniquely borrowed for this call.
-        let session = unsafe { session.as_mut() }.ok_or(INVALID_HANDLE)?;
-        // SAFETY: Non-null op is readable for this call.
-        let op = unsafe { op.as_ref() }.ok_or(INVALID_INPUT)?;
-        let include_candidates = parse_snapshot_flags(op.flags)?;
-        // SAFETY: Forwarded from caller preconditions on `op.text`.
-        let changed = unsafe { apply_session_op(&mut session.inner, op) }?;
-        if !out_snapshot.is_null() {
-            let projected = session.project(changed, include_candidates);
-            // SAFETY: `out_snapshot` is non-null and writable per caller contract.
-            unsafe { out_snapshot.write(Box::into_raw(Box::new(projected))) };
-        }
-        Ok(())
-    })
-}
-
 /// Applies one candidate action (`YIVACY_CANDIDATE_ACTION_*`) to `candidate_id`.
 ///
 /// `delta` is used only when `action == YIVACY_CANDIDATE_ACTION_ADJUST_COUNT`.
@@ -662,42 +533,6 @@ pub unsafe extern "C" fn yivacy_session_candidate_action(
             // SAFETY: `out_result_json` is non-null and writable per contract.
             unsafe { out_result_json.write(Box::into_raw(Box::new(make_utf8_buffer(bytes)))) };
         }
-        Ok(())
-    })
-}
-
-/// Captures the current revision into a cancellable off-thread candidate query.
-///
-/// # Safety
-///
-/// `session` must be valid on its creator thread; `out_query` must be a valid
-/// writable pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_prepare_query(
-    session: *mut YivacySession,
-    out_query: *mut *mut YivacyCandidateQuery,
-) -> u32 {
-    // SAFETY: `out_query` is checked by `ffi_boxed_out`; `session` is validated below.
-    unsafe {
-        ffi_boxed_out(out_query, || {
-            let session = session.as_mut().ok_or(INVALID_HANDLE)?;
-            session.prepare_query()
-        })
-    }
-}
-
-/// Signals cancellation on any active candidate query prepared by `session`.
-///
-/// # Safety
-///
-/// `session` must be null or a valid pointer returned by [`yivacy_session_new`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_cancel_query(session: *mut YivacySession) -> u32 {
-    ffi_guard(|| {
-        // SAFETY: Non-null session is uniquely borrowed for this call.
-        let session = unsafe { session.as_mut() }.ok_or(INVALID_HANDLE)?;
-        session.inner.ensure_owner_thread()?;
-        session.inner.cancel_candidate_query();
         Ok(())
     })
 }
@@ -736,7 +571,7 @@ crate::ffi_destroy!(
     ///
     /// # Safety
     ///
-    /// `handle` must be null or a unique pointer returned by [`yivacy_session_prepare_query`]
+    /// `handle` must be null or a unique query returned in a [`YivacyUpdate`]
     /// that has not been passed to [`yivacy_query_run`].
     yivacy_query_destroy(YivacyCandidateQuery)
 );
@@ -768,15 +603,20 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
         // SAFETY: A non-null session is uniquely borrowed.
         let session = unsafe { session.as_mut() }.ok_or(INVALID_HANDLE)?;
         let result = result.ok_or(INVALID_INPUT)?;
-        if session.inner.apply_candidate_query(result.inner)?.is_none() {
+        let Some(edit) = session.inner.apply_candidate_query(result.inner)? else {
             return Ok(());
-        }
+        };
         if !out_applied.is_null() {
             // SAFETY: `out_applied` is valid and writable.
             unsafe { out_applied.write(true) };
         }
         if !out_snapshot.is_null() {
-            let projected = session.project(true, true);
+            let projected = YivacySnapshot::for_update(
+                &session.inner,
+                &session.cache,
+                edit.candidates_changed,
+                true,
+            );
             // SAFETY: `out_snapshot` is non-null and writable per caller contract.
             unsafe { out_snapshot.write(Box::into_raw(Box::new(projected))) };
         }

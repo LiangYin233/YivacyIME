@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use yivacy_engine::{ContextScoreSnapshot, Engine, is_valid_entry_text, valid_entry_code};
+use yivacy_engine::{ContextScoreSnapshot, Engine, Session, is_valid_entry_text, valid_entry_code};
 use yivacy_host::files::RerankerFilePaths;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -157,10 +157,15 @@ pub fn evaluate_prediction_file(
             shared_reranker,
             &schedule,
             worker_count,
-            |worker_reranker, index, local_times| {
+            |worker| reranker_engine.is_some().then(|| worker.new_session()),
+            |worker_reranker, neural_session, index, local_times| {
                 let reranker_ref = reranker_engine.is_some().then_some(worker_reranker);
-                let (result, elapsed_ms) =
-                    run_single_prediction_case(&base_engine, reranker_ref, &cases[index])?;
+                let (result, elapsed_ms) = run_single_prediction_case(
+                    &base_engine,
+                    reranker_ref,
+                    neural_session.as_ref(),
+                    &cases[index],
+                )?;
                 local_times.push(elapsed_ms);
                 Ok(result)
             },
@@ -178,20 +183,29 @@ pub fn evaluate_prediction_file(
 fn run_single_prediction_case(
     base_engine: &Engine,
     reranker_engine: Option<&Engine>,
+    neural_session: Option<&Session>,
     case: &PredictionCase,
 ) -> Result<(PredictionCaseResult, f64), String> {
-    let engine = match case.mode {
-        PredictionMode::Neural => reranker_engine
-            .ok_or_else(|| "prediction fixture requires a reranker".to_owned())?
-            .clone(),
-        PredictionMode::Learned => engine_for_case(base_engine, &case.learning_events),
-        PredictionMode::Fusion => engine_for_case(
-            reranker_engine.ok_or_else(|| "prediction fixture requires a reranker".to_owned())?,
-            &case.learning_events,
-        ),
+    // Neural cases share a thread-owned session. Personalized cases require
+    // their own learning overlay, built outside the prediction timer as before.
+    let owned;
+    let session = match case.mode {
+        PredictionMode::Neural => {
+            neural_session.ok_or_else(|| "prediction fixture requires a reranker".to_owned())?
+        }
+        PredictionMode::Learned | PredictionMode::Fusion => {
+            let engine = if case.mode == PredictionMode::Fusion {
+                reranker_engine
+                    .ok_or_else(|| "prediction fixture requires a reranker".to_owned())?
+            } else {
+                base_engine
+            };
+            owned = engine_for_case(engine, &case.learning_events).new_session();
+            &owned
+        }
     };
     let start = Instant::now();
-    let predictions = engine
+    let predictions = session
         .predict_next(&case.left_context, case.top_k)
         .map_err(|error| format!("prediction for {}: {error}", case.id))?;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -227,8 +241,14 @@ fn run_prediction_cases(
 ) -> Result<(Vec<PredictionCaseResult>, Vec<f64>), Box<dyn std::error::Error>> {
     let mut results = Vec::with_capacity(cases.len());
     let mut times = Vec::with_capacity(cases.len());
+    let neural_session = reranker_engine.map(Engine::new_session);
     for case in cases {
-        let (result, elapsed_ms) = run_single_prediction_case(base_engine, reranker_engine, case)?;
+        let (result, elapsed_ms) = run_single_prediction_case(
+            base_engine,
+            reranker_engine,
+            neural_session.as_ref(),
+            case,
+        )?;
         times.push(elapsed_ms);
         results.push(result);
     }

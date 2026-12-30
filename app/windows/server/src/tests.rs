@@ -464,7 +464,7 @@ macro_rules! yivacy_tests {
                 .apply_candidate_query(completed.result.unwrap().unwrap())
                 .unwrap()
                 .unwrap();
-            assert_eq!(applied.candidates[0].text, "你好");
+            assert_eq!(applied.snapshot.candidates[0].text, "你好");
             assert!(worker.take_completed().is_none());
             worker.shutdown();
         }

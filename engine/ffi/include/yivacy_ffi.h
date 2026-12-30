@@ -42,7 +42,7 @@ enum {
 };
 
 /* Snapshot projection flags accepted by YivacySessionOp::flags and
- * yivacy_session_snapshot. */
+ * yivacy_session_update. */
 enum {
     YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES = 1u << 0
 };
@@ -93,7 +93,7 @@ enum {
     YIVACY_SESSION_CAP_ALL = 7u
 };
 
-/* Foreground operation kind accepted by yivacy_session_apply. */
+/* Foreground operation kind accepted by yivacy_session_update. */
 enum {
     YIVACY_SESSION_OP_EDIT_CHAR = 0u,                 /* arg = unicode_scalar */
     YIVACY_SESSION_OP_EDIT_INSERT_TEXT = 1u,          /* text = UTF-8 */
@@ -391,12 +391,6 @@ uint32_t yivacy_engine_open(
 size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);
 void yivacy_engine_destroy(YivacyEngine *engine);
 
-uint32_t yivacy_engine_predict_next(
-    const YivacyEngine *engine,
-    const char *left_context,
-    size_t top_k,
-    YivacyPrediction **out_prediction
-);
 const YivacyPredictionListView *yivacy_prediction_view(const YivacyPrediction *prediction);
 void yivacy_prediction_destroy(YivacyPrediction *prediction);
 
@@ -435,7 +429,7 @@ uint32_t yivacy_session_interrupt_preview(
  * Stale rows are omitted and composition remains visible. A null query means no new work: a cursor move
  * can retain an outstanding query. Render any returned snapshot.
  * Release or transfer both handles before reusing the output slot.
- * REFRESH_CANDIDATES follows mode in update (always synchronous in apply).
+ * REFRESH_CANDIDATES follows mode.
  * No snapshot for unchanged pass-through or idle BREAK_CONTEXT/refresh. Enter commits
  * displayed preedit, space selects, digits 1..9,0 select positions 1..10
  * outside extensions. A digit without a matching row edits the composition.
@@ -447,24 +441,6 @@ uint32_t yivacy_session_route_key(
     YivacySession *session, const YivacyKeyEvent *event, uint32_t mode, YivacyUpdate *out
 );
 
-uint32_t yivacy_session_candidate_token_path_json(
-    const YivacySession *session,
-    uint32_t candidate_id,
-    YivacyBuffer **out_json
-);
-uint32_t yivacy_session_snapshot(
-    const YivacySession *session,
-    uint32_t flags,
-    YivacySnapshot **out_snapshot
-);
-/* EDIT operations can leave previous candidates visible but stale. Check
- * candidates_current before selecting. Use REFRESH_CANDIDATES or the query
- * pipeline to recompute. Pass NULL for out_snapshot to skip projection. */
-uint32_t yivacy_session_apply(
-    YivacySession *session,
-    const YivacySessionOp *op,
-    YivacySnapshot **out_snapshot
-);
 /* Applies YIVACY_CANDIDATE_ACTION_* (`delta` used for ADJUST_COUNT).
  * Optional `out_result_json` receives `{"code","text","deleted_entries"}`. */
 uint32_t yivacy_session_candidate_action(
@@ -475,15 +451,9 @@ uint32_t yivacy_session_candidate_action(
     YivacyBuffer **out_result_json
 );
 
-/* Prepare, cancel and apply on the session's creator thread. Only run may
- * execute on a worker. Cancellation does not transfer handle ownership. */
-uint32_t yivacy_session_prepare_query(
-    YivacySession *session,
-    YivacyCandidateQuery **out_query
-);
-uint32_t yivacy_session_cancel_query(YivacySession *session);
-/* Consumes query even on error. Cancellation returns OK with *out_result
- * set to NULL. Destroy only queries never passed to run. */
+/* Queries are returned by session_update/route_key. Only run may execute
+ * on a worker; publish results on the session's creator thread. An edit,
+ * reset or session destruction can cancel work without taking handle ownership. */
 uint32_t yivacy_query_run(
     YivacyCandidateQuery *query,
     YivacyCandidateQueryResult **out_result

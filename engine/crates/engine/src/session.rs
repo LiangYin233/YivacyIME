@@ -96,6 +96,12 @@ pub struct Session {
     snapshot: Arc<Snapshot>,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancel_candidate_query();
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PartialSelection {
     canonical_text: String,
@@ -272,9 +278,15 @@ impl Session {
         if !self.capabilities.prediction {
             return Ok(Vec::new());
         }
-        self.engine
-            .prediction_sources(self.capabilities.learning)
-            .predict_next(text, limit)
+        yivacy_lm::NextPredictionSources {
+            reranker: self.engine.reranker_model.as_deref().map(|model| &**model),
+            learning_sink: self
+                .engine
+                .learning_sink
+                .as_deref()
+                .filter(|_| self.capabilities.learning),
+        }
+        .predict_next(text, limit)
     }
 
     fn is_composing(&self) -> bool {
@@ -445,7 +457,7 @@ impl Session {
         &mut self,
         computation: CandidateComputation,
         status: Option<SnapshotStatus>,
-    ) -> Arc<Snapshot> {
+    ) -> EditResult {
         let status = status.unwrap_or_else(|| {
             derive_status(
                 self.input.is_empty(),
@@ -476,7 +488,7 @@ impl Session {
             }
         ));
         self.snapshot = Arc::clone(&snapshot);
-        snapshot
+        EditResult::changed(snapshot)
     }
 
     fn publish_cleared(&mut self, options: ClearPublish) -> Arc<Snapshot> {
@@ -599,6 +611,21 @@ impl Session {
         ))
     }
 
+    /// Starts background work only when the composition needs a query and none
+    /// is already pending.
+    ///
+    /// # Errors
+    /// Returns an error off the session owner thread.
+    pub fn prepare_pending_query(&mut self) -> Result<Option<CandidateQuery>, YivacyError> {
+        self.ensure_owner_thread()?;
+        if self.composing_with_stale_candidates() && !self.candidate_query_pending() {
+            return self
+                .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     /// Publishes a completed candidate query if its cancellation token and revision still match.
     ///
     /// # Errors
@@ -607,7 +634,7 @@ impl Session {
     pub fn apply_candidate_query(
         &mut self,
         result: CandidateQueryResult,
-    ) -> Result<Option<Arc<Snapshot>>, YivacyError> {
+    ) -> Result<Option<EditResult>, YivacyError> {
         self.ensure_owner_thread()?;
         if result.cancellation.load(AtomicOrdering::Acquire)
             || !self
@@ -628,14 +655,14 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread or if the
     /// action fails validation, preedit/commit bounds, or candidate computation.
-    pub fn handle(&mut self, action: Action) -> Result<Arc<Snapshot>, YivacyError> {
+    pub fn handle(&mut self, action: Action) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         match action {
             Action::Commit => {
                 if self.mode.is_extension()
                     && (!self.candidates_current || self.snapshot.candidates.is_empty())
                 {
-                    return Ok(self.unchanged());
+                    return Ok(EditResult::new(self.unchanged(), false));
                 }
                 if !self.candidates_current {
                     return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -643,9 +670,7 @@ impl Session {
                 self.commit_default_candidate("")
             }
             Action::CommitText(text) => self.commit_literal_text(text, ""),
-            other => self
-                .apply_composition_edit(other, CandidateRefresh::Immediate)
-                .map(|(snapshot, _)| snapshot),
+            other => self.apply_composition_edit(other, CandidateRefresh::Immediate),
         }
     }
 
@@ -668,12 +693,7 @@ impl Session {
         ) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        let (snapshot, candidates_changed) =
-            self.apply_composition_edit(action, CandidateRefresh::Deferred)?;
-        Ok(EditResult {
-            snapshot,
-            candidates_changed,
-        })
+        self.apply_composition_edit(action, CandidateRefresh::Deferred)
     }
 
     fn compute_candidates_for(
@@ -705,10 +725,23 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread or if
     /// synchronous candidate computation fails.
-    pub fn refresh_candidates(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
+    pub fn refresh_candidates(&mut self) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         let computation = self.compute_candidates_sync()?;
         Ok(self.publish_computation(computation, None))
+    }
+
+    /// Synchronously resolves a stale candidate batch, returning whether it changed.
+    ///
+    /// # Errors
+    /// Returns an error off the owner thread or on computation failure.
+    pub fn refresh_if_stale(&mut self) -> Result<bool, YivacyError> {
+        self.ensure_owner_thread()?;
+        if self.composing_with_stale_candidates() {
+            let _ = self.refresh_candidates()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Recomputes candidates and leaves the session unchanged if cancelled.
@@ -730,7 +763,7 @@ impl Session {
         let Some(result) = self.engine.compute(&input, Some(cancellation))? else {
             return Ok(None);
         };
-        Ok(Some(self.publish_computation(result, None)))
+        Ok(Some(self.publish_computation(result, None).snapshot))
     }
 
     /// Checks the calling thread before borrowing session-owned data.

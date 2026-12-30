@@ -15,7 +15,7 @@ pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{
     ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy, convert_opencc,
 };
-pub use yivacy_lm::{NeuralReranker, OctagramModel, validate_octagram_bytes};
+pub use yivacy_lm::{NeuralReranker, NextPrediction, OctagramModel, validate_octagram_bytes};
 
 mod candidates;
 mod engine;
@@ -24,7 +24,7 @@ mod session;
 pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{
     CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
-    EngineParameters, ExtensionConfig, LearningParameters, NeuralRerankerInputs, NextPrediction,
+    EngineParameters, ExtensionConfig, LearningParameters, NeuralRerankerInputs,
     OctagramParameters, PinyinParameters, RerankerParameters, SharedResourceBytes,
     default_engine_parameters,
 };

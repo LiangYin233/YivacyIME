@@ -1,6 +1,6 @@
 //! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
-use crate::{INVALID_HANDLE, YivacyEngine, YivacySession, ffi_boxed_out, optional_utf8_str};
+use crate::{INVALID_HANDLE, YivacySession, ffi_boxed_out, optional_utf8_str};
 use std::ffi::c_char;
 use std::ptr::null;
 use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
@@ -67,36 +67,8 @@ impl YivacyPrediction {
     }
 }
 
-/// Predicts the `top_k` most likely next characters or words after `left_context`.
-///
-/// `left_context` may be null (empty context). With a prediction source, `top_k == 0` yields
-/// an empty list. Without a source the engine returns `UnsupportedPack`.
-/// `logit` is unnormalized, descending, and may be negative.
-///
-/// # Safety
-///
-/// `engine` must be null or a valid pointer returned by [`crate::yivacy_engine_open`],
-/// `left_context` must be null or a valid NUL-terminated UTF-8 string, and
-/// `out_prediction` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_engine_predict_next(
-    engine: *const YivacyEngine,
-    left_context: *const c_char,
-    top_k: usize,
-    out_prediction: *mut *mut YivacyPrediction,
-) -> u32 {
-    // SAFETY: `out_prediction` is checked by `ffi_boxed_out`; `engine`/`left_context` per contract.
-    unsafe {
-        ffi_boxed_out(out_prediction, || {
-            let engine = engine.as_ref().ok_or(INVALID_HANDLE)?;
-            let left_context = optional_utf8_str(left_context)?.unwrap_or_default();
-            let predictions = engine.inner.predict_next(left_context, top_k)?;
-            YivacyPrediction::from_predictions(&predictions)
-        })
-    }
-}
-
-/// Predicts next words with the session capabilities; disabled prediction returns an empty list.
+/// Predicts next characters or words from the supplied prefix and the
+/// session capabilities. Disabled prediction returns an empty list.'"
 ///
 /// # Safety
 /// `session` must be valid on its owner thread; `left_context` is null or a
@@ -123,7 +95,7 @@ crate::ffi_view!(
     ///
     /// # Safety
     ///
-    /// `handle` must be null or a valid pointer returned by [`yivacy_engine_predict_next`].
+    /// `handle` must be null or a valid pointer returned by [`yivacy_session_predict_next`].
     /// The returned pointer remains valid until `yivacy_prediction_destroy(handle)` is called.
     yivacy_prediction_view(YivacyPrediction) -> YivacyPredictionListView
 );
@@ -133,7 +105,7 @@ crate::ffi_destroy!(
     ///
     /// # Safety
     ///
-    /// `handle` must be null or a unique pointer returned by [`yivacy_engine_predict_next`].
+    /// `handle` must be null or a unique pointer returned by [`yivacy_session_predict_next`].
     yivacy_prediction_destroy(YivacyPrediction)
 );
 

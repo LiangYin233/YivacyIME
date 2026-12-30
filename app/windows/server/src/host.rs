@@ -4,13 +4,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
-    EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail, ExtensionResources, IoErrorKind,
-    KeyInputEvent, KeyRoutingDecision, LearningSink, LeftContext, NeuralRerankerInputs,
-    ResourceKind, Session, Snapshot, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, EditResult, Engine,
+    EngineOpenError, EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail,
+    ExtensionResources, IoErrorKind, KeyInputEvent, KeyRoutingDecision, LearningSink, LeftContext,
+    NeuralRerankerInputs, ResourceKind, Session, YivacyError,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
@@ -202,10 +201,6 @@ impl ActiveSession {
         }
     }
 
-    fn needs_fresh_query(&self) -> bool {
-        !self.session.candidates_current() && !self.session.snapshot().preedit.is_empty()
-    }
-
     fn custom_ui(&self) -> bool {
         self.presentation
             .is_some_and(|pres| pres.renderer == CandidatePresentation::Custom)
@@ -213,13 +208,13 @@ impl ActiveSession {
 
     fn apply_text_update(
         &mut self,
-        snapshot: &Snapshot,
+        result: &EditResult,
         next_snapshot_revision: &mut u64,
     ) -> (TextEdit, bool) {
-        let edit = view::text_edit(snapshot, self.session.teardown_policy());
+        let edit = view::text_edit(&result.snapshot, self.session.teardown_policy());
         let composition_ended = self.projection.apply_snapshot(
-            snapshot,
-            true,
+            &result.snapshot,
+            result.candidates_changed,
             self.session.candidates_current(),
             next_snapshot_revision,
         );
@@ -719,8 +714,8 @@ impl EngineHost {
                     applied_current = true;
                     let current = active.session.candidates_current();
                     composition_ended = active.projection.apply_snapshot(
-                        &applied,
-                        true,
+                        &applied.snapshot,
+                        applied.candidates_changed,
                         current,
                         &mut self.next_snapshot_revision,
                     );
@@ -732,7 +727,10 @@ impl EngineHost {
         }
 
         if active.deferred_key.is_some() {
-            if !applied_current && !failed_current && active.needs_fresh_query() {
+            if !applied_current
+                && !failed_current
+                && active.session.composing_with_stale_candidates()
+            {
                 self.reconcile_after_snapshot(composition_ended, &mut step);
                 return step;
             }
@@ -924,14 +922,17 @@ impl EngineHost {
         };
         active.sync_presentation(ui_connection, &mut step.pushes);
 
-        if !active.needs_fresh_query() || active.query_in_flight.is_some() {
+        if active.query_in_flight.is_some() {
             return;
         }
         let owner = active.owner;
-        let cancellation = Arc::new(AtomicBool::new(false));
-        let Ok(query) = active.session.prepare_candidate_query(cancellation) else {
-            self.drain_deferred_key(owner, step);
-            return;
+        let query = match active.session.prepare_pending_query() {
+            Ok(Some(query)) => query,
+            Ok(None) => return,
+            Err(_) => {
+                self.drain_deferred_key(owner, step);
+                return;
+            }
         };
         let revision = query.revision();
         let query_id = self.allocate_query_id();
@@ -952,7 +953,7 @@ impl EngineHost {
         &mut self,
         connection: ConnectionId,
         request_id: u64,
-        action: impl FnOnce(&mut Session) -> Result<Arc<Snapshot>, YivacyError>,
+        action: impl FnOnce(&mut Session) -> Result<EditResult, YivacyError>,
     ) -> HostStep {
         let mut step = HostStep::default();
         if owned_session_mut(&mut self.session, connection).is_none() {
@@ -1148,7 +1149,7 @@ impl EngineHost {
         request_id: u64,
         connection: ConnectionId,
         step: &mut HostStep,
-        operation: impl FnOnce(&mut Session) -> Result<Arc<Snapshot>, YivacyError>,
+        operation: impl FnOnce(&mut Session) -> Result<EditResult, YivacyError>,
     ) -> Option<bool> {
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
             step.push_reply(
@@ -1216,7 +1217,7 @@ impl EngineHost {
         connection: ConnectionId,
         candidate_id: u32,
         snapshot_revision: u64,
-        update: impl FnOnce(&mut Session, u32) -> Result<Arc<Snapshot>, YivacyError>,
+        update: impl FnOnce(&mut Session, u32) -> Result<EditResult, YivacyError>,
     ) -> HostStep {
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         if self.ui_connection != Some(connection) {

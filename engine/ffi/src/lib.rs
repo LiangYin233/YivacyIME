@@ -37,19 +37,18 @@ pub use learning::{
 };
 #[cfg(feature = "engine")]
 pub use prediction::{
-    YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_engine_predict_next,
-    yivacy_prediction_destroy, yivacy_prediction_view, yivacy_session_predict_next,
+    YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_prediction_destroy,
+    yivacy_prediction_view, yivacy_session_predict_next,
 };
 #[cfg(feature = "engine")]
 pub use session::{
     YivacyCandidateQuery, YivacyCandidateQueryResult, YivacyKeyEvent, YivacySession,
     YivacySessionOp, YivacyStr, YivacyTokenPathView, YivacyTokenView, YivacyUpdate,
-    yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run, yivacy_session_apply,
-    yivacy_session_apply_query, yivacy_session_cancel_query, yivacy_session_candidate_action,
-    yivacy_session_candidate_token_path, yivacy_session_candidate_token_path_json,
-    yivacy_session_destroy, yivacy_session_interrupt_preview, yivacy_session_new,
-    yivacy_session_prepare_query, yivacy_session_route_key, yivacy_session_set_capabilities,
-    yivacy_session_set_left_context, yivacy_session_snapshot, yivacy_session_update,
+    yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
+    yivacy_session_apply_query, yivacy_session_candidate_action,
+    yivacy_session_candidate_token_path, yivacy_session_destroy, yivacy_session_interrupt_preview,
+    yivacy_session_new, yivacy_session_route_key, yivacy_session_set_capabilities,
+    yivacy_session_set_left_context, yivacy_session_update,
 };
 #[cfg(feature = "engine")]
 pub use snapshot::{
@@ -83,7 +82,7 @@ pub const YIVACY_SNAPSHOT_STATUS_IDLE: u32 = 0;
 pub const YIVACY_SNAPSHOT_STATUS_COMPOSING: u32 = 1;
 pub const YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE: u32 = 2;
 
-/// Snapshot projection flags accepted by `YivacySessionOp::flags` and `yivacy_session_snapshot`.
+/// Snapshot projection flags accepted by `YivacySessionOp::flags`.
 pub const YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES: u32 = 1 << 0;
 
 pub const YIVACY_CANDIDATE_SOURCE_DICTIONARY: u32 = 0;
@@ -114,7 +113,7 @@ pub const YIVACY_SESSION_CAP_LEARNING: u32 = 1 << 1;
 pub const YIVACY_SESSION_CAP_PREDICTION: u32 = 1 << 2;
 pub const YIVACY_SESSION_CAP_ALL: u32 = 7;
 
-/// Foreground operation kind accepted by `yivacy_session_apply`.
+/// Foreground operation kind accepted by `yivacy_session_update`.
 pub const YIVACY_SESSION_OP_EDIT_CHAR: u32 = 0;
 pub const YIVACY_SESSION_OP_EDIT_INSERT_TEXT: u32 = 1;
 pub const YIVACY_SESSION_OP_EDIT_BACKSPACE: u32 = 2;

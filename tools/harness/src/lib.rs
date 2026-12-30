@@ -49,7 +49,7 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let mut session = harness_engine().new_session();
     let mut events = Vec::with_capacity(script.actions.len());
     for action in script.actions {
-        let snapshot = session.handle(action)?;
+        let snapshot = session.handle(action)?.snapshot;
         events.push(HarnessEvent {
             snapshot: (*snapshot).clone(),
         });

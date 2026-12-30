@@ -2,8 +2,8 @@
 
 use super::input::InputBuffer;
 use super::{
-    CandidateRefresh, ClearPublish, CommittedContext, CompositionMode, PartialSelection, Session,
-    collect_selected_code, collect_selected_text, selected_utf16_len,
+    CandidateRefresh, ClearPublish, CommittedContext, CompositionMode, EditResult,
+    PartialSelection, Session, collect_selected_code, collect_selected_text, selected_utf16_len,
 };
 use crate::candidates::{
     CandidateLearning, default_commit_candidate, first_selectable_candidate, take_candidate_id,
@@ -14,8 +14,8 @@ use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
     CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16, PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError,
-    candidate_override_code, lookup_candidate_override,
+    MAX_PREEDIT_UTF16, PhraseLearningMode, SnapshotStatus, YivacyError, candidate_override_code,
+    lookup_candidate_override,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -80,7 +80,7 @@ impl Session {
     ///
     /// # Errors
     /// Reports owner-thread, computation and commit errors.
-    pub fn commit_current(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
+    pub fn commit_current(&mut self) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.composing_with_stale_candidates() {
             return self.handle(Action::Commit);
@@ -107,10 +107,10 @@ impl Session {
     pub(super) fn commit_default_candidate(
         &mut self,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         if self.mode.is_selecting() {
             let Some(candidate) = self.snapshot.candidates.first() else {
-                return Ok(self.unchanged());
+                return Ok(EditResult::new(self.unchanged(), false));
             };
             return self.commit_mode_option(candidate.id, suffix);
         }
@@ -151,25 +151,25 @@ impl Session {
         &mut self,
         candidate_id: u32,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         let Some(selector) = self
             .candidate_learning
             .mode_option(candidate_id)
             .map(str::to_owned)
         else {
-            return Ok(self.unchanged());
+            return Ok(EditResult::new(self.unchanged(), false));
         };
         if suffix.is_empty() {
             return self.apply_mode_option(&selector);
         }
-        self.handle(Action::Cancel)?;
+        let _ = self.handle(Action::Cancel)?;
         self.commit_literal_text(suffix.to_owned(), "")
     }
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
-    fn apply_mode_option(&mut self, selector: &str) -> Result<Arc<Snapshot>, YivacyError> {
+    fn apply_mode_option(&mut self, selector: &str) -> Result<EditResult, YivacyError> {
         let Some(kind) = self.engine.extension_resources.selector_kind(selector) else {
-            return Ok(self.unchanged());
+            return Ok(EditResult::new(self.unchanged(), false));
         };
         let prefix_len = EXTENSION_ENTRY.len();
         let raw_input = self.input.as_string();
@@ -186,7 +186,7 @@ impl Session {
         &mut self,
         selection: CommitSelection<'_>,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         let prepared = self.prepare_commit(
             &self.input,
             &self.selection_history,
@@ -201,7 +201,7 @@ impl Session {
         &mut self,
         text: String,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         if text.is_empty() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -396,7 +396,7 @@ impl Session {
         &mut self,
         mut prepared: PreparedCommit,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         if prepared.commit.text.encode_utf16().count() + suffix.encode_utf16().count()
             > MAX_COMMIT_UTF16
         {
@@ -437,7 +437,7 @@ impl Session {
         ) {
             let _ = sink.record(event);
         }
-        Ok(result)
+        Ok(EditResult::changed(result))
     }
 
     /// Applies one user action to the candidate identified by `candidate_id`.
@@ -536,7 +536,7 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread, if candidates are
     /// stale or out of range, or if committing exceeds output limits.
-    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<Arc<Snapshot>, YivacyError> {
+    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<EditResult, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Immediate, "")
     }
 
@@ -549,7 +549,7 @@ impl Session {
     pub fn select_candidate_deferred(
         &mut self,
         candidate_id: u32,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, "")
     }
 
@@ -558,7 +558,7 @@ impl Session {
         &mut self,
         candidate_id: u32,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, suffix)
     }
 
@@ -567,7 +567,7 @@ impl Session {
         candidate_id: u32,
         refresh: CandidateRefresh,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -609,13 +609,13 @@ impl Session {
         if let Some(result) = computation {
             return Ok(self.publish_computation(result, Some(SnapshotStatus::CandidateVisible)));
         }
-        Ok(self.publish_cleared(ClearPublish {
+        Ok(EditResult::changed(self.publish_cleared(ClearPublish {
             next_candidate_id: None,
             candidates_current: false,
             clear_refresh_cache: false,
             status: Some(SnapshotStatus::CandidateVisible),
             committed: None,
-        }))
+        })))
     }
 
     /// Resolve the draft as if the leading candidate had been selected before
@@ -625,7 +625,7 @@ impl Session {
         mut input: InputBuffer,
         mut history: Vec<PartialSelection>,
         suffix: &str,
-    ) -> Result<Arc<Snapshot>, YivacyError> {
+    ) -> Result<EditResult, YivacyError> {
         let mut query = self.candidate_input(input.as_string(), &history);
         loop {
             let computation = self.compute_candidate_input(query)?;

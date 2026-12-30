@@ -82,13 +82,6 @@ struct Outcome {
     return {code, Session(raw)};
 }
 
-[[nodiscard]] inline Outcome<Prediction> predict(const YivacyEngine *engine,
-                                                 const char *context, size_t limit) noexcept {
-    YivacyPrediction *raw = nullptr;
-    const auto code = yivacy_engine_predict_next(engine, context, limit, &raw);
-    return {code, Prediction(raw)};
-}
-
 [[nodiscard]] inline Outcome<Prediction> predict(const YivacySession *session,
                                                  const char *context, size_t limit) noexcept {
     YivacyPrediction *raw = nullptr;

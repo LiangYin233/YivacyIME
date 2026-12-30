@@ -192,24 +192,9 @@ impl CandidateCache {
 }
 
 impl YivacySnapshot {
-    /// A portable update only displays current rows. An old batch can still
-    /// back a legacy snapshot while its replacement runs on another thread.
+    /// Projects current candidate rows only. Earlier snapshots may outlive the
+    /// batch while a replacement query runs on another thread.
     pub(crate) fn for_update(
-        session: &Session,
-        cache: &CandidateCache,
-        changed: bool,
-        include: bool,
-    ) -> Self {
-        let current = session.candidates_current();
-        let mut snapshot = Self::from_session(session, cache, changed, include && current);
-        if !current && snapshot.view.status != YIVACY_SNAPSHOT_STATUS_IDLE {
-            snapshot.view.status = YIVACY_SNAPSHOT_STATUS_COMPOSING;
-            snapshot.view.candidates_changed |= !session.snapshot().candidates.is_empty();
-        }
-        snapshot
-    }
-
-    pub(crate) fn from_session(
         session: &Session,
         cache: &CandidateCache,
         candidates_changed: bool,
@@ -220,13 +205,15 @@ impl YivacySnapshot {
         // Without a locked prefix, preedit already contains the full input code.
         let raw_code = (locked_text_utf8_bytes != 0).then(|| session.raw_code());
         let candidates_current = session.candidates_current();
+        let stale = !candidates_current && snapshot.status != SnapshotStatus::Idle;
+        let candidates_changed = candidates_changed || (stale && !snapshot.candidates.is_empty());
         let teardown_policy = session.teardown_policy();
         let committed = snapshot.committed.as_ref();
         let candidates = if snapshot.candidates.is_empty() {
             cache.0.borrow_mut().take();
             None
         } else {
-            include_candidates.then(|| cache.project(snapshot))
+            (include_candidates && candidates_current).then(|| cache.project(snapshot))
         };
         let mut total_bytes = snapshot.preedit.len() + 1;
         if let Some(code) = &raw_code {
@@ -261,7 +248,11 @@ impl YivacySnapshot {
             locked_text_utf8_bytes,
             cursor_utf8_bytes: utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16),
             cursor_utf16: snapshot.cursor_utf16,
-            status: status_to_u32(snapshot.status),
+            status: if stale {
+                YIVACY_SNAPSHOT_STATUS_COMPOSING
+            } else {
+                status_to_u32(snapshot.status)
+            },
             generation: snapshot.generation,
             candidates_current,
             candidates_changed,

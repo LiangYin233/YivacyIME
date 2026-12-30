@@ -8,12 +8,14 @@
 //! - `scoring` depends on `analysis` and base primitives
 //! - `beam`, `recall`, and `ranking` are strictly independent siblings
 //! - `refresh` orchestrates all stages
+//! - `prediction` independently combines neural and learned next-word scores
 
 mod analysis;
 mod beam;
 mod defaults;
 mod entry;
 mod policy;
+mod prediction;
 mod ranking;
 mod recall;
 mod refresh;
@@ -27,6 +29,7 @@ pub(crate) mod tests;
 pub use beam::BeamStageTimings;
 #[doc(hidden)]
 pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = defaults::display::SHORT_SENTENCES.slots;
+pub use prediction::{NextPrediction, predict_next};
 pub use ranking::DictionaryReranker;
 pub use refresh::{CandidateInput, CandidateOutput, RefreshCache, refresh};
 pub use timings::CandidateStageTimings;

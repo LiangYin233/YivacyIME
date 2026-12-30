@@ -6,7 +6,6 @@
 //! decoder's own candidate and path types.
 
 mod octagram;
-mod prediction;
 mod reranker;
 
 pub use octagram::{
@@ -14,7 +13,6 @@ pub use octagram::{
     OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord, encode_unicode,
     octagram_defaults, validate_octagram_bytes,
 };
-pub use prediction::{NextPrediction, NextPredictionSources};
 pub use reranker::{
     CharLogitsCache, CharPrediction, LinearEosPolicy, NeuralReranker, RERANKER_CONTEXT_CHARS,
     RERANKER_MAX_SEQUENCE_LENGTH, RerankCandidate, TextScoringContext,

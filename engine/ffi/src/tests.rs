@@ -757,6 +757,7 @@ macro_rules! yivacy_tests {
                     &mut snap,
                 );
                 assert!((*yivacy_snapshot_view(snap)).committed.has_commit);
+                assert!((*yivacy_snapshot_view(snap)).candidates_changed);
                 yivacy_snapshot_destroy(snap);
                 close_session(engine, session);
             }
@@ -1115,6 +1116,73 @@ macro_rules! yivacy_tests {
                 assert!(cancelled_result.is_null());
             }
             close_session(engine, session);
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
+        fn idle_context_updates_do_not_replay_commits() {
+            let engine = open_test_engine(&test_dictionary_bytes(), false, null_mut(), null());
+            let mut session = null_mut();
+            // SAFETY: The session and each returned snapshot remain live until destroyed.
+            unsafe {
+                ok(yivacy_session_new(engine, &mut session));
+                for mode in [YIVACY_QUERY_SYNC, YIVACY_QUERY_ASYNC] {
+                    for kind in [YIVACY_SESSION_OP_BREAK_CONTEXT, YIVACY_SESSION_OP_REFRESH_CANDIDATES] {
+                        let mut committed = null_mut();
+                        apply_op(session, op(YIVACY_SESSION_OP_COMMIT_TEXT, 0, c"你好".as_ptr()), &mut committed);
+                        assert!(!committed.is_null());
+                        assert!((*yivacy_snapshot_view(committed)).committed.has_commit);
+                        let mut update = YivacyUpdate::default();
+                        ok(yivacy_session_update(session, &op(kind, 0, null()), mode, &mut update));
+                        assert!(update.consumed && update.snapshot.is_null() && update.query.is_null());
+                        yivacy_snapshot_destroy(committed);
+                    }
+                }
+                close_session(engine, session);
+            }
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
+        fn explicit_commit_flags_preserve_unchanged_extension_results() {
+            let engine = open_test_engine(&test_dictionary_bytes(), false, null_mut(), null());
+            // SAFETY: All operations use a live session and release their owned outputs.
+            unsafe {
+                for mode in [YIVACY_QUERY_SYNC, YIVACY_QUERY_ASYNC] {
+                    let mut session = null_mut();
+                    ok(yivacy_session_new(engine, &mut session));
+                    // An unknown menu option succeeds without changing the selection.
+                    insert_text(session, "uu", null_mut());
+                    let mut menu = YivacyUpdate::default();
+                    let missing = op(YIVACY_SESSION_OP_COMMIT_CANDIDATE, i64::from(u32::MAX), null());
+                    ok(yivacy_session_update(session, &missing, mode, &mut menu));
+                    assert!(menu.consumed && menu.query.is_null() && !menu.snapshot.is_null());
+                    let view = &*yivacy_snapshot_view(menu.snapshot);
+                    assert!(view.candidates_changed && !view.committed.has_commit);
+                    assert_eq!(CStr::from_ptr(view.preedit), c"uu");
+                    yivacy_snapshot_destroy(menu.snapshot);
+                    apply_op(session, op(YIVACY_SESSION_OP_CANCEL, 0, null()), null_mut());
+
+                    insert_text(session, "uusz-", null_mut());
+                    apply_op(session, op(YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, null()), null_mut());
+                    for (kind, changed) in [
+                        (YIVACY_SESSION_OP_COMMIT, true),
+                        (YIVACY_SESSION_OP_COMMIT_CURRENT, false),
+                    ] {
+                        let mut update = YivacyUpdate::default();
+                        ok(yivacy_session_update(session, &op(kind, 0, null()), mode, &mut update));
+                        assert!(update.consumed && update.query.is_null() && !update.snapshot.is_null());
+                        let view = &*yivacy_snapshot_view(update.snapshot);
+                        assert_eq!(view.candidates_changed, changed);
+                        assert_eq!(view.candidate_count, 0);
+                        assert_eq!(CStr::from_ptr(view.preedit), c"uusz-");
+                        assert!(!view.committed.has_commit);
+                        yivacy_snapshot_destroy(update.snapshot);
+                    }
+                    yivacy_session_destroy(session);
+                }
+                yivacy_engine_destroy(engine);
+            }
         }
 
         #[cfg(feature = "engine")]

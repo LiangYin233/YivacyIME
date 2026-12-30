@@ -324,12 +324,6 @@ impl ActiveSession {
     }
 }
 
-impl Drop for ActiveSession {
-    fn drop(&mut self) {
-        self.session.cancel_candidate_query();
-    }
-}
-
 struct ClientAuth {
     role: ClientRole,
     is_app_container: bool,
@@ -989,7 +983,6 @@ impl EngineHost {
             .session
             .event_requires_candidates(event, &route.context)
         {
-            route.left_context = None;
             active.deferred_key = Some((request_id, route));
             self.reconcile_active_session(&mut step);
             return step;

@@ -303,6 +303,129 @@ impl TestSnapshot {
 }
 
 macro_rules! yivacy_tests {
+    (prediction) => {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use yivacy_types::Q16_SCORE_UNIT;
+
+        struct FakeSnapshot {
+            scores: Vec<(String, i32)>,
+            requested_limit: AtomicUsize,
+        }
+
+        impl ContextScoreSnapshot for FakeSnapshot {
+            fn owner_id(&self) -> u64 {
+                0
+            }
+
+            fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                0
+            }
+
+            fn predict_context_bigrams(
+                &self,
+                _left_context: &str,
+                max_candidates: usize,
+            ) -> Vec<(String, i32)> {
+                self.requested_limit.store(max_candidates, Ordering::SeqCst);
+                self.scores.iter().take(max_candidates).cloned().collect()
+            }
+        }
+
+        #[test]
+        fn learned_predictions_use_the_requested_limit_and_log_scores() {
+            let snapshot = FakeSnapshot {
+                scores: vec![
+                    ("很".to_owned(), Q16_SCORE_UNIT * 2),
+                    ("很好".to_owned(), Q16_SCORE_UNIT),
+                ],
+                requested_limit: AtomicUsize::new(0),
+            };
+            let predictions = predict_next(None, Some(&snapshot), "今天天气", 2).unwrap();
+            assert_eq!(snapshot.requested_limit.load(Ordering::SeqCst), 2);
+            assert_eq!(predictions, vec![
+                NextPrediction { text: "很".to_owned(), logit: 2.0 * std::f32::consts::LN_2 },
+                NextPrediction { text: "很好".to_owned(), logit: std::f32::consts::LN_2 },
+            ]);
+        }
+
+        #[test]
+        fn predictions_sort_fuse_bigrams_and_truncate() {
+            let p = |text: &str, logit: f32| NextPrediction {
+                text: text.to_owned(),
+                logit,
+            };
+            let predictions = vec![
+                CharPrediction { ch: '乙', logit: 1.0 },
+                CharPrediction { ch: '甲', logit: 1.0 },
+                CharPrediction { ch: '丙', logit: 0.5 },
+            ];
+            assert_eq!(char_predictions(predictions.clone(), 2), vec![p("乙", 1.0), p("甲", 1.0)]);
+            assert!(char_predictions(predictions, 0).is_empty());
+
+            let predictions = vec![
+                CharPrediction { ch: '你', logit: 3.0 },
+                CharPrediction { ch: '我', logit: 1.0 },
+            ];
+            let bonus = PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT);
+            assert_eq!(
+                fuse_predictions(
+                    predictions,
+                    vec![
+                        ("你好".to_string(), Q16_SCORE_UNIT),
+                        ("很".to_string(), Q16_SCORE_UNIT),
+                    ],
+                    8,
+                ),
+                vec![
+                    p("你好", 3.0 + bonus),
+                    p("你", 3.0),
+                    p("很", 1.0 + bonus),
+                    p("我", 1.0),
+                ]
+            );
+
+            // With an empty character pool, learned bigrams use the zero floor.
+            assert_eq!(
+                fuse_predictions(Vec::new(), vec![("龘好".to_string(), Q16_SCORE_UNIT)], 4),
+                vec![p(
+                    "龘好",
+                    PREDICTION_USER_BIGRAM_ALPHA * bigram_log_score(Q16_SCORE_UNIT)
+                )]
+            );
+
+            // A learned single character keeps its bigram bonus, and ties sort by text.
+            assert_eq!(
+                fuse_predictions(
+                    vec![CharPrediction { ch: '好', logit: 1.0 }],
+                    vec![("好".to_string(), Q16_SCORE_UNIT)],
+                    8,
+                ),
+                vec![p("好", 1.0 + bonus)]
+            );
+            let tied = fuse_predictions(
+                vec![
+                    CharPrediction { ch: '甲', logit: 1.0 },
+                    CharPrediction { ch: '乙', logit: 1.0 },
+                ],
+                vec![("乙".to_string(), 0)],
+                8,
+            );
+            assert_eq!(tied.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["乙", "甲"]);
+            assert_eq!(
+                fuse_predictions(
+                    vec![
+                        CharPrediction { ch: '甲', logit: 1.0 },
+                        CharPrediction { ch: '乙', logit: 1.0 },
+                    ],
+                    vec![("乙".to_string(), 0)],
+                    1,
+                )
+                .len(),
+                1
+            );
+        }
+    };
     (policy) => {
         use super::*;
 

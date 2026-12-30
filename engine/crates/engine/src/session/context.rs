@@ -147,8 +147,8 @@ impl Session {
     /// Returns [`YivacyError`] if called off the session owner thread.
     pub fn break_context(&mut self) -> Result<(), YivacyError> {
         self.ensure_owner_thread()?;
-        self.host_context_authoritative = false;
         self.clear_committed_contexts();
+        self.host_context_authoritative = false;
         self.defer_candidate_refresh()
     }
 

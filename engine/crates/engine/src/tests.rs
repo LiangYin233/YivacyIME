@@ -790,6 +790,47 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn dropping_session_cancels_outstanding_query() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            let _ = session.edit(Action::InsertText("ni".into())).unwrap();
+            let token = Arc::new(AtomicBool::new(false));
+            let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
+            assert!(!token.load(Ordering::Acquire));
+            drop(session);
+            assert!(token.load(Ordering::Acquire));
+            assert!(query.run().unwrap().is_none());
+        }
+
+        #[test]
+        fn prediction_checks_sources_before_requesting_a_learning_snapshot() {
+            #[derive(Default)]
+            struct MissingSnapshot(AtomicU64);
+            impl LearningSink for MissingSnapshot {
+                fn record(&self, _: LearningEvent) -> bool {
+                    false
+                }
+                fn context_score_snapshot(&self) -> Option<Arc<dyn yivacy_types::ContextScoreSnapshot>> {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            }
+            let sink = Arc::new(MissingSnapshot::default());
+            let engine = make_engine(sink.clone(), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            let before = sink.0.load(Ordering::Relaxed);
+            assert!(session.predict_next("今天", 0).unwrap().is_empty());
+            assert_eq!(sink.0.load(Ordering::Relaxed), before);
+            assert!(session.predict_next("今天", 4).unwrap().is_empty());
+            assert_eq!(sink.0.load(Ordering::Relaxed), before + 1);
+            session.set_capabilities(SessionCapabilities { learning: false, ..Default::default() }).unwrap();
+            for limit in [0, 4] {
+                assert_eq!(session.predict_next("今天", limit).unwrap_err().code(), ErrorCode::UnsupportedPack);
+            }
+            assert_eq!(sink.0.load(Ordering::Relaxed), before + 1);
+        }
+
+        #[test]
         fn deferred_query_cancellation_and_stale_revision_reject_stale_results() {
             let sink = Arc::new(RecordingSink::default());
             let engine = make_engine(sink, ExtensionConfig::default());
@@ -2401,6 +2442,26 @@ macro_rules! yivacy_tests {
             assert_eq!(session.set_cursor_chars(usize::MAX).unwrap().snapshot.cursor_utf16, 4);
         }
         #[test]
+        fn break_context_releases_host_cache_and_preserves_composition() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            session.set_left_context(LeftContext::Host("前台")).unwrap();
+            insert(&mut session, "nihao");
+            let cache = Arc::downgrade(session.refresh_cache.as_ref().unwrap());
+
+            session.break_context().unwrap();
+            assert!(session.refresh_cache.is_none());
+            assert!(cache.upgrade().is_none());
+            assert!(!session.host_context_authoritative);
+            assert!(session.gram_context().is_empty());
+            assert!(session.reranker_context(&[]).is_empty());
+            assert_eq!(session.snapshot().preedit, "nihao");
+            assert!(!session.candidates_current());
+            assert_eq!(refresh(&mut session).candidates[0].text, "你好");
+            assert!(session.candidates_current());
+        }
+
+        #[test]
         fn provided_left_context_self_echo_preserves_learning_and_break_context_clears_it() {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
@@ -2440,7 +2501,9 @@ macro_rules! yivacy_tests {
             assert_eq!(boosted.candidates[0].text, "开心");
 
             // Explicit break_context clears committed context without wiping active preedit.
+            let cache = Arc::clone(session.refresh_cache.as_ref().unwrap());
             session.break_context().unwrap();
+            assert!(Arc::ptr_eq(&cache, session.refresh_cache.as_ref().unwrap()));
             assert_eq!(session.snapshot().preedit, "kaixin");
             assert!(!session.candidates_current());
             let after_break = refresh(&mut session);

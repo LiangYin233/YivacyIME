@@ -15,7 +15,9 @@ pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{
     ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy, convert_opencc,
 };
-pub use yivacy_lm::{NeuralReranker, NextPrediction, OctagramModel, validate_octagram_bytes};
+pub use yivacy_lm::{NeuralReranker, OctagramModel, validate_octagram_bytes};
+
+pub use yivacy_model::NextPrediction;
 
 mod candidates;
 mod engine;

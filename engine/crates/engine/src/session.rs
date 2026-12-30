@@ -278,15 +278,20 @@ impl Session {
         if !self.capabilities.prediction {
             return Ok(Vec::new());
         }
-        yivacy_lm::NextPredictionSources {
-            reranker: self.engine.reranker_model.as_deref().map(|model| &**model),
-            learning_sink: self
-                .engine
-                .learning_sink
-                .as_deref()
-                .filter(|_| self.capabilities.learning),
+        let reranker = self.engine.reranker_model.as_deref().map(|model| &**model);
+        let learning = self
+            .engine
+            .learning_sink
+            .as_deref()
+            .filter(|_| self.capabilities.learning);
+        if reranker.is_none() && learning.is_none() {
+            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
-        .predict_next(text, limit)
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let snapshot = learning.and_then(|sink| sink.context_score_snapshot());
+        yivacy_model::predict_next(reranker, snapshot.as_deref(), text, limit)
     }
 
     fn is_composing(&self) -> bool {

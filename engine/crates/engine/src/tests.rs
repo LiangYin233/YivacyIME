@@ -2046,8 +2046,8 @@ macro_rules! yivacy_tests {
             }
         }
         #[test]
-        fn private_input_is_a_session_boundary_not_a_global_learning_switch() {
-            let db = TempDb::new("private-input");
+        fn session_capabilities_isolate_learning_and_invalidate_pending_results() {
+            let db = TempDb::new("session-capabilities");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
             let mut normal = engine.new_session();
@@ -2058,19 +2058,20 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
             let before = store.stats().accepted;
             assert_eq!(insert(&mut field, "nihao").candidates[0].text, "泥嚎");
-
             let stale = field.prepare_candidate_query(Arc::new(AtomicBool::new(false)))
                 .unwrap().run().unwrap().unwrap();
-            assert!(field.set_private_input(true).unwrap());
+            let disabled = SessionCapabilities { context: false, learning: false, prediction: false };
+            assert!(field.set_capabilities(disabled).unwrap());
             assert!(field.apply_candidate_query(stale).unwrap().is_none());
-            assert_eq!(field.snapshot().status, SnapshotStatus::Idle);
-            for ctx in [LeftContext::Provided("不能保留"), LeftContext::Host("不能保留")] {
+            assert_eq!(field.snapshot().preedit, "nihao");
+            assert!(field.snapshot().candidates.is_empty());
+            for ctx in [LeftContext::Provided("外部前文"), LeftContext::Host("外部前文")] {
                 field.set_left_context(ctx).unwrap();
             }
-            let private = insert(&mut field, "nihao");
-            assert_ne!(private.candidates[0].text, "泥嚎"); // no personal ranking reads
-            assert!(!field.set_private_input(true).unwrap()); // keep this field's composition
-            let id = candidate_id(&private, "你好");
+            let rows = refresh(&mut field);
+            assert_ne!(rows.candidates[0].text, "泥嚎");
+            assert!(!field.set_capabilities(disabled).unwrap());
+            let id = candidate_id(&rows, "你好");
             assert!(field.apply_candidate_action(id, CandidateAction::Pin).is_err());
             assert_eq!(select(&mut field, id).committed.as_ref().unwrap().text, "你好");
             assert!(field.last_committed_learning_word.is_none());
@@ -2081,9 +2082,7 @@ macro_rules! yivacy_tests {
 
             assert_eq!(normal.reranker_context(&[]), "泥嚎");
             assert_eq!(insert(&mut normal, "nihao").candidates[0].text, "泥嚎");
-            insert(&mut field, "ni");
-            assert!(field.set_private_input(false).unwrap());
-            assert!(field.snapshot().candidates.is_empty() && field.snapshot().preedit.is_empty());
+            assert!(field.set_capabilities(SessionCapabilities::default()).unwrap());
             assert!(field.last_committed_learning_word.is_none());
             assert!(field.gram_context().is_empty() && field.reranker_context(&[]).is_empty());
             let back = insert(&mut field, "nihao");
@@ -2091,6 +2090,39 @@ macro_rules! yivacy_tests {
             select(&mut field, candidate_id(&back, "你好"));
             store.flush().unwrap();
             assert!(store.stats().accepted > before);
+        }
+
+        #[test]
+        fn context_learning_and_prediction_can_be_changed_independently() {
+            let sink = Arc::new(RecordingSink::default());
+            let mut field = make_engine(Arc::clone(&sink), ExtensionConfig::default()).new_session();
+            let caps = SessionCapabilities::default();
+            insert(&mut field, "hanyu");
+            commit(&mut field);
+            assert_eq!(field.reranker_context(&[]), "汉语");
+            assert_eq!(sink.take().len(), 1);
+
+            field.set_capabilities(SessionCapabilities { context: false, ..caps }).unwrap();
+            assert!(field.reranker_context(&[]).is_empty());
+            insert(&mut field, "nihao");
+            commit(&mut field);
+            let event = sink.take().pop().unwrap();
+            assert!(event.previous_word.is_none());
+            assert!(field.last_committed_learning_word.is_none());
+            assert!(field.reranker_context(&[]).is_empty());
+
+            field.set_capabilities(SessionCapabilities { learning: false, ..caps }).unwrap();
+            insert(&mut field, "hanyu");
+            commit(&mut field);
+            assert!(sink.take().is_empty());
+            assert_eq!(field.reranker_context(&[]), "汉语");
+            assert!(field.last_committed_learning_word.is_none());
+            let rows = insert(&mut field, "nihao");
+            let g = rows.generation;
+            field.set_capabilities(SessionCapabilities { learning: false, prediction: false, ..caps }).unwrap();
+            assert_eq!(field.snapshot().generation, g);
+            assert!(field.candidates_current());
+            assert!(field.predict_next("汉语", 5).unwrap().is_empty());
         }
 
         #[test]
@@ -2533,7 +2565,7 @@ macro_rules! yivacy_tests {
         }
         fn compute_input(code: &str) -> CandidateInput {
             CandidateInput {
-                private_input: false,
+                user_learning: true,
                 code: code.to_owned(),
                 context: Vec::new(),
                 octagram_context: String::new(),

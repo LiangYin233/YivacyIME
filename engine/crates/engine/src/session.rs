@@ -50,6 +50,27 @@ impl CompositionMode {
     }
 }
 
+/// Per-session capabilities, in addition to the engine's configured features.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionCapabilities {
+    /// Retain and use context across edits and commits.
+    pub context: bool,
+    /// Read and update the user learning store.
+    pub learning: bool,
+    /// Allow explicit next-word prediction requests.
+    pub prediction: bool,
+}
+
+impl Default for SessionCapabilities {
+    fn default() -> Self {
+        Self {
+            context: true,
+            learning: true,
+            prediction: true,
+        }
+    }
+}
+
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     instance: u64,
@@ -62,7 +83,7 @@ pub struct Session {
     committed_gram_context: String,
     committed_reranker_context: String,
     host_context_authoritative: bool,
-    private_input: bool,
+    capabilities: SessionCapabilities,
     last_committed_learning_word: Option<String>,
     candidate_learning: CandidateLearning,
     refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
@@ -178,7 +199,7 @@ impl Session {
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
             host_context_authoritative: false,
-            private_input: false,
+            capabilities: SessionCapabilities::default(),
             last_committed_learning_word: None,
             candidate_learning: CandidateLearning::new(1),
             refresh_cache: None,
@@ -199,23 +220,46 @@ impl Session {
         }
     }
 
-    /// Switch field privacy without changing other sessions. A transition cancels
-    /// pending work and forgets the composition, previous commits and ranking caches.
+    /// Updates session capabilities without changing engine configuration or other
+    /// sessions. Context and learning changes invalidate the old candidate batch,
+    /// leaving the current composition available for a fresh query.
     ///
     /// # Errors
     /// Returns an error off the owner thread.
-    pub fn set_private_input(&mut self, private: bool) -> Result<bool, YivacyError> {
+    pub fn set_capabilities(
+        &mut self,
+        capabilities: SessionCapabilities,
+    ) -> Result<bool, YivacyError> {
         self.ensure_owner_thread()?;
-        if self.private_input == private {
+        let old = self.capabilities;
+        if old == capabilities {
             return Ok(false);
         }
-        self.handle(Action::Reset)?;
-        self.host_context_authoritative = false;
-        self.private_input = private;
+        self.capabilities = capabilities;
+        if old.context != capabilities.context {
+            self.clear_committed_contexts();
+            self.host_context_authoritative = false;
+        }
+        if old.learning != capabilities.learning {
+            self.last_committed_learning_word = None;
+            for selection in &mut self.selection_history {
+                selection.learnable = false;
+            }
+        }
+        if old.context != capabilities.context || old.learning != capabilities.learning {
+            self.input_changed();
+            self.publish_cleared(ClearPublish {
+                next_candidate_id: None,
+                candidates_current: !self.is_composing(),
+                clear_refresh_cache: true,
+                status: None,
+                committed: None,
+            });
+        }
         Ok(true)
     }
 
-    /// Predict next words only when this field permits using its text.
+    /// Predicts next words from an explicit prefix and the enabled sources.
     ///
     /// # Errors
     /// Returns an error off the owner thread or when normal prediction fails.
@@ -225,10 +269,12 @@ impl Session {
         limit: usize,
     ) -> Result<Vec<crate::NextPrediction>, YivacyError> {
         self.ensure_owner_thread()?;
-        if self.private_input {
+        if !self.capabilities.prediction {
             return Ok(Vec::new());
         }
-        self.engine.predict_next(text, limit)
+        self.engine
+            .prediction_sources(self.capabilities.learning)
+            .predict_next(text, limit)
     }
 
     fn is_composing(&self) -> bool {
@@ -492,9 +538,13 @@ impl Session {
         selection_history: &[PartialSelection],
     ) -> CandidateInput {
         CandidateInput {
-            private_input: self.private_input,
+            user_learning: self.capabilities.learning,
             code,
-            context: selected_token_context(selection_history),
+            context: if self.capabilities.context {
+                selected_token_context(selection_history)
+            } else {
+                Vec::new()
+            },
             octagram_context: if self.engine.octagram_model.is_some() {
                 self.gram_context().to_owned()
             } else {
@@ -510,9 +560,8 @@ impl Session {
             reranker_context: {
                 use yivacy_lm::TextScoringContext::{Host, Session as Portable};
                 let text = self.reranker_context(selection_history);
-                // Host is the uncached scoring path; do not retain private candidates
-                // in the model-wide cache even with an empty conditioning prefix.
-                if self.private_input
+                // Disabling context also disables retaining scores in the shared cache.
+                if !self.capabilities.context
                     || (self.host_context_authoritative
                         && !self.committed_reranker_context.is_empty())
                 {

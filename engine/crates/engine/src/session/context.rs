@@ -93,7 +93,7 @@ impl Session {
     /// Returns [`YivacyError`] if called off the session owner thread.
     pub fn set_left_context(&mut self, left_context: LeftContext<'_>) -> Result<(), YivacyError> {
         self.ensure_owner_thread()?;
-        if self.private_input {
+        if !self.capabilities.context {
             return Ok(());
         }
         let (authoritative, text) = match left_context {
@@ -221,7 +221,7 @@ impl Session {
             CommittedContext::Gram => &mut self.committed_gram_context,
             CommittedContext::Reranker => &mut self.committed_reranker_context,
         };
-        if self.private_input
+        if !self.capabilities.context
             || self.host_context_authoritative
             || !enabled
             || matches!(
@@ -237,7 +237,7 @@ impl Session {
     }
 
     pub(super) fn reranker_context(&self, selection_history: &[PartialSelection]) -> String {
-        if self.private_input || !self.reranker_context_enabled() {
+        if !self.capabilities.context || !self.reranker_context_enabled() {
             return String::new();
         }
         let mut context = self.committed_reranker_context.clone();

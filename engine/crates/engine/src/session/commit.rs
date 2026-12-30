@@ -236,7 +236,7 @@ impl Session {
             .collect();
         let mut changed_default = selection_history.iter().any(|step| step.changed_default);
         let mut skip_learning =
-            self.private_input || selection_history.iter().any(|step| !step.learnable);
+            !self.capabilities.learning || selection_history.iter().any(|step| !step.learnable);
         let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
         let partial_selection = !selection_history.is_empty();
@@ -419,7 +419,7 @@ impl Session {
             &prepared.gram_text,
             suffix,
         );
-        self.last_committed_learning_word = if suffix.is_empty() {
+        self.last_committed_learning_word = if self.capabilities.context && suffix.is_empty() {
             prepared.last_learning_word
         } else {
             None
@@ -457,7 +457,7 @@ impl Session {
         action: CandidateAction,
     ) -> Result<CandidateActionOutcome, YivacyError> {
         self.ensure_owner_thread()?;
-        if self.private_input {
+        if !self.capabilities.learning {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
         if !self.candidates_current {

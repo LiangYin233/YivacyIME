@@ -48,8 +48,8 @@ pub use session::{
     yivacy_session_apply_query, yivacy_session_cancel_query, yivacy_session_candidate_action,
     yivacy_session_candidate_token_path, yivacy_session_candidate_token_path_json,
     yivacy_session_destroy, yivacy_session_interrupt_preview, yivacy_session_new,
-    yivacy_session_prepare_query, yivacy_session_route_key, yivacy_session_set_left_context,
-    yivacy_session_set_private_input, yivacy_session_snapshot, yivacy_session_update,
+    yivacy_session_prepare_query, yivacy_session_route_key, yivacy_session_set_capabilities,
+    yivacy_session_set_left_context, yivacy_session_snapshot, yivacy_session_update,
 };
 #[cfg(feature = "engine")]
 pub use snapshot::{
@@ -109,6 +109,11 @@ pub const YIVACY_TEARDOWN_CANCEL_COMPOSITION: u32 = 1;
 /// Left-context source accepted by `yivacy_session_set_left_context`.
 pub const YIVACY_LEFT_CONTEXT_PROVIDED: u32 = 0;
 pub const YIVACY_LEFT_CONTEXT_HOST: u32 = 1;
+pub const YIVACY_SESSION_CAP_CONTEXT: u32 = 1 << 0;
+pub const YIVACY_SESSION_CAP_LEARNING: u32 = 1 << 1;
+pub const YIVACY_SESSION_CAP_PREDICTION: u32 = 1 << 2;
+pub const YIVACY_SESSION_CAP_ALL: u32 =
+    YIVACY_SESSION_CAP_CONTEXT | YIVACY_SESSION_CAP_LEARNING | YIVACY_SESSION_CAP_PREDICTION;
 
 /// Foreground operation kind accepted by `yivacy_session_apply`.
 pub const YIVACY_SESSION_OP_EDIT_CHAR: u32 = 0;

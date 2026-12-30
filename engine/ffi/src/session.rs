@@ -7,8 +7,9 @@ use crate::{
     INVALID_HANDLE, INVALID_INPUT, YIVACY_CANDIDATE_ACTION_ADJUST_COUNT,
     YIVACY_CANDIDATE_ACTION_BLOCK, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
     YIVACY_CANDIDATE_ACTION_PIN, YIVACY_LEFT_CONTEXT_HOST, YIVACY_LEFT_CONTEXT_PROVIDED,
-    YIVACY_SESSION_OP_BREAK_CONTEXT, YIVACY_SESSION_OP_CANCEL, YIVACY_SESSION_OP_COMMIT,
-    YIVACY_SESSION_OP_COMMIT_CANDIDATE, YIVACY_SESSION_OP_COMMIT_TEXT,
+    YIVACY_SESSION_CAP_ALL, YIVACY_SESSION_CAP_CONTEXT, YIVACY_SESSION_CAP_LEARNING,
+    YIVACY_SESSION_CAP_PREDICTION, YIVACY_SESSION_OP_BREAK_CONTEXT, YIVACY_SESSION_OP_CANCEL,
+    YIVACY_SESSION_OP_COMMIT, YIVACY_SESSION_OP_COMMIT_CANDIDATE, YIVACY_SESSION_OP_COMMIT_TEXT,
     YIVACY_SESSION_OP_EDIT_BACKSPACE, YIVACY_SESSION_OP_EDIT_CHAR, YIVACY_SESSION_OP_EDIT_DELETE,
     YIVACY_SESSION_OP_EDIT_INSERT_TEXT, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR,
     YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, YIVACY_SESSION_OP_REFRESH_CANDIDATES,
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_engine::{
     Action, CandidateAction, CandidateQuery, CandidateQueryResult, ErrorCode, KeyStroke,
-    LeftContext, Session, YivacyError,
+    LeftContext, Session, SessionCapabilities, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -477,21 +478,28 @@ crate::ffi_destroy!(
     yivacy_session_destroy(YivacySession)
 );
 
-/// Set the field's privacy policy. A transition discards all pending composition.
-/// Same-value notifications are idempotent. Private input has no cross-commit
-/// context, learning, candidate overrides, or session predictions.
+/// Set the enabled session capabilities as a bitmask. Context or learning
+/// changes discard obsolete candidate results without losing active preedit.
+/// Unknown bits are rejected. Sessions initially use YIVACY_SESSION_CAP_ALL.
 ///
 /// # Safety
 /// `session` must be a valid handle pinned to the current thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_set_private_input(
+pub unsafe extern "C" fn yivacy_session_set_capabilities(
     session: *mut YivacySession,
-    private_input: bool,
+    flags: u32,
 ) -> u32 {
     ffi_guard(|| {
+        if flags & !YIVACY_SESSION_CAP_ALL != 0 {
+            return Err(INVALID_INPUT);
+        }
         // SAFETY: Non-null session is uniquely borrowed for this call.
         let session = unsafe { session.as_mut() }.ok_or(INVALID_HANDLE)?;
-        if session.inner.set_private_input(private_input)? {
+        if session.inner.set_capabilities(SessionCapabilities {
+            context: flags & YIVACY_SESSION_CAP_CONTEXT != 0,
+            learning: flags & YIVACY_SESSION_CAP_LEARNING != 0,
+            prediction: flags & YIVACY_SESSION_CAP_PREDICTION != 0,
+        })? {
             session.cache = CandidateCache::default();
             session.tokens.clear();
             session.readings.clear();

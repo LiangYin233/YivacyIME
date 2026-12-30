@@ -295,11 +295,18 @@ impl Engine {
         left_context: &str,
         max_candidates: usize,
     ) -> Result<Vec<NextPrediction>, YivacyError> {
+        self.prediction_sources(true)
+            .predict_next(left_context, max_candidates)
+    }
+
+    pub(super) fn prediction_sources(
+        &self,
+        user_learning: bool,
+    ) -> yivacy_lm::NextPredictionSources<'_> {
         yivacy_lm::NextPredictionSources {
             reranker: self.reranker_model.as_deref().map(|model| &**model),
-            learning_sink: self.learning_sink.as_deref(),
+            learning_sink: self.learning_sink.as_deref().filter(|_| user_learning),
         }
-        .predict_next(left_context, max_candidates)
     }
 
     pub(crate) fn terminate_cancellable_rerank_for(

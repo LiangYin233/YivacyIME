@@ -96,7 +96,7 @@ pub unsafe extern "C" fn yivacy_engine_predict_next(
     }
 }
 
-/// Predicts next words for this session; private fields always return an empty list.
+/// Predicts next words with the session capabilities; disabled prediction returns an empty list.
 ///
 /// # Safety
 /// `session` must be valid on its owner thread; `left_context` is null or a

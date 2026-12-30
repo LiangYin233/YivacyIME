@@ -85,6 +85,14 @@ enum {
     YIVACY_LEFT_CONTEXT_HOST = 1u
 };
 
+/* Per-session capabilities, initially all enabled. */
+enum {
+    YIVACY_SESSION_CAP_CONTEXT = 1u << 0,
+    YIVACY_SESSION_CAP_LEARNING = 1u << 1,
+    YIVACY_SESSION_CAP_PREDICTION = 1u << 2,
+    YIVACY_SESSION_CAP_ALL = 7u
+};
+
 /* Foreground operation kind accepted by yivacy_session_apply. */
 enum {
     YIVACY_SESSION_OP_EDIT_CHAR = 0u,                 /* arg = unicode_scalar */
@@ -397,9 +405,9 @@ uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_sess
 /* Cancels pending work. Query/result handles remain owned by the caller.
  * Never race destruction or any other session call against a session call. */
 void yivacy_session_destroy(YivacySession *session);
-/* Both transitions discard pending composition and all previous context. Private
- * input never learns, applies candidate actions, or predicts the next word. */
-uint32_t yivacy_session_set_private_input(YivacySession *session, bool private_input);
+/* Replace enabled capabilities; changes to context/learning invalidate existing
+ * candidate results, preserving current composition. Unknown bits are errors. */
+uint32_t yivacy_session_set_capabilities(YivacySession *session, uint32_t flags);
 uint32_t yivacy_session_predict_next(
     const YivacySession *session, const char *left_context, size_t top_k,
     YivacyPrediction **out_prediction

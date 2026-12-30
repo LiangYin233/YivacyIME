@@ -126,7 +126,7 @@ impl<'a> CandidateRanker<'a> {
         }
         let context = match binding.context {
             ctx if binding.params.context_enabled => ctx,
-            // Disabling conditioning does not grant permission to cache candidates.
+            // When conditioning is disabled, preserve the caller's cache policy.
             yivacy_lm::TextScoringContext::Host(_) => yivacy_lm::TextScoringContext::Host(""),
             _ => "".into(),
         };

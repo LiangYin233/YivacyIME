@@ -14,6 +14,7 @@ use yivacy_types::{
 };
 
 pub(super) struct CandidateInput {
+    pub(super) private_input: bool,
     pub(super) code: String,
     pub(super) context: Vec<LearningToken>,
     pub(super) octagram_context: String,
@@ -429,6 +430,7 @@ impl Engine {
         let user_context_snapshot = self
             .learning_sink
             .as_deref()
+            .filter(|_| !input.private_input)
             .and_then(|sink| sink.context_score_snapshot());
         let Some(output) = yivacy_model::refresh(
             self.dictionary.as_ref(),

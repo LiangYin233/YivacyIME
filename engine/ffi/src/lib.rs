@@ -38,7 +38,7 @@ pub use learning::{
 #[cfg(feature = "engine")]
 pub use prediction::{
     YivacyPrediction, YivacyPredictionListView, YivacyPredictionView, yivacy_engine_predict_next,
-    yivacy_prediction_destroy, yivacy_prediction_view,
+    yivacy_prediction_destroy, yivacy_prediction_view, yivacy_session_predict_next,
 };
 #[cfg(feature = "engine")]
 pub use session::{
@@ -49,7 +49,7 @@ pub use session::{
     yivacy_session_candidate_token_path, yivacy_session_candidate_token_path_json,
     yivacy_session_destroy, yivacy_session_interrupt_preview, yivacy_session_new,
     yivacy_session_prepare_query, yivacy_session_route_key, yivacy_session_set_left_context,
-    yivacy_session_snapshot, yivacy_session_update,
+    yivacy_session_set_private_input, yivacy_session_snapshot, yivacy_session_update,
 };
 #[cfg(feature = "engine")]
 pub use snapshot::{

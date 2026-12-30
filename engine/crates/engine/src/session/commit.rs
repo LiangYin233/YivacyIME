@@ -235,7 +235,8 @@ impl Session {
             .map(|step| step.canonical_text.as_str())
             .collect();
         let mut changed_default = selection_history.iter().any(|step| step.changed_default);
-        let mut skip_learning = selection_history.iter().any(|step| !step.learnable);
+        let mut skip_learning =
+            self.private_input || selection_history.iter().any(|step| !step.learnable);
         let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
         let partial_selection = !selection_history.is_empty();
@@ -456,6 +457,9 @@ impl Session {
         action: CandidateAction,
     ) -> Result<CandidateActionOutcome, YivacyError> {
         self.ensure_owner_thread()?;
+        if self.private_input {
+            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+        }
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }

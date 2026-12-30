@@ -397,6 +397,13 @@ uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_sess
 /* Cancels pending work. Query/result handles remain owned by the caller.
  * Never race destruction or any other session call against a session call. */
 void yivacy_session_destroy(YivacySession *session);
+/* Both transitions discard pending composition and all previous context. Private
+ * input never learns, applies candidate actions, or predicts the next word. */
+uint32_t yivacy_session_set_private_input(YivacySession *session, bool private_input);
+uint32_t yivacy_session_predict_next(
+    const YivacySession *session, const char *left_context, size_t top_k,
+    YivacyPrediction **out_prediction
+);
 uint32_t yivacy_session_set_left_context(
     YivacySession *session,
     const char *utf8_text,

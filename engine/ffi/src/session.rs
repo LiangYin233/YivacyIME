@@ -25,7 +25,7 @@ use yivacy_engine::{
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
 pub struct YivacySession {
-    inner: Session,
+    pub(crate) inner: Session,
     cache: CandidateCache,
     tokens: Vec<YivacyTokenView>,
     readings: Vec<YivacyStr>,
@@ -476,6 +476,30 @@ crate::ffi_destroy!(
     /// `handle` must be null or a unique pointer returned by [`yivacy_session_new`].
     yivacy_session_destroy(YivacySession)
 );
+
+/// Set the field's privacy policy. A transition discards all pending composition.
+/// Same-value notifications are idempotent. Private input has no cross-commit
+/// context, learning, candidate overrides, or session predictions.
+///
+/// # Safety
+/// `session` must be a valid handle pinned to the current thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yivacy_session_set_private_input(
+    session: *mut YivacySession,
+    private_input: bool,
+) -> u32 {
+    ffi_guard(|| {
+        // SAFETY: Non-null session is uniquely borrowed for this call.
+        let session = unsafe { session.as_mut() }.ok_or(INVALID_HANDLE)?;
+        if session.inner.set_private_input(private_input)? {
+            session.cache = CandidateCache::default();
+            session.tokens.clear();
+            session.readings.clear();
+            session.preview.clear();
+        }
+        Ok(())
+    })
+}
 
 /// Replaces the session's left-context window from an external surrounding-text
 /// prefix before the caret.

@@ -2046,6 +2046,54 @@ macro_rules! yivacy_tests {
             }
         }
         #[test]
+        fn private_input_is_a_session_boundary_not_a_global_learning_switch() {
+            let db = TempDb::new("private-input");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut normal = engine.new_session();
+            let mut field = engine.new_session();
+            let initial = insert(&mut normal, "nihao");
+            assert_ne!(initial.candidates[0].text, "泥嚎");
+            select(&mut normal, candidate_id(&initial, "泥嚎"));
+            store.flush().unwrap();
+            let before = store.stats().accepted;
+            assert_eq!(insert(&mut field, "nihao").candidates[0].text, "泥嚎");
+
+            let stale = field.prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+                .unwrap().run().unwrap().unwrap();
+            assert!(field.set_private_input(true).unwrap());
+            assert!(field.apply_candidate_query(stale).unwrap().is_none());
+            assert_eq!(field.snapshot().status, SnapshotStatus::Idle);
+            for ctx in [LeftContext::Provided("不能保留"), LeftContext::Host("不能保留")] {
+                field.set_left_context(ctx).unwrap();
+            }
+            let private = insert(&mut field, "nihao");
+            assert_ne!(private.candidates[0].text, "泥嚎"); // no personal ranking reads
+            assert!(!field.set_private_input(true).unwrap()); // keep this field's composition
+            let id = candidate_id(&private, "你好");
+            assert!(field.apply_candidate_action(id, CandidateAction::Pin).is_err());
+            assert_eq!(select(&mut field, id).committed.as_ref().unwrap().text, "你好");
+            assert!(field.last_committed_learning_word.is_none());
+            assert!(field.gram_context().is_empty() && field.reranker_context(&[]).is_empty());
+            assert!(field.predict_next("你好", 5).unwrap().is_empty());
+            assert!(matches!(field.candidate_input("ni".into(), &[]).reranker_context, TextScoringContext::Host(text) if text.is_empty()));
+            assert_eq!(store.stats().accepted, before);
+
+            assert_eq!(normal.reranker_context(&[]), "泥嚎");
+            assert_eq!(insert(&mut normal, "nihao").candidates[0].text, "泥嚎");
+            insert(&mut field, "ni");
+            assert!(field.set_private_input(false).unwrap());
+            assert!(field.snapshot().candidates.is_empty() && field.snapshot().preedit.is_empty());
+            assert!(field.last_committed_learning_word.is_none());
+            assert!(field.gram_context().is_empty() && field.reranker_context(&[]).is_empty());
+            let back = insert(&mut field, "nihao");
+            assert_eq!(back.candidates[0].text, "泥嚎");
+            select(&mut field, candidate_id(&back, "你好"));
+            store.flush().unwrap();
+            assert!(store.stats().accepted > before);
+        }
+
+        #[test]
         fn disabled_learning_stops_new_writes_but_keeps_learned_ranking() {
             let db = TempDb::new("learning-switch");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
@@ -2485,6 +2533,7 @@ macro_rules! yivacy_tests {
         }
         fn compute_input(code: &str) -> CandidateInput {
             CandidateInput {
+                private_input: false,
                 code: code.to_owned(),
                 context: Vec::new(),
                 octagram_context: String::new(),

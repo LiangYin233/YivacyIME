@@ -124,10 +124,11 @@ impl<'a> CandidateRanker<'a> {
         if yivacy_types::is_cancelled(cancellation) {
             return None;
         }
-        let context = if binding.params.context_enabled {
-            binding.context
-        } else {
-            "".into()
+        let context = match binding.context {
+            ctx if binding.params.context_enabled => ctx,
+            // Disabling conditioning does not grant permission to cache candidates.
+            yivacy_lm::TextScoringContext::Host(_) => yivacy_lm::TextScoringContext::Host(""),
+            _ => "".into(),
         };
         if channel == RerankChannel::Lexical(1) {
             let characters: Vec<_> = indices

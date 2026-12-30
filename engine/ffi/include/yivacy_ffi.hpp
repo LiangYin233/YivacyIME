@@ -89,6 +89,13 @@ struct Outcome {
     return {code, Prediction(raw)};
 }
 
+[[nodiscard]] inline Outcome<Prediction> predict(const YivacySession *session,
+                                                 const char *context, size_t limit) noexcept {
+    YivacyPrediction *raw = nullptr;
+    const auto code = yivacy_session_predict_next(session, context, limit, &raw);
+    return {code, Prediction(raw)};
+}
+
 [[nodiscard]] inline Outcome<Result> run(Query query) noexcept {
     YivacyCandidateQueryResult *raw = nullptr;
     const auto code = yivacy_query_run(query.release(), &raw);

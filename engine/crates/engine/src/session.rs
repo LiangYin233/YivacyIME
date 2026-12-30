@@ -62,6 +62,7 @@ pub struct Session {
     committed_gram_context: String,
     committed_reranker_context: String,
     host_context_authoritative: bool,
+    private_input: bool,
     last_committed_learning_word: Option<String>,
     candidate_learning: CandidateLearning,
     refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
@@ -177,6 +178,7 @@ impl Session {
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
             host_context_authoritative: false,
+            private_input: false,
             last_committed_learning_word: None,
             candidate_learning: CandidateLearning::new(1),
             refresh_cache: None,
@@ -195,6 +197,38 @@ impl Session {
                 committed: None,
             }),
         }
+    }
+
+    /// Switch field privacy without changing other sessions. A transition cancels
+    /// pending work and forgets the composition, previous commits and ranking caches.
+    ///
+    /// # Errors
+    /// Returns an error off the owner thread.
+    pub fn set_private_input(&mut self, private: bool) -> Result<bool, YivacyError> {
+        self.ensure_owner_thread()?;
+        if self.private_input == private {
+            return Ok(false);
+        }
+        self.handle(Action::Reset)?;
+        self.host_context_authoritative = false;
+        self.private_input = private;
+        Ok(true)
+    }
+
+    /// Predict next words only when this field permits using its text.
+    ///
+    /// # Errors
+    /// Returns an error off the owner thread or when normal prediction fails.
+    pub fn predict_next(
+        &self,
+        text: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::NextPrediction>, YivacyError> {
+        self.ensure_owner_thread()?;
+        if self.private_input {
+            return Ok(Vec::new());
+        }
+        self.engine.predict_next(text, limit)
     }
 
     fn is_composing(&self) -> bool {
@@ -458,6 +492,7 @@ impl Session {
         selection_history: &[PartialSelection],
     ) -> CandidateInput {
         CandidateInput {
+            private_input: self.private_input,
             code,
             context: selected_token_context(selection_history),
             octagram_context: if self.engine.octagram_model.is_some() {
@@ -475,7 +510,12 @@ impl Session {
             reranker_context: {
                 use yivacy_lm::TextScoringContext::{Host, Session as Portable};
                 let text = self.reranker_context(selection_history);
-                if self.host_context_authoritative && !self.committed_reranker_context.is_empty() {
+                // Host is the uncached scoring path; do not retain private candidates
+                // in the model-wide cache even with an empty conditioning prefix.
+                if self.private_input
+                    || (self.host_context_authoritative
+                        && !self.committed_reranker_context.is_empty())
+                {
                     Host(text)
                 } else {
                     Portable(text)

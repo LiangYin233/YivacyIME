@@ -1,6 +1,6 @@
 //! C-compatible next-word prediction projection with owned UTF-8 buffers.
 
-use crate::{INVALID_HANDLE, YivacyEngine, ffi_boxed_out, optional_utf8_str};
+use crate::{INVALID_HANDLE, YivacyEngine, YivacySession, ffi_boxed_out, optional_utf8_str};
 use std::ffi::c_char;
 use std::ptr::null;
 use yivacy_engine::{ErrorCode, NextPrediction, YivacyError};
@@ -92,6 +92,28 @@ pub unsafe extern "C" fn yivacy_engine_predict_next(
             let left_context = optional_utf8_str(left_context)?.unwrap_or_default();
             let predictions = engine.inner.predict_next(left_context, top_k)?;
             YivacyPrediction::from_predictions(&predictions)
+        })
+    }
+}
+
+/// Predicts next words for this session; private fields always return an empty list.
+///
+/// # Safety
+/// `session` must be valid on its owner thread; `left_context` is null or a
+/// NUL-terminated UTF-8 string and `out_prediction` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yivacy_session_predict_next(
+    session: *const YivacySession,
+    left_context: *const c_char,
+    top_k: usize,
+    out_prediction: *mut *mut YivacyPrediction,
+) -> u32 {
+    // SAFETY: Pointers are validated and used according to the contract above.
+    unsafe {
+        ffi_boxed_out(out_prediction, || {
+            let session = session.as_ref().ok_or(INVALID_HANDLE)?;
+            let text = optional_utf8_str(left_context)?.unwrap_or_default();
+            YivacyPrediction::from_predictions(&session.inner.predict_next(text, top_k)?)
         })
     }
 }

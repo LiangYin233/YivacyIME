@@ -112,8 +112,7 @@ pub const YIVACY_LEFT_CONTEXT_HOST: u32 = 1;
 pub const YIVACY_SESSION_CAP_CONTEXT: u32 = 1 << 0;
 pub const YIVACY_SESSION_CAP_LEARNING: u32 = 1 << 1;
 pub const YIVACY_SESSION_CAP_PREDICTION: u32 = 1 << 2;
-pub const YIVACY_SESSION_CAP_ALL: u32 =
-    YIVACY_SESSION_CAP_CONTEXT | YIVACY_SESSION_CAP_LEARNING | YIVACY_SESSION_CAP_PREDICTION;
+pub const YIVACY_SESSION_CAP_ALL: u32 = 7;
 
 /// Foreground operation kind accepted by `yivacy_session_apply`.
 pub const YIVACY_SESSION_OP_EDIT_CHAR: u32 = 0;

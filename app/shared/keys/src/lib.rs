@@ -40,30 +40,12 @@ pub struct KeyStroke {
     /// True when the OS marked this key-down as an autorepeat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub repeat: bool,
-    /// CapsLock toggle state observed for this key event.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub caps_lock: bool,
     /// Unicode scalar associated with this key, if it is printable text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unicode: Option<char>,
     /// Platform modifier flags.
     #[serde(default, skip_serializing_if = "is_empty_modifiers")]
     pub modifiers: KeyModifiers,
-}
-
-impl KeyStroke {
-    /// Creates a text-only key stroke for tests, scripts, and portable hosts.
-    pub const fn text(unicode: char) -> Self {
-        Self {
-            virtual_key: 0,
-            scan_code: 0,
-            extended: false,
-            repeat: false,
-            caps_lock: false,
-            unicode: Some(unicode),
-            modifiers: KeyModifiers(0),
-        }
-    }
 }
 
 /// Non-text state supplied by the host when routing a physical key.
@@ -76,9 +58,6 @@ pub struct KeyRoutingContext {
     /// Derived by the server from presentation and delivery, never from the wire.
     #[serde(skip)]
     pub candidate_page_visible: bool,
-    /// True when the host saw another key press while awaiting this tap release.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tap_chorded: bool,
     /// True when the immediately preceding host key event inserted an unmodified ASCII digit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preceded_by_digit: bool,
@@ -99,12 +78,6 @@ impl From<&KeyStroke> for KeyIdentity {
             scan_code: stroke.scan_code,
             extended: stroke.extended,
         }
-    }
-}
-
-impl From<KeyStroke> for KeyIdentity {
-    fn from(stroke: KeyStroke) -> Self {
-        Self::from(&stroke)
     }
 }
 
@@ -145,18 +118,6 @@ impl KeyPattern {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyMappingTrigger {
-    #[default]
-    Down,
-    Tap,
-}
-
-fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
-    *trigger == KeyMappingTrigger::Down
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyPreflightConsume {
@@ -184,58 +145,26 @@ pub struct KeyPreflightRule {
     pub consume: KeyPreflightConsume,
 }
 
-impl KeyPreflightRule {
-    /// Returns true when a key matching this rule should be claimed by the bridge.
-    pub const fn consumes(self, composing: bool) -> bool {
-        self.consume.consumes(composing)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyMapping {
     pub key: KeyPattern,
-    #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
-    pub trigger: KeyMappingTrigger,
     pub output: KeyOutput,
 }
 
 impl KeyMapping {
     /// Projects the bridge key-down preflight rule for this mapping.
     pub const fn preflight_rule(&self) -> KeyPreflightRule {
-        let consume = match (self.trigger, &self.output) {
-            (KeyMappingTrigger::Tap, KeyOutput::ToggleInputMode) => KeyPreflightConsume::TapToggle,
-            (KeyMappingTrigger::Tap, _) => KeyPreflightConsume::Always,
-            (
-                KeyMappingTrigger::Down,
-                KeyOutput::Symbol {
-                    symbol,
-                    paired: true,
-                    ..
-                },
-            ) => KeyPreflightConsume::PairedSymbol(*symbol),
-            (KeyMappingTrigger::Down, output) => {
-                if output.consumes_key_down_when_idle() {
-                    KeyPreflightConsume::Always
-                } else {
-                    KeyPreflightConsume::WhenComposing
-                }
-            }
-        };
         KeyPreflightRule {
             key: self.key,
-            consume,
+            consume: self.output.preflight(),
         }
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeyOutput {
     InsertCode {
         text: char,
-    },
-    CommitText {
-        text: String,
     },
     CommitTextAfterComposition {
         text: String,
@@ -257,38 +186,40 @@ pub enum KeyOutput {
     Delete,
     Cancel,
     Commit,
-    SelectCandidate,
     SelectCandidateAt {
         ordinal: u8,
     },
     Navigate {
         nav: CandidateNav,
     },
-    ToggleInputMode,
+    /// Tracked entirely by TSF on key-down and release.
+    TapToggle,
     Consume,
     PassThrough,
 }
 
 impl KeyOutput {
-    /// Returns true when a key-down mapping with this output consumes the key even while idle.
-    pub const fn consumes_key_down_when_idle(&self) -> bool {
+    pub const fn preflight(&self) -> KeyPreflightConsume {
         match self {
+            Self::TapToggle => KeyPreflightConsume::TapToggle,
+            Self::Symbol {
+                symbol,
+                paired: true,
+                ..
+            } => KeyPreflightConsume::PairedSymbol(*symbol),
             Self::InsertCode { .. }
-            | Self::CommitText { .. }
             | Self::Symbol { .. }
             | Self::CommitTextAfterComposition { .. }
             | Self::AlternateTextAfterComposition { .. }
-            | Self::Consume
-            | Self::ToggleInputMode => true,
+            | Self::Consume => KeyPreflightConsume::Always,
             Self::Commit
-            | Self::SelectCandidate
             | Self::SelectCandidateAt { .. }
             | Self::Backspace
             | Self::Delete
             | Self::Cancel
             | Self::MoveCursor { .. }
             | Self::Navigate { .. }
-            | Self::PassThrough => false,
+            | Self::PassThrough => KeyPreflightConsume::WhenComposing,
         }
     }
 }
@@ -327,7 +258,6 @@ pub enum KeyDisposition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyEffect {
-    ToggleInputMode,
     Navigate { nav: CandidateNav },
 }
 
@@ -340,17 +270,6 @@ impl KeyModifiers {
     pub const ALT: u16 = 1 << 2;
     /// Windows/Command modifier bit.
     pub const SUPER: u16 = 1 << 3;
-
-    /// Returns true when this event carries any modifier that should be passed
-    /// to the host instead of the input method.
-    pub const fn has_host_shortcut(self) -> bool {
-        self.0 & (Self::CONTROL | Self::ALT | Self::SUPER) != 0
-    }
-
-    /// Validates that only known modifier bits are set.
-    pub const fn is_valid(self) -> bool {
-        self.0 & !(Self::SHIFT | Self::CONTROL | Self::ALT | Self::SUPER) == 0
-    }
 }
 
 /// Sided modifier keys, each with the generic key and scan code Windows pairs it with.

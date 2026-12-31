@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_keys::key_codes::*;
-use yivacy_keys::{
-    CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-};
+use yivacy_keys::{CandidateNav, InputMode, KeyMapping, KeyModifiers, KeyOutput, KeyPattern};
 
 /// Preset keys that toggle Chinese/English input mode on tap.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -71,7 +69,6 @@ pub(crate) fn default_key_mapping(
     virtual_key: u16,
     modifiers: u16,
     input_mode: Option<InputMode>,
-    trigger: KeyMappingTrigger,
     output: KeyOutput,
 ) -> KeyMapping {
     KeyMapping {
@@ -84,7 +81,6 @@ pub(crate) fn default_key_mapping(
             input_mode,
             when_composing: None,
         },
-        trigger,
         output,
     }
 }
@@ -93,10 +89,9 @@ fn default_composing_key_mapping(
     virtual_key: u16,
     modifiers: u16,
     input_mode: Option<InputMode>,
-    trigger: KeyMappingTrigger,
     output: KeyOutput,
 ) -> KeyMapping {
-    let mut mapping = default_key_mapping(virtual_key, modifiers, input_mode, trigger, output);
+    let mut mapping = default_key_mapping(virtual_key, modifiers, input_mode, output);
     mapping.key.when_composing = Some(true);
     mapping
 }
@@ -106,7 +101,6 @@ fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> KeyMa
         virtual_key,
         modifiers,
         Some(InputMode::Chinese),
-        KeyMappingTrigger::Down,
         KeyOutput::Navigate {
             nav: CandidateNav::Page { delta },
         },
@@ -130,12 +124,11 @@ pub fn build_key_mappings(
     paired_symbols: bool,
 ) -> Vec<KeyMapping> {
     use CandidateNav::Move;
-    use KeyMappingTrigger::Down;
     use KeyOutput::*;
 
     let chinese = Some(InputMode::Chinese);
     let mut separator =
-        default_composing_key_mapping(VK_OEM_7, 0, chinese, Down, InsertCode { text: '\'' });
+        default_composing_key_mapping(VK_OEM_7, 0, chinese, InsertCode { text: '\'' });
     separator.key.unicode = Some('\'');
     let quote = |first: char, second: char| {
         if paired_symbols {
@@ -151,7 +144,7 @@ pub fn build_key_mappings(
             }
         }
     };
-    let mut single_quote = default_key_mapping(VK_OEM_7, 0, chinese, Down, quote('‘', '’'));
+    let mut single_quote = default_key_mapping(VK_OEM_7, 0, chinese, quote('‘', '’'));
     single_quote.key.when_composing = Some(false);
 
     let mut mappings = Vec::new();
@@ -168,16 +161,14 @@ pub fn build_key_mappings(
         ),
     ] {
         if group.enabled(toggle_shortcuts) {
-            mappings.extend(keys.map(|key| {
-                default_key_mapping(key, modifier, None, KeyMappingTrigger::Tap, ToggleInputMode)
-            }));
+            mappings.extend(keys.map(|key| default_key_mapping(key, modifier, None, TapToggle)));
         }
     }
 
     mappings.extend([
-        default_key_mapping(VK_SPACE, 0, chinese, Down, Commit),
-        default_key_mapping(VK_RETURN, 0, chinese, Down, Commit),
-        default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Down, Commit),
+        default_key_mapping(VK_SPACE, 0, chinese, Commit),
+        default_key_mapping(VK_RETURN, 0, chinese, Commit),
+        default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Commit),
     ]);
     if paging_shortcuts.contains(&PagingShortcut::PageUpDown) {
         mappings.extend(default_paging_mappings());
@@ -189,14 +180,13 @@ pub fn build_key_mappings(
         ]);
     }
     mappings.extend([(VK_LEFT, -1), (VK_RIGHT, 1)].map(|(virtual_key, delta)| {
-        default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
+        default_composing_key_mapping(virtual_key, 0, chinese, MoveCursor { delta })
     }));
     mappings.extend([(VK_UP, -1), (VK_DOWN, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(
             virtual_key,
             0,
             chinese,
-            Down,
             Navigate {
                 nav: Move { delta },
             },
@@ -219,7 +209,6 @@ pub fn build_key_mappings(
             virtual_key,
             modifiers,
             chinese,
-            Down,
             CommitTextAfterComposition {
                 text: text.to_owned(),
             },
@@ -240,7 +229,6 @@ pub fn build_key_mappings(
             key,
             modifiers,
             chinese,
-            Down,
             Symbol {
                 symbol,
                 paired: paired_symbols,
@@ -253,7 +241,6 @@ pub fn build_key_mappings(
         VK_OEM_7,
         KeyModifiers::SHIFT,
         chinese,
-        Down,
         quote('“', '”'),
     ));
     for (virtual_key, output) in [
@@ -266,7 +253,6 @@ pub fn build_key_mappings(
                 virtual_key,
                 modifiers,
                 chinese,
-                Down,
                 output.clone(),
             ));
         }
@@ -276,7 +262,6 @@ pub fn build_key_mappings(
             VK_0 + u16::from(ordinal),
             0,
             chinese,
-            Down,
             SelectCandidateAt { ordinal },
         ));
     }
@@ -285,7 +270,6 @@ pub fn build_key_mappings(
             virtual_key,
             0,
             chinese,
-            Down,
             Consume,
         ));
     }
@@ -304,7 +288,6 @@ pub fn build_key_mappings(
                 u16::from(letter.to_ascii_uppercase()),
                 modifiers,
                 chinese,
-                Down,
                 InsertCode { text: code_char },
             );
             mapping.key.unicode = unicode;
@@ -331,7 +314,6 @@ pub fn build_key_mappings(
                 virtual_key,
                 modifiers,
                 chinese,
-                Down,
                 PassThrough,
             ));
         }

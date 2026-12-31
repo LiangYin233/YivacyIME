@@ -35,8 +35,8 @@ pub mod error_code {
 
 pub use yivacy_keys::{
     InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyIdentity, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume, KeyPreflightRule,
-    KeyRoutingContext, KeyStroke, key_codes, with_virtual_keys,
+    KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext,
+    KeyStroke, key_codes, with_virtual_keys,
 };
 pub use yivacy_rules::{
     CandidateAction, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig, MergeCounts,

@@ -1394,7 +1394,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use yivacy_engine::{CandidateSource, DictionaryEntry, Engine, ExtensionConfig, ExtensionResources, MemoryDictionary};
-        use yivacy_ipc::engine::{KeyMappingTrigger as Trigger, KeyModifiers, KeyOutput as Output, KeyPattern, key_codes};
+        use yivacy_ipc::engine::{KeyModifiers, KeyOutput as Output, KeyPattern, key_codes};
 
         fn make_engine() -> Engine {
             let dict = MemoryDictionary::new([
@@ -1413,7 +1413,6 @@ macro_rules! yivacy_tests {
             unicode: Option<char>,
             input_mode: Option<InputMode>,
             when_composing: Option<bool>,
-            trigger: Trigger,
             output: Output,
         ) -> KeyMapping {
             KeyMapping {
@@ -1426,28 +1425,8 @@ macro_rules! yivacy_tests {
                     input_mode,
                     when_composing,
                 },
-                trigger,
                 output,
             }
-        }
-        fn tap_mapping(virtual_key: u16, output: Output) -> KeyMapping {
-            mapping(virtual_key, None, None, None, Trigger::Tap, output)
-        }
-        fn down_mapping(
-            virtual_key: u16,
-            unicode: Option<char>,
-            input_mode: Option<InputMode>,
-            when_composing: Option<bool>,
-            output: Output,
-        ) -> KeyMapping {
-            mapping(
-                virtual_key,
-                unicode,
-                input_mode,
-                when_composing,
-                Trigger::Down,
-                output,
-            )
         }
         fn committed_text(decision: &KeyRoutingDecision) -> Option<&str> {
             decision
@@ -1481,7 +1460,7 @@ macro_rules! yivacy_tests {
             KeyStroke {
                 virtual_key,
                 unicode: Some(unicode),
-                ..KeyStroke::text(unicode)
+                ..KeyStroke::default()
             }
         }
         fn insert(session: &mut Session, text: &str) -> Arc<Snapshot> {
@@ -1502,7 +1481,6 @@ macro_rules! yivacy_tests {
                 None,
                 Some(InputMode::Chinese),
                 None,
-                Trigger::Down,
                 Output::CommitTextAfterComposition {
                     text: text.to_owned(),
                 },
@@ -1512,8 +1490,7 @@ macro_rules! yivacy_tests {
         fn alternating_quotes_and_pending_navigation() {
             let engine = make_engine();
             let mappings = vec![
-                tap_mapping(key_codes::VK_SHIFT, Output::ToggleInputMode),
-                down_mapping(
+                mapping(
                     key_codes::VK_OEM_7,
                     None,
                     Some(InputMode::Chinese),
@@ -1523,14 +1500,14 @@ macro_rules! yivacy_tests {
                         second: "”".into(),
                     },
                 ),
-                down_mapping(
+                mapping(
                     key_codes::VK_SPACE,
                     Some(' '),
                     None,
                     Some(true),
                     Output::Commit,
                 ),
-                down_mapping(
+                mapping(
                     key_codes::VK_RIGHT,
                     None,
                     None,
@@ -1598,7 +1575,6 @@ macro_rules! yivacy_tests {
                 None,
                 Some(InputMode::Chinese),
                 Some(true),
-                Trigger::Down,
                 Output::SelectCandidateAt { ordinal },
             )
         }
@@ -1612,7 +1588,7 @@ macro_rules! yivacy_tests {
                 KeyStroke {
                     virtual_key: key_codes::VK_1 + u16::from(ordinal) - 1,
                     unicode: Some(char::from(b'0' + ordinal)),
-                    ..KeyStroke::text('1')
+                    ..KeyStroke::default()
                 },
                 &KeyRoutingContext {
                     input_mode: InputMode::Chinese,
@@ -1703,7 +1679,6 @@ macro_rules! yivacy_tests {
                 Some(' '),
                 None,
                 Some(true),
-                Trigger::Down,
                 Output::Commit,
             );
             let mut session = engine.new_session();
@@ -1844,7 +1819,7 @@ macro_rules! yivacy_tests {
                 virtual_key: key_codes::VK_A,
                 unicode: Some('A'),
                 modifiers: KeyModifiers(KeyModifiers::SHIFT),
-                ..KeyStroke::text('A')
+                ..KeyStroke::default()
             };
             let idle_route = route(&mut router, &mut session, shift_a, &ctx);
             assert_eq!(idle_route.disposition, KeyDisposition::PassThrough);
@@ -1867,7 +1842,6 @@ macro_rules! yivacy_tests {
             let engine = make_engine();
             let outputs = [
                 Output::InsertCode { text: 'n' },
-                Output::CommitText { text: "甲".into() },
                 Output::CommitTextAfterComposition { text: "，".into() },
                 Output::AlternateTextAfterComposition {
                     first: "“".into(),
@@ -1878,12 +1852,11 @@ macro_rules! yivacy_tests {
                 Output::Delete,
                 Output::Cancel,
                 Output::Commit,
-                Output::SelectCandidate,
                 Output::SelectCandidateAt { ordinal: 1 },
                 Output::Navigate {
                     nav: CandidateNav::Move { delta: 1 },
                 },
-                Output::ToggleInputMode,
+                Output::TapToggle,
                 Output::Consume,
                 Output::PassThrough,
             ];
@@ -1894,13 +1867,12 @@ macro_rules! yivacy_tests {
                     Some('a'),
                     Some(InputMode::Chinese),
                     None,
-                    Trigger::Down,
                     output.clone(),
                 );
                 let rule = down_mapping.preflight_rule();
                 for composing in [false, true] {
                     let mut session = engine.new_session();
-            let mut router = KeyRouter::new(vec![down_mapping.clone()]);
+                    let mut router = KeyRouter::new(vec![down_mapping.clone()]);
                     let mut ctx = chinese_context();
                     if composing {
                         let res = insert(&mut session, "ni");
@@ -1915,26 +1887,10 @@ macro_rules! yivacy_tests {
                     let claims_key_down = decision.disposition == KeyDisposition::Consume
                         || (composing && matches!(output, Output::PassThrough));
                     assert_eq!(
-                        rule.consumes(composing),
+                        rule.consume.consumes(composing),
                         claims_key_down,
                         "mismatch for {output:?} composing={composing}"
                     );
-                }
-                let tap_mapping = KeyMapping {
-                    trigger: Trigger::Tap,
-                    output,
-                    ..down_mapping
-                };
-                if matches!(tap_mapping.output, Output::ToggleInputMode) {
-                    assert_eq!(
-                        tap_mapping.preflight_rule().consume,
-                        yivacy_ipc::engine::KeyPreflightConsume::TapToggle
-                    );
-                    assert!(!tap_mapping.preflight_rule().consumes(false));
-                    assert!(!tap_mapping.preflight_rule().consumes(true));
-                } else {
-                    assert!(tap_mapping.preflight_rule().consumes(false));
-                    assert!(tap_mapping.preflight_rule().consumes(true));
                 }
             }
         }

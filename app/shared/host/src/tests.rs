@@ -156,7 +156,7 @@ macro_rules! yivacy_tests {
                 assert!(
                     all_defaults
                         .iter()
-                        .any(|m| m.key.virtual_key == key && m.output == KeyOutput::ToggleInputMode),
+                        .any(|m| m.key.virtual_key == key && m.output == KeyOutput::TapToggle),
                     "missing toggle mapping for {key}"
                 );
             }
@@ -176,7 +176,7 @@ macro_rules! yivacy_tests {
             );
             assert!(left_only_no_minus
                 .iter()
-                .filter(|m| m.output == KeyOutput::ToggleInputMode)
+                .filter(|m| m.output == KeyOutput::TapToggle)
                 .any(|m| m.key.virtual_key == VK_RSHIFT));
             assert_eq!(
                 left_only_no_minus

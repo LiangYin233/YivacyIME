@@ -10,26 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use yivacy_engine::{Action, DictionaryEntry, Engine, MemoryDictionary, Snapshot, YivacyError};
 
-/// A fixture can supply a keyboard stroke or an explicit composition edit.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum HarnessAction {
-    Edit(Action),
-    Stroke(FixtureStroke),
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum FixtureStroke {
-    Key(yivacy_keys::KeyStroke),
-}
-
-/// Versioned fixture script containing actions in processing order.
+/// Fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HarnessScript {
     /// Ordered actions, each a JSON object matching a tagged `Action` variant.
     #[serde(default)]
-    pub actions: Vec<HarnessAction>,
+    pub actions: Vec<Action>,
 }
 
 /// Per-action event emitted by a script run.
@@ -63,15 +49,7 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let mut session = harness_engine().new_session();
     let mut events = Vec::with_capacity(script.actions.len());
     for action in script.actions {
-        let snapshot = match action {
-            HarnessAction::Edit(edit) => session.handle(edit)?.snapshot,
-            HarnessAction::Stroke(FixtureStroke::Key(stroke)) => match stroke.unicode {
-                Some(ch) if !stroke.modifiers.has_host_shortcut() => {
-                    session.handle(Action::InsertChar(ch))?.snapshot
-                }
-                _ => session.shared_snapshot(),
-            },
-        };
+        let snapshot = session.handle(action)?.snapshot;
         events.push(HarnessEvent {
             snapshot: (*snapshot).clone(),
         });

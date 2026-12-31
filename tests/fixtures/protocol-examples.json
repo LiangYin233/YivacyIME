@@ -420,23 +420,6 @@
       }
     },
     {
-      "label": "route-key-tap-down-awaits-release",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "route_key_event",
-        "payload": {
-          "stroke": {
-            "virtual_key": 160,
-            "scan_code": 42
-          },
-          "context": {
-            "input_mode": "chinese"
-          }
-        }
-      }
-    },
-    {
       "label": "key-decision-consume",
       "channel": "engine",
       "direction": "server -> TSF",
@@ -448,24 +431,7 @@
       }
     },
     {
-      "label": "route-key-tap-chorded",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "route_key_event",
-        "payload": {
-          "stroke": {
-            "virtual_key": 39
-          },
-          "context": {
-            "input_mode": "chinese",
-            "tap_chorded": true
-          }
-        }
-      }
-    },
-    {
-      "label": "key-decision-tap-commit",
+      "label": "key-decision-commit",
       "channel": "engine",
       "direction": "server -> TSF",
       "message": {

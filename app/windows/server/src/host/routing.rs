@@ -3,8 +3,8 @@ use std::sync::Arc;
 use yivacy_engine::{Action, EditResult, ErrorCode, Session, Snapshot, YivacyError};
 use yivacy_ipc::CandidateNav;
 use yivacy_ipc::engine::{
-    InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyMapping, KeyMappingTrigger,
-    KeyOutput, KeyRouteRequest, KeyRoutingContext, KeyStroke, key_codes::*,
+    InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyMapping, KeyOutput,
+    KeyPreflightConsume, KeyRouteRequest, KeyRoutingContext, KeyStroke, key_codes::*,
 };
 
 pub(super) struct KeyRoutingDecision {
@@ -43,11 +43,7 @@ impl KeyRouter {
             && num_mode_numpad_text(session, route.stroke).is_none()
             && self
                 .mapping(session, route.stroke, route.context.input_mode)
-                .is_some_and(|index| {
-                    let mapping = &self.mappings[index];
-                    mapping.trigger == KeyMappingTrigger::Down
-                        && output_requires_candidates(&mapping.output)
-                })
+                .is_some_and(|index| output_requires_candidates(&self.mappings[index].output))
     }
 
     pub(super) fn route(
@@ -62,14 +58,13 @@ impl KeyRouter {
             let result = routing.session.edit(Action::InsertChar(ch));
             routing.finish(result.map(Some))
         } else if let Some(index) = self.mapping(routing.session, stroke, context.input_mode) {
-            let mapping = &self.mappings[index];
-            if mapping.trigger == KeyMappingTrigger::Tap
-                || (!routing.session.is_composing()
-                    && !mapping.output.consumes_key_down_when_idle())
+            let output = &self.mappings[index].output;
+            if !routing.session.is_composing()
+                && output.preflight() == KeyPreflightConsume::WhenComposing
             {
                 Ok(routing.pass_through())
             } else {
-                routing.execute(&mapping.output, stroke, &mut self.use_second[index])
+                routing.execute(output, stroke, &mut self.use_second[index])
             }
         } else if routing.session.is_extension() {
             routing.pass_key_to_host(stroke)
@@ -145,12 +140,6 @@ impl Routing<'_> {
             KeyOutput::InsertCode { text } => {
                 self.session.edit(Action::InsertChar(*text)).map(Some)
             }
-            KeyOutput::CommitText { text } => {
-                let composing = self.session.is_composing();
-                self.session
-                    .handle(Action::CommitText(text.clone()))
-                    .map(|edit| Some(edit.with_changed(composing)))
-            }
             KeyOutput::Backspace => self.session.edit(Action::Backspace).map(Some),
             KeyOutput::Delete => self.session.edit(Action::Delete).map(Some),
             KeyOutput::Cancel => self
@@ -160,10 +149,6 @@ impl Routing<'_> {
             KeyOutput::Commit => self
                 .session
                 .commit_with_suffix(self.selected_candidate(), ""),
-            KeyOutput::SelectCandidate => match self.active_candidate() {
-                Some(id) => self.select(id),
-                None => self.session.commit_with_suffix(None, ""),
-            },
             KeyOutput::SelectCandidateAt { ordinal } => {
                 let id = ordinal
                     .checked_sub(1)
@@ -185,20 +170,7 @@ impl Routing<'_> {
                 .edit(Action::MoveCursor { delta: *delta })
                 .map(Some),
             KeyOutput::Navigate { nav } => return Ok(self.navigate(*nav)),
-            KeyOutput::ToggleInputMode => {
-                let snapshot = if self.session.is_extension() {
-                    Some(self.session.handle(Action::Cancel)?.snapshot)
-                } else {
-                    None
-                };
-                let changed = snapshot.is_some();
-                return Ok(self.decision(
-                    KeyDisposition::Consume,
-                    Some(KeyEffect::ToggleInputMode),
-                    snapshot,
-                    changed,
-                ));
-            }
+            KeyOutput::TapToggle => return Ok(self.pass_through()),
             KeyOutput::PassThrough => return self.pass_key_to_host(stroke),
             KeyOutput::Consume => Ok(None),
         };
@@ -354,7 +326,6 @@ fn output_requires_candidates(output: &KeyOutput) -> bool {
     matches!(
         output,
         KeyOutput::Commit
-            | KeyOutput::SelectCandidate
             | KeyOutput::SelectCandidateAt { .. }
             | KeyOutput::Symbol { .. }
             | KeyOutput::CommitTextAfterComposition { .. }

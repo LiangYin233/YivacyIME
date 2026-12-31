@@ -1387,7 +1387,6 @@ dependencies = [
  "serde_json",
  "yivacy-engine",
  "yivacy-host",
- "yivacy-keys",
  "yivacy-user",
 ]
 

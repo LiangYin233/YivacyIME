@@ -171,12 +171,10 @@ impl Session {
         let mut history_len = self.selection_history.len();
 
         match action {
-            Action::InsertChar(_)
-            | Action::InsertText(_)
-            | Action::Delete
-            | Action::MoveCursor { .. } => {
-                input.apply(&action)?;
-            }
+            Action::InsertChar(ch) => input.insert_char(ch)?,
+            Action::InsertText(text) => input.insert_text(&text)?,
+            Action::Delete => input.delete(),
+            Action::MoveCursor { .. } => {} // Nonempty buffers are handled before drafting.
             Action::Backspace if !self.selection_history.is_empty() => {
                 // Restore every committed segment into the raw code so the caret
                 // returns to segmented candidate selection instead of deleting a
@@ -185,9 +183,7 @@ impl Session {
                 input.prepend(&restored)?;
                 history_len = 0;
             }
-            Action::Backspace => {
-                input.apply(&Action::Backspace)?;
-            }
+            Action::Backspace => input.backspace(),
             Action::Cancel | Action::Reset => {
                 input.clear();
                 history_len = 0;

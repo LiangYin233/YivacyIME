@@ -242,7 +242,7 @@ impl Session {
         let raw_input = self.input.as_string();
         let prefix = raw_input.get(..prefix_len).unwrap_or(EXTENSION_ENTRY);
         let mut input = InputBuffer::default();
-        input.apply(&Action::InsertText(format!("{prefix}{selector}")))?;
+        input.insert_text(&format!("{prefix}{selector}"))?;
         self.set_composition(input, Vec::new(), CompositionMode::ExtensionMode { kind });
         let computation =
             self.compute_candidates_for(self.input.as_string(), &self.selection_history)?;

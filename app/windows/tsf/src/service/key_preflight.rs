@@ -48,19 +48,15 @@ pub(super) fn classify_preflight(
     {
         return KeyPreflightAction::ProbeEmptyPair;
     }
-    let matched = rules
+    match rules
         .iter()
-        .find(|rule| rule.key.matches(stroke, mode, composing));
-    if let Some(KeyPreflightConsume::PairedSymbol(symbol)) = matched.map(|rule| rule.consume) {
-        return KeyPreflightAction::PairedSymbol(symbol);
-    }
-    if matched.is_some_and(|rule| rule.consume == KeyPreflightConsume::TapToggle) {
-        return KeyPreflightAction::TapToggle;
-    }
-    if matched.is_some_and(|rule| rule.consumes(composing)) {
-        KeyPreflightAction::Consume
-    } else {
-        KeyPreflightAction::PassThrough
+        .find(|rule| rule.key.matches(stroke, mode, composing))
+        .map(|rule| rule.consume)
+    {
+        Some(KeyPreflightConsume::PairedSymbol(symbol)) => KeyPreflightAction::PairedSymbol(symbol),
+        Some(KeyPreflightConsume::TapToggle) => KeyPreflightAction::TapToggle,
+        Some(rule) if rule.consumes(composing) => KeyPreflightAction::Consume,
+        _ => KeyPreflightAction::PassThrough,
     }
 }
 

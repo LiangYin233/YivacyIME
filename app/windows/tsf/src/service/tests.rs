@@ -826,7 +826,7 @@ macro_rules! yivacy_tests {
             VK_0, VK_1, VK_A, VK_BACK, VK_NUMPAD7, VK_OEM_COMMA, VK_SHIFT, VK_SPACE,
         };
         use yivacy_ipc::engine::{
-            KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+            KeyMapping, KeyModifiers, KeyOutput, KeyPattern,
         };
 
         fn pattern(
@@ -855,7 +855,6 @@ macro_rules! yivacy_tests {
         ) -> KeyMapping {
             KeyMapping {
                 key: pattern(virtual_key, unicode, modifiers, when_composing),
-                trigger: KeyMappingTrigger::Down,
                 output,
             }
         }
@@ -864,26 +863,12 @@ macro_rules! yivacy_tests {
             down(virtual_key, None, 0, Some(true), output)
         }
 
-        fn tap(
-            virtual_key: u16,
-            modifiers: u16,
-            unicode: Option<char>,
-            output: KeyOutput,
-        ) -> KeyMapping {
-            KeyMapping {
-                key: pattern(virtual_key, unicode, modifiers, None),
-                trigger: KeyMappingTrigger::Tap,
-                output,
-            }
-        }
-
         fn stroke(virtual_key: u16, unicode: Option<char>, modifiers: u16) -> KeyStroke {
             KeyStroke {
                 virtual_key,
                 scan_code: 0,
                 extended: false,
                 repeat: false,
-                caps_lock: false,
                 unicode,
                 modifiers: KeyModifiers(modifiers),
             }
@@ -967,10 +952,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn tap_toggle_stays_non_eating_and_extension_mode_only_claims_mapped_keys() {
             let shift = KeyModifiers::SHIFT;
-            let preflight = preflight_from(vec![
-                tap(VK_SHIFT, shift, None, KeyOutput::ToggleInputMode),
-                tap(VK_0, 0, Some('0'), KeyOutput::Commit),
-            ]);
+            let preflight = preflight_from(vec![down(VK_SHIFT, None, shift, None, KeyOutput::TapToggle)]);
             let chinese = InputMode::Chinese;
             let (consume, pass, toggle) = (Action::Consume, Action::PassThrough, Action::TapToggle);
             let check = |stroke: KeyStroke, composing: bool, extension: bool| {
@@ -982,8 +964,6 @@ macro_rules! yivacy_tests {
                 // Extension mode must not hijack the Shift-tap toggle into eating Shift.
                 assert_eq!(check(shift_stroke, false, extension), toggle);
             }
-            // Non-toggle Tap mappings stay claimed.
-            assert_eq!(check(stroke(VK_0, Some('0'), 0), false, false), consume);
             // Unmapped text keys and modifier shortcuts pass through without a false claim.
             assert_eq!(check(stroke(VK_A, Some('a'), 0), false, true), pass);
             assert_eq!(check(stroke(VK_A, Some('a'), control), false, true), pass);

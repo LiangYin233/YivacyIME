@@ -137,7 +137,6 @@ pub(super) fn normalize_key(
         scan_code,
         extended,
         repeat: key_is_down && message_bits & (1 << 30) != 0,
-        caps_lock: capital,
         unicode,
         modifiers: KeyModifiers(modifiers),
     }
@@ -209,7 +208,6 @@ impl SharedState {
                 context: KeyRoutingContext {
                     input_mode,
                     viewport,
-                    tap_chorded: false,
                     preceded_by_digit,
                     ..Default::default()
                 },
@@ -283,14 +281,8 @@ impl SharedState {
         {
             return false;
         }
-        match decision.effect {
-            Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
-                self.toggle_input_mode_local();
-            }
-            Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) => {
-                let _ = self.presenter.navigate_host(nav);
-            }
-            None => {}
+        if let Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) = decision.effect {
+            let _ = self.presenter.navigate_host(nav);
         }
         decision.disposition == KeyDisposition::Consume
     }

@@ -1,7 +1,7 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
 use yivacy_rules::PinyinParameters;
-use yivacy_types::{Action, ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -84,36 +84,18 @@ impl InputBuffer {
         self.symbols.iter().map(|ch| ch.len_utf16()).sum()
     }
 
-    /// Applies text or one cursor/edit operation to a draft buffer.
-    pub(super) fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
-        match action {
-            Action::InsertChar(ch) => self.insert_chars(std::iter::once(*ch), 1),
-            Action::InsertText(text) => self.insert_text(text),
-            Action::Backspace => Ok(self.backspace()),
-            Action::Delete => Ok(self.delete()),
-            Action::MoveCursor { delta } => Ok(self.move_cursor(*delta)),
-            Action::Reset | Action::Cancel => Ok(self.clear()),
-            Action::Commit | Action::CommitText(_) => Ok(false),
-        }
-    }
-
     /// Deletes the scalar immediately preceding the cursor, when present.
-    fn backspace(&mut self) -> bool {
-        if self.cursor == 0 {
-            return false;
+    pub(super) fn backspace(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            self.symbols.remove(self.cursor);
         }
-        self.cursor -= 1;
-        self.symbols.remove(self.cursor);
-        true
     }
 
-    /// Deletes the scalar immediately at the cursor, when present.
-    fn delete(&mut self) -> bool {
-        if self.cursor >= self.symbols.len() {
-            return false;
+    pub(super) fn delete(&mut self) {
+        if self.cursor < self.len() {
+            self.symbols.remove(self.cursor);
         }
-        self.symbols.remove(self.cursor);
-        true
     }
 
     /// Moves the cursor by scalar boundaries and clamps it to the buffer.
@@ -125,33 +107,29 @@ impl InputBuffer {
     }
 
     /// Clears input and cursor state.
-    pub(super) fn clear(&mut self) -> bool {
-        if self.is_empty() && self.cursor == 0 {
-            return false;
-        }
+    pub(super) fn clear(&mut self) {
         self.symbols.clear();
         self.cursor = 0;
-        true
     }
 
-    fn insert_text(&mut self, text: &str) -> Result<bool, YivacyError> {
-        let count = text.chars().count();
-        self.insert_chars(text.chars(), count)
+    pub(super) fn insert_char(&mut self, ch: char) -> Result<(), YivacyError> {
+        self.insert_chars(std::iter::once(ch), 1)
+    }
+
+    pub(super) fn insert_text(&mut self, text: &str) -> Result<(), YivacyError> {
+        self.insert_chars(text.chars(), text.chars().count())
     }
 
     fn insert_chars(
         &mut self,
         chars: impl Iterator<Item = char>,
         count: usize,
-    ) -> Result<bool, YivacyError> {
-        if count == 0 {
-            return Ok(false);
-        }
+    ) -> Result<(), YivacyError> {
         if self.symbols.len().saturating_add(count) > PinyinParameters::DEFAULT_MAX_CODE_LENGTH {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
         self.symbols.splice(self.cursor..self.cursor, chars);
         self.cursor += count;
-        Ok(true)
+        Ok(())
     }
 }

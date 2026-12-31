@@ -38,7 +38,6 @@
 .brand { display: flex; align-items: center; justify-content: flex-start; min-height: 0; padding: 2px 10px 18px; }
 .brand-logo { display: block; height: 32px; width: auto; user-select: none; }
 .settings-nav { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; padding-bottom: 10px; }
-.settings-nav > .nav-item:last-child { margin-top: auto; }
 .nav-item {
   position: relative; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px; border: 0; border-radius: 8px; color: var(--text-secondary); background: transparent; text-align: left; font-size: tokens.$text-md; transition: background .15s, color .15s;
   &::before {

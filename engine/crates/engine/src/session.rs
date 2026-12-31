@@ -13,8 +13,7 @@ use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 pub use context::LeftContext;
 use context::{CommittedContext, selected_token_context};
-use edit::CandidateRefresh;
-pub use edit::EditResult;
+pub use edit::{CandidateRefresh, EditResult};
 use input::InputBuffer;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Weak};
@@ -438,7 +437,7 @@ impl Session {
     ) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         let suffix_offset = utf8_byte_offset.saturating_sub(self.locked_text_utf8_bytes());
-        self.set_input_cursor(self.input.scalar_index_for_utf8_bytes(suffix_offset))
+        Ok(self.set_input_cursor(self.input.scalar_index_for_utf8_bytes(suffix_offset)))
     }
 
     /// Move to a Unicode scalar offset in the displayed preedit. Positions
@@ -451,17 +450,7 @@ impl Session {
         let locked = self.snapshot.preedit[..self.locked_text_utf8_bytes()]
             .chars()
             .count();
-        self.set_input_cursor(offset.saturating_sub(locked).min(self.input.len()))
-    }
-
-    fn set_input_cursor(&mut self, target: usize) -> Result<EditResult, YivacyError> {
-        let target =
-            i32::try_from(target).map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
-        let cursor = i32::try_from(self.input.cursor())
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
-        self.edit(Action::MoveCursor {
-            delta: target - cursor,
-        })
+        Ok(self.set_input_cursor(offset.saturating_sub(locked)))
     }
 
     /// Returns the current immutable snapshot.
@@ -639,15 +628,19 @@ impl Session {
         cancellation: Arc<AtomicBool>,
     ) -> Result<CandidateQuery, YivacyError> {
         self.ensure_owner_thread()?;
+        Ok(self.start_query(cancellation))
+    }
+
+    fn start_query(&mut self, cancellation: Arc<AtomicBool>) -> CandidateQuery {
         self.cancel_candidate_query();
         self.refresh_cancellation = Arc::downgrade(&cancellation);
-        Ok(CandidateQuery::new(
+        CandidateQuery::new(
             self.engine.clone(),
             self.candidate_input(self.input.as_string(), &self.selection_history),
             self.instance,
             self.revision,
             cancellation,
-        ))
+        )
     }
 
     /// Starts background work only when the composition needs a query and none
@@ -658,9 +651,7 @@ impl Session {
     pub fn prepare_pending_query(&mut self) -> Result<Option<CandidateQuery>, YivacyError> {
         self.ensure_owner_thread()?;
         if self.composing_with_stale_candidates() && !self.candidate_query_pending() {
-            return self
-                .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
-                .map(Some);
+            return Ok(Some(self.start_query(Arc::new(AtomicBool::new(false)))));
         }
         Ok(None)
     }
@@ -697,17 +688,7 @@ impl Session {
     pub fn handle(&mut self, action: Action) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         match action {
-            Action::Commit => {
-                if self.mode.is_extension()
-                    && (!self.candidates_current || self.snapshot.candidates.is_empty())
-                {
-                    return Ok(EditResult::new(self.shared_snapshot(), false));
-                }
-                if !self.candidates_current {
-                    return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-                }
-                self.commit_default_candidate("")
-            }
+            Action::Commit => self.commit_default_candidate(""),
             Action::CommitText(text) => self.commit_literal_text(text),
             other => self.apply_composition_edit(other, CandidateRefresh::Immediate),
         }
@@ -766,6 +747,10 @@ impl Session {
     /// synchronous candidate computation fails.
     pub fn refresh_candidates(&mut self) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
+        self.refresh()
+    }
+
+    fn refresh(&mut self) -> Result<EditResult, YivacyError> {
         let computation = self.compute_candidates_sync()?;
         Ok(self.publish_computation(computation, None))
     }
@@ -777,7 +762,7 @@ impl Session {
     pub fn refresh_if_stale(&mut self) -> Result<bool, YivacyError> {
         self.ensure_owner_thread()?;
         if self.composing_with_stale_candidates() {
-            let _ = self.refresh_candidates()?;
+            let _ = self.refresh()?;
             return Ok(true);
         }
         Ok(false)

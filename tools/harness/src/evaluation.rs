@@ -10,10 +10,11 @@ use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
-    ExtensionConfig, ExtensionResources, LearningEvent, LearningSink, LearningToken, LeftContext,
-    LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
-    SnapshotStatus, is_valid_entry_text, valid_entry_code, valid_reading,
+    Action, Candidate, CandidateAttribute, CandidateRefresh, CandidateSource, ContextScoreSnapshot,
+    Engine, ExtensionConfig, ExtensionResources, LearningEvent, LearningSink, LearningToken,
+    LeftContext, LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel,
+    PhraseLearningMode, Session, SnapshotStatus, is_valid_entry_text, valid_entry_code,
+    valid_reading,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_user::{UserOverlay, learning_defaults};
@@ -940,7 +941,9 @@ fn replay_before(
                     });
                     break;
                 };
-                let snapshot = session.select_candidate_deferred(candidate.id)?.snapshot;
+                let snapshot = session
+                    .select_candidate(candidate.id, CandidateRefresh::Deferred)?
+                    .snapshot;
                 needs_refresh = snapshot.status != SnapshotStatus::Idle;
                 (expected.clone(), snapshot)
             }

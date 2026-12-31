@@ -41,12 +41,8 @@ impl YivacyPrediction {
             if text.contains(&0) {
                 return Err(YivacyError::new(ErrorCode::Internal));
             }
-            let slot = remaining
-                .split_off_mut(..text.len() + 1)
-                .expect("prediction size includes every string and terminator");
-            slot[..text.len()].copy_from_slice(text);
             items.push(YivacyPredictionView {
-                text: slot.as_ptr().cast(),
+                text: crate::buffer::write_cstr(&mut remaining, &prediction.text),
                 logit: prediction.logit,
             });
         }

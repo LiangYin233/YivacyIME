@@ -12,6 +12,9 @@ int main(void) {
     assert(yivacy_session_new(engine, &session) == YIVACY_OK);
     yivacy_engine_destroy(engine);
     YivacyUpdate update;
+    YivacySessionOp nul = {YIVACY_SESSION_OP_EDIT_CHAR, 0, 0, NULL};
+    assert(yivacy_session_update(session, &nul, YIVACY_QUERY_SYNC, &update) == YIVACY_ERR_INVALID_INPUT);
+    assert(!update.snapshot && !update.query);
     for (const char *p = "uusz-12.5"; *p; ++p) {
         YivacySessionOp insert = {YIVACY_SESSION_OP_EDIT_CHAR, 0, *p, NULL};
         assert(yivacy_session_update(session, &insert, YIVACY_QUERY_ASYNC, &update) == YIVACY_OK);

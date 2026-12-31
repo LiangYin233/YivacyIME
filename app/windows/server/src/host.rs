@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use routing::{KeyRouter, KeyRoutingDecision};
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, EditResult, Engine, EngineOpenError,
-    EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail, ExtensionResources, IoErrorKind,
-    LearningSink, LeftContext, NeuralRerankerInputs, ResourceKind, Session, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, CandidateRefresh, EditResult, Engine,
+    EngineOpenError, EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail,
+    ExtensionResources, IoErrorKind, LearningSink, LeftContext, NeuralRerankerInputs, ResourceKind,
+    Session, YivacyError,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
@@ -552,7 +553,7 @@ impl EngineHost {
             }
             EngineRequest::CommitCandidate { candidate_id } => {
                 self.handle_session_action(connection, request_id, |session| {
-                    session.select_candidate_deferred(candidate_id)
+                    session.select_candidate(candidate_id, CandidateRefresh::Deferred)
                 })
             }
             EngineRequest::RouteKeyEvent(route) => {
@@ -571,7 +572,7 @@ impl EngineHost {
                 connection,
                 candidate_id,
                 snapshot_revision,
-                Session::select_candidate_deferred,
+                |session, id| session.select_candidate(id, CandidateRefresh::Deferred),
             ),
             EngineRequest::UiCandidateAction(action) => self.update_ui_candidate(
                 request_id,

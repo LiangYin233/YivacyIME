@@ -30,7 +30,7 @@ pub use engine::{
     OctagramParameters, PinyinParameters, RerankerParameters, SharedResourceBytes,
     default_engine_parameters,
 };
-pub use session::{EditResult, LeftContext, Session, SessionCapabilities};
+pub use session::{CandidateRefresh, EditResult, LeftContext, Session, SessionCapabilities};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
     CandidateOverrideKind, CandidateSource, CommitResult, ContextScoreSnapshot, DictImageError,

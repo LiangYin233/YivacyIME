@@ -83,7 +83,7 @@ impl Session {
     pub fn commit_current(&mut self) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.composing_with_stale_candidates() {
-            return self.handle(Action::Commit);
+            return self.commit_default_candidate("");
         }
         let batch = self.compute_candidates_sync()?;
         if self.mode.is_extension() && batch.candidates.is_empty() {
@@ -94,7 +94,7 @@ impl Session {
                 .learning
                 .mode_option(batch.candidates[0].id)
                 .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-            return self.apply_mode_option(selector);
+            return self.apply_mode_option(selector, CandidateRefresh::Immediate);
         }
         let prepared = self.prepare_default(&batch.candidates, &batch.learning)?;
         #[cfg(feature = "benchmark-timings")]
@@ -131,23 +131,19 @@ impl Session {
         &mut self,
         selected: Option<u32>,
         suffix: &str,
+        refresh: CandidateRefresh,
     ) -> Result<Option<EditResult>, YivacyError> {
         self.ensure_owner_thread()?;
-        if selected.is_none() {
-            self.refresh_if_stale()?;
-        }
-        let empty = self.snapshot.candidates.is_empty();
-        if selected.is_none() && self.is_extension() && empty {
-            return Ok(None);
-        }
-        let edit = match selected.or_else(|| self.first_selectable_id()) {
-            Some(id) => {
-                self.commit_candidate_with_refresh(id, CandidateRefresh::Deferred, suffix)?
-            }
-            None => self.commit_default_candidate(suffix)?,
+        let refreshed = if selected.is_none() && self.composing_with_stale_candidates() {
+            Some(self.refresh()?)
+        } else {
+            None
         };
-        let changed = edit.snapshot.committed.is_some() || !empty;
-        Ok(Some(edit.with_changed(changed)))
+        match selected.or_else(|| self.first_selectable_id()) {
+            Some(id) => self.select_with_suffix(id, refresh, suffix).map(Some),
+            None if self.is_extension() => Ok(refreshed),
+            None => self.commit_default_candidate(suffix).map(Some),
+        }
     }
 
     /// Insert a symbol after the current conversion, or apply decimal punctuation when idle.
@@ -161,7 +157,7 @@ impl Session {
         preceded_by_digit: bool,
     ) -> Result<Option<EditResult>, YivacyError> {
         if self.is_composing() {
-            return self.commit_with_suffix(selected, &text);
+            return self.commit_with_suffix(selected, &text, CandidateRefresh::Deferred);
         }
         let text = if preceded_by_digit {
             smart_digit_punctuation(text)
@@ -176,11 +172,19 @@ impl Session {
         &mut self,
         suffix: &str,
     ) -> Result<EditResult, YivacyError> {
+        if self.is_extension() && (!self.candidates_current || self.snapshot.candidates.is_empty())
+        {
+            return Ok(EditResult::new(self.shared_snapshot(), false));
+        }
+        if !self.candidates_current {
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
         if self.mode.is_selecting() {
-            let Some(candidate) = self.snapshot.candidates.first() else {
-                return Ok(EditResult::new(self.shared_snapshot(), false));
-            };
-            return self.commit_mode_option(candidate.id, suffix);
+            return self.commit_mode_option(
+                self.snapshot.candidates[0].id,
+                suffix,
+                CandidateRefresh::Immediate,
+            );
         }
         if self.input.is_empty() && self.selection_history.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
@@ -219,6 +223,7 @@ impl Session {
         &mut self,
         candidate_id: u32,
         suffix: &str,
+        refresh: CandidateRefresh,
     ) -> Result<EditResult, YivacyError> {
         let Some(selector) = self
             .candidate_learning
@@ -228,13 +233,17 @@ impl Session {
             return Ok(EditResult::new(self.shared_snapshot(), false));
         };
         if suffix.is_empty() {
-            return self.apply_mode_option(&selector);
+            return self.apply_mode_option(&selector, refresh);
         }
         self.commit_literal_text(suffix.to_owned())
     }
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
-    fn apply_mode_option(&mut self, selector: &str) -> Result<EditResult, YivacyError> {
+    fn apply_mode_option(
+        &mut self,
+        selector: &str,
+        refresh: CandidateRefresh,
+    ) -> Result<EditResult, YivacyError> {
         let Some(kind) = self.engine.extension_resources.selector_kind(selector) else {
             return Ok(EditResult::new(self.shared_snapshot(), false));
         };
@@ -243,10 +252,12 @@ impl Session {
         let prefix = raw_input.get(..prefix_len).unwrap_or(EXTENSION_ENTRY);
         let mut input = InputBuffer::default();
         input.insert_text(&format!("{prefix}{selector}"))?;
-        self.set_composition(input, Vec::new(), CompositionMode::ExtensionMode { kind });
-        let computation =
-            self.compute_candidates_for(self.input.as_string(), &self.selection_history)?;
-        Ok(self.publish_computation(computation, None))
+        self.publish_selection(
+            input,
+            Vec::new(),
+            CompositionMode::ExtensionMode { kind },
+            refresh,
+        )
     }
 
     fn commit_selection(
@@ -598,41 +609,33 @@ impl Session {
         })
     }
 
-    /// Selects a candidate when present; partial spans stay composing and full spans commit.
+    /// Select a candidate. Full spans commit immediately. For a partial span or
+    /// extension menu choice, refresh controls when the next page is computed.
     ///
     /// # Errors
     ///
     /// Returns [`YivacyError`] if called off the session owner thread, if candidates are
     /// stale or out of range, or if committing exceeds output limits.
-    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<EditResult, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Immediate, "")
-    }
-
-    /// Applies selection immediately and leaves suffix candidates for the query worker.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`YivacyError`] if called off the session owner thread, if candidates are
-    /// stale or out of range, or if preedit/commit length limits are exceeded.
-    pub fn select_candidate_deferred(
+    pub fn select_candidate(
         &mut self,
         candidate_id: u32,
+        refresh: CandidateRefresh,
     ) -> Result<EditResult, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, "")
+        self.ensure_owner_thread()?;
+        self.select_with_suffix(candidate_id, refresh, "")
     }
 
-    fn commit_candidate_with_refresh(
+    fn select_with_suffix(
         &mut self,
         candidate_id: u32,
         refresh: CandidateRefresh,
         suffix: &str,
     ) -> Result<EditResult, YivacyError> {
-        self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
         if self.mode.is_selecting() {
-            return self.commit_mode_option(candidate_id, suffix);
+            return self.commit_mode_option(candidate_id, suffix, refresh);
         }
         let snapshot = Arc::clone(&self.snapshot);
         let candidate = snapshot
@@ -658,15 +661,30 @@ impl Session {
         if !suffix.is_empty() {
             return self.commit_after_partial(draft_input, selection_history, suffix);
         }
+        self.publish_selection(
+            draft_input,
+            selection_history,
+            CompositionMode::Normal,
+            refresh,
+        )
+    }
+
+    fn publish_selection(
+        &mut self,
+        draft_input: InputBuffer,
+        selection_history: Vec<PartialSelection>,
+        mode: CompositionMode,
+        refresh: CandidateRefresh,
+    ) -> Result<EditResult, YivacyError> {
         let computation = match refresh {
             CandidateRefresh::Immediate => {
                 Some(self.compute_candidates_for(draft_input.as_string(), &selection_history)?)
             }
             CandidateRefresh::Deferred => None,
         };
-        self.set_composition(draft_input, selection_history, CompositionMode::Normal);
+        self.set_composition(draft_input, selection_history, mode);
         if let Some(result) = computation {
-            return Ok(self.publish_computation(result, Some(SnapshotStatus::CandidateVisible)));
+            return Ok(self.publish_computation(result, None));
         }
         Ok(EditResult::changed(self.publish_cleared(ClearPublish {
             next_candidate_id: None,

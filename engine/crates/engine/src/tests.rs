@@ -205,7 +205,7 @@ macro_rules! yivacy_tests {
             session.refresh_candidates().unwrap().snapshot
         }
         fn select(session: &mut Session, candidate_id: u32) -> Arc<Snapshot> {
-            session.commit_candidate(candidate_id).unwrap().snapshot
+            session.select_candidate(candidate_id, CandidateRefresh::Immediate).unwrap().snapshot
         }
         fn apply_action(
             session: &mut Session,
@@ -347,21 +347,21 @@ macro_rules! yivacy_tests {
             let long_suffix = "x".repeat(MAX_COMMIT_UTF16);
             assert_eq!(
                 session
-                    .commit_with_suffix(Some(ni_id), &long_suffix)
+                    .commit_with_suffix(Some(ni_id), &long_suffix, CandidateRefresh::Deferred)
                     .unwrap_err()
                     .code(),
                 ErrorCode::ResourceLimit
             );
             assert!(session.candidates_current());
             assert_eq!(session.snapshot().preedit, "nihao");
-            let partial = session.select_candidate_deferred(ni_id).unwrap().snapshot;
+            let partial = session.select_candidate(ni_id, CandidateRefresh::Deferred).unwrap().snapshot;
             assert_eq!(partial.preedit, "你hao");
             assert!(!session.candidates_current());
             move_cursor(&mut session, -3);
             assert_eq!(backspace(&mut session).preedit, "nihao");
             let res = refresh(&mut session);
             let partial = session
-                .select_candidate_deferred(candidate_id(&res, "你"))
+                .select_candidate(candidate_id(&res, "你"), CandidateRefresh::Deferred)
                 .unwrap().snapshot;
             assert_eq!(partial.preedit, "你hao");
             move_cursor(&mut session, -3);
@@ -552,12 +552,12 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session();
             let res = insert(&mut session, "nihaoni");
             let partial = session
-                .select_candidate_deferred(candidate_id(&res, "你"))
+                .select_candidate(candidate_id(&res, "你"), CandidateRefresh::Deferred)
                 .unwrap().snapshot;
             assert_eq!(partial.preedit, "你haoni");
             let refreshed = refresh(&mut session);
             let partial = session
-                .select_candidate_deferred(candidate_id(&refreshed, "好"))
+                .select_candidate(candidate_id(&refreshed, "好"), CandidateRefresh::Deferred)
                 .unwrap().snapshot;
             assert_eq!(partial.preedit, "你好ni");
             let restored = session.edit(Action::Backspace).unwrap();
@@ -693,7 +693,7 @@ macro_rules! yivacy_tests {
             assert!(session.candidates_current());
             assert!(!session.refresh_if_stale().unwrap());
 
-            let partial = session.select_candidate_deferred(candidate_id(&applied.snapshot, "你")).unwrap();
+            let partial = session.select_candidate(candidate_id(&applied.snapshot, "你"), CandidateRefresh::Deferred).unwrap();
             assert!(partial.candidates_changed);
             assert_eq!(partial.snapshot.preedit, "你haoni");
             assert!(!session.candidates_current());
@@ -852,11 +852,11 @@ macro_rules! yivacy_tests {
             let literal_error = session.handle(Action::CommitText(oversized.clone())).unwrap_err();
             assert_eq!(literal_error.code(), ErrorCode::ResourceLimit);
             assert_eq!(session.snapshot(), menu.as_ref());
-            let suffix_error = session.commit_with_suffix(Some(number), &oversized).unwrap_err();
+            let suffix_error = session.commit_with_suffix(Some(number), &oversized, CandidateRefresh::Deferred).unwrap_err();
             assert_eq!(suffix_error.code(), literal_error.code());
             assert_eq!(session.snapshot(), menu.as_ref());
             let with_punctuation = session
-                .commit_with_suffix(Some(number), "，")
+                .commit_with_suffix(Some(number), "，", CandidateRefresh::Deferred)
                 .unwrap().unwrap().snapshot;
             assert_eq!(
                 with_punctuation
@@ -882,7 +882,7 @@ macro_rules! yivacy_tests {
                 let reads = sink.reads.load(Ordering::Relaxed);
 
                 let _ = session.edit(Action::InsertText(code.into())).unwrap();
-                let result = session.commit_with_suffix(None, suffix).unwrap().unwrap();
+                let result = session.commit_with_suffix(None, suffix, CandidateRefresh::Deferred).unwrap().unwrap();
                 let committed = result.snapshot.committed.as_ref().unwrap();
                 if code == "uu" {
                     assert_eq!(committed.text, suffix);
@@ -956,7 +956,7 @@ macro_rules! yivacy_tests {
             insert(&mut session, "nihao");
             let nihao_id = candidate_id(session.snapshot(), "你好");
             let _ = session
-                .commit_with_suffix(Some(nihao_id), "。")
+                .commit_with_suffix(Some(nihao_id), "。", CandidateRefresh::Deferred)
                 .unwrap().unwrap();
             assert_eq!(session.gram_context(), "");
             insert(&mut session, "nihao");
@@ -1028,11 +1028,11 @@ macro_rules! yivacy_tests {
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            let _ = session.commit_with_suffix(Some(id), "。").unwrap().unwrap();
+            let _ = session.commit_with_suffix(Some(id), "。", CandidateRefresh::Deferred).unwrap().unwrap();
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            let _ = session.commit_with_suffix(Some(id), "，").unwrap().unwrap();
+            let _ = session.commit_with_suffix(Some(id), "，", CandidateRefresh::Deferred).unwrap().unwrap();
             assert_eq!(session.committed_reranker_context, "汉语，");
             session.clear_committed_contexts();
             assert_eq!(session.committed_reranker_context, "");
@@ -1741,7 +1741,7 @@ macro_rules! yivacy_tests {
                 };
                 let (mut split, index) = make();
                 let id = split.snapshot().candidates[index].id;
-                let _ = split.select_candidate_deferred(id).unwrap();
+                let _ = split.select_candidate(id, CandidateRefresh::Deferred).unwrap();
                 assert!(sink.take().is_empty());
                 assert_eq!(refresh(&mut split).candidates[0].is_correction(), corrected);
                 let separate = commit_comma(&mut split, None);
@@ -1867,7 +1867,7 @@ macro_rules! yivacy_tests {
             assert_eq!(session.locked_text_utf8_bytes(), 0);
 
             let partial = session
-                .select_candidate_deferred(candidate_id(&res, "你好"))
+                .select_candidate(candidate_id(&res, "你好"), CandidateRefresh::Deferred)
                 .unwrap().snapshot;
             assert_eq!(partial.preedit, "你好hanyu");
             assert_eq!(session.raw_code(), "nihaohanyu");

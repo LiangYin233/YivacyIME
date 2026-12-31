@@ -43,7 +43,7 @@ static void test_composition(const char *dictionary) {
                            YIVACY_QUERY_SYNC);
     assert(full.status == YIVACY_OK);
     auto id = find(yivacy_snapshot_view(full.snapshot.get()), "你好");
-    auto partial = ffi::apply(s, {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, id, nullptr});
+    auto partial = ffi::apply(s, {YIVACY_SESSION_OP_SELECT_CANDIDATE, 0, id, nullptr});
     assert(partial.status == YIVACY_OK && partial.query);
     auto late = std::async(std::launch::async, ffi::run, std::move(partial.query));
     auto click = ffi::apply(s, {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0, 3, nullptr});
@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
     assert(view->candidate_count && view->candidates_current && view->cursor_utf8_bytes == 2);
     YivacyTokenPathView path{};
     assert(yivacy_session_candidate_token_path(handle, view->candidates[0].id, &path) == YIVACY_OK);
-    auto selected = ffi::apply(handle, {YIVACY_SESSION_OP_COMMIT_CANDIDATE, 0, view->candidates[0].id, nullptr});
+    auto selected = ffi::apply(handle, {YIVACY_SESSION_OP_SELECT_CANDIDATE, 0, view->candidates[0].id, nullptr});
     assert(selected.status == YIVACY_OK && !selected.query);
     auto idle = ffi::apply(handle, {YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, 0, nullptr});
     assert(idle.status == YIVACY_OK && !idle.snapshot && !idle.query);

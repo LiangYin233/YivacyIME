@@ -98,12 +98,10 @@ impl InputBuffer {
         }
     }
 
-    /// Moves the cursor by scalar boundaries and clamps it to the buffer.
-    pub(super) fn move_cursor(&mut self, delta: i32) -> bool {
+    pub(super) fn set_cursor(&mut self, target: usize) -> bool {
         let old = self.cursor;
-        let next = (self.cursor as i64 + i64::from(delta)).clamp(0, self.symbols.len() as i64);
-        self.cursor = next as usize;
-        old != self.cursor
+        self.cursor = target.min(self.len());
+        self.cursor != old
     }
 
     /// Clears input and cursor state.

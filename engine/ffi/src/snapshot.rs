@@ -1,5 +1,6 @@
 //! C-compatible snapshot projection with owned heap-backed UTF-8 buffers.
 
+use crate::buffer::write_cstr;
 use crate::{
     YIVACY_CANDIDATE_ATTR_ABBREVIATION, YIVACY_CANDIDATE_ATTR_CORRECTION,
     YIVACY_CANDIDATE_ATTR_GRAM, YIVACY_CANDIDATE_ATTR_ONNX, YIVACY_CANDIDATE_ATTR_PINNED,
@@ -9,7 +10,6 @@ use crate::{
     YIVACY_SNAPSHOT_STATUS_IDLE, YIVACY_TEARDOWN_CANCEL_COMPOSITION,
     YIVACY_TEARDOWN_COMMIT_PREEDIT,
 };
-use std::cell::RefCell;
 use std::ffi::c_char;
 use std::ptr::null;
 use std::sync::Arc;
@@ -63,21 +63,6 @@ pub struct YivacySnapshot {
     view: YivacySnapshotView,
     _strings: Box<[u8]>,
     _candidates: Option<Arc<CandidateBlock>>,
-}
-
-// The zero-filled block includes a terminator for every string.
-fn write_cstr(remaining: &mut &mut [u8], value: &str) -> *const c_char {
-    let slot = remaining
-        .split_off_mut(..value.len() + 1)
-        .expect("snapshot size includes every string and terminator");
-    if value.as_bytes().contains(&0) {
-        for (dst, byte) in slot.iter_mut().zip(value.bytes().filter(|&b| b != 0)) {
-            *dst = byte;
-        }
-    } else {
-        slot[..value.len()].copy_from_slice(value.as_bytes());
-    }
-    slot.as_ptr().cast()
 }
 
 /// Converts a UTF-16 code-unit offset inside `text` to a UTF-8 byte offset.
@@ -134,7 +119,7 @@ fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
 
 // Only the owner thread accesses the cache. A snapshot can outlive the session.
 #[derive(Default)]
-pub(crate) struct CandidateCache(RefCell<Option<Arc<CandidateBlock>>>);
+pub(crate) struct CandidateCache(Option<Arc<CandidateBlock>>);
 
 struct CandidateBlock {
     generation: u64,
@@ -149,8 +134,8 @@ unsafe impl Send for CandidateBlock {}
 unsafe impl Sync for CandidateBlock {}
 
 impl CandidateCache {
-    fn project(&self, snapshot: &yivacy_engine::Snapshot) -> Arc<CandidateBlock> {
-        let mut cached = self.0.borrow_mut();
+    fn project(&mut self, snapshot: &yivacy_engine::Snapshot) -> Arc<CandidateBlock> {
+        let cached = &mut self.0;
         if let Some(block) = cached
             .as_ref()
             .filter(|b| b.generation == snapshot.generation)
@@ -196,7 +181,7 @@ impl YivacySnapshot {
     /// batch while a replacement query runs on another thread.
     pub(crate) fn for_update(
         session: &Session,
-        cache: &CandidateCache,
+        cache: &mut CandidateCache,
         candidates_changed: bool,
         include_candidates: bool,
     ) -> Self {
@@ -210,7 +195,7 @@ impl YivacySnapshot {
         let teardown_policy = session.teardown_policy();
         let committed = snapshot.committed.as_ref();
         let candidates = if snapshot.candidates.is_empty() {
-            cache.0.borrow_mut().take();
+            cache.0 = None;
             None
         } else {
             (include_candidates && candidates_current).then(|| cache.project(snapshot))

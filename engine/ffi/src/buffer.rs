@@ -50,3 +50,19 @@ crate::ffi_destroy!(
     /// `handle` must be null or a unique [`YivacyBuffer`] pointer.
     yivacy_buffer_destroy(YivacyBuffer)
 );
+
+#[cfg(feature = "engine")]
+// The zero-filled block includes a terminator for every string.
+pub(crate) fn write_cstr(remaining: &mut &mut [u8], value: &str) -> *const std::ffi::c_char {
+    let slot = remaining
+        .split_off_mut(..value.len() + 1)
+        .expect("block size includes every string and terminator");
+    if value.as_bytes().contains(&0) {
+        for (dst, byte) in slot.iter_mut().zip(value.bytes().filter(|&b| b != 0)) {
+            *dst = byte;
+        }
+    } else {
+        slot[..value.len()].copy_from_slice(value.as_bytes());
+    }
+    slot.as_ptr().cast()
+}

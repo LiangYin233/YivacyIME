@@ -11,8 +11,10 @@ use yivacy_extensions::ExtensionTrigger;
 use yivacy_types::{Action, ErrorCode, MAX_PREEDIT_UTF16, Snapshot, YivacyError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum CandidateRefresh {
+pub enum CandidateRefresh {
+    /// Compute the new candidate page before publishing the selection.
     Immediate,
+    /// Publish the edit first and let the host run the pending query.
     Deferred,
 }
 
@@ -44,6 +46,17 @@ impl EditResult {
 }
 
 impl Session {
+    pub(super) fn set_input_cursor(&mut self, target: usize) -> EditResult {
+        if self.input.set_cursor(target) {
+            let locked = selected_utf16_len(&self.selection_history) as u32;
+            Arc::make_mut(&mut self.snapshot).cursor_utf16 = locked + self.input.cursor_utf16();
+        } else if self.snapshot.committed.is_some() {
+            // A cursor-only update must not replay the previous commit.
+            Arc::make_mut(&mut self.snapshot).committed = None;
+        }
+        EditResult::new(self.shared_snapshot(), false)
+    }
+
     pub(super) fn apply_composition_edit(
         &mut self,
         action: Action,
@@ -51,14 +64,9 @@ impl Session {
     ) -> Result<EditResult, YivacyError> {
         // The caret is absent from CandidateInput. Keep both the projected
         // text and any pending query while moving within an active buffer.
-        if let Action::MoveCursor { delta } = action
-            && !self.input.is_empty()
-        {
-            if self.input.move_cursor(delta) {
-                let locked = selected_utf16_len(&self.selection_history) as u32;
-                Arc::make_mut(&mut self.snapshot).cursor_utf16 = locked + self.input.cursor_utf16();
-            }
-            return Ok(EditResult::new(self.shared_snapshot(), false));
+        if let Action::MoveCursor { delta } = action {
+            let target = self.input.cursor().saturating_add_signed(delta as isize);
+            return Ok(self.set_input_cursor(target));
         }
 
         let was_mode = self.mode;
@@ -174,7 +182,6 @@ impl Session {
             Action::InsertChar(ch) => input.insert_char(ch)?,
             Action::InsertText(text) => input.insert_text(&text)?,
             Action::Delete => input.delete(),
-            Action::MoveCursor { .. } => {} // Nonempty buffers are handled before drafting.
             Action::Backspace if !self.selection_history.is_empty() => {
                 // Restore every committed segment into the raw code so the caret
                 // returns to segmented candidate selection instead of deleting a
@@ -188,7 +195,7 @@ impl Session {
                 input.clear();
                 history_len = 0;
             }
-            Action::Commit | Action::CommitText(_) => {
+            Action::MoveCursor { .. } | Action::Commit | Action::CommitText(_) => {
                 return Err(YivacyError::new(ErrorCode::InvalidInput));
             }
         }

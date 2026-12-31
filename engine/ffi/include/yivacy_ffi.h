@@ -95,7 +95,7 @@ enum {
 
 /* Foreground operation kind accepted by yivacy_session_update. */
 enum {
-    YIVACY_SESSION_OP_EDIT_CHAR = 0u,                 /* arg = unicode_scalar */
+    YIVACY_SESSION_OP_EDIT_CHAR = 0u,                 /* arg = nonzero Unicode scalar */
     YIVACY_SESSION_OP_EDIT_INSERT_TEXT = 1u,          /* text = UTF-8 */
     YIVACY_SESSION_OP_EDIT_BACKSPACE = 2u,
     YIVACY_SESSION_OP_EDIT_DELETE = 3u,
@@ -105,8 +105,7 @@ enum {
     YIVACY_SESSION_OP_REFRESH_CANDIDATES = 7u,
     YIVACY_SESSION_OP_COMMIT = 8u,
     YIVACY_SESSION_OP_COMMIT_TEXT = 9u,               /* text = UTF-8 */
-    YIVACY_SESSION_OP_COMMIT_CANDIDATE = 10u,         /* arg = u32 candidate_id */
-    YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED = 11u, /* arg = u32 candidate_id */
+    YIVACY_SESSION_OP_SELECT_CANDIDATE = 10u,         /* arg = u32 candidate_id */
     YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO = 12u,      /* arg = non-negative preedit UTF-8 byte offset */
     YIVACY_SESSION_OP_BREAK_CONTEXT = 13u,            /* clears committed contexts without clearing preedit */
     YIVACY_SESSION_OP_COMMIT_CURRENT = 14u, /* refresh if stale, then commit */
@@ -409,8 +408,9 @@ uint32_t yivacy_session_interrupt_preview(
  * the caller. Destroy snapshot after rendering. Run or destroy query once.
  * The host handles key mappings, pagination and selection. Use current
  * candidate IDs for explicit selection. SYNC resolves edits inline. ASYNC
- * returns optional work. COMMIT_CURRENT and automatic COMMIT_WITH_SUFFIX
- * resolve stale candidates inline. Stale rows are omitted.
+ * returns optional work. SELECT_CANDIDATE uses this mode for any remaining
+ * composition. COMMIT_CURRENT and automatic COMMIT_WITH_SUFFIX resolve stale
+ * candidates inline. Stale rows are omitted.
  * A cursor move may retain an outstanding query and return no new work.
  * Idle BREAK_CONTEXT and refresh return no snapshot.
  * Transfer or release both handles before reusing the output slot. */

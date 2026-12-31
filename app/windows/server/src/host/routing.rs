@@ -1,6 +1,8 @@
 //! Windows key-down policy. TSF owns tap gestures and key releases.
 use std::sync::Arc;
-use yivacy_engine::{Action, EditResult, ErrorCode, Session, Snapshot, YivacyError};
+use yivacy_engine::{
+    Action, CandidateRefresh, EditResult, ErrorCode, Session, Snapshot, YivacyError,
+};
 use yivacy_ipc::CandidateNav;
 use yivacy_ipc::engine::{
     InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyMapping, KeyOutput,
@@ -146,9 +148,11 @@ impl Routing<'_> {
                 .session
                 .handle(Action::Cancel)
                 .map(|edit| Some(edit.with_changed(true))),
-            KeyOutput::Commit => self
-                .session
-                .commit_with_suffix(self.selected_candidate(), ""),
+            KeyOutput::Commit => self.session.commit_with_suffix(
+                self.selected_candidate(),
+                "",
+                CandidateRefresh::Deferred,
+            ),
             KeyOutput::SelectCandidateAt { ordinal } => {
                 let id = ordinal
                     .checked_sub(1)
@@ -187,8 +191,8 @@ impl Routing<'_> {
 
     fn select(&mut self, id: u32) -> Result<Option<EditResult>, YivacyError> {
         self.session
-            .select_candidate_deferred(id)
-            .map(|edit| Some(edit.with_changed(true)))
+            .select_candidate(id, CandidateRefresh::Deferred)
+            .map(Some)
     }
 
     fn navigate(&self, nav: CandidateNav) -> KeyRoutingDecision {

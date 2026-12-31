@@ -100,3 +100,54 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     await dom.cleanup();
   }
 });
+
+test("OverviewPage applies toggles optimistically without disabling sibling controls and rolls back on failure", async () => {
+  const state = createSampleSettings();
+  let pending;
+  const dom = installUiDom({
+    invokeHandler: async (cmd) => {
+      if (cmd === "settings_get_state") return structuredClone(state);
+      if (cmd === "settings_update") {
+        pending = Promise.withResolvers();
+        return pending.promise;
+      }
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const {
+      store: { SettingsProvider },
+      page: { OverviewPage },
+    } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      page: "src/settings/sections/OverviewPage.tsx",
+    });
+    const mounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(OverviewPage)),
+    );
+    try {
+      await flushUi();
+      const learning = mounted.container.querySelector("#learning-toggle");
+      const paired = mounted.container.querySelector("#paired-symbols");
+      const opencc = mounted.container.querySelector("#opencc-profile");
+      assert.equal(learning.checked, true);
+
+      await clickElement(learning);
+      assert.equal(learning.checked, false);
+      assert.equal(learning.disabled, false);
+      assert.equal(paired.disabled, false);
+      assert.equal(opencc.disabled, false);
+
+      const { act } = React;
+      await act(async () => pending.reject(new Error("write failed")));
+      await flushUi();
+      assert.equal(learning.checked, true);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});

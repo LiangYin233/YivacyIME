@@ -148,7 +148,7 @@ export function SettingsApp() {
               </div>
             </div>
           </aside>
-          <main className="settings-workspace">
+          <main className={restartPending ? "settings-workspace has-restart-notice" : "settings-workspace"}>
             <div className="settings-main" key={activeSection}>
               <div className="settings-content">
                 <header className="settings-header">

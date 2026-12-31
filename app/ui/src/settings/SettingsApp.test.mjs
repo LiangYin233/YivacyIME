@@ -81,6 +81,7 @@ test("appearance draft and pending restart survive navigation, save, failure, an
     await clickElement(find("#learning-toggle"));
     await flushUi();
     assert.ok(find(".restart-notice"));
+    assert.equal(find(".settings-workspace").classList.contains("has-restart-notice"), true);
 
     await navigate("候选框外观");
     assert.equal(find("#candidate-layout").value, "vertical");
@@ -88,6 +89,7 @@ test("appearance draft and pending restart survive navigation, save, failure, an
     await flushUi();
     assert.equal(state.candidate_ui.layout, "vertical");
     assert.ok(find(".restart-notice"));
+    assert.equal(find(".settings-workspace").classList.contains("has-restart-notice"), true);
 
     const shell = find(".settings-shell");
     await clickElement(find(".restart-notice button"));
@@ -101,6 +103,7 @@ test("appearance draft and pending restart survive navigation, save, failure, an
     await act(async () => resolveRestart({ engine_version: "test" }));
     await flushUi(4);
     assert.equal(find(".restart-notice"), null);
+    assert.equal(find(".settings-workspace").classList.contains("has-restart-notice"), false);
     assert.equal(shell.hasAttribute("inert"), false);
     assert.match(find('.toast[role="status"]')?.textContent ?? "", /引擎已重启/);
   });

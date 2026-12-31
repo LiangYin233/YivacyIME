@@ -18,6 +18,11 @@ const BLOCKING_CHANGES: Partial<Record<SettingsChange["type"], BlockingOperation
   remove_octagram_model: { title: "正在移除 Octagram 模型", description: "正在暂停引擎并移除模型，请稍候。", restart: false },
 };
 
+export type SettingsUpdateOptions = {
+  /** Apply the patch immediately before the save settles (default: true for non-blocking changes). */
+  optimistic?: boolean;
+};
+
 export type SettingsContextValue = {
   settings: SettingsState;
   appearanceDraft: CandidateUiConfig | null;
@@ -32,11 +37,62 @@ export type SettingsContextValue = {
   discardEngineStatus: () => void;
   restartEngine: () => Promise<void>;
   blocking: BlockingOperation | null;
-  update: (change: SettingsChange, message?: string) => Promise<boolean>;
+  update: (change: SettingsChange, message?: string, options?: SettingsUpdateOptions) => Promise<boolean>;
   runUserDataRestore: <T>(action: () => Promise<T>) => Promise<T>;
   toast: { message: string; tone: ToastTone } | null;
   showToast: (message: string, tone?: ToastTone) => void;
 };
+
+type PendingOptimisticChange = { id: number; change: SettingsChange };
+
+function applyOptimisticChange(state: SettingsState, change: SettingsChange): SettingsState {
+  switch (change.type) {
+    case "ui":
+      return {
+        ...state,
+        ...(change.candidate_ui !== undefined ? { candidate_ui: change.candidate_ui } : {}),
+        ...(change.candidate_tags !== undefined ? { candidate_tags: change.candidate_tags } : {}),
+      };
+    case "runtime": {
+      let next = state;
+      if (change.extensions !== undefined) next = { ...next, extensions: change.extensions };
+      if (change.log_level !== undefined) next = { ...next, log_level: change.log_level };
+      if (change.toggle_shortcuts !== undefined) next = { ...next, toggle_input_shortcuts: change.toggle_shortcuts };
+      if (change.paired_symbols !== undefined) next = { ...next, paired_symbols: change.paired_symbols };
+      if (change.paging_shortcut !== undefined) {
+        const { id, enabled } = change.paging_shortcut;
+        const paging_shortcuts = enabled
+          ? (next.paging_shortcuts.includes(id) ? next.paging_shortcuts : [...next.paging_shortcuts, id])
+          : next.paging_shortcuts.filter((item) => item !== id);
+        next = { ...next, paging_shortcuts };
+      }
+      return next;
+    }
+    case "engine": {
+      let next = state;
+      if (change.learning_enabled !== undefined) next = { ...next, learning_enabled: change.learning_enabled };
+      if (change.octagram_context_enabled !== undefined) next = { ...next, octagram_context_enabled: change.octagram_context_enabled };
+      if (change.reranker_enabled !== undefined) next = { ...next, reranker_enabled: change.reranker_enabled };
+      if (change.reranker_context_enabled !== undefined) next = { ...next, reranker_context_enabled: change.reranker_context_enabled };
+      if (change.abbreviation !== undefined) {
+        next = change.abbreviation.id === "first_letter"
+          ? { ...next, first_letter_abbreviation: change.abbreviation.enabled }
+          : { ...next, retroflex_abbreviation: change.abbreviation.enabled };
+      }
+      if (change.fuzzy_pinyin !== undefined) next = { ...next, fuzzy_pinyin: change.fuzzy_pinyin };
+      return next;
+    }
+    default:
+      return state;
+  }
+}
+
+function projectOptimistic(
+  committed: SettingsState,
+  pending: readonly PendingOptimisticChange[],
+): SettingsState {
+  return pending.reduce((state, entry) => applyOptimisticChange(state, entry.change), committed);
+}
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
@@ -57,6 +113,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const settingsQueue = useRef(Promise.resolve());
+  const committedSettingsRef = useRef<SettingsState | null>(null);
+  const pendingOptimisticRef = useRef<PendingOptimisticChange[]>([]);
+  const optimisticSeq = useRef(0);
   const statusSeq = useRef(0);
   const restartInFlight = useRef(false);
   const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
@@ -92,7 +151,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     let failure = "设置读取失败";
     const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
     if (remote) {
-      setSettings(remote);
+      committedSettingsRef.current = remote;
+      setSettings(projectOptimistic(remote, pendingOptimisticRef.current));
       setLoadState({ kind: "ready" });
     } else {
       const issues = await invokeSettings("settings_get_recovery_state", undefined);
@@ -152,18 +212,36 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [discardEngineStatus, enqueueSettings, readSettings, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
-    (change, message) => {
+    (change, message, options) => {
       const operationBlocking = BLOCKING_CHANGES[change.type] ?? null;
+      const optimistic = options?.optimistic !== false && !operationBlocking;
+      const optimisticId = optimistic ? ++optimisticSeq.current : undefined;
+      if (optimisticId !== undefined && committedSettingsRef.current !== null) {
+        pendingOptimisticRef.current.push({ id: optimisticId, change });
+        setSettings(projectOptimistic(committedSettingsRef.current, pendingOptimisticRef.current));
+      }
       return enqueueSettings(async () => {
         if (operationBlocking) setBlocking(operationBlocking);
         try {
           let failure: string | undefined;
           const remote = await invokeSettings("settings_update", { change }, (error) => { failure = error; });
+          if (optimisticId !== undefined) {
+            pendingOptimisticRef.current = pendingOptimisticRef.current.filter((entry) => entry.id !== optimisticId);
+          }
           if (!remote) {
+            if (optimisticId !== undefined && committedSettingsRef.current !== null) {
+              setSettings(projectOptimistic(committedSettingsRef.current, pendingOptimisticRef.current));
+            }
             if (failure) showToast(failure, "error");
             return false;
           }
-          setSettings((current) => current === null ? current : ({ ...current, ...remote }));
+          const nextCommitted = committedSettingsRef.current === null
+            ? null
+            : { ...committedSettingsRef.current, ...remote };
+          committedSettingsRef.current = nextCommitted;
+          if (nextCommitted !== null) {
+            setSettings(projectOptimistic(nextCommitted, pendingOptimisticRef.current));
+          }
           switch (change.type) {
             case "ui":
               break;
@@ -183,7 +261,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [enqueueSettings, readSettings, showToast],
+    [enqueueSettings, showToast],
   );
 
   useEffect(() => { void refresh(); }, [refresh]);

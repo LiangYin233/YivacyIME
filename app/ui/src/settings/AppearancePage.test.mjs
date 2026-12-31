@@ -135,3 +135,68 @@ test("AppearancePage previews edits, saves palettes, and locks custom colors", a
     await dom.cleanup();
   }
 });
+
+test("AppearancePage toggles candidate tags optimistically without locking the form and keeps draft status during save", async () => {
+  const state = createSampleSettings();
+  let pending;
+  const dom = installUiDom({
+    invokeHandler: async (cmd) => {
+      if (cmd === "settings_get_state") return structuredClone(state);
+      if (cmd === "settings_update") {
+        pending = Promise.withResolvers();
+        return pending.promise;
+      }
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const {
+      store: { SettingsProvider },
+      page: { AppearancePage },
+    } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      page: "src/settings/sections/AppearancePage.tsx",
+    });
+    const mounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(AppearancePage)),
+    );
+    try {
+      await flushUi();
+      const fieldset = mounted.container.querySelector(".appearance-fields");
+      const tag = mounted.container.querySelector("#candidate-tag-onnx");
+      const layout = mounted.container.querySelector("#candidate-layout");
+      const saveButton = mounted.container.querySelector(".appearance-actions .primary-button");
+      const status = mounted.container.querySelector(".appearance-save-status");
+      assert.equal(tag.checked, true);
+
+      await clickElement(tag);
+      assert.equal(tag.checked, false);
+      assert.equal(fieldset.disabled, false);
+      assert.equal(layout.disabled, false);
+
+      await React.act(async () => pending.resolve({
+        ...state,
+        candidate_tags: { ...state.candidate_tags, onnx: false },
+      }));
+      await flushUi();
+
+      await setSelectValue(layout, "vertical");
+      assert.equal(status.textContent, "有未保存的更改");
+      await clickElement(saveButton);
+      assert.equal(fieldset.disabled, true);
+      assert.equal(status.textContent, "有未保存的更改");
+
+      await React.act(async () => pending.reject(new Error("save failed")));
+      await flushUi();
+      assert.equal(fieldset.disabled, false);
+      assert.equal(status.textContent, "有未保存的更改");
+      assert.equal(layout.value, "vertical");
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});

@@ -59,7 +59,9 @@
   &.status-checking { background: #c59a43; }
   &.status-unavailable { background: #c87d70; }
 }
-.settings-main { min-width: 0; overflow-y: auto; background: tokens.$page-background; }
+$restart-notice-height: 57px;
+
+.settings-main { height: 100%; min-width: 0; overflow-y: auto; background: tokens.$page-background; }
 .settings-content { width: min(100%, 1220px); margin: 0 auto; padding: 24px 24px 48px; }
 .settings-header {
   display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 0 0 20px;
@@ -94,10 +96,12 @@
 }
 .settings-select {
   width: 100%; height: 36px; padding: 7px 32px 7px 10px; -webkit-appearance: none; appearance: none; font-size: tokens.$text-sm; line-height: 20px;
+  transition: opacity .15s, border-color .15s;
   &::picker-icon { display: none; }
 }
 .settings-select-arrow {
   position: absolute; right: 9px; display: grid; place-items: center; color: tokens.$text-secondary; font-size: 18px; pointer-events: none;
+  transition: opacity .15s;
 }
 .settings-select:disabled + .settings-select-arrow { opacity: .55; }
 .settings-select:focus-visible, input:not([type="checkbox"]):focus-visible { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb; }
@@ -113,7 +117,7 @@
   position: relative; display: inline-flex; flex: 0 0 auto;
   input { position: absolute; opacity: 0; pointer-events: none; }
   span {
-    position: relative; display: block; width: 38px; height: 22px; border-radius: 12px; background: #cbdcd2; transition: background .15s;
+    position: relative; display: block; width: 38px; height: 22px; border-radius: 12px; background: #cbdcd2; transition: background .15s, opacity .15s;
     &::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #759889; transition: transform .15s; }
   }
   input:checked + span {
@@ -139,7 +143,7 @@
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 36px; border-radius: tokens.$control-radius; padding: 0 14px;
   font-size: tokens.$text-sm; font-weight: 500; white-space: nowrap;
-  transition: background .15s, border-color .15s, color .15s;
+  transition: background .15s, border-color .15s, color .15s, opacity .15s;
   &:disabled { cursor: default; opacity: .58; }
 }
 .primary-button { border: 1px solid #168251; color: #fff; background: tokens.$brand-strong; box-shadow: 0 3px 6px rgba(22, 139, 85, .16); }
@@ -300,21 +304,37 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .toast { position: fixed; top: 20px; left: 50%; z-index: 1100; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; transform: translateX(-50%); border-radius: 10px; color: #fff; background: #234c3b; box-shadow: 0 8px 24px #23343a30; font-size: tokens.$text-sm; text-align: center; }
 .toast-error { background: #84392f; }
 .settings-workspace {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  position: relative;
   min-width: 0;
   min-height: 0;
 }
+.settings-workspace.has-restart-notice {
+  .settings-content { padding-bottom: 48px + $restart-notice-height; }
+  .appearance-actions { bottom: $restart-notice-height; }
+}
 .restart-notice {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 24px;
+  height: $restart-notice-height;
+  padding: 0 24px;
   border-top: 1px solid tokens.$soft-border;
   background: tokens.$surface;
+  box-shadow: 0 -4px 16px rgba(29, 41, 35, .06);
   color: tokens.$text-secondary;
   font-size: tokens.$text-sm;
+  white-space: nowrap;
+  animation: restart-notice-enter .18s ease-out both;
+}
+@keyframes restart-notice-enter {
+  from { opacity: 0; transform: translateY(100%); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* Input settings groups */
@@ -347,7 +367,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .checkbox-pill {
   display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 11px;
   border: 1px solid tokens.$soft-border; border-radius: tokens.$control-radius; background: #fff;
-  color: tokens.$text-secondary; font-size: tokens.$text-sm; cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+  color: tokens.$text-secondary; font-size: tokens.$text-sm; cursor: pointer; transition: border-color .15s, background .15s, color .15s, opacity .15s;
   &:hover { border-color: #9ecfb2; color: tokens.$text-primary; background: #f7fbf8; }
   &:has(input:checked) { border-color: #9fd8b7; color: tokens.$text-accent; background: #eef9f2; }
   &:has(input:focus-visible) { box-shadow: 0 0 0 3px tokens.$focus-ring; }
@@ -557,7 +577,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   100% { opacity: 1; transform: scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-shell, .guide-shell, .guide-canvas.is-initial, .guide-canvas.is-forward, .guide-canvas.is-backward { animation: none !important; opacity: 1; transform: none !important; }
+  .settings-shell, .guide-shell, .guide-canvas.is-initial, .guide-canvas.is-forward, .guide-canvas.is-backward, .restart-notice { animation: none !important; opacity: 1; transform: none !important; }
   .guide-calligraphy-fill.is-brand { animation: none !important; fill: #1B8755; }
   .guide-calligraphy-clip { animation: none !important; opacity: 1; transform: none !important; }
   .guide-calligraphy-outline { animation: none !important; stroke-opacity: 0; }

@@ -32,7 +32,7 @@ macro_rules! yivacy_tests {
                     pending_ui_target: None,
                     needs_dictionary_guide: false,
                     guide_prompted: false,
-                    key_mappings: Vec::new(),
+                    key_mappings: Arc::default(),
                     key_preflight: Vec::new(),
                     learning: None,
                     next_query_id: 1,
@@ -45,7 +45,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .map(KeyMapping::preflight_rule)
                     .collect();
-                self.key_mappings = mappings;
+                self.key_mappings = mappings.into();
                 self
             }
 
@@ -1541,11 +1541,18 @@ macro_rules! yivacy_tests {
                 ),
             ];
             let mut session = engine.new_session();
-            let mut router = KeyRouter::new(mappings);
+            let mappings: Arc<[KeyMapping]> = mappings.into();
+            let mut router = KeyRouter::new(Arc::clone(&mappings));
+            assert!(Arc::ptr_eq(&router.mappings, &mappings));
             let ctx = chinese_context();
             let quote = text_stroke(key_codes::VK_OEM_7, '\'');
             assert_eq!(
                 committed_text(&route(&mut router, &mut session, quote, &ctx)),
+                Some("“")
+            );
+            let mut other = KeyRouter::new(mappings);
+            assert_eq!(
+                committed_text(&route(&mut other, &mut engine.new_session(), quote, &ctx)),
                 Some("“")
             );
             assert_eq!(
@@ -1859,7 +1866,7 @@ macro_rules! yivacy_tests {
         fn preflight_rules_match_key_down_consumption() {
             let engine = make_engine();
             let outputs = [
-                Output::InsertCode { text: "n".into() },
+                Output::InsertCode { text: 'n' },
                 Output::CommitText { text: "甲".into() },
                 Output::CommitTextAfterComposition { text: "，".into() },
                 Output::AlternateTextAfterComposition {

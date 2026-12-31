@@ -708,7 +708,7 @@ impl Session {
                 }
                 self.commit_default_candidate("")
             }
-            Action::CommitText(text) => self.commit_literal_text(text, ""),
+            Action::CommitText(text) => self.commit_literal_text(text),
             other => self.apply_composition_edit(other, CandidateRefresh::Immediate),
         }
     }

@@ -346,7 +346,7 @@ pub struct EngineHost {
     pending_ui_target: Option<UiOpenTarget>,
     needs_dictionary_guide: bool,
     guide_prompted: bool,
-    key_mappings: Vec<KeyMapping>,
+    key_mappings: Arc<[KeyMapping]>,
     key_preflight: Vec<KeyPreflightRule>,
     learning: Option<Arc<LearningStore>>,
     next_query_id: QueryId,
@@ -451,7 +451,7 @@ impl EngineHost {
             pending_ui_target: None,
             needs_dictionary_guide,
             guide_prompted: false,
-            key_mappings: options.key_mappings,
+            key_mappings: options.key_mappings.into(),
             key_preflight,
             learning,
             next_query_id: 1,
@@ -883,7 +883,7 @@ impl EngineHost {
         let mut step = HostStep::default();
         self.clear_session(&mut step);
         let session = self.engine.new_session();
-        let router = KeyRouter::new(self.key_mappings.clone());
+        let router = KeyRouter::new(Arc::clone(&self.key_mappings));
         let edit = view::text_edit(session.snapshot(), session.teardown_policy());
         self.session = Some(ActiveSession::new(connection, session, router));
         step.push_reply(connection, request_id, EngineResponse::Update(edit));
@@ -968,7 +968,6 @@ impl EngineHost {
         request_id: u64,
         mut route: KeyRouteRequest,
     ) -> HostStep {
-        let role = self.client_role(connection);
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
             return HostStep::error(connection, request_id, error_code::NO_ACTIVE_SESSION);
         };
@@ -980,35 +979,21 @@ impl EngineHost {
             );
         }
         let mut step = HostStep::default();
-        let left_context = prepare_route_key(active, role, &mut route);
-        if active
-            .router
-            .requires_candidates(&active.session, route.stroke, &route.context)
-        {
+        if active.router.should_defer(&active.session, &route) {
+            route.left_context = None;
             active.deferred_key = Some((request_id, route));
-            self.reconcile_active_session(&mut step);
-            return step;
-        }
-        if self.apply_route_key(request_id, connection, route, left_context, &mut step)
-            == Some(true)
-        {
-            self.flush_composition_end(&mut step);
+        } else {
+            self.apply_route_key(request_id, connection, route, &mut step);
         }
         self.reconcile_active_session(&mut step);
         step
     }
 
     fn drain_deferred_key(&mut self, owner: ConnectionId, step: &mut HostStep) {
-        let role = self.client_role(owner);
-        let Some(active) = owned_session_mut(&mut self.session, owner) else {
-            return;
-        };
-        let Some((request_id, mut route)) = active.deferred_key.take() else {
-            return;
-        };
-        let left_context = prepare_route_key(active, role, &mut route);
-        if self.apply_route_key(request_id, owner, route, left_context, step) == Some(true) {
-            self.flush_composition_end(step);
+        if let Some((request_id, route)) = owned_session_mut(&mut self.session, owner)
+            .and_then(|active| active.deferred_key.take())
+        {
+            self.apply_route_key(request_id, owner, route, step);
         }
     }
 
@@ -1016,24 +1001,20 @@ impl EngineHost {
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        route: KeyRouteRequest,
-        left_context: Option<String>,
+        mut route: KeyRouteRequest,
         step: &mut HostStep,
-    ) -> Option<bool> {
+    ) {
+        let role = self.client_role(connection);
         let Some(active) = owned_session_mut(&mut self.session, connection) else {
-            step.push_reply(
-                connection,
-                request_id,
-                error_response(error_code::NO_ACTIVE_SESSION),
-            );
-            return None;
+            return;
         };
-
+        prepare_key_viewport(active, &mut route);
         let custom_ui = active.custom_ui();
-        let was_composing = !active.session.snapshot().preedit.is_empty();
-        if let Some(text) = left_context
-            .as_deref()
-            .filter(|_| !was_composing && route.context.input_mode == InputMode::Chinese)
+        let idle_chinese = active.session.snapshot().preedit.is_empty()
+            && route.context.input_mode == InputMode::Chinese;
+        if idle_chinese
+            && role == Some(ClientRole::Tsf)
+            && let Some(text) = route.left_context.as_deref()
         {
             let text = if text
                 .encode_utf16()
@@ -1051,7 +1032,7 @@ impl EngineHost {
                     request_id,
                     error_response(failure.code().as_u32()),
                 );
-                return None;
+                return;
             }
         }
         let mut decision =
@@ -1066,14 +1047,13 @@ impl EngineHost {
                         request_id,
                         error_response(failure.code().as_u32()),
                     );
-                    return None;
+                    return;
                 }
             };
 
         let entered_composition = self.needs_dictionary_guide
             && !self.guide_prompted
-            && !was_composing
-            && route.context.input_mode == InputMode::Chinese
+            && idle_chinese
             && decision.snapshot.as_deref().is_some_and(|snapshot| {
                 !snapshot.preedit.is_empty() && snapshot.committed.is_none()
             });
@@ -1087,7 +1067,7 @@ impl EngineHost {
                         request_id,
                         error_response(failure.code().as_u32()),
                     );
-                    return None;
+                    return;
                 }
             };
             let (edit, composition_ended) =
@@ -1103,7 +1083,10 @@ impl EngineHost {
                 }),
             );
             self.queue_open_ui(UiOpenTarget::Guide, step);
-            return Some(composition_ended);
+            if composition_ended {
+                self.flush_composition_end(step);
+            }
+            return;
         }
 
         let mut response = key_decision_response(&active.session, &mut decision);
@@ -1133,7 +1116,9 @@ impl EngineHost {
                 &mut self.next_snapshot_revision,
             )
         });
-        Some(composition_ended)
+        if composition_ended {
+            self.flush_composition_end(step);
+        }
     }
 
     fn apply_text_action(
@@ -1319,16 +1304,7 @@ impl EngineHost {
     }
 }
 
-fn prepare_route_key(
-    active: &ActiveSession,
-    role: Option<ClientRole>,
-    route: &mut KeyRouteRequest,
-) -> Option<String> {
-    // Host text describes this physical key only; never retain it on a deferred key.
-    let left_context = route
-        .left_context
-        .take()
-        .filter(|_| role == Some(ClientRole::Tsf));
+fn prepare_key_viewport(active: &ActiveSession, route: &mut KeyRouteRequest) {
     if route.context.viewport.is_none() && active.custom_ui() {
         route.context.viewport = active.projection.key_context(
             active.session.snapshot(),
@@ -1346,7 +1322,6 @@ fn prepare_route_key(
             .is_some_and(|host| host.selectable && host.generation == active.projection.generation),
         Some(CandidatePresentation::Hidden) | None => false,
     };
-    left_context
 }
 
 fn owned_session_mut(

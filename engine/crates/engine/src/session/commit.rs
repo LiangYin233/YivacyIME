@@ -141,7 +141,9 @@ impl Session {
             return Ok(None);
         }
         let edit = match selected.or_else(|| self.first_selectable_id()) {
-            Some(id) => self.commit_candidate_with_suffix(id, suffix)?,
+            Some(id) => {
+                self.commit_candidate_with_refresh(id, CandidateRefresh::Deferred, suffix)?
+            }
             None => self.commit_default_candidate(suffix)?,
         };
         let changed = edit.snapshot.committed.is_some() || !empty;
@@ -228,7 +230,7 @@ impl Session {
         if suffix.is_empty() {
             return self.apply_mode_option(&selector);
         }
-        self.commit_literal_text(suffix.to_owned(), "")
+        self.commit_literal_text(suffix.to_owned())
     }
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
@@ -262,11 +264,7 @@ impl Session {
         self.finish_commit(prepared, suffix)
     }
 
-    pub(super) fn commit_literal_text(
-        &mut self,
-        text: String,
-        suffix: &str,
-    ) -> Result<EditResult, YivacyError> {
+    pub(super) fn commit_literal_text(&mut self, text: String) -> Result<EditResult, YivacyError> {
         if text.is_empty() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -282,7 +280,7 @@ impl Session {
             next_candidate_id,
             learning_event: None,
         };
-        self.finish_commit(prepared, suffix)
+        self.finish_commit(prepared, "")
     }
 
     fn prepare_commit(
@@ -621,15 +619,6 @@ impl Session {
         candidate_id: u32,
     ) -> Result<EditResult, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, "")
-    }
-
-    /// Commits a candidate or its locked prefix plus synchronously resolved remainder with `suffix`.
-    pub(super) fn commit_candidate_with_suffix(
-        &mut self,
-        candidate_id: u32,
-        suffix: &str,
-    ) -> Result<EditResult, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, suffix)
     }
 
     fn commit_candidate_with_refresh(

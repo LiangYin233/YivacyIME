@@ -232,7 +232,7 @@ impl KeyMapping {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyOutput {
     InsertCode {
-        text: String,
+        text: char,
     },
     CommitText {
         text: String,

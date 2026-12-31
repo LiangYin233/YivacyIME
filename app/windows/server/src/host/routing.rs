@@ -4,7 +4,7 @@ use yivacy_engine::{Action, EditResult, ErrorCode, Session, Snapshot, YivacyErro
 use yivacy_ipc::CandidateNav;
 use yivacy_ipc::engine::{
     InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyMapping, KeyMappingTrigger,
-    KeyOutput, KeyRoutingContext, KeyStroke, key_codes::*,
+    KeyOutput, KeyRouteRequest, KeyRoutingContext, KeyStroke, key_codes::*,
 };
 
 pub(super) struct KeyRoutingDecision {
@@ -15,49 +15,41 @@ pub(super) struct KeyRoutingDecision {
     pub candidates_current: bool,
 }
 
-/// Mapping and alternating symbol state for one physical keyboard context.
+/// The table is shared across attachments. Quote alternation belongs to one session.
 #[derive(Default)]
 pub(super) struct KeyRouter {
-    key_mappings: Vec<KeyMapping>,
-    alternating_mapping_uses_second: Vec<bool>,
+    mappings: Arc<[KeyMapping]>,
+    use_second: Vec<bool>,
 }
 
 impl KeyRouter {
-    /// Start tracking gestures with the supplied mappings.
-    #[must_use]
-    pub(super) fn new(key_mappings: Vec<KeyMapping>) -> Self {
+    pub(super) fn new(mappings: impl Into<Arc<[KeyMapping]>>) -> Self {
+        let mappings = mappings.into();
         Self {
-            alternating_mapping_uses_second: vec![false; key_mappings.len()],
-            key_mappings,
+            use_second: vec![false; mappings.len()],
+            mappings,
         }
     }
 
-    fn find_mapping(
-        &self,
-        stroke: KeyStroke,
-        mode: InputMode,
-        composing: bool,
-    ) -> Option<(usize, &KeyMapping)> {
-        self.key_mappings
+    fn mapping(&self, session: &Session, stroke: KeyStroke, mode: InputMode) -> Option<usize> {
+        let composing = session.is_composing();
+        self.mappings
             .iter()
-            .enumerate()
-            .find(|(_, mapping)| mapping.key.matches(stroke, mode, composing))
+            .position(|mapping| mapping.key.matches(stroke, mode, composing))
     }
-}
 
-fn is_limit_error(error: &YivacyError) -> bool {
-    matches!(
-        error.code(),
-        ErrorCode::InputTooLong | ErrorCode::ResourceLimit
-    )
-}
+    pub(super) fn should_defer(&self, session: &Session, route: &KeyRouteRequest) -> bool {
+        session.composing_with_stale_candidates()
+            && num_mode_numpad_text(session, route.stroke).is_none()
+            && self
+                .mapping(session, route.stroke, route.context.input_mode)
+                .is_some_and(|index| {
+                    let mapping = &self.mappings[index];
+                    mapping.trigger == KeyMappingTrigger::Down
+                        && output_requires_candidates(&mapping.output)
+                })
+    }
 
-struct Routing<'a> {
-    session: &'a mut Session,
-    key_state: &'a mut KeyRouter,
-}
-
-impl KeyRouter {
     pub(super) fn route(
         &mut self,
         session: &mut Session,
@@ -65,11 +57,25 @@ impl KeyRouter {
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         session.ensure_owner_thread()?;
-        let decision = Routing {
-            session,
-            key_state: self,
-        }
-        .route_key_down(stroke, context);
+        let mut routing = Routing { session, context };
+        let decision = if let Some(ch) = num_mode_numpad_text(routing.session, stroke) {
+            let result = routing.session.edit(Action::InsertChar(ch));
+            routing.finish(result.map(Some))
+        } else if let Some(index) = self.mapping(routing.session, stroke, context.input_mode) {
+            let mapping = &self.mappings[index];
+            if mapping.trigger == KeyMappingTrigger::Tap
+                || (!routing.session.is_composing()
+                    && !mapping.output.consumes_key_down_when_idle())
+            {
+                Ok(routing.pass_through())
+            } else {
+                routing.execute(&mapping.output, stroke, &mut self.use_second[index])
+            }
+        } else if routing.session.is_extension() {
+            routing.pass_key_to_host(stroke)
+        } else {
+            Ok(routing.pass_through())
+        };
         if decision
             .as_ref()
             .is_ok_and(|reply| reply.disposition == KeyDisposition::PassThrough)
@@ -81,266 +87,165 @@ impl KeyRouter {
         }
         decision
     }
+}
 
-    fn num_extension_text(session: &Session, stroke: KeyStroke) -> Option<char> {
-        if session.is_num_extension_mode() && stroke.modifiers.0 == 0 {
-            num_mode_numpad_text(stroke.virtual_key)
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn requires_candidates(
-        &self,
-        session: &Session,
-        stroke: KeyStroke,
-        context: &KeyRoutingContext,
-    ) -> bool {
-        session.composing_with_stale_candidates()
-            && Self::num_extension_text(session, stroke).is_none()
-            && self
-                .find_mapping(stroke, context.input_mode, true)
-                .is_some_and(|(_, mapping)| {
-                    mapping.trigger == KeyMappingTrigger::Down
-                        && output_requires_candidates(&mapping.output)
-                })
-    }
+struct Routing<'a> {
+    session: &'a mut Session,
+    context: &'a KeyRoutingContext,
 }
 
 impl Routing<'_> {
-    fn route_key_down(
+    fn execute(
         &mut self,
+        output: &KeyOutput,
         stroke: KeyStroke,
-        context: &KeyRoutingContext,
+        use_second: &mut bool,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        if let Some(text) = KeyRouter::num_extension_text(self.session, stroke) {
-            return self.execute_edit(Action::InsertChar(text));
-        }
-
-        let composing = self.session.is_composing();
-        let matched = self
-            .key_state
-            .find_mapping(stroke, context.input_mode, composing)
-            .map(|(index, mapping)| (index, mapping.trigger, mapping.output.clone()));
-
-        let Some((mapping_index, trigger, output)) = matched else {
-            if self.session.is_extension() {
-                return self.pass_key_to_host(stroke);
-            }
-            return Ok(self.pass_through());
-        };
-
-        if trigger == KeyMappingTrigger::Tap {
-            return Ok(self.pass_through());
-        }
-
-        if self.session.composing_with_stale_candidates() && output_requires_candidates(&output) {
+        // A failed background query may leave the page stale on replay.
+        if self.session.composing_with_stale_candidates() && output_requires_candidates(output) {
             let _ = self.session.refresh_candidates()?;
         }
-        if !self.session.is_composing() && !output.consumes_key_down_when_idle() {
-            return Ok(self.pass_through());
-        }
-        match output {
+        let result = match output {
             KeyOutput::Symbol {
                 symbol,
                 paired,
                 page_delta,
             } => {
-                if let Some(delta) = page_delta
-                    && context.candidate_page_visible
+                if let Some(&delta) = page_delta.as_ref()
+                    && self.context.candidate_page_visible
                     && self.session.is_composing()
-                    && context.viewport.as_ref().is_some_and(|page| {
+                    && self.context.viewport.as_ref().is_some_and(|page| {
                         page.generation == self.session.snapshot().generation
                             && page.page_len != 0
                             && (page.page_start as usize) < self.session.snapshot().candidates.len()
                     })
-                    && self.active_candidate(context).is_some()
+                    && self.active_candidate().is_some()
                 {
-                    let nav = CandidateNav::Page { delta };
-                    return Ok(self.decision(
-                        KeyDisposition::Consume,
-                        Some(KeyEffect::Navigate { nav }),
-                        None,
-                        false,
-                    ));
+                    return Ok(self.navigate(CandidateNav::Page { delta }));
                 }
-                if paired && stroke.repeat {
-                    return Ok(self.decision(KeyDisposition::Consume, None, None, false));
+                if *paired && stroke.repeat {
+                    Ok(None)
+                } else {
+                    self.symbol(symbol.to_string())
                 }
-                let outcome = self.execute_mapped_text(symbol.to_string(), context);
-                self.or_consume_on_limit(outcome)
             }
-            KeyOutput::CommitTextAfterComposition { text } => {
-                let outcome = self.execute_mapped_text(text, context);
-                self.or_consume_on_limit(outcome)
-            }
+            KeyOutput::CommitTextAfterComposition { text } => self.symbol(text.clone()),
             KeyOutput::AlternateTextAfterComposition { first, second } => {
                 if stroke.repeat {
-                    return Ok(self.decision(KeyDisposition::Consume, None, None, false));
+                    Ok(None)
+                } else {
+                    let text = if *use_second { second } else { first };
+                    let result = self.symbol(text.clone());
+                    if result.is_ok() {
+                        *use_second = !*use_second;
+                    }
+                    result
                 }
-                let uses_second = self.key_state.alternating_mapping_uses_second[mapping_index];
-                let text = if uses_second { second } else { first };
-                let outcome = self.execute_mapped_text(text, context);
-                if outcome.is_ok() {
-                    self.key_state.alternating_mapping_uses_second[mapping_index] = !uses_second;
-                }
-                self.or_consume_on_limit(outcome)
             }
-            KeyOutput::InsertCode { text } => self.execute_edit(Action::InsertText(text)),
+            KeyOutput::InsertCode { text } => {
+                self.session.edit(Action::InsertChar(*text)).map(Some)
+            }
             KeyOutput::CommitText { text } => {
-                let was_composing = self.session.is_composing();
-                let result = self
-                    .session
-                    .handle(Action::CommitText(text))
-                    .map(|edit| edit.with_changed(was_composing));
-                self.finish_edit_on_limit(result)
+                let composing = self.session.is_composing();
+                self.session
+                    .handle(Action::CommitText(text.clone()))
+                    .map(|edit| Some(edit.with_changed(composing)))
             }
-            KeyOutput::Backspace => self.execute_edit(Action::Backspace),
-            KeyOutput::Delete => self.execute_edit(Action::Delete),
-            KeyOutput::Cancel => {
-                let result = self
-                    .session
-                    .handle(Action::Cancel)
-                    .map(|edit| edit.with_changed(true));
-                self.finish_edit_on_limit(result)
-            }
-            KeyOutput::Commit => {
-                let outcome = self.execute_commit(context);
-                self.or_consume_on_limit(outcome)
-            }
-            KeyOutput::SelectCandidate => self.select_current_candidate(context),
+            KeyOutput::Backspace => self.session.edit(Action::Backspace).map(Some),
+            KeyOutput::Delete => self.session.edit(Action::Delete).map(Some),
+            KeyOutput::Cancel => self
+                .session
+                .handle(Action::Cancel)
+                .map(|edit| Some(edit.with_changed(true))),
+            KeyOutput::Commit => self
+                .session
+                .commit_with_suffix(self.selected_candidate(), ""),
+            KeyOutput::SelectCandidate => match self.active_candidate() {
+                Some(id) => self.select(id),
+                None => self.session.commit_with_suffix(None, ""),
+            },
             KeyOutput::SelectCandidateAt { ordinal } => {
-                self.select_candidate_at(context, usize::from(ordinal))
+                let id = ordinal
+                    .checked_sub(1)
+                    .and_then(|offset| self.candidate_id_at(usize::from(offset)));
+                let Some(id) = id else {
+                    // An unavailable numbered slot leaves the digit to the host.
+                    let edit = self.session.handle(Action::Cancel)?;
+                    return Ok(self.decision(
+                        KeyDisposition::PassThrough,
+                        None,
+                        Some(edit.snapshot),
+                        true,
+                    ));
+                };
+                self.select(id)
             }
-            KeyOutput::MoveCursor { delta } => self.execute_edit(Action::MoveCursor { delta }),
-            KeyOutput::Navigate { nav } => Ok(self.decision(
-                KeyDisposition::Consume,
-                Some(KeyEffect::Navigate { nav }),
-                None,
-                false,
-            )),
+            KeyOutput::MoveCursor { delta } => self
+                .session
+                .edit(Action::MoveCursor { delta: *delta })
+                .map(Some),
+            KeyOutput::Navigate { nav } => return Ok(self.navigate(*nav)),
             KeyOutput::ToggleInputMode => {
                 let snapshot = if self.session.is_extension() {
                     Some(self.session.handle(Action::Cancel)?.snapshot)
                 } else {
                     None
                 };
-                let candidates_changed = snapshot.is_some();
-                Ok(self.decision(
+                let changed = snapshot.is_some();
+                return Ok(self.decision(
                     KeyDisposition::Consume,
                     Some(KeyEffect::ToggleInputMode),
                     snapshot,
-                    candidates_changed,
-                ))
+                    changed,
+                ));
             }
-            KeyOutput::PassThrough => self.pass_key_to_host(stroke),
-            KeyOutput::Consume => Ok(self.decision(KeyDisposition::Consume, None, None, false)),
-        }
+            KeyOutput::PassThrough => return self.pass_key_to_host(stroke),
+            KeyOutput::Consume => Ok(None),
+        };
+        self.finish(result)
     }
 
-    fn execute_edit(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.session.edit(action);
-        self.finish_edit_on_limit(result)
-    }
-
-    fn execute_commit(
-        &mut self,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let edit = self
-            .session
-            .commit_with_suffix(self.selected_candidate(context), "")?;
-        Ok(self.conversion_decision(edit))
-    }
-
-    fn execute_mapped_text(
-        &mut self,
-        text: String,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let edit = self.session.input_symbol(
+    fn symbol(&mut self, text: String) -> Result<Option<EditResult>, YivacyError> {
+        self.session.input_symbol(
             text,
-            self.selected_candidate(context),
-            context.preceded_by_digit,
-        )?;
-        Ok(self.conversion_decision(edit))
-    }
-
-    fn conversion_decision(&self, edit: Option<EditResult>) -> KeyRoutingDecision {
-        let changed = edit.as_ref().is_some_and(|edit| edit.candidates_changed);
-        self.decision(
-            KeyDisposition::Consume,
-            None,
-            edit.map(|edit| edit.snapshot),
-            changed,
+            self.selected_candidate(),
+            self.context.preceded_by_digit,
         )
     }
 
-    fn or_consume_on_limit(
-        &mut self,
-        outcome: Result<KeyRoutingDecision, YivacyError>,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        match outcome {
-            Ok(decision) => Ok(decision),
-            Err(error) if is_limit_error(&error) => Ok(self.decision(
-                KeyDisposition::Consume,
-                None,
-                Some(self.session.shared_snapshot()),
-                false,
-            )),
-            Err(error) => Err(error),
-        }
+    fn select(&mut self, id: u32) -> Result<Option<EditResult>, YivacyError> {
+        self.session
+            .select_candidate_deferred(id)
+            .map(|edit| Some(edit.with_changed(true)))
     }
 
-    fn finish_edit_on_limit(
-        &mut self,
-        result: Result<EditResult, YivacyError>,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let outcome = result.map(|edit| self.conversion_decision(Some(edit)));
-        self.or_consume_on_limit(outcome)
+    fn navigate(&self, nav: CandidateNav) -> KeyRoutingDecision {
+        self.decision(
+            KeyDisposition::Consume,
+            Some(KeyEffect::Navigate { nav }),
+            None,
+            false,
+        )
     }
 
-    fn select_routed_candidate(
-        &mut self,
-        candidate_id: u32,
+    fn finish(
+        &self,
+        result: Result<Option<EditResult>, YivacyError>,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self
-            .session
-            .select_candidate_deferred(candidate_id)
-            .map(|edit| edit.with_changed(true));
-        self.finish_edit_on_limit(result)
-    }
-
-    fn select_current_candidate(
-        &mut self,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let Some(candidate_id) = self.active_candidate(context) else {
-            if self.session.is_extension() {
-                return Ok(self.decision(KeyDisposition::Consume, None, None, false));
+        let (snapshot, changed) = match result {
+            Ok(Some(edit)) => (Some(edit.snapshot), edit.candidates_changed),
+            Ok(None) => (None, false),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ErrorCode::InputTooLong | ErrorCode::ResourceLimit
+                ) =>
+            {
+                (Some(self.session.shared_snapshot()), false)
             }
-            let outcome = self.execute_commit(context);
-            return self.or_consume_on_limit(outcome);
+            Err(error) => return Err(error),
         };
-
-        self.select_routed_candidate(candidate_id)
-    }
-
-    fn select_candidate_at(
-        &mut self,
-        context: &KeyRoutingContext,
-        ordinal: usize,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let candidate_id = ordinal
-            .checked_sub(1)
-            .and_then(|offset| self.candidate_id_at(context, offset));
-        let Some(candidate_id) = candidate_id else {
-            // Ends the composition without committing its raw code and lets the host
-            // insert the digit itself: a numbered key is a selection intent, never text.
-            let snapshot = Some(self.session.handle(Action::Cancel)?.snapshot);
-            return Ok(self.decision(KeyDisposition::PassThrough, None, snapshot, true));
-        };
-        self.select_routed_candidate(candidate_id)
+        Ok(self.decision(KeyDisposition::Consume, None, snapshot, changed))
     }
 
     fn pass_key_to_host(&mut self, stroke: KeyStroke) -> Result<KeyRoutingDecision, YivacyError> {
@@ -360,24 +265,25 @@ impl Routing<'_> {
         ))
     }
 
-    fn active_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        self.selected_candidate(context)
+    fn active_candidate(&self) -> Option<u32> {
+        self.selected_candidate()
             .or_else(|| self.session.first_selectable_id())
     }
 
-    fn viewport_seat(&self, viewport: &KeyCandidateViewport, offset: usize) -> Option<usize> {
+    fn viewport_seat(viewport: &KeyCandidateViewport, offset: usize) -> Option<usize> {
         (offset < usize::from(viewport.page_len))
             .then_some(viewport.page_start as usize)?
             .checked_add(offset)
     }
 
-    fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        let viewport = context
+    fn selected_candidate(&self) -> Option<u32> {
+        let viewport = self
+            .context
             .viewport
             .as_ref()
             .filter(|viewport| viewport.generation == self.session.snapshot().generation)?;
         let offset = usize::try_from(viewport.selected_index?).ok()?;
-        let seat = self.viewport_seat(viewport, offset)?;
+        let seat = Self::viewport_seat(viewport, offset)?;
         self.session
             .snapshot()
             .candidates
@@ -390,22 +296,23 @@ impl Routing<'_> {
     /// A page from the current generation is resolved through its page slice;
     /// a page from an older generation is ignored and the same offset is used
     /// against the fresh table, because the host still shows replaced candidates.
-    fn seat_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<usize> {
-        let Some(viewport) = context
+    fn seat_at(&self, offset: usize) -> Option<usize> {
+        let Some(viewport) = self
+            .context
             .viewport
             .as_ref()
             .filter(|viewport| viewport.generation == self.session.snapshot().generation)
         else {
             return Some(offset);
         };
-        self.viewport_seat(viewport, offset)
+        Self::viewport_seat(viewport, offset)
     }
 
-    fn candidate_id_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<u32> {
+    fn candidate_id_at(&self, offset: usize) -> Option<u32> {
         self.session
             .snapshot()
             .candidates
-            .get(self.seat_at(context, offset)?)
+            .get(self.seat_at(offset)?)
             .map(|candidate| candidate.id)
     }
 
@@ -430,7 +337,11 @@ impl Routing<'_> {
     }
 }
 
-fn num_mode_numpad_text(virtual_key: u16) -> Option<char> {
+fn num_mode_numpad_text(session: &Session, stroke: KeyStroke) -> Option<char> {
+    if !session.is_num_extension_mode() || stroke.modifiers.0 != 0 {
+        return None;
+    }
+    let virtual_key = stroke.virtual_key;
     match virtual_key {
         VK_NUMPAD0..=VK_NUMPAD9 => char::from_digit(u32::from(virtual_key - VK_NUMPAD0), 10),
         VK_DECIMAL => Some('.'),

@@ -347,14 +347,14 @@ macro_rules! yivacy_tests {
             let long_suffix = "x".repeat(MAX_COMMIT_UTF16);
             assert_eq!(
                 session
-                    .commit_candidate_with_suffix(ni_id, &long_suffix)
+                    .commit_with_suffix(Some(ni_id), &long_suffix)
                     .unwrap_err()
                     .code(),
                 ErrorCode::ResourceLimit
             );
             assert!(session.candidates_current());
             assert_eq!(session.snapshot().preedit, "nihao");
-            let partial = session.commit_candidate_with_suffix(ni_id, "").unwrap().snapshot;
+            let partial = session.select_candidate_deferred(ni_id).unwrap().snapshot;
             assert_eq!(partial.preedit, "你hao");
             assert!(!session.candidates_current());
             move_cursor(&mut session, -3);
@@ -956,8 +956,8 @@ macro_rules! yivacy_tests {
             insert(&mut session, "nihao");
             let nihao_id = candidate_id(session.snapshot(), "你好");
             let _ = session
-                .commit_candidate_with_suffix(nihao_id, "。")
-                .unwrap();
+                .commit_with_suffix(Some(nihao_id), "。")
+                .unwrap().unwrap();
             assert_eq!(session.gram_context(), "");
             insert(&mut session, "nihao");
             commit(&mut session);
@@ -1028,11 +1028,11 @@ macro_rules! yivacy_tests {
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            let _ = session.commit_candidate_with_suffix(id, "。").unwrap();
+            let _ = session.commit_with_suffix(Some(id), "。").unwrap().unwrap();
             assert_eq!(session.committed_reranker_context, "");
             insert(&mut session, "hanyu");
             let id = session.snapshot().candidates[0].id;
-            let _ = session.commit_candidate_with_suffix(id, "，").unwrap();
+            let _ = session.commit_with_suffix(Some(id), "，").unwrap().unwrap();
             assert_eq!(session.committed_reranker_context, "汉语，");
             session.clear_committed_contexts();
             assert_eq!(session.committed_reranker_context, "");

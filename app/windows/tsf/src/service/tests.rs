@@ -896,7 +896,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn letters_claim_only_unshifted_chinese_input() {
             let insert_a = || KeyOutput::InsertCode {
-                text: "a".to_owned(),
+                text: 'a',
             };
             let preflight = preflight_from(vec![
                 down(VK_A, Some('a'), 0, Some(false), insert_a()),

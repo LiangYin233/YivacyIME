@@ -134,15 +134,8 @@ pub fn build_key_mappings(
     use KeyOutput::*;
 
     let chinese = Some(InputMode::Chinese);
-    let mut separator = default_composing_key_mapping(
-        VK_OEM_7,
-        0,
-        chinese,
-        Down,
-        InsertCode {
-            text: "'".to_owned(),
-        },
-    );
+    let mut separator =
+        default_composing_key_mapping(VK_OEM_7, 0, chinese, Down, InsertCode { text: '\'' });
     separator.key.unicode = Some('\'');
     let quote = |first: char, second: char| {
         if paired_symbols {
@@ -312,9 +305,7 @@ pub fn build_key_mappings(
                 modifiers,
                 chinese,
                 Down,
-                InsertCode {
-                    text: code_char.to_string(),
-                },
+                InsertCode { text: code_char },
             );
             mapping.key.unicode = unicode;
             mapping.key.when_composing = when_composing;

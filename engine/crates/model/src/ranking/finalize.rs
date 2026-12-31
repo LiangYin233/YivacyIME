@@ -5,11 +5,11 @@ use crate::defaults::ranking_defaults;
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
-use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, LearningToken,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, is_cancelled, lookup_candidate_override,
+    Candidate, CandidateAttribute, CandidateMetadata, CandidateOverrideKind, CandidateSource,
+    LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, is_cancelled,
 };
+use yivacy_user::lookup_candidate_override;
 
 impl<'a> CandidateRanker<'a> {
     /// Filters blocked entries and marks pinned ones before span deduplication and quotas.

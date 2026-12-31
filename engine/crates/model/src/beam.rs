@@ -39,7 +39,9 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{OctagramContextCache, OctagramModel};
 use yivacy_types::is_cancelled;
 #[cfg(test)]
-use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearningToken};
+use yivacy_types::{CandidateAttribute, LearningToken};
+#[cfg(test)]
+use yivacy_user::UserOverlay;
 
 use edges::{build_beam_edges, suppress_redundant_beam_abbreviations};
 use expand::StartDiversification;
@@ -386,10 +388,7 @@ impl BeamLattice {
             code_len,
         );
         let long_sentence_diversity = decoder_defaults::is_long_input(code_len);
-        let allow_recombination = env
-            .scoring
-            .user_context
-            .is_none_or(|model| model.max_context_history_window().is_some_and(|w| w <= 1));
+        let allow_recombination = true;
         if PRUNE
             && let Some(prev_cache) = previous_beam_cache
             && let Some(exact) = prev_cache.find_exact_hit(env_key, analysis, search)
@@ -615,7 +614,7 @@ pub(crate) fn beam_candidates_with_analysis(
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
     let scoring = BeamScoringContext {
@@ -653,7 +652,7 @@ pub(crate) fn beam_candidates_full_scan(
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
     let scoring = BeamScoringContext {

@@ -10,14 +10,13 @@ use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    Action, Candidate, CandidateAttribute, CandidateRefresh, CandidateSource, ContextScoreSnapshot,
-    Engine, ExtensionConfig, ExtensionResources, LearningEvent, LearningSink, LearningToken,
-    LeftContext, LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel,
-    PhraseLearningMode, Session, SnapshotStatus, is_valid_entry_text, valid_entry_code,
-    valid_reading,
+    Action, Candidate, CandidateAttribute, CandidateRefresh, CandidateSource, Engine,
+    ExtensionConfig, ExtensionResources, LearningEvent, LearningSink, LearningToken, LeftContext,
+    LocalDateTime, MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session,
+    SnapshotStatus, UserOverlay, is_valid_entry_text, valid_entry_code, valid_reading,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
-use yivacy_user::{UserOverlay, learning_defaults};
+use yivacy_user::learning_defaults;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -107,14 +106,14 @@ fn one_repeat() -> u16 {
     1
 }
 
-struct EvaluationLearningSink(Arc<dyn ContextScoreSnapshot>);
+struct EvaluationLearningSink(Arc<UserOverlay>);
 
 impl LearningSink for EvaluationLearningSink {
     fn record(&self, _event: LearningEvent) -> bool {
         false
     }
 
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+    fn context_score_snapshot(&self) -> Option<Arc<UserOverlay>> {
         Some(Arc::clone(&self.0))
     }
 }
@@ -1029,9 +1028,7 @@ pub(crate) fn engine_for_case(
     let overlay = build_case_overlay(learning_events);
     engine
         .clone()
-        .with_learning_sink(Arc::new(EvaluationLearningSink(
-            overlay.context_score_snapshot(),
-        )))
+        .with_learning_sink(Arc::new(EvaluationLearningSink(Arc::new(overlay))))
 }
 
 fn summarize_cases(cases: &[&CaseResult]) -> EvaluationSlice {

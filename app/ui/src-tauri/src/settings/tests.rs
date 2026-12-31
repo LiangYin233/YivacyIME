@@ -314,6 +314,10 @@ macro_rules! yivacy_tests {
     };
     (store) => {
         use super::*;
+        use crate::settings::{
+            AbbreviationToggle, EngineSettingsPatch, PagingShortcutToggle, RuntimeSettingsPatch,
+            UiSettingsPatch,
+        };
         use crate::ui_preferences::CandidateTagConfig;
 
         #[test]
@@ -326,16 +330,18 @@ macro_rules! yivacy_tests {
             let mut ui = initial.candidate_ui.clone();
             ui.candidates_per_page = if ui.candidates_per_page == 5 { 6 } else { 5 };
             writer
-                .apply(SettingsChange::CandidateUi {
-                    config: Box::new(ui.clone()),
-                })
+                .apply(SettingsChange::Ui(UiSettingsPatch {
+                    candidate_ui: Some(Box::new(ui.clone())),
+                    ..Default::default()
+                }))
                 .unwrap();
             let mut tags = initial.candidate_tags;
             tags.user = !tags.user;
             writer
-                .apply(SettingsChange::CandidateTags {
-                    candidate_tags: tags,
-                })
+                .apply(SettingsChange::Ui(UiSettingsPatch {
+                    candidate_tags: Some(tags),
+                    ..Default::default()
+                }))
                 .unwrap();
             assert_eq!(reader.snapshot(), initial);
             let next = reader.reload().unwrap();
@@ -357,54 +363,82 @@ macro_rules! yivacy_tests {
             assert_eq!(initial.toggle_input_shortcuts, [ToggleModifier::Shift]);
             assert!(!initial.paired_symbols);
             assert!(!initial.paging_shortcuts.contains(&PagingShortcut::Brackets));
-            apply(SettingsChange::ToggleShortcuts {
-                keys: vec![ToggleModifier::Ctrl],
-            });
-            apply(SettingsChange::PagingShortcut {
-                id: PagingShortcut::Brackets,
-                enabled: true,
-            });
-            apply(SettingsChange::PairedSymbols { enabled: true });
+            apply(SettingsChange::Runtime(RuntimeSettingsPatch {
+                toggle_shortcuts: Some(vec![ToggleModifier::Ctrl]),
+                ..Default::default()
+            }));
+            apply(SettingsChange::Runtime(RuntimeSettingsPatch {
+                paging_shortcut: Some(PagingShortcutToggle {
+                    id: PagingShortcut::Brackets,
+                    enabled: true,
+                }),
+                ..Default::default()
+            }));
+            apply(SettingsChange::Runtime(RuntimeSettingsPatch {
+                paired_symbols: Some(true),
+                ..Default::default()
+            }));
             let updated = persisted();
             assert_eq!(updated.toggle_input_shortcuts, [ToggleModifier::Ctrl]);
             assert!(updated.paging_shortcuts.contains(&PagingShortcut::Brackets));
             assert!(updated.paired_symbols);
             // Invalid log levels are rejected before touching the runtime config.
-            let error = apply_err(SettingsChange::LogLevel {
-                level: "trace".into(),
-            });
+            let error = apply_err(SettingsChange::Runtime(RuntimeSettingsPatch {
+                log_level: Some("trace".into()),
+                ..Default::default()
+            }));
             assert_eq!(error.code, "invalid_log_level");
-            let state = apply(SettingsChange::LogLevel {
-                level: "debug".into(),
-            });
+            let state = apply(SettingsChange::Runtime(RuntimeSettingsPatch {
+                log_level: Some("debug".into()),
+                ..Default::default()
+            }));
             assert_eq!(state.log_level, "debug");
             // Runtime-config, engine-parameter, and UI-preference updates persist and project back.
             let extensions = yivacy_host::ExtensionConfig {
                 emoji_enabled: !initial.extensions.emoji_enabled,
                 ..initial.extensions
             };
-            let state = apply(SettingsChange::Extensions { extensions });
+            let state = apply(SettingsChange::Runtime(RuntimeSettingsPatch {
+                extensions: Some(extensions),
+                ..Default::default()
+            }));
             assert_eq!(state.extensions, extensions);
             assert_eq!(persisted().extensions, extensions);
             assert!(initial.learning_enabled && initial.octagram_context_enabled);
             assert!(initial.reranker_enabled && initial.reranker_context_enabled);
-            let state = apply(SettingsChange::Learning { enabled: false });
+            let state = apply(SettingsChange::Engine(EngineSettingsPatch {
+                learning_enabled: Some(false),
+                ..Default::default()
+            }));
             assert!(!state.learning_enabled && !persisted().learning_enabled);
-            let state = apply(SettingsChange::OctagramContext { enabled: false });
+            let state = apply(SettingsChange::Engine(EngineSettingsPatch {
+                octagram_context_enabled: Some(false),
+                ..Default::default()
+            }));
             assert!(!state.octagram_context_enabled && !persisted().octagram_context_enabled);
-            let state = apply(SettingsChange::Reranker { enabled: false });
+            let state = apply(SettingsChange::Engine(EngineSettingsPatch {
+                reranker_enabled: Some(false),
+                ..Default::default()
+            }));
             assert!(!state.reranker_enabled && !persisted().reranker_enabled);
-            let state = apply(SettingsChange::RerankerContext { enabled: false });
+            let state = apply(SettingsChange::Engine(EngineSettingsPatch {
+                reranker_context_enabled: Some(false),
+                ..Default::default()
+            }));
             assert!(!state.reranker_context_enabled && !persisted().reranker_context_enabled);
-            let abbreviation = SettingsChange::Abbreviation {
-                id: AbbreviationPreset::Retroflex,
-                enabled: true,
-            };
+            let abbreviation = SettingsChange::Engine(EngineSettingsPatch {
+                abbreviation: Some(AbbreviationToggle {
+                    id: AbbreviationPreset::Retroflex,
+                    enabled: true,
+                }),
+                ..Default::default()
+            });
             assert!(apply(abbreviation).retroflex_abbreviation);
             let custom_tags = CandidateTagConfig::DEFAULT;
-            let state = apply(SettingsChange::CandidateTags {
-                candidate_tags: custom_tags,
-            });
+            let state = apply(SettingsChange::Ui(UiSettingsPatch {
+                candidate_tags: Some(custom_tags),
+                ..Default::default()
+            }));
             assert_eq!(
                 (
                     state.candidate_tags,
@@ -414,9 +448,10 @@ macro_rules! yivacy_tests {
             );
             let mut ui = state.candidate_ui;
             ui.candidates_per_page = 5;
-            let state = apply(SettingsChange::CandidateUi {
-                config: Box::new(ui.clone()),
-            });
+            let state = apply(SettingsChange::Ui(UiSettingsPatch {
+                candidate_ui: Some(Box::new(ui.clone())),
+                ..Default::default()
+            }));
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
             assert_eq!(
                 ui_preferences::load(&root).candidate_ui.candidates_per_page,
@@ -429,16 +464,18 @@ macro_rules! yivacy_tests {
                 onnx: true,
                 correction: false,
             };
-            let state = apply(SettingsChange::CandidateTags {
-                candidate_tags: updated_tags,
-            });
+            let state = apply(SettingsChange::Ui(UiSettingsPatch {
+                candidate_tags: Some(updated_tags),
+                ..Default::default()
+            }));
             assert_eq!(state.candidate_tags, updated_tags);
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
             // Invalid candidate UI fails validation and keeps the last valid config on disk.
             ui.colors.accent = "bad".into();
-            let error = apply_err(SettingsChange::CandidateUi {
-                config: Box::new(ui),
-            });
+            let error = apply_err(SettingsChange::Ui(UiSettingsPatch {
+                candidate_ui: Some(Box::new(ui)),
+                ..Default::default()
+            }));
             assert_eq!(error.code, "invalid_candidate_ui");
             assert_eq!(
                 ui_preferences::load(&root).candidate_ui.candidates_per_page,
@@ -453,9 +490,10 @@ macro_rules! yivacy_tests {
             let mut updated_ui = ui_preferences::load(&broken_root).candidate_ui;
             updated_ui.candidates_per_page = 6;
             let error = broken_store
-                .apply(SettingsChange::CandidateUi {
-                    config: Box::new(updated_ui),
-                })
+                .apply(SettingsChange::Ui(UiSettingsPatch {
+                    candidate_ui: Some(Box::new(updated_ui)),
+                    ..Default::default()
+                }))
                 .unwrap_err();
             assert_eq!(error.code, "runtime_config_read_failed");
             assert!(!broken_root.ui_preferences_path().exists());
@@ -465,9 +503,10 @@ macro_rules! yivacy_tests {
                 n_l: true,
                 ..yivacy_host::FuzzyPinyinConfig::default()
             };
-            let updated = apply(SettingsChange::FuzzyPinyin {
-                fuzzy_pinyin: next_fuzzy,
-            });
+            let updated = apply(SettingsChange::Engine(EngineSettingsPatch {
+                fuzzy_pinyin: Some(next_fuzzy),
+                ..Default::default()
+            }));
             assert_eq!(updated.fuzzy_pinyin, next_fuzzy);
             assert_eq!(persisted().fuzzy_pinyin, next_fuzzy);
         }

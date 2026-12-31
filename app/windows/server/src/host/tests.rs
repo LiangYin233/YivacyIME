@@ -7,8 +7,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::{
             CandidateAction, CandidateActionRequest, CandidateOverrideKind,
             CandidateOverridePageResponse, KeyRouteRequest, KeyRoutingContext, KeyStroke,
-            UserDictionaryClearScope,
-            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+            UserDataRequest, UserDataResponse, UserDictionaryClearScope, UserDictionaryLayer,
             UserDictionaryPageResponse, UserDictionarySort,
         };
         use yivacy_ipc::{CandidateNav, CandidateSnapshot};
@@ -299,7 +298,7 @@ macro_rules! yivacy_tests {
         ) -> UserDictionaryPageResponse {
             match host.handle(
                 connection,
-                EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                EngineRequest::UserData(UserDataRequest::ListEntries {
                     layer,
                     offset: 0,
                     page_size: 8,
@@ -307,7 +306,7 @@ macro_rules! yivacy_tests {
                     search: String::new(),
                 }),
             ) {
-                EngineResponse::UserDictionaryPage(page) => page,
+                EngineResponse::UserData(UserDataResponse::Entries(page)) => page,
                 other => panic!("unexpected dictionary page response: {other:?}"),
             }
         }
@@ -719,9 +718,9 @@ macro_rules! yivacy_tests {
             host.handle(1, hello_tsf());
             host.handle(2, hello_control());
             let path = dir.path().join("backup.json");
-            let import = EngineRequest::UserDataImport {
+            let import = EngineRequest::UserData(UserDataRequest::ImportData {
                 path: path.to_string_lossy().into_owned(),
-            };
+            });
             let invalid = ProtocolErrorCode::InvalidPayload.as_u32();
             assert_eq!(host.handle(1, import.clone()), error(invalid));
             assert_eq!(host.handle(2, import.clone()), error(ErrorCode::Io.as_u32()));
@@ -741,27 +740,27 @@ macro_rules! yivacy_tests {
             std::fs::write(&path, br#"{"entries":[],"context_bigrams":[
                 {"previous_word":"left","next_word":"right","frequency":3,"effective_frequency":3}
             ]}"#).unwrap();
-            assert!(matches!(host.handle(2, import.clone()), EngineResponse::UserDataImported(r) if r.context_bigrams.added == 1));
-            assert!(matches!(host.handle(2, import), EngineResponse::UserDataImported(r) if r.context_bigrams.unchanged == 1));
-            let page = |page_size| EngineRequest::UserContextBigramPage {
+            assert!(matches!(host.handle(2, import.clone()), EngineResponse::UserData(UserDataResponse::Imported(r)) if r.context_bigrams.added == 1));
+            assert!(matches!(host.handle(2, import), EngineResponse::UserData(UserDataResponse::Imported(r)) if r.context_bigrams.unchanged == 1));
+            let page = |page_size| EngineRequest::UserData(UserDataRequest::ListBigrams {
                 offset: 0, page_size, sort: Default::default(), search: "right".into(),
-            };
-            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 1 && p.entries.is_empty()));
-            assert!(matches!(host.handle(2, page(1)), EngineResponse::UserContextBigramPage(p) if p.entries[0].frequency == 3));
-            let delete = EngineRequest::UserContextBigramDelete {
+            });
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserData(UserDataResponse::Bigrams(p)) if p.total_count == 1 && p.entries.is_empty()));
+            assert!(matches!(host.handle(2, page(1)), EngineResponse::UserData(UserDataResponse::Bigrams(p)) if p.entries[0].frequency == 3));
+            let delete = EngineRequest::UserData(UserDataRequest::DeleteBigram {
                 previous_word: "left".into(), next_word: "right".into(),
-            };
+            });
             for request in [
                 page(1),
                 delete.clone(),
-                EngineRequest::UserDictionaryClear { scope: UserDictionaryClearScope::ContextBigram },
-                EngineRequest::UserDictionaryClear { scope: UserDictionaryClearScope::All },
+                EngineRequest::UserData(UserDataRequest::Clear { scope: UserDictionaryClearScope::ContextBigram }),
+                EngineRequest::UserData(UserDataRequest::Clear { scope: UserDictionaryClearScope::All }),
             ] {
                 assert_eq!(host.handle(1, request), error(invalid));
             }
-            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 1));
-            assert_eq!(host.handle(2, delete), EngineResponse::Ack);
-            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserContextBigramPage(p) if p.total_count == 0));
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserData(UserDataResponse::Bigrams(p)) if p.total_count == 1));
+            assert_eq!(host.handle(2, delete), EngineResponse::UserData(UserDataResponse::Ack));
+            assert!(matches!(host.handle(2, page(0)), EngineResponse::UserData(UserDataResponse::Bigrams(p)) if p.total_count == 0));
         }
 
         #[test]
@@ -770,13 +769,13 @@ macro_rules! yivacy_tests {
                 assert_eq!(
                     host.handle(
                         1,
-                        EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest {
+                        EngineRequest::UserData(UserDataRequest::DeleteEntry {
                             layer,
                             code: "nihao".into(),
                             text: "你好".into(),
                         }),
                     ),
-                    EngineResponse::Ack
+                    EngineResponse::UserData(UserDataResponse::Ack)
                 );
             }
 
@@ -805,15 +804,15 @@ macro_rules! yivacy_tests {
 
             // Export is a Control-only request and writes the export file.
             let export_path = dir.path().join("backup.json");
-            let export = EngineRequest::UserDataExport {
+            let export = EngineRequest::UserData(UserDataRequest::ExportData {
                 path: export_path.to_string_lossy().into_owned(),
-            };
+            });
             assert_eq!(
                 host.handle(1, export.clone()),
                 error(ProtocolErrorCode::InvalidPayload.as_u32())
             );
             assert!(!export_path.exists());
-            assert_eq!(host.handle(2, export), EngineResponse::Ack);
+            assert_eq!(host.handle(2, export), EngineResponse::UserData(UserDataResponse::Ack));
             assert!(export_path.is_file());
 
             // Deleting one layer leaves the other untouched, and repeated deletes are idempotent.
@@ -857,11 +856,11 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 host.handle(
                     2,
-                    EngineRequest::UserDictionaryClear {
+                    EngineRequest::UserData(UserDataRequest::Clear {
                         scope: UserDictionaryClearScope::All,
-                    },
+                    }),
                 ),
-                EngineResponse::Ack
+                EngineResponse::UserData(UserDataResponse::Ack)
             );
             assert_eq!(
                 dictionary_page(&mut host, 1, UserDictionaryLayer::Frequency).total_count,
@@ -944,12 +943,12 @@ macro_rules! yivacy_tests {
             fn overrides(host: &mut EngineHost) -> CandidateOverridePageResponse {
                 match host.handle(
                     1,
-                    EngineRequest::CandidateOverridePage {
+                    EngineRequest::UserData(UserDataRequest::ListOverrides {
                         offset: 0,
                         page_size: 8,
-                    },
+                    }),
                 ) {
-                    EngineResponse::CandidateOverridePage(page) => page,
+                    EngineResponse::UserData(UserDataResponse::Overrides(page)) => page,
                     other => panic!("unexpected override page response: {other:?}"),
                 }
             }
@@ -1051,17 +1050,17 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 host.handle(
                     1,
-                    EngineRequest::CandidateOverrideClear {
+                    EngineRequest::UserData(UserDataRequest::ClearOverride {
                         code: "nihao".into(),
                         text: "你好".into(),
-                    },
+                    }),
                 ),
-                EngineResponse::Ack
+                EngineResponse::UserData(UserDataResponse::Ack)
             );
             assert_eq!(overrides(&mut host).total_count, 0);
             assert_eq!(
-                host.handle(1, EngineRequest::CandidateOverrideClearAll),
-                EngineResponse::Ack
+                host.handle(1, EngineRequest::UserData(UserDataRequest::ClearOverrides)),
+                EngineResponse::UserData(UserDataResponse::Ack)
             );
             assert_eq!(overrides(&mut host).total_count, 0);
         }

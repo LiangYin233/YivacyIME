@@ -205,23 +205,17 @@ result_large_err = "allow"
                 "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
-            let ui_meta_ok: toml_edit::DocumentMut =
-                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT\"\n"
+            let ws_meta_drift: toml_edit::DocumentMut =
+                "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.95\"\nlicense = \"MIT\"\n"
                     .parse()
                     .unwrap();
-            let ui_meta_drift: toml_edit::DocumentMut =
-                "[package]\nedition = \"2024\"\nrust-version = \"1.95\"\nlicense = \"MIT\"\n"
+            let ws_license_drift: toml_edit::DocumentMut =
+                "[workspace.package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT OR Apache-2.0\"\n"
                     .parse()
                     .unwrap();
-            let ui_license_drift: toml_edit::DocumentMut =
-                "[package]\nedition = \"2024\"\nrust-version = \"1.96\"\nlicense = \"MIT OR Apache-2.0\"\n"
-                    .parse()
-                    .unwrap();
-            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_ok).is_ok());
-            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_meta_drift).is_err());
-            assert!(
-                check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok, &ui_license_drift).is_err()
-            );
+            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_ok).is_ok());
+            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_meta_drift).is_err());
+            assert!(check_toolchain_metadata_sync(&ws_meta_ok, &ws_license_drift).is_err());
 
             let member_meta_ok: toml_edit::DocumentMut =
                 "[package]\nedition.workspace = true\nrust-version.workspace = true\nlicense.workspace = true\n"

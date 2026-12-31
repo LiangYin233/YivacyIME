@@ -22,25 +22,31 @@ test("CandidateOverridePanel clears one override and retries a failed clear-all"
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") return null;
-      if (cmd === "settings_get_candidate_override_page") {
-        return {
-          total_count: entries.length,
-          entries: entries.slice(args.offset, args.offset + args.pageSize),
-        };
-      }
-      if (cmd === "settings_clear_candidate_override") {
-        entries = entries.filter((entry) => !(entry.code === args.code && entry.text === args.text));
-        return true;
-      }
-      if (cmd === "settings_clear_all_candidate_overrides") {
-        clearAllCalls += 1;
-        return new Promise((resolve) => { resolveClearAll = resolve; });
+      if (cmd === "settings_user_data") {
+        const req = args.request;
+        if (req.op === "list_overrides") {
+          return {
+            kind: "overrides",
+            data: {
+              total_count: entries.length,
+              entries: entries.slice(req.offset, req.offset + req.page_size),
+            },
+          };
+        }
+        if (req.op === "clear_override") {
+          entries = entries.filter((entry) => !(entry.code === req.code && entry.text === req.text));
+          return { kind: "ack" };
+        }
+        if (req.op === "clear_overrides") {
+          clearAllCalls += 1;
+          return new Promise((resolve) => { resolveClearAll = resolve; });
+        }
       }
       if (cmd === "settings_update") {
         return createSampleSettings({
           candidate_ui: {
             ...createSampleSettings().candidate_ui,
-            candidate_menu_enabled: args.change.config.candidate_menu_enabled,
+            candidate_menu_enabled: args.change.candidate_ui.candidate_menu_enabled,
           },
         });
       }
@@ -89,7 +95,7 @@ test("CandidateOverridePanel clears one override and retries a failed clear-all"
       assert.equal(clearAllCalls, 1);
 
       // A failed clear-all keeps the dialog open with an enabled retry action.
-      await act(async () => resolveClearAll(false));
+      await act(async () => resolveClearAll(null));
       await flushUi(4);
       assert.equal(entries.length, 1);
       const retryButton = dialog().querySelector(".confirm-confirm");
@@ -99,7 +105,7 @@ test("CandidateOverridePanel clears one override and retries a failed clear-all"
       assert.equal(clearAllCalls, 2);
       await act(async () => {
         entries = [];
-        resolveClearAll(true);
+        resolveClearAll({ kind: "ack" });
       });
       await flushUi(4);
       assert.equal(clearAllCalls, 2);
@@ -112,8 +118,8 @@ test("CandidateOverridePanel clears one override and retries a failed clear-all"
       await clickElement(menuToggle);
       await flushUi(4);
       const update = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "settings_update").at(-1);
-      assert.equal(update.args.change.type, "candidate_ui");
-      assert.equal(update.args.change.config.candidate_menu_enabled, false);
+      assert.equal(update.args.change.type, "ui");
+      assert.equal(update.args.change.candidate_ui.candidate_menu_enabled, false);
     } finally {
       await mounted.unmount();
     }
@@ -136,25 +142,34 @@ test("UserPage loads only the active tab and preserves per-tab state across refr
       if (cmd === "settings_get_state") return createSampleSettings();
       if (cmd === "settings_get_engine_status") return null;
       if (cmd === "settings_take_pending_section") return null;
-      if (cmd === "settings_get_user_context_bigram_page") return staleBigram.promise;
-      if (cmd === "settings_get_user_dictionary_page") {
-        pageQueries.push(args);
-        if (args.layer === "frequency") return { total_count: 0, entries: [] };
-        const matches = permanentEntries.filter((entry) => `${entry.text} ${entry.code}`.includes(args.search));
-        return {
-          total_count: matches.length,
-          entries: matches.slice(args.offset, args.offset + args.pageSize),
-        };
-      }
-      if (cmd === "settings_get_candidate_override_page") {
-        candidateQueries += 1;
-        return {
-          total_count: 2,
-          entries: [
-            { code: "nihao", text: "你好", kind: "blocked", weight: 0 },
-            { code: "beijing", text: "北京", kind: "pinned", weight: 0 },
-          ],
-        };
+      if (cmd === "settings_user_data") {
+        const req = args.request;
+        if (req.op === "list_bigrams") return staleBigram.promise;
+        if (req.op === "list_entries") {
+          pageQueries.push(req);
+          if (req.layer === "frequency") return { kind: "entries", data: { total_count: 0, entries: [] } };
+          const matches = permanentEntries.filter((entry) => `${entry.text} ${entry.code}`.includes(req.search));
+          return {
+            kind: "entries",
+            data: {
+              total_count: matches.length,
+              entries: matches.slice(req.offset, req.offset + req.page_size),
+            },
+          };
+        }
+        if (req.op === "list_overrides") {
+          candidateQueries += 1;
+          return {
+            kind: "overrides",
+            data: {
+              total_count: 2,
+              entries: [
+                { code: "nihao", text: "你好", kind: "blocked", weight: 0 },
+                { code: "beijing", text: "北京", kind: "pinned", weight: 0 },
+              ],
+            },
+          };
+        }
       }
       return undefined;
     },
@@ -175,10 +190,13 @@ test("UserPage loads only the active tab and preserves per-tab state across refr
     try {
       await flushUi(4);
       const find = (selector) => mounted.container.querySelector(selector);
-      const dataQueries = () => dom.bridge.invokeCalls.filter(({ cmd }) =>
-        cmd.startsWith("settings_get_user_") || cmd === "settings_get_candidate_override_page");
-      assert.deepEqual(dataQueries().map(({ cmd, args }) => [cmd, args.layer]), [
-        ["settings_get_user_dictionary_page", "permanent"],
+      const dataQueries = () => dom.bridge.invokeCalls.filter(({ cmd, args }) =>
+        cmd === "settings_user_data"
+        && (args.request.op === "list_entries"
+          || args.request.op === "list_bigrams"
+          || args.request.op === "list_overrides"));
+      assert.deepEqual(dataQueries().map(({ args }) => [args.request.op, args.request.layer]), [
+        ["list_entries", "permanent"],
       ]);
       assert.equal(find("#user-tab-permanent").getAttribute("aria-label"), "永久词条，10 条");
       assert.equal(find("#user-panel-frequency"), null);
@@ -203,10 +221,11 @@ test("UserPage loads only the active tab and preserves per-tab state across refr
       assert.equal(find("#user-panel-permanent select").value, "alphabetical");
       assert.equal(find("#user-panel-permanent input").value, "词条");
       assert.match(find("#user-panel-permanent").textContent, /第 2 \/ 2 页/);
-      assert.deepEqual(pageQueries.findLast(({ pageSize }) => pageSize > 0), {
+      assert.deepEqual(pageQueries.findLast(({ page_size }) => page_size > 0), {
+        op: "list_entries",
         layer: "permanent",
         offset: 8,
-        pageSize: 8,
+        page_size: 8,
         sort: "alphabetical",
         search: "词条",
       });
@@ -216,7 +235,7 @@ test("UserPage loads only the active tab and preserves per-tab state across refr
       await flushUi(5);
       const refreshed = dataQueries().slice(beforeRefresh);
       assert.ok(refreshed.length > 0);
-      assert.ok(refreshed.every(({ args }) => args.layer === "permanent"));
+      assert.ok(refreshed.every(({ args }) => args.request.layer === "permanent"));
       assert.equal(candidateQueries, 0);
 
       await clickElement(find("#user-tab-bigram"));

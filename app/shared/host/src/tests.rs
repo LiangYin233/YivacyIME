@@ -144,8 +144,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn build_key_mappings_projects_toggle_and_paging_shortcuts() {
-            use yivacy_keys::key_codes::{VK_LSHIFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RSHIFT, VK_SHIFT};
-            use yivacy_keys::{CandidateNav, KeyOutput};
+            use yivacy_ipc::key_codes::{VK_LSHIFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RSHIFT, VK_SHIFT};
+            use yivacy_ipc::keys::{CandidateNav, KeyOutput};
 
             let all_defaults = crate::key_mappings::build_key_mappings(
                 &[ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift],

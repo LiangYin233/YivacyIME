@@ -8,6 +8,8 @@
 pub mod candidate;
 mod codec;
 pub mod engine;
+pub mod key_codes;
+pub mod keys;
 pub mod tsf_ids;
 
 pub use candidate::{

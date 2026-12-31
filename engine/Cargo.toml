@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "crates/types",
-    "crates/rules",
     "crates/user",
     "crates/pinyin",
     "crates/dict",
@@ -21,13 +20,12 @@ license = "MIT"
 
 [workspace.dependencies]
 yivacy-types = { path = "crates/types" }
-yivacy-rules = { path = "crates/rules" }
 yivacy-pinyin = { path = "crates/pinyin" }
 yivacy-dict = { path = "crates/dict" }
 yivacy-extensions = { path = "crates/extensions" }
 yivacy-lm = { path = "crates/lm" }
 yivacy-model = { path = "crates/model" }
-yivacy-user = { path = "crates/user" }
+yivacy-user = { path = "crates/user", default-features = false }
 ferrous-opencc = { version = "0.4.0", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }

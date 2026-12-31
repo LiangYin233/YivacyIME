@@ -6,7 +6,8 @@ use crate::defaults::decoder_defaults::{
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use yivacy_types::{ContextScoreSnapshot, LearningToken};
+use yivacy_types::LearningToken;
+use yivacy_user::UserOverlay;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum BeamPathReserve {
@@ -165,7 +166,7 @@ struct PruneContext {
 /// A composed sentence may contain user-word tokens, but only the complete
 /// candidate counts: partial matches never mark a composition as a user word.
 pub(super) fn candidate_has_permanent_user_entry(
-    model: Option<&dyn ContextScoreSnapshot>,
+    model: Option<&UserOverlay>,
     candidate_code: &str,
     candidate_text: &str,
     token_path: &[LearningToken],

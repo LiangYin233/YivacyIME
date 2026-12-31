@@ -257,7 +257,7 @@ impl BeamLattice {
                     path.node,
                     env.scoring.user_context_word,
                     env.scoring.initial_context,
-                    model.max_context_history_window(),
+                    Some(usize::from(model.has_bigram_context())),
                 )
             });
             let prepared_context = env.scoring.prepared_octagram_context(

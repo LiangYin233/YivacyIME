@@ -11,7 +11,7 @@ use super::policy::{Counters, StoreLimits, is_mature_permanent};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
 use std::time::Duration;
-use yivacy_rules::{
+use yivacy_types::{
     CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow, Page,
     UserContextBigramPage, UserContextBigramRow, UserDictionarySort,
 };

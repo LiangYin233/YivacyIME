@@ -2,13 +2,13 @@
 resolver = "3"
 members = [
     "app/shared/ipc",
-    "app/shared/keys",
     "app/shared/logging",
     "app/shared/host",
     "app/windows/winpipe",
     "app/windows/winres",
     "app/windows/server",
     "app/windows/tsf",
+    "app/ui/src-tauri",
     "tools/harness",
     "app/windows/registration",
     "tools/xtask",
@@ -24,12 +24,11 @@ license = "MIT"
 [workspace.dependencies]
 log = "0.4.35"
 yivacy-logging = { path = "app/shared/logging" }
-yivacy-rules = { path = "engine/crates/rules" }
+yivacy-types = { path = "engine/crates/types" }
 yivacy-host = { path = "app/shared/host" }
 yivacy-dict = { path = "engine/crates/dict" }
 yivacy-user = { path = "engine/crates/user" }
 yivacy-engine = { path = "engine/crates/engine" }
-yivacy-keys = { path = "app/shared/keys" }
 yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
 yivacy-registration = { path = "app/windows/registration" }
@@ -37,6 +36,10 @@ yivacy-winres = { path = "app/windows/winres" }
 clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149" }
+tauri = { version = "2.13.1" }
+tauri-build = { version = "2.8.1" }
+tauri-plugin-dialog = "2.9.0"
+tokio = { version = "1.53.2", features = ["time"] }
 tempfile = "3.27.0"
 sha2 = { version = "0.11.3" }
 memmap2 = "0.9.12"
@@ -72,3 +75,6 @@ debug = 1
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[profile.release.package.yivacy-ui]
+codegen-units = 16

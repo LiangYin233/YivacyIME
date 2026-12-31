@@ -50,16 +50,17 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
         use yivacy_lm::TextScoringContext;
-        use yivacy_rules::{
+        use yivacy_types::{
             CandidateOverrideKind, EngineParameters, ExtensionConfig,
         };
         use yivacy_types::{
             Action, Candidate, CandidateAction, CandidateAttribute, CandidateSource, ErrorCode,
-            LearningEvent, LearningSink,
+            LearningEvent,
             PhraseLearningMode, Snapshot, SnapshotStatus, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
         };
         use yivacy_user::{
-            LearningStore, UserDictionaryLayer, UserDictionaryPage, UserDictionarySort,
+            LearningSink, LearningStore, UserDictionaryLayer, UserDictionaryPage,
+            UserDictionarySort, UserOverlay,
         };
         yivacy_tests!(temp_db);
         yivacy_tests!(test_reranker);
@@ -74,7 +75,7 @@ macro_rules! yivacy_tests {
             }
         }
         impl LearningSink for RecordingSink {
-            fn context_score_snapshot(&self) -> Option<Arc<dyn yivacy_types::ContextScoreSnapshot>> {
+            fn context_score_snapshot(&self) -> Option<Arc<UserOverlay>> {
                 self.reads.fetch_add(1, Ordering::Relaxed);
                 None
             }
@@ -729,7 +730,7 @@ macro_rules! yivacy_tests {
                 fn record(&self, _: LearningEvent) -> bool {
                     false
                 }
-                fn context_score_snapshot(&self) -> Option<Arc<dyn yivacy_types::ContextScoreSnapshot>> {
+                fn context_score_snapshot(&self) -> Option<Arc<UserOverlay>> {
                     self.0.fetch_add(1, Ordering::Relaxed);
                     None
                 }
@@ -2017,7 +2018,7 @@ macro_rules! yivacy_tests {
             assert_eq!(reranker_err.stage, EngineOpenStage::Reranker);
             let mut bad_params = (*default_engine_parameters()).as_ref().clone();
             bad_params.pinyin.max_correction_edits =
-                yivacy_rules::PinyinParameters::CORRECTION_EDIT_LIMIT + 1;
+                yivacy_types::PinyinParameters::CORRECTION_EDIT_LIMIT + 1;
             let mut param_opts = EngineOpenOptions::with_dictionary_bytes(Arc::clone(&dict_bytes));
             param_opts.parameters = Arc::new(bad_params);
             let param_err = Engine::open(param_opts)
@@ -2079,7 +2080,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime};
-        use yivacy_rules::{CandidateOverrideKind, EngineParameters, ExtensionConfig};
+        use yivacy_types::{CandidateOverrideKind, EngineParameters, ExtensionConfig};
         use yivacy_types::candidate_override_code;
         use yivacy_user::LearningStore;
         yivacy_tests!(temp_db);

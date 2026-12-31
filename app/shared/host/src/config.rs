@@ -7,7 +7,7 @@ use crate::key_mappings::{
     has_unique_items,
 };
 use serde::{Deserialize, Serialize};
-use yivacy_rules::{
+use yivacy_types::{
     EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
     RerankerParameters,
 };

@@ -342,7 +342,7 @@ macro_rules! yivacy_tests {
         use crate::DictionaryEntry;
         use std::sync::Arc;
         use yivacy_pinyin::{PinyinGraph, SpellingRules, scoring_penalties};
-        use yivacy_rules::{AbbreviationConfig, EngineParameters};
+        use yivacy_types::{AbbreviationConfig, EngineParameters};
 
         #[test]
         fn spelling_search_supports_mixed_abbreviations_budgets_and_ambiguous_splits() {

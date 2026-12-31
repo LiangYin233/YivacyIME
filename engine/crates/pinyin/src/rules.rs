@@ -5,7 +5,7 @@ use crate::scoring_penalties;
 use crate::{MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, is_erased_spelling};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
-use yivacy_rules::{
+use yivacy_types::{
     AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, fuzzy_syllable_equivalents,
 };
 
@@ -190,7 +190,7 @@ fn build_fuzzy_equivalents(fuzzy: FuzzyPinyinConfig) -> HashMap<&'static str, Ve
 
 impl Default for SpellingRules {
     fn default() -> Self {
-        Self::new(yivacy_rules::default_engine_parameters())
+        Self::new(yivacy_types::default_engine_parameters())
     }
 }
 

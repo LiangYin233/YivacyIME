@@ -220,8 +220,15 @@ fn prepare_artifacts_dir(root: &Path) -> io::Result<PathBuf> {
 
 fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
     let jobs = parallel_jobs(2)?;
-    println!("building app binaries and UI in parallel ({jobs} Cargo jobs each)");
-    run_parallel_branches(vec![
+    let code = run_parallel_branches(vec![
+        Box::new(|| {
+            if build_frontend_assets {
+                // The window embeds `app/ui/dist`, so the page bundle has to exist first.
+                build_frontend_dist(root)
+            } else {
+                Ok(0)
+            }
+        }),
         Box::new(|| {
             let code = build_rust(
                 root,
@@ -241,8 +248,18 @@ fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Re
                 &["--target", X86_WINDOWS_TARGET, "-p", "yivacy-tsf"],
             )
         }),
-        Box::new(|| build_frontend(root, debug, &jobs, build_frontend_assets)),
-    ])
+    ])?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let ui_jobs = parallel_jobs(1)?;
+    build_rust(
+        root,
+        FRONTEND_MANIFEST,
+        debug,
+        &ui_jobs,
+        &["--features", "custom-protocol"],
+    )
 }
 
 fn build_rust(
@@ -288,28 +305,6 @@ pub(super) fn build_frontend_dist(root: &Path) -> Result<i32, String> {
     sync_frontend_dist(&build_dir, &frontend.join("dist"))
         .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
     Ok(0)
-}
-
-fn build_frontend(
-    root: &Path,
-    debug: bool,
-    jobs: &str,
-    build_frontend_assets: bool,
-) -> Result<i32, String> {
-    if build_frontend_assets {
-        // The window embeds `app/ui/dist`, so the page bundle has to exist first.
-        let code = build_frontend_dist(root)?;
-        if code != 0 {
-            return Ok(code);
-        }
-    }
-    build_rust(
-        root,
-        FRONTEND_MANIFEST,
-        debug,
-        jobs,
-        &["--features", "custom-protocol"],
-    )
 }
 
 /// Preserve the mtimes Cargo tracks for unchanged embedded frontend assets.
@@ -367,13 +362,7 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
                         .join(profile)
                         .join("yivacy_tsf.dll"),
                 ),
-                "yivacy-ui.exe" => (
-                    "ui",
-                    Path::new(FRONTEND_DIR)
-                        .join("src-tauri")
-                        .join(&target)
-                        .join(name),
-                ),
+                "yivacy-ui.exe" => ("ui", target.join(name)),
                 ONNXRUNTIME_DLL_NAME => ("reranker", ort_dylib_source.clone()),
                 _ => ("asset", PathBuf::from(name)),
             };
@@ -419,7 +408,7 @@ fn manifest_value(
 
 /// Formats Unix seconds as `YYYY-MM-DDTHH:MM:SSZ`.
 fn utc_iso8601(unix_seconds: i64) -> String {
-    let time = yivacy_rules::LocalDateTime::from_unix_seconds(unix_seconds, 0);
+    let time = yivacy_types::LocalDateTime::from_unix_seconds(unix_seconds, 0);
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         time.year, time.month, time.day, time.hour, time.minute, time.second

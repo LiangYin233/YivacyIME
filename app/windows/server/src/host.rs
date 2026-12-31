@@ -17,7 +17,7 @@ use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
     ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyDecisionResponse, KeyEffect, KeyMapping, KeyPreflightRule, KeyRouteRequest,
-    MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDictionaryDeleteRequest, error_code,
+    MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDataRequest, UserDataResponse, error_code,
 };
 use yivacy_ipc::{
     CandidateItem, CandidatePresentation, CandidateStateUpdate, CandidateViewport,
@@ -529,11 +529,14 @@ impl EngineHost {
 
         if matches!(
             request,
-            EngineRequest::UserDataImport { .. }
-                | EngineRequest::UserDataExport { .. }
-                | EngineRequest::UserContextBigramPage { .. }
-                | EngineRequest::UserContextBigramDelete { .. }
-                | EngineRequest::UserDictionaryClear { .. }
+            EngineRequest::ReloadUiPreferences
+                | EngineRequest::UserData(
+                    UserDataRequest::ImportData { .. }
+                        | UserDataRequest::ExportData { .. }
+                        | UserDataRequest::ListBigrams { .. }
+                        | UserDataRequest::DeleteBigram { .. }
+                        | UserDataRequest::Clear { .. }
+                )
         ) && (role != ClientRole::Control || is_app_container)
         {
             return HostStep::reply(
@@ -564,6 +567,16 @@ impl EngineHost {
                 presentation,
             } => self.update_presentation(request_id, connection, anchor, presentation),
             EngineRequest::OpenSettings => self.open_settings(connection, request_id),
+            EngineRequest::ReloadUiPreferences => {
+                let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
+                if let Some(ui) = self.ui_connection {
+                    step.pushes.push(HostPush::Ui {
+                        connection: ui,
+                        push: UiPush::ReloadPreferences,
+                    });
+                }
+                step
+            }
             EngineRequest::UiSelect {
                 candidate_id,
                 snapshot_revision,
@@ -592,80 +605,9 @@ impl EngineHost {
                 request_id,
                 EngineResponse::Status(self.status()),
             ),
-            EngineRequest::UserDictionaryPage(page) => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_reply(
-                    |store| {
-                        store.dictionary_page(
-                            page.layer,
-                            page.offset,
-                            page.page_size,
-                            page.sort,
-                            page.search,
-                        )
-                    },
-                    EngineResponse::UserDictionaryPage,
-                ),
-            ),
-            EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_ack(|store| {
-                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
-                    store.delete_dictionary_entry(layer, code, text)
-                }),
-            ),
-            EngineRequest::UserDictionaryClear { scope } => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_ack(|store| store.clear_dictionary(scope)),
-            ),
-            EngineRequest::CandidateOverridePage { offset, page_size } => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_reply(
-                    |store| store.override_page(offset, page_size),
-                    EngineResponse::CandidateOverridePage,
-                ),
-            ),
-            EngineRequest::CandidateOverrideClear { code, text } => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_ack(|store| store.clear_override(code, text)),
-            ),
-            EngineRequest::CandidateOverrideClearAll => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_ack(LearningStore::clear_all_overrides),
-            ),
-            EngineRequest::UserDataExport { path } => {
-                HostStep::reply(connection, request_id, self.export_user_data(&path))
+            EngineRequest::UserData(req) => {
+                HostStep::reply(connection, request_id, self.handle_user_data(req))
             }
-            EngineRequest::UserDataImport { path } => {
-                HostStep::reply(connection, request_id, self.import_user_data(&path))
-            }
-            EngineRequest::UserContextBigramPage {
-                offset,
-                page_size,
-                sort,
-                search,
-            } => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_reply(
-                    |store| store.bigram_page(offset, page_size, sort, search),
-                    EngineResponse::UserContextBigramPage,
-                ),
-            ),
-            EngineRequest::UserContextBigramDelete {
-                previous_word,
-                next_word,
-            } => HostStep::reply(
-                connection,
-                request_id,
-                self.learning_ack(|store| store.delete_bigram(previous_word, next_word)),
-            ),
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep::reply(connection, request_id, EngineResponse::Shutdown);
                 step.shutdown = true;
@@ -1253,11 +1195,59 @@ impl EngineHost {
         self.with_learning(operation).map_or_else(|r| r, wrap)
     }
 
-    fn learning_ack<T>(
+    fn handle_user_data(&self, request: UserDataRequest) -> EngineResponse {
+        match request {
+            UserDataRequest::ListEntries {
+                layer,
+                offset,
+                page_size,
+                sort,
+                search,
+            } => self.learning_reply(
+                |store| store.dictionary_page(layer, offset, page_size, sort, search),
+                |page| EngineResponse::UserData(UserDataResponse::Entries(page)),
+            ),
+            UserDataRequest::DeleteEntry { layer, code, text } => {
+                self.learning_user_ack(|store| store.delete_dictionary_entry(layer, code, text))
+            }
+            UserDataRequest::Clear { scope } => {
+                self.learning_user_ack(|store| store.clear_dictionary(scope))
+            }
+            UserDataRequest::ListBigrams {
+                offset,
+                page_size,
+                sort,
+                search,
+            } => self.learning_reply(
+                |store| store.bigram_page(offset, page_size, sort, search),
+                |page| EngineResponse::UserData(UserDataResponse::Bigrams(page)),
+            ),
+            UserDataRequest::DeleteBigram {
+                previous_word,
+                next_word,
+            } => self.learning_user_ack(|store| store.delete_bigram(previous_word, next_word)),
+            UserDataRequest::ListOverrides { offset, page_size } => self.learning_reply(
+                |store| store.override_page(offset, page_size),
+                |page| EngineResponse::UserData(UserDataResponse::Overrides(page)),
+            ),
+            UserDataRequest::ClearOverride { code, text } => {
+                self.learning_user_ack(|store| store.clear_override(code, text))
+            }
+            UserDataRequest::ClearOverrides => {
+                self.learning_user_ack(LearningStore::clear_all_overrides)
+            }
+            UserDataRequest::ExportData { path } => self.export_user_data(&path),
+            UserDataRequest::ImportData { path } => self.import_user_data(&path),
+        }
+    }
+
+    fn learning_user_ack<T>(
         &self,
         operation: impl FnOnce(&LearningStore) -> Result<T, YivacyError>,
     ) -> EngineResponse {
-        self.learning_reply(operation, |_| EngineResponse::Ack)
+        self.learning_reply(operation, |_| {
+            EngineResponse::UserData(UserDataResponse::Ack)
+        })
     }
 
     fn with_learning<T>(
@@ -1290,7 +1280,10 @@ impl EngineHost {
             }
             store.merge_json(&bytes)
         })
-        .map_or_else(|response| response, EngineResponse::UserDataImported)
+        .map_or_else(
+            |response| response,
+            |report| EngineResponse::UserData(UserDataResponse::Imported(report)),
+        )
     }
 
     fn export_user_data(&self, path: &str) -> EngineResponse {
@@ -1299,7 +1292,7 @@ impl EngineHost {
             Err(response) => return response,
         };
         match yivacy_host::files::write_atomic(std::path::Path::new(path), &bytes) {
-            Ok(()) => EngineResponse::Ack,
+            Ok(()) => EngineResponse::UserData(UserDataResponse::Ack),
             Err(_) => error_response(error_code::INTERNAL),
         }
     }

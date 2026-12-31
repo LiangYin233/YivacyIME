@@ -38,7 +38,7 @@ impl<'a> SessionEnvKey<'a> {
             user_context_owner_id: env
                 .scoring
                 .user_context
-                .map(yivacy_types::ContextScoreSnapshot::owner_id),
+                .map(yivacy_user::UserOverlay::owner_id),
             initial_context: env.scoring.initial_context,
             octagram_context: env.scoring.octagram_context,
             user_context_word: env.scoring.user_context_word,
@@ -52,7 +52,7 @@ pub(super) struct SnapshotEdgeBucket {
     /// Parallel to `edges` when any edge carries learned words; empty otherwise.
     ///
     /// Stores raw `LearnedWord` pointer addresses as `usize` rather than borrowing
-    /// from the `ContextScoreSnapshot`. Comparisons are only meaningful when
+    /// from the `UserOverlay`. Comparisons are only meaningful when
     /// `BeamPrefixSnapshot::user_context_owner_id` matches the active snapshot,
     /// which rules out ABA reuse after a snapshot swap.
     pub(super) learned_ptrs: Box<[Option<Box<[usize]>>]>,

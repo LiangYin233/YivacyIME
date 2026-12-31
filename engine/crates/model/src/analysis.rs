@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{PinyinGraph, SpellingRules, default_spelling_rules};
-use yivacy_rules::{EngineParameters, PinyinParameters, default_engine_parameters};
+use yivacy_types::{EngineParameters, PinyinParameters, default_engine_parameters};
 use yivacy_types::{SegmentKind, is_cancelled};
 
 static NEXT_ANALYSIS_ID: AtomicU64 = AtomicU64::new(1);

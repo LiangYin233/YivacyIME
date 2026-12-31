@@ -23,7 +23,7 @@ ferrous-opencc = { workspace = true, features = ["t2s-conversion"] }
 pinyin.workspace = true
 serde-saphyr.workspace = true
 sha2.workspace = true
-yivacy-rules.workspace = true
+yivacy-types.workspace = true
 
 [lints]
 workspace = true

@@ -1,4 +1,6 @@
-use crate::FuzzyPinyinConfig;
+//! Canonical full-Pinyin language rules and fuzzy-syllable equivalence lookup.
+
+use crate::config::FuzzyPinyinConfig;
 
 /// Canonical full-Pinyin language and dictionary invariants.
 #[derive(Clone, Copy)]
@@ -170,4 +172,9 @@ fn swap_fuzzy_final(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Option<String> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(pinyin);
 }

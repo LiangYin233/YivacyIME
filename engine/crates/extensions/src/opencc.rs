@@ -2,7 +2,7 @@
 
 use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use std::sync::LazyLock;
-use yivacy_rules::OpenCcProfile;
+use yivacy_types::OpenCcProfile;
 
 fn builtin(config: BuiltinConfig) -> OpenCC {
     OpenCC::from_config(config).expect("valid embedded OpenCC configuration")

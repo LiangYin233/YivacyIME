@@ -13,7 +13,8 @@ use yivacy_lm::{
     OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
     octagram_defaults,
 };
-use yivacy_types::{ContextScoreSnapshot, LearnedWord};
+use yivacy_types::LearnedWord;
+use yivacy_user::UserOverlay;
 
 /// Internal decoder view over a mapped dictionary row or a learned word.
 #[derive(Clone, Copy)]
@@ -194,7 +195,7 @@ impl PreparedEntryMetadata {
 
     fn user_score_q16(
         &self,
-        model: &dyn ContextScoreSnapshot,
+        model: &UserOverlay,
         history_tokens: &[String],
         entry_text: &str,
         weight_percent: u8,
@@ -248,7 +249,7 @@ impl<'data> BeamScoreCache<'data> {
 
     pub(crate) fn user_score_q16_prepared(
         &mut self,
-        model: &dyn ContextScoreSnapshot,
+        model: &UserOverlay,
         history_key: &HistoryRankKey,
         entry: BeamEntry<'data>,
         prepared_entry: &PreparedEntryMetadata,
@@ -314,7 +315,7 @@ impl PreparedEntryCache {
         word: &LearnedWord,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
-        user_context: Option<&dyn ContextScoreSnapshot>,
+        user_context: Option<&UserOverlay>,
     ) -> Arc<PreparedEntryMetadata> {
         #[cfg(feature = "benchmark-timings")]
         {
@@ -336,7 +337,7 @@ impl PreparedEntryCache {
         edge: &SegmentEdge,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
-        user_context: Option<&dyn ContextScoreSnapshot>,
+        user_context: Option<&UserOverlay>,
     ) -> PreparedBeamBucket {
         let Some(key) = edge.key_id().or_else(|| {
             let (code, reading) = edge.owned_parts()?;
@@ -461,7 +462,7 @@ fn prepare_bucket_entries(
     key_id: u32,
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
 ) -> Vec<PreparedBeamEntry> {
     let max_edge_entries = settings.max_edge_entries();
     let plain_bucket_limit = if max_edge_entries == decoder_defaults::MAX_EDGE_ENTRIES {

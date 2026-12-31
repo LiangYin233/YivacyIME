@@ -14,8 +14,8 @@ rustc-hash.workspace = true
 yivacy-dict.workspace = true
 yivacy-lm.workspace = true
 yivacy-pinyin.workspace = true
-yivacy-rules.workspace = true
 yivacy-types.workspace = true
+yivacy-user = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

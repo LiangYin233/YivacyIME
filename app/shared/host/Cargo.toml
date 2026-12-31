@@ -10,8 +10,8 @@ license.workspace = true
 dictionary-build = ["yivacy-dict/compiler"]
 
 [dependencies]
-yivacy-rules.workspace = true
-yivacy-keys.workspace = true
+yivacy-types.workspace = true
+yivacy-ipc.workspace = true
 yivacy-dict.workspace = true
 serde.workspace = true
 serde_json.workspace = true

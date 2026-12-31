@@ -2,7 +2,7 @@
 
 use crate::rules::{SpellingRules, default_spelling_rules, max_syllable_slice_len};
 use crate::scoring_penalties;
-use crate::trie::ReadingTrie;
+use crate::trie::SyllableTrie;
 use crate::{
     MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, PINYIN_STRICT_PREFIXES, PINYIN_SYLLABLES,
     intern_syllable,
@@ -10,7 +10,7 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
-use yivacy_rules::PinyinParameters;
+use yivacy_types::PinyinParameters;
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -280,7 +280,7 @@ impl PinyinGraph {
     /// [`TrieSearchScratch::drain_matches`].
     pub fn match_reading_trie(
         &self,
-        trie: &(impl ReadingTrie + ?Sized),
+        trie: &SyllableTrie,
         min_edits: u8,
         max_edits: u8,
         max_states_per_start: usize,

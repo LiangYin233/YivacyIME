@@ -33,11 +33,12 @@ pub use engine::{
 pub use session::{CandidateRefresh, EditResult, LeftContext, Session, SessionCapabilities};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateOverrideKind, CandidateSource, CommitResult, ContextScoreSnapshot, DictImageError,
-    ErrorCode, ErrorDetail, IoErrorKind, LearningEvent, LearningSink, LearningToken, OctagramError,
-    PhraseLearningMode, RerankerError, ResourceKind, Snapshot, SnapshotStatus, UserStoreError,
-    YivacyError, is_valid_entry_text, valid_entry_code, valid_reading,
+    CandidateOverrideKind, CandidateSource, CommitResult, DictImageError, ErrorCode, ErrorDetail,
+    IoErrorKind, LearningEvent, LearningToken, OctagramError, PhraseLearningMode, RerankerError,
+    ResourceKind, Snapshot, SnapshotStatus, UserStoreError, YivacyError, is_valid_entry_text,
+    valid_entry_code, valid_reading,
 };
+pub use yivacy_user::{LearningSink, UserOverlay};
 
 #[cfg(feature = "evaluation-diagnostics")]
 pub use yivacy_lm::diagnostics;

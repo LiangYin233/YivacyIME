@@ -1,6 +1,16 @@
-//! Persisted engine parameters, independent of algorithms and host services.
+//! Persisted engine and extension parameters, independent of algorithms and host services.
+
 use crate::pinyin::PINYIN_RULES;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock};
+
+/// Returns the shared default [`EngineParameters`] instance so `Arc::ptr_eq`
+/// fast paths succeed across crates.
+pub fn default_engine_parameters() -> &'static Arc<EngineParameters> {
+    static DEFAULT: LazyLock<Arc<EngineParameters>> =
+        LazyLock::new(|| Arc::new(EngineParameters::default()));
+    &DEFAULT
+}
 
 /// Tunable user-facing engine parameters persisted in `engine.json`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -230,8 +240,50 @@ fn is_valid_abbreviation_prefix(value: &str) -> bool {
             .any(|syllable| syllable.starts_with(value) && syllable.len() > value.len())
 }
 
+/// Candidate output conversion selected by the user.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenCcProfile {
+    #[default]
+    Unchanged,
+    S2t,
+    S2tw,
+    S2twp,
+    S2hk,
+}
+
+impl OpenCcProfile {
+    /// Every supported output profile in canonical order.
+    #[cfg(test)]
+    pub const ALL: [Self; 5] = [
+        Self::Unchanged,
+        Self::S2t,
+        Self::S2tw,
+        Self::S2twp,
+        Self::S2hk,
+    ];
+}
+
+/// Persisted settings that control candidate extensions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExtensionConfig {
+    pub emoji_enabled: bool,
+    pub symbol_enabled: bool,
+    pub opencc_profile: OpenCcProfile,
+}
+
+impl Default for ExtensionConfig {
+    fn default() -> Self {
+        Self {
+            emoji_enabled: true,
+            symbol_enabled: true,
+            opencc_profile: OpenCcProfile::Unchanged,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(parameters);
+    crate::tests::yivacy_tests!(config);
 }

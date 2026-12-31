@@ -10,7 +10,6 @@ ferrous-opencc = { workspace = true, features = ["s2t-conversion"] }
 serde.workspace = true
 serde_json.workspace = true
 yivacy-pinyin.workspace = true
-yivacy-rules.workspace = true
 yivacy-types.workspace = true
 
 [lints]

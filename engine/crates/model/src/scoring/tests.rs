@@ -1,7 +1,8 @@
 macro_rules! yivacy_tests {
     (scoring) => {
         use super::*;
-        use crate::tests::{make_dict, tok, TestUserContext};
+        use crate::tests::{make_dict, tok};
+        use yivacy_user::UserOverlay;
         use yivacy_lm::OctagramContextCache;
         use yivacy_types::LearnedWord;
 
@@ -91,14 +92,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn user_history_window_caches_windowed_scores_and_respects_penalties() {
-            let mut ctx = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            ctx.bigrams.insert(("前".into(), "后".into()), 10_000);
-            ctx.history_scores
-                .insert((vec!["前".into()], "后".into()), 12_000);
+            let mut ctx = UserOverlay::default();
+            ctx.insert_bigram("前".into(), "后".into(), 10);
 
             let dict = make_dict(&[("hou", "后", 100, &["hou"])]);
             let entry = dict.lookup("hou", 1).into_iter().next().unwrap();
@@ -113,9 +108,12 @@ macro_rules! yivacy_tests {
             let history_a = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
             let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
             let entry = BeamEntry::Image(entry);
+            let expected = ctx.score_q16("前", "后")
+                * i32::from(settings.user_context_weight_percent())
+                / 100;
             let score_a =
                 cache.user_score_q16_prepared(&ctx, &history_a.rank_key(&ctx), entry, &meta);
-            assert_eq!(score_a, 6_000);
+            assert_eq!(score_a, expected);
             assert_eq!(cache.user_scores.len(), 1);
 
             let score_b =
@@ -123,27 +121,6 @@ macro_rules! yivacy_tests {
             // Shares cached window entry despite different earlier token "远B".
             assert_eq!(cache.user_scores.len(), 1);
             assert_eq!(score_b, score_a);
-
-            // Non-windowed scoring with distinct history preserves separate cache keys.
-            let mut unwindowed_ctx = TestUserContext {
-                active: true,
-                history_window: None,
-                ..Default::default()
-            };
-            unwindowed_ctx
-                .bigrams
-                .insert(("前".into(), "后".into()), 10_000);
-            let history_a2 = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
-            let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
-            for history in [&history_a2, &history_b2] {
-                let _ = cache.user_score_q16_prepared(
-                    &unwindowed_ctx,
-                    &history.rank_key(&unwindowed_ctx),
-                    entry,
-                    &meta,
-                );
-            }
-            assert_eq!(cache.user_scores.len(), 3);
         }
 
         #[test]

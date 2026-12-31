@@ -55,8 +55,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::policy::{preference_q16, Counters};
         use crate::learning_defaults;
-        use yivacy_rules::CandidateOverrideKind;
-        use yivacy_types::ContextScoreSnapshot;
+        use yivacy_types::CandidateOverrideKind;
 
         #[test]
         fn predictions_use_longest_suffix_and_rank_active_transitions() {
@@ -188,7 +187,7 @@ macro_rules! yivacy_tests {
             );
             overlay.rebuild_phrase_indexes();
 
-            let snapshot = overlay.context_score_snapshot();
+            let snapshot = Arc::new(overlay.clone());
             assert!(snapshot.has_ranking_data());
             assert!(snapshot.score_q16("甲", "乙") > 0);
             assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), preference_q16(2.0));
@@ -196,7 +195,7 @@ macro_rules! yivacy_tests {
             assert_eq!(snapshot.phrase_bonus_q16("baodi", "保底"), learning_defaults::PERMANENT_PREFERENCE_Q16);
 
             overlay.clear();
-            assert!(!overlay.context_score_snapshot().has_ranking_data());
+            assert!(!overlay.has_ranking_data());
             assert!(snapshot.has_ranking_data());
 
             // Candidate overrides round-trip through the same overlay without contributing
@@ -216,6 +215,7 @@ macro_rules! yivacy_tests {
             assert!(!overlay.has_scoring_data());
         }
 
+        #[cfg(feature = "storage")]
         #[test]
         fn published_event_batch_mutates_in_place_when_unshared_and_clones_when_held() {
             use crate::overlay::PublishedIndex;
@@ -247,7 +247,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn learned_word_index_groups_sorts_validates_limits_and_propagates_priorities() {
             use super::super::learned_index::LearnedWordIndex;
-            use yivacy_types::{LearnedWord, LearnedWordLayer, MAX_ENTRY_CHARS};
+            use yivacy_types::{LearnedWord, MAX_ENTRY_CHARS};
 
             let word = |code: &str, text: &str, reading: &[&str], preference_q16: i32| {
                 (
@@ -416,8 +416,7 @@ macro_rules! yivacy_tests {
             export_json, load_overlay, open_connection, parse_user_export, upsert_override,
         };
         use crate::writer::publish_event_batch;
-        use yivacy_rules::{CandidateOverrideKind, CandidateOverrideRow};
-        use yivacy_types::ContextScoreSnapshot;
+        use yivacy_types::{CandidateOverrideKind, CandidateOverrideRow};
         yivacy_tests!(temp_db);
 
         #[test]
@@ -628,8 +627,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn override_rows_round_trip_retired_kinds() {
-            use yivacy_types::ContextScoreSnapshot;
-
             let db = TempDb::new("storage");
             let limits = StoreLimits::DEFAULT;
             let mut conn = open_connection(&limits, db.path()).unwrap();
@@ -686,7 +683,7 @@ macro_rules! yivacy_tests {
         }
     };
     (learning_store) => {
-        use yivacy_rules::CandidateOverrideKind;
+        use yivacy_types::CandidateOverrideKind;
         yivacy_tests!(support);
         use super::*;
         use crate::data::{
@@ -696,7 +693,8 @@ macro_rules! yivacy_tests {
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, Instant};
         use crate::learning_defaults;
-        use yivacy_types::{ErrorCode, LearningSink};
+        use crate::LearningSink;
+        use yivacy_types::ErrorCode;
 
         yivacy_tests!(temp_db);
 
@@ -1298,7 +1296,7 @@ macro_rules! yivacy_tests {
             let overlay = store.overlay();
             assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
             assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
-            assert_eq!(overlay.context_score_snapshot().phrase_bonus_q16("lao", "老"), 0);
+            assert_eq!(overlay.phrase_bonus_q16("lao", "老"), 0);
             assert!((overlay.outgoing["老"].count - 0.0).abs() < 1e-12);
             assert!(overlay.score_q16("新", "语") > 0);
             drop(store);
@@ -1380,7 +1378,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn incremental_control_mutations_match_fresh_reload_and_preserve_decay_counter() {
-            use yivacy_rules::CandidateOverrideKind;
+            use yivacy_types::CandidateOverrideKind;
 
             let db = TempDb::new("incremental-parity");
             let limits = StoreLimits {

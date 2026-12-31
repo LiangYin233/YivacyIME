@@ -18,20 +18,24 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
       if (cmd === "settings_get_engine_status") return null;
       if (cmd === "settings_update") {
         const { change } = args;
-        if (change.type === "toggle_shortcuts") state = { ...state, toggle_input_shortcuts: change.keys };
-        if (change.type === "paired_symbols") state = { ...state, paired_symbols: change.enabled };
-        if (change.type === "paging_shortcut") {
-          state = {
-            ...state,
-            paging_shortcuts: change.enabled
-              ? [...state.paging_shortcuts, change.id]
-              : state.paging_shortcuts.filter((id) => id !== change.id),
-          };
+        if (change.type === "runtime") {
+          if (change.toggle_shortcuts) state = { ...state, toggle_input_shortcuts: change.toggle_shortcuts };
+          if (change.paired_symbols !== undefined) state = { ...state, paired_symbols: change.paired_symbols };
+          if (change.paging_shortcut) {
+            state = {
+              ...state,
+              paging_shortcuts: change.paging_shortcut.enabled
+                ? [...state.paging_shortcuts, change.paging_shortcut.id]
+                : state.paging_shortcuts.filter((id) => id !== change.paging_shortcut.id),
+            };
+          }
+          if (change.extensions) state = { ...state, extensions: change.extensions };
         }
-        if (change.type === "abbreviation") state = { ...state, retroflex_abbreviation: change.enabled };
-        if (change.type === "fuzzy_pinyin") state = { ...state, fuzzy_pinyin: change.fuzzy_pinyin };
-        if (change.type === "extensions") state = { ...state, extensions: change.extensions };
-        if (change.type === "learning") state = { ...state, learning_enabled: change.enabled };
+        if (change.type === "engine") {
+          if (change.abbreviation) state = { ...state, retroflex_abbreviation: change.abbreviation.enabled };
+          if (change.fuzzy_pinyin) state = { ...state, fuzzy_pinyin: change.fuzzy_pinyin };
+          if (change.learning_enabled !== undefined) state = { ...state, learning_enabled: change.learning_enabled };
+        }
         return state;
       }
       return undefined;
@@ -66,14 +70,14 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         .filter((call) => call.cmd === "settings_update")
         .map((call) => call.args.change);
       assert.deepEqual(updates, [
-        { type: "toggle_shortcuts", keys: ["shift", "ctrl"] },
-        { type: "toggle_shortcuts", keys: ["ctrl"] },
-        { type: "paging_shortcut", id: "brackets", enabled: true },
-        { type: "paired_symbols", enabled: true },
-        { type: "paging_shortcut", id: "minus_equals", enabled: false },
-        { type: "abbreviation", id: "retroflex", enabled: false },
+        { type: "runtime", toggle_shortcuts: ["shift", "ctrl"] },
+        { type: "runtime", toggle_shortcuts: ["ctrl"] },
+        { type: "runtime", paging_shortcut: { id: "brackets", enabled: true } },
+        { type: "runtime", paired_symbols: true },
+        { type: "runtime", paging_shortcut: { id: "minus_equals", enabled: false } },
+        { type: "engine", abbreviation: { id: "retroflex", enabled: false } },
         {
-          type: "fuzzy_pinyin",
+          type: "engine",
           fuzzy_pinyin: {
             zh_z: true,
             ch_c: false,
@@ -85,8 +89,8 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
             f_h: false,
           },
         },
-        { type: "learning", enabled: false },
-        { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
+        { type: "engine", learning_enabled: false },
+        { type: "runtime", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);
       assert.doesNotMatch(mounted.container.textContent ?? "", /重启引擎后生效/);
     } finally {

@@ -14,7 +14,6 @@ const SERVER_MANIFEST: &str = "app/windows/server/Cargo.toml";
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-host",
     "sha2",
-    "yivacy-types",
     "yivacy-dict",
     "yivacy-extensions",
     "yivacy-lm",
@@ -58,11 +57,6 @@ const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde-saphyr"
 /// Declarative dependency allowlists: `(manifest, allowed_deps, subject)`.
 const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
     (
-        "app/shared/keys/Cargo.toml",
-        &["serde"],
-        "host key definitions",
-    ),
-    (
         "app/shared/host/Cargo.toml",
         &[
             "memmap2",
@@ -71,8 +65,8 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "sha2", // Package file digests and stable database ownership keys.
             "tempfile",
             "yivacy-dict",
-            "yivacy-keys",
-            "yivacy-rules",
+            "yivacy-ipc",
+            "yivacy-types",
             "windows",
         ],
         "shared host services",
@@ -84,25 +78,19 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "yivacy-extensions",
             "yivacy-lm",
             "yivacy-model",
-            "yivacy-pinyin",
-            "yivacy-rules",
             "yivacy-types",
+            "yivacy-user",
         ],
         "the engine facade",
     ),
     (
-        "engine/crates/rules/Cargo.toml",
-        &["serde"],
-        "the engine rules crate",
-    ),
-    (
         "engine/crates/types/Cargo.toml",
-        &["serde", "yivacy-rules"],
+        &["serde"],
         "the engine types crate",
     ),
     (
         "engine/crates/pinyin/Cargo.toml",
-        &["yivacy-rules", "yivacy-types"],
+        &["yivacy-types"],
         "the engine pinyin crate",
     ),
     (
@@ -126,7 +114,6 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "serde",
             "serde_json",
             "yivacy-pinyin",
-            "yivacy-rules",
             "yivacy-types",
         ],
         "the engine user crate",
@@ -138,8 +125,8 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "yivacy-dict",
             "yivacy-lm",
             "yivacy-pinyin",
-            "yivacy-rules",
             "yivacy-types",
+            "yivacy-user",
         ],
         "the engine model crate",
     ),
@@ -150,7 +137,6 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "serde",
             "serde_json",
             "yivacy-pinyin",
-            "yivacy-rules",
             "yivacy-types",
         ],
         "the engine extensions crate",
@@ -158,14 +144,7 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
     // `yivacy-lm` reads models trained outside this repository and stays below the decoder.
     (
         "engine/crates/lm/Cargo.toml",
-        &[
-            "ort",
-            "rustc-hash",
-            "serde",
-            "serde_json",
-            "yivacy-rules",
-            "yivacy-types",
-        ],
+        &["ort", "rustc-hash", "serde", "serde_json", "yivacy-types"],
         "the engine language models crate",
     ),
     // The C FFI crate bridges the portable engine and must stay platform-neutral too.
@@ -226,6 +205,9 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         check_manifest_dependencies(&manifest, allowed, &[], subject)?;
         if manifest_path == DICT_MANIFEST {
             check_optional_dependencies(&manifest, DICT_COMPILER_ONLY, subject)?;
+        }
+        if manifest_path == "engine/crates/user/Cargo.toml" {
+            check_optional_dependencies(&manifest, &["rusqlite", "serde_json"], subject)?;
         }
     }
     check_tree_platform_neutral(
@@ -651,22 +633,13 @@ fn read_toolchain_metadata(
     Ok((edition, rust_version, license))
 }
 
-fn check_toolchain_metadata_sync(
-    app: &DocumentMut,
-    engine: &DocumentMut,
-    frontend: &DocumentMut,
-) -> Result<(), String> {
+fn check_toolchain_metadata_sync(app: &DocumentMut, engine: &DocumentMut) -> Result<(), String> {
     let expected = read_toolchain_metadata(app, "workspace.package", APP_MANIFEST)?;
-    for (manifest, table_kind, label) in [
-        (engine, "workspace.package", ENGINE_MANIFEST),
-        (frontend, "package", FRONTEND_MANIFEST),
-    ] {
-        let actual = read_toolchain_metadata(manifest, table_kind, label)?;
-        if actual != expected {
-            return Err(format!(
-                "toolchain metadata ({table_kind}: edition/rust-version/license) in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
-            ));
-        }
+    let actual = read_toolchain_metadata(engine, "workspace.package", ENGINE_MANIFEST)?;
+    if actual != expected {
+        return Err(format!(
+            "toolchain metadata (workspace.package: edition/rust-version/license) in {ENGINE_MANIFEST} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
+        ));
     }
     Ok(())
 }
@@ -824,39 +797,25 @@ fn check_lockfile_direct_deps_sync(locks: &[WorkspaceLock<'_>]) -> Result<(), St
 fn check_workspace_config(root: &Path) -> Result<(), String> {
     let app = read_manifest(root, APP_MANIFEST)?;
     let engine = read_manifest(root, ENGINE_MANIFEST)?;
-    let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
 
-    for (manifest, label) in [
-        (&app, APP_MANIFEST),
-        (&engine, ENGINE_MANIFEST),
-        (&frontend, FRONTEND_MANIFEST),
-    ] {
+    for (manifest, label) in [(&app, APP_MANIFEST), (&engine, ENGINE_MANIFEST)] {
         check_workspace_resolver(manifest, label)?;
     }
-    check_toolchain_metadata_sync(&app, &engine, &frontend)?;
+    check_toolchain_metadata_sync(&app, &engine)?;
 
     let expected = canonical_workspace_lints(&app, APP_MANIFEST)?;
-    for (manifest, label) in [(&engine, ENGINE_MANIFEST), (&frontend, FRONTEND_MANIFEST)] {
-        let actual = canonical_workspace_lints(manifest, label)?;
-        if actual != expected {
-            return Err(format!(
-                "[workspace.lints] in {label} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
-            ));
-        }
+    let actual = canonical_workspace_lints(&engine, ENGINE_MANIFEST)?;
+    if actual != expected {
+        return Err(format!(
+            "[workspace.lints] in {ENGINE_MANIFEST} does not match {APP_MANIFEST}; expected {expected:?}, found {actual:?}"
+        ));
     }
 
     let mut dep_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut app_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut engine_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    let mut frontend_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     collect_manifest_explicit_dep_versions(&app, APP_MANIFEST, true, &mut app_decls);
     collect_manifest_explicit_dep_versions(&engine, ENGINE_MANIFEST, true, &mut engine_decls);
-    collect_manifest_explicit_dep_versions(
-        &frontend,
-        FRONTEND_MANIFEST,
-        false,
-        &mut frontend_decls,
-    );
 
     for (manifest, manifest_path, is_app) in [
         (&app, APP_MANIFEST, true),
@@ -899,9 +858,8 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
             );
         }
     }
-    check_member_inherits_lints(&frontend, FRONTEND_MANIFEST)?;
 
-    for ws_decls in [&app_decls, &engine_decls, &frontend_decls] {
+    for ws_decls in [&app_decls, &engine_decls] {
         for (name, entries) in ws_decls {
             dep_decls
                 .entry(name.clone())
@@ -911,11 +869,10 @@ fn check_workspace_config(root: &Path) -> Result<(), String> {
     }
     check_explicit_dep_versions_sync(&dep_decls)?;
 
-    let mut locks = Vec::with_capacity(3);
+    let mut locks = Vec::with_capacity(2);
     for (lock_path, ws_decls) in [
         ("Cargo.lock", &app_decls),
         ("engine/Cargo.lock", &engine_decls),
-        ("app/ui/src-tauri/Cargo.lock", &frontend_decls),
     ] {
         let text = std::fs::read_to_string(root.join(lock_path))
             .map_err(|error| format!("could not read {lock_path}: {error}"))?;

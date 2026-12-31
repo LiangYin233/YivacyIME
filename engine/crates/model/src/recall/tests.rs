@@ -286,7 +286,7 @@ macro_rules! yivacy_tests {
         }
 
         use std::sync::atomic::Ordering::Relaxed;
-        use yivacy_rules::{AbbreviationConfig, EngineParameters, PINYIN_RULES};
+        use yivacy_types::{AbbreviationConfig, EngineParameters, PINYIN_RULES};
 
         fn compare_single_initial_search(
             dictionary: &MemoryDictionary,

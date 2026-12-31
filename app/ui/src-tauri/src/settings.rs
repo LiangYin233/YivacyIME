@@ -63,64 +63,55 @@ pub(crate) struct OctagramModelItem {
     enabled: bool,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct PagingShortcutToggle {
+    pub(crate) id: PagingShortcut,
+    pub(crate) enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(crate) struct AbbreviationToggle {
+    pub(crate) id: AbbreviationPreset,
+    pub(crate) enabled: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct UiSettingsPatch {
+    pub(crate) candidate_ui: Option<Box<CandidateUiConfig>>,
+    pub(crate) candidate_tags: Option<CandidateTagConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RuntimeSettingsPatch {
+    pub(crate) extensions: Option<ExtensionConfig>,
+    pub(crate) log_level: Option<String>,
+    pub(crate) toggle_shortcuts: Option<Vec<ToggleModifier>>,
+    pub(crate) paired_symbols: Option<bool>,
+    pub(crate) paging_shortcut: Option<PagingShortcutToggle>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct EngineSettingsPatch {
+    pub(crate) learning_enabled: Option<bool>,
+    pub(crate) octagram_context_enabled: Option<bool>,
+    pub(crate) reranker_enabled: Option<bool>,
+    pub(crate) reranker_context_enabled: Option<bool>,
+    pub(crate) abbreviation: Option<AbbreviationToggle>,
+    pub(crate) fuzzy_pinyin: Option<FuzzyPinyinConfig>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum SettingsChange {
-    CandidateUi {
-        config: Box<CandidateUiConfig>,
-    },
-    Learning {
-        enabled: bool,
-    },
-    Extensions {
-        extensions: ExtensionConfig,
-    },
-    CandidateTags {
-        candidate_tags: CandidateTagConfig,
-    },
-    LogLevel {
-        level: String,
-    },
-    ToggleShortcuts {
-        keys: Vec<ToggleModifier>,
-    },
-    PairedSymbols {
-        enabled: bool,
-    },
-    PagingShortcut {
-        id: PagingShortcut,
-        enabled: bool,
-    },
-    Abbreviation {
-        id: AbbreviationPreset,
-        enabled: bool,
-    },
-    FuzzyPinyin {
-        fuzzy_pinyin: FuzzyPinyinConfig,
-    },
-    ImportDictionary {
-        paths: Vec<String>,
-    },
-    RemoveDictionary {
-        files: Vec<String>,
-    },
+    Ui(UiSettingsPatch),
+    Runtime(RuntimeSettingsPatch),
+    Engine(EngineSettingsPatch),
+    ImportDictionary { paths: Vec<String> },
+    RemoveDictionary { files: Vec<String> },
     RebuildDictionary,
-    ImportOctagramModel {
-        path: String,
-    },
+    ImportOctagramModel { path: String },
     RemoveOctagramModel,
-    OctagramModelEnabled {
-        enabled: bool,
-    },
-    OctagramContext {
-        enabled: bool,
-    },
-    Reranker {
-        enabled: bool,
-    },
-    RerankerContext {
-        enabled: bool,
-    },
+    OctagramModelEnabled { enabled: bool },
 }
 
 #[derive(Clone, Debug, Serialize)]

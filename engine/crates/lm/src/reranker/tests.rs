@@ -271,7 +271,7 @@ macro_rules! yivacy_tests {
                         "shishi",
                         context,
                         &refs,
-                        yivacy_rules::FuzzyPinyinConfig::default(),
+                        yivacy_types::FuzzyPinyinConfig::default(),
                         LinearEosPolicy::Include,
                         None,
                     )
@@ -313,7 +313,7 @@ macro_rules! yivacy_tests {
                 "ceshi",
                 &inputs,
                 &[ort_backend::LmTextScore::default()],
-                yivacy_rules::FuzzyPinyinConfig::default(),
+                yivacy_types::FuzzyPinyinConfig::default(),
                 LinearEosPolicy::Include,
             );
             assert_eq!(rows.len(), 1);
@@ -456,7 +456,7 @@ macro_rules! yivacy_tests {
             );
             let exact_order = reranker
                 .rerank_variants(
-                    Some(("jintiantianqi", yivacy_rules::FuzzyPinyinConfig::default())),
+                    Some(("jintiantianqi", yivacy_types::FuzzyPinyinConfig::default())),
                     "",
                     &[input(&exact_bad), input(&exact_good), input(&abbr)],
                     None,
@@ -553,7 +553,7 @@ macro_rules! yivacy_tests {
             let assets = reranker_test_assets();
             let weights = LinearRerankerWeights::from_bytes(&assets.weights_bytes).unwrap();
 
-            let default_fuzzy = yivacy_rules::FuzzyPinyinConfig::default();
+            let default_fuzzy = yivacy_types::FuzzyPinyinConfig::default();
             assert_eq!(
                 features::align_syllables(
                     "nvshilvxinggonglve",

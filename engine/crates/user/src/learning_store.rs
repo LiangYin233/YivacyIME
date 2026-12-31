@@ -13,6 +13,7 @@ use super::writer::{
     WriterMessage, WriterSync, enqueue_learning_event, mutate_published, replace_published,
     writer_loop,
 };
+use crate::LearningSink;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,10 +21,9 @@ use std::sync::mpsc;
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::thread::JoinHandle;
-use yivacy_rules::{CandidateOverrideKind, CandidateOverridePage, UserDictionarySort};
 use yivacy_types::{
-    ContextScoreSnapshot, ErrorCode, ErrorDetail, LearningEvent, LearningSink, UserStoreError,
-    YivacyError,
+    CandidateOverrideKind, CandidateOverridePage, ErrorCode, ErrorDetail, LearningEvent,
+    UserDictionarySort, UserStoreError, YivacyError,
 };
 
 fn user_store_error(code: ErrorCode, detail: UserStoreError) -> YivacyError {
@@ -52,7 +52,7 @@ impl LearningSink for LearningStore {
         Self::record(self, event)
     }
 
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+    fn context_score_snapshot(&self) -> Option<Arc<UserOverlay>> {
         let snapshot = self
             .published
             .read()

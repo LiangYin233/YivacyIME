@@ -13,10 +13,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 pub use time_mode::LocalDateTime;
-pub use yivacy_rules::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 use yivacy_types::{
     Candidate, CandidateSource, ErrorCode, MAX_COMMIT_UTF16, YivacyError, is_cancelled,
 };
+pub use yivacy_types::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 
 pub(crate) fn consumed_code_len(code: &str) -> Result<u16, YivacyError> {
     u16::try_from(code.chars().count()).map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))

@@ -27,10 +27,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{CharLogitsCache, OctagramModel, TextScoringContext};
-use yivacy_rules::EngineParameters;
-use yivacy_types::{
-    Candidate, CandidateMetadata, ContextScoreSnapshot, LearningToken, YivacyError, is_cancelled,
-};
+use yivacy_types::EngineParameters;
+use yivacy_types::{Candidate, CandidateMetadata, LearningToken, YivacyError, is_cancelled};
+use yivacy_user::UserOverlay;
 
 /// Everything one refresh needs from its caller.
 pub struct CandidateInput<'a> {
@@ -146,7 +145,7 @@ pub fn refresh(
     dictionary: &MemoryDictionary,
     octagram: Option<&OctagramModel>,
     reranker: Option<&DictionaryReranker>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     input: &CandidateInput<'_>,
     projection: Option<&dyn Fn(&str) -> String>,
 ) -> Result<Option<CandidateOutput>, YivacyError> {

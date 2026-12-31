@@ -2,7 +2,7 @@
 
 use crate::mode::ModeCandidate;
 use std::sync::atomic::AtomicBool;
-pub use yivacy_rules::LocalDateTime;
+pub use yivacy_types::LocalDateTime;
 use yivacy_types::is_cancelled;
 
 pub(crate) fn query(

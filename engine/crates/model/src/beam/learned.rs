@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::{PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
-use yivacy_types::{ContextScoreSnapshot, LearnedWord, SegmentKind, is_cancelled};
+use yivacy_pinyin::{PinyinGraphMatch, SyllableTrie, TrieSearchScratch};
+use yivacy_types::{LearnedWord, SegmentKind, is_cancelled};
+use yivacy_user::UserOverlay;
 
 /// Immutable beam-search edge specification after graph construction completes.
 pub(super) struct BeamEdge<'a> {
@@ -130,7 +131,7 @@ fn group_matches(
 
 fn collect_index_matches(
     analysis: &SegmentationAnalysis,
-    trie: &dyn ReadingTrie,
+    trie: &SyllableTrie,
     scratch: &mut TrieSearchScratch,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<(usize, Vec<PinyinGraphMatch>)>> {
@@ -175,7 +176,7 @@ fn collect_index_matches(
 pub(super) fn add_learned_edges<'a>(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    user_context: &'a dyn ContextScoreSnapshot,
+    user_context: &'a UserOverlay,
     edges_by_start: &mut [Vec<BeamEdge<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -201,7 +202,7 @@ pub(super) fn add_learned_edges<'a>(
 /// Collects the learned words whose readings match this input, in preference order.
 fn collect_matched_learned_words<'a>(
     analysis: &SegmentationAnalysis,
-    user_context: &'a dyn ContextScoreSnapshot,
+    user_context: &'a UserOverlay,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let Some(layer) = user_context

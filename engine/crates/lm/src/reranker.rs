@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tokenizer::BpeTokenizer;
-use yivacy_rules::FuzzyPinyinConfig;
+use yivacy_types::FuzzyPinyinConfig;
 use yivacy_types::Q16_SCORE_UNIT;
 use yivacy_types::{Candidate, YivacyError};
 

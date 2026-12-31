@@ -1,9 +1,7 @@
 //! Syllable-trie index of user-learned phrases with canonical readings.
 
 use yivacy_pinyin::SyllableTrie;
-use yivacy_types::{
-    LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie, is_valid_entry_text,
-};
+use yivacy_types::{LearnedWord, LearnedWordGroup, is_valid_entry_text};
 
 /// Learned phrases with a known reading, grouped and indexed in a syllable trie
 /// so a decoder can traverse all matching readings in a single pass.
@@ -78,14 +76,11 @@ impl LearnedWordIndex {
             words: vec![word],
         });
     }
-}
-
-impl LearnedWordLayer for LearnedWordIndex {
-    fn reading_trie(&self) -> &dyn ReadingTrie {
+    pub fn reading_trie(&self) -> &SyllableTrie {
         &self.trie
     }
 
-    fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
+    pub fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
         self.groups.get(group_index)
     }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use yivacy_engine::{ContextScoreSnapshot, Engine, Session, is_valid_entry_text, valid_entry_code};
+use yivacy_engine::{Engine, Session, is_valid_entry_text, valid_entry_code};
 use yivacy_host::files::RerankerFilePaths;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

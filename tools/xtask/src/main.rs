@@ -146,13 +146,12 @@ fn check_rust_workspace(
 
 fn check_workspace(root: &Path) -> Result<i32, String> {
     preflight_checks(root)?;
-    let jobs = parallel_jobs(3)?;
-    // Clippy subsumes `cargo check`, so all three workspace lint tables run here.
-    // The window uses default features here so `check` does not require a frontend `dist/` build.
+    let jobs = parallel_jobs(2)?;
+    // Clippy subsumes `cargo check`; `yivacy-ui` is a member of `APP_MANIFEST`
+    // and uses default features here so `check` does not require a frontend `dist/` build.
     run_parallel_branches(vec![
         Box::new(|| check_rust_workspace(root, APP_MANIFEST, true, &jobs)),
         Box::new(|| check_rust_workspace(root, ENGINE_MANIFEST, true, &jobs)),
-        Box::new(|| check_rust_workspace(root, FRONTEND_MANIFEST, false, &jobs)),
     ])
 }
 

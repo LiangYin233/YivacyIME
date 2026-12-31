@@ -198,6 +198,17 @@ pub enum SegmentKind {
     Partial,
 }
 
+/// How a host ends a cached composition when the engine cannot provide an
+/// authoritative session update.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeardownPolicy {
+    /// Preserve a normal input pre-edit by committing it as literal text.
+    CommitPreedit,
+    /// Discard an extension pre-edit when its route is cancelled or lost.
+    CancelComposition,
+}
+
 /// Session state carried by a snapshot.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,14 +233,31 @@ pub struct CommitResult {
     pub candidate_id: u32,
 }
 
-/// Result of one applied [`yivacy_rules::CandidateAction`].
+/// A user action applied to one displayed candidate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateAction {
+    /// Keep the candidate out of every candidate list.
+    Block,
+    /// Move the candidate to the front of every list that recalls it.
+    Pin,
+    /// Remove the candidate's permanent user dictionary entry.
+    DeleteUserEntry,
+    /// Change the candidate's stored usage count by `delta`.
+    ///
+    /// A user dictionary word adjusts its permanent row, any other candidate
+    /// adjusts its dynamic frequency row.
+    AdjustCount { delta: i64 },
+}
+
+/// Result of one applied [`CandidateAction`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CandidateActionOutcome {
     /// Canonical reading the engine recomputed for the candidate.
     pub code: String,
     /// Canonical text the engine recomputed for the candidate.
     pub text: String,
-    /// User dictionary rows removed by [`yivacy_rules::CandidateAction::DeleteUserEntry`].
+    /// User dictionary rows removed by [`CandidateAction::DeleteUserEntry`].
     pub deleted_entries: u64,
 }
 

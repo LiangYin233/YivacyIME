@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use yivacy_extensions::ExtensionTrigger;
-use yivacy_rules::OpenCcProfile;
+use yivacy_types::OpenCcProfile;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, ErrorCode, LearningToken,
     YivacyError, is_cancelled,

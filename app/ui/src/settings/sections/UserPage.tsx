@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import type { CommandArgs } from "../../commands";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { TableFooterPager } from "../components/TableFooterPager";
 import { ClearConfirmSection } from "../components/ClearConfirmSection";
@@ -71,10 +70,22 @@ type ActivePage =
   | { tab: DataLayer; data: LayerPage | null }
   | { tab: "overrides"; data: CandidateOverridePage | null };
 
-function loadLayer(layer: DataLayer, query: CommandArgs<"settings_get_user_context_bigram_page">, onError: (message: string) => void) {
-  return layer === "bigram"
-    ? invokeSettings("settings_get_user_context_bigram_page", query, onError)
-    : invokeSettings("settings_get_user_dictionary_page", { layer, ...query }, onError);
+async function loadLayer(
+  layer: DataLayer,
+  query: { offset: number; page_size: number; sort: UserDictionarySort; search: string },
+  onError: (message: string) => void,
+): Promise<LayerPage | null> {
+  const response = await invokeSettings(
+    "settings_user_data",
+    {
+      request: layer === "bigram"
+        ? { op: "list_bigrams", ...query }
+        : { op: "list_entries", layer, ...query },
+    },
+    onError,
+  );
+  if (response?.kind === "entries" || response?.kind === "bigrams") return response.data;
+  return null;
 }
 
 export function UserPage() {
@@ -108,18 +119,25 @@ export function UserPage() {
       if (request === requestGeneration.current) showToast(message, "error");
     };
     setRefreshing(true);
-    const pageSize = MAX_USER_DICTIONARY_PAGE_SIZE;
-    const offset = query.pageIndex * pageSize;
+    const page_size = MAX_USER_DICTIONARY_PAGE_SIZE;
+    const offset = query.pageIndex * page_size;
     const { sort, search } = query;
     const next: ActivePage = activeTab === "overrides"
-      ? { tab: activeTab, data: await invokeSettings("settings_get_candidate_override_page", { offset, pageSize }, onError) ?? null }
-      : { tab: activeTab, data: await loadLayer(activeTab, { offset, pageSize, sort, search }, onError) ?? null };
+      ? {
+          tab: activeTab,
+          data: await invokeSettings(
+            "settings_user_data",
+            { request: { op: "list_overrides", offset, page_size } },
+            onError,
+          ).then((res) => (res?.kind === "overrides" ? res.data : null)),
+        }
+      : { tab: activeTab, data: await loadLayer(activeTab, { offset, page_size, sort, search }, onError) };
     if (request !== requestGeneration.current) return;
     // Filtered totals drive pagination, never the badge or the clear-all confirmation.
     let total = next.data?.total_count;
     if (next.data && next.tab !== "overrides" && search !== "") {
       total = (reuseCount && page?.tab === activeTab ? counts[activeTab] : undefined)
-        ?? (await loadLayer(next.tab, { offset: 0, pageSize: 0, sort, search: "" }, onError))?.total_count;
+        ?? (await loadLayer(next.tab, { offset: 0, page_size: 0, sort, search: "" }, onError))?.total_count;
     }
     if (request !== requestGeneration.current) return;
     setCounts((current) => ({ ...current, [activeTab]: total }));
@@ -162,8 +180,13 @@ export function UserPage() {
       });
       if (typeof path !== "string") return;
       await runUserDataRestore(async () => {
-        const report = await invokeSettings("settings_import_user_data", { path }, (message) => showToast(message, "error"));
-        if (!report) return;
+        const response = await invokeSettings(
+          "settings_user_data",
+          { request: { op: "import_data", path } },
+          (message) => showToast(message, "error"),
+        );
+        if (response?.kind !== "imported") return;
+        const report = response.data;
         setCounts({});
         const refreshed = await currentRefresh.current?.();
         const groups = [report.permanent, report.frequency, report.context_bigrams, report.overrides];
@@ -188,11 +211,11 @@ export function UserPage() {
       });
       if (!path) return;
       const exported = await invokeSettings(
-        "settings_export_user_data",
-        { path },
+        "settings_user_data",
+        { request: { op: "export_data", path } },
         (message) => showToast(message, "error"),
       );
-      if (exported) showToast("用户数据已备份");
+      if (exported?.kind === "ack") showToast("用户数据已备份");
     } catch (error) {
       showToast(`无法备份用户数据：${String(error)}`, "error");
     }
@@ -322,11 +345,11 @@ function DictionaryLayerTable({ layer, label, totalCount, page, query, loading, 
   const clearLayer = async () => {
     await runClear(async () => {
       const cleared = await invokeSettings(
-        "settings_clear_user_dictionary",
-        { scope: layer === "bigram" ? "context_bigram" : layer },
+        "settings_user_data",
+        { request: { op: "clear", scope: layer === "bigram" ? "context_bigram" : layer } },
         (message) => showToast(message, "error"),
       );
-      if (!cleared) return;
+      if (cleared?.kind !== "ack") return;
       changeQuery(layer, { pageIndex: 0 }, query);
       setConfirmingClear(false);
       showToast(`${label}已清空`);
@@ -339,13 +362,15 @@ function DictionaryLayerTable({ layer, label, totalCount, page, query, loading, 
       const onError = (message: string) => showToast(message, "error");
       let deleted;
       if (layer === "bigram" && "previous_word" in entry) {
-        deleted = await invokeSettings("settings_delete_user_context_bigram", {
-          previousWord: entry.previous_word, nextWord: entry.next_word,
+        deleted = await invokeSettings("settings_user_data", {
+          request: { op: "delete_bigram", previous_word: entry.previous_word, next_word: entry.next_word },
         }, onError);
       } else if (layer !== "bigram" && "code" in entry) {
-        deleted = await invokeSettings("settings_delete_user_entry", { layer, code: entry.code, text: entry.text }, onError);
+        deleted = await invokeSettings("settings_user_data", {
+          request: { op: "delete_entry", layer, code: entry.code, text: entry.text },
+        }, onError);
       }
-      if (!deleted) return;
+      if (deleted?.kind !== "ack") return;
       const nextTotal = Math.max(0, filteredTotal - 1);
       changeQuery(layer, { pageIndex: clampPageIndex(pageIndex, nextTotal) }, query);
       showToast(layer === "bigram" ? "上下文搭配已删除" : "词条已删除");

@@ -20,25 +20,27 @@ pub const MAX_HOST_LEFT_CONTEXT_UTF16: usize = 48;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
-/// Reuses `yivacy_rules::ErrorCode::as_u32()` for the codes forwarded from the
+/// Reuses `yivacy_types::ErrorCode::as_u32()` for the codes forwarded from the
 /// engine backend.
 pub mod error_code {
     /// This connection does not own the active engine session.
-    pub const NO_ACTIVE_SESSION: u32 = yivacy_rules::ErrorCode::InvalidHandle.as_u32();
+    pub const NO_ACTIVE_SESSION: u32 = yivacy_types::ErrorCode::InvalidHandle.as_u32();
     /// This connection must greet the current engine before issuing requests.
     pub const HELLO_REQUIRED: u32 = 3003;
     /// A bounded backend limit was exceeded.
-    pub const RESOURCE_LIMIT: u32 = yivacy_rules::ErrorCode::ResourceLimit.as_u32();
+    pub const RESOURCE_LIMIT: u32 = yivacy_types::ErrorCode::ResourceLimit.as_u32();
     /// An unexpected backend failure occurred.
-    pub const INTERNAL: u32 = yivacy_rules::ErrorCode::Internal.as_u32();
+    pub const INTERNAL: u32 = yivacy_types::ErrorCode::Internal.as_u32();
 }
 
-pub use yivacy_keys::{
+pub use crate::key_codes;
+pub use crate::keys::{
     InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyIdentity, KeyMapping,
     KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext,
-    KeyStroke, key_codes, with_virtual_keys,
+    KeyStroke,
 };
-pub use yivacy_rules::{
+pub use crate::with_virtual_keys;
+pub use yivacy_types::{
     CandidateAction, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig, MergeCounts,
     TeardownPolicy, UserContextBigramRow, UserDataMergeReport, UserDictionaryClearScope,
     UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
@@ -136,34 +138,73 @@ impl TextEdit {
     }
 }
 
-/// Requests one bounded page from a user dictionary layer.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDictionaryPageRequest {
-    pub layer: UserDictionaryLayer,
-    pub offset: u64,
-    pub page_size: u8,
-    /// Ordering applied before the page window.
-    #[serde(default)]
-    pub sort: UserDictionarySort,
-    /// Case-insensitive substring matched against code and text.
-    #[serde(default)]
-    pub search: String,
-}
-
-/// Identifies one word for deletion from a user dictionary layer.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDictionaryDeleteRequest {
-    pub layer: UserDictionaryLayer,
-    pub code: String,
-    pub text: String,
-}
-
 /// One user action on one displayed candidate of the current snapshot.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateActionRequest {
     pub candidate_id: u32,
     pub snapshot_revision: u64,
     pub action: CandidateAction,
+}
+
+/// Converged user-dictionary, bigram, override, and backup/restore operations.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum UserDataRequest {
+    ListEntries {
+        layer: UserDictionaryLayer,
+        offset: u64,
+        page_size: u8,
+        #[serde(default)]
+        sort: UserDictionarySort,
+        #[serde(default)]
+        search: String,
+    },
+    DeleteEntry {
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+    },
+    Clear {
+        scope: UserDictionaryClearScope,
+    },
+    ListBigrams {
+        offset: u64,
+        page_size: u8,
+        #[serde(default)]
+        sort: UserDictionarySort,
+        #[serde(default)]
+        search: String,
+    },
+    DeleteBigram {
+        previous_word: String,
+        next_word: String,
+    },
+    ListOverrides {
+        offset: u64,
+        page_size: u8,
+    },
+    ClearOverride {
+        code: String,
+        text: String,
+    },
+    ClearOverrides,
+    ExportData {
+        path: String,
+    },
+    ImportData {
+        path: String,
+    },
+}
+
+/// Reply payload paired with [`EngineRequest::UserData`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum UserDataResponse {
+    Entries(UserDictionaryPageResponse),
+    Bigrams(UserContextBigramPageResponse),
+    Overrides(CandidateOverridePageResponse),
+    Imported(UserDataMergeReport),
+    Ack,
 }
 
 /// One request or one-way notification (`request_id == 0`) sent to the engine server.
@@ -189,6 +230,8 @@ pub enum EngineRequest {
     },
     /// Language-bar request to open the Settings window.
     OpenSettings,
+    /// Control request telling the candidate UI to reload persisted preferences.
+    ReloadUiPreferences,
     /// One-way UI candidate selection notification (`request_id == 0`).
     UiSelect {
         candidate_id: u32,
@@ -198,49 +241,12 @@ pub enum EngineRequest {
     UiCandidateAction(CandidateActionRequest),
     /// One-way UI viewport measurement notification (`request_id == 0`).
     UiViewport(CandidateViewport),
-    /// Returns a bounded page and the current total for one dictionary layer.
-    UserDictionaryPage(UserDictionaryPageRequest),
-    /// Deletes one word from one dictionary layer.
-    UserDictionaryDelete(UserDictionaryDeleteRequest),
-    /// Clears one or both dictionary layers.
-    UserDictionaryClear {
-        scope: UserDictionaryClearScope,
-    },
-    /// Returns a bounded page and the current total for stored candidate overrides.
-    CandidateOverridePage {
-        offset: u64,
-        page_size: u8,
-    },
-    /// Removes the override stored for one canonical reading and text.
-    CandidateOverrideClear {
-        code: String,
-        text: String,
-    },
-    /// Removes every stored candidate override.
-    CandidateOverrideClearAll,
-    /// Writes a complete learning export to a caller-selected file.
-    UserDataExport {
-        path: String,
-    },
+    /// User-dictionary, bigram, override, and backup/restore operation.
+    UserData(UserDataRequest),
     Status,
     Shutdown {
         #[serde(default)]
         include_ui: bool,
-    },
-    UserDataImport {
-        path: String,
-    },
-    UserContextBigramPage {
-        offset: u64,
-        page_size: u8,
-        #[serde(default)]
-        sort: UserDictionarySort,
-        #[serde(default)]
-        search: String,
-    },
-    UserContextBigramDelete {
-        previous_word: String,
-        next_word: String,
     },
 }
 
@@ -275,16 +281,12 @@ pub enum EngineResponse {
     Status(EngineStatus),
     /// The request completed without returning a document edit.
     Ack,
-    /// One bounded user dictionary page.
-    UserDictionaryPage(UserDictionaryPageResponse),
-    /// One bounded page of stored candidate overrides.
-    CandidateOverridePage(CandidateOverridePageResponse),
+    /// Reply to [`EngineRequest::UserData`].
+    UserData(UserDataResponse),
     Shutdown,
-    UserDataImported(UserDataMergeReport),
-    UserContextBigramPage(UserContextBigramPageResponse),
 }
 
-pub use yivacy_rules::Page as PageResponse;
+pub use yivacy_types::Page as PageResponse;
 
 pub type UserContextBigramPageResponse = PageResponse<UserContextBigramRow>;
 pub type UserDictionaryPageResponse = PageResponse<UserDictionaryRow>;

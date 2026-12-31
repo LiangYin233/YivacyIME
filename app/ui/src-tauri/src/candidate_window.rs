@@ -308,7 +308,8 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
     let current = state.clone();
     let _ = app.run_on_main_thread(move || match event {
         CandidatePipeEvent::Connection(sender) => {
-            let reason = if sender.is_some() {
+            let reconnected = sender.is_some();
+            let reason = if reconnected {
                 "engine_reconnected"
             } else {
                 "engine_disconnected"
@@ -320,6 +321,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
             if let Some(revision) = revision {
                 log::debug!("candidate window hidden reason={reason}");
                 emit_candidate_hide(&target, &current, revision, true);
+            }
+            if reconnected {
+                crate::application::reload_preferences(&target);
             }
         }
         CandidatePipeEvent::Push(push) => route_candidate_push(&target, &current, push),
@@ -384,6 +388,7 @@ fn route_candidate_push(app: &AppHandle, state: &CandidateState, push: UiPush) {
         }
         UiPush::OpenSettings => launch_settings("--settings"),
         UiPush::OpenGuide => launch_settings("--guide"),
+        UiPush::ReloadPreferences => crate::application::reload_preferences(app),
         UiPush::Shutdown => {
             log::info!("candidate UI shutdown requested");
             app.exit(0);

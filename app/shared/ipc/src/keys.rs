@@ -1,8 +1,6 @@
 //! Platform-neutral key mapping values shared by host keyboard adapters.
 
-pub mod key_codes;
-
-use key_codes::*;
+use crate::key_codes::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

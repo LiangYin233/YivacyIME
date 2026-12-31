@@ -50,7 +50,7 @@ export function SystemPage() {
             <span><strong>日志级别</strong></span>
             <SettingsSelect id="log-level" width="compact" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;
-              void update({ type: "log_level", level });
+              void update({ type: "runtime", log_level: level });
             }}>
               <option value="error">仅错误</option>
               <option value="warn">警告</option>

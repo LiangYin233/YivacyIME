@@ -10,13 +10,13 @@ use crate::candidates::{
 };
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
-use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16, PhraseLearningMode, SnapshotStatus, YivacyError, candidate_override_code,
-    lookup_candidate_override,
+    CandidateOverrideKind, CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16, PhraseLearningMode, SnapshotStatus, YivacyError,
+    candidate_override_code,
 };
+use yivacy_user::lookup_candidate_override;
 
 enum CommitSelection<'a> {
     Candidate(&'a Candidate),

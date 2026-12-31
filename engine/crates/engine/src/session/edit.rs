@@ -205,7 +205,7 @@ impl Session {
         if input
             .len()
             .saturating_add(selected_code_char_len(effective_selections))
-            > yivacy_rules::PinyinParameters::DEFAULT_MAX_CODE_LENGTH
+            > yivacy_types::PinyinParameters::DEFAULT_MAX_CODE_LENGTH
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }

@@ -165,8 +165,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           }
           setSettings((current) => current === null ? current : ({ ...current, ...remote }));
           switch (change.type) {
-            case "candidate_ui":
-            case "candidate_tags":
+            case "ui":
               break;
             case "import_dictionary":
             case "remove_dictionary":

@@ -8,11 +8,12 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_extensions::ExtensionResources;
 use yivacy_lm::{NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
-pub use yivacy_rules::{
+pub use yivacy_types::{
     EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
     RerankerParameters, default_engine_parameters,
 };
-use yivacy_types::{ErrorCode, LearningSink, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_user::LearningSink;
 
 /// Resource stage at which [`Engine::open`] failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

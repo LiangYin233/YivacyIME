@@ -235,9 +235,7 @@ pub(super) fn beam_rank_cache_key_with_ascii(
     prior_word_is_ascii: bool,
 ) -> Option<BeamRankCacheKey> {
     let user_history = if let Some(model) = scoring.user_context {
-        let key = scoring.history_snapshot(path)?.rank_key(model);
-        key.window?;
-        Some(key)
+        Some(scoring.history_snapshot(path)?.rank_key(model))
     } else {
         None
     };

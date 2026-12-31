@@ -10,7 +10,7 @@ use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::scoring::{BeamModelSettings, segment_boundary_penalty_q16};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
-use yivacy_rules::PINYIN_RULES;
+use yivacy_types::PINYIN_RULES;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, LearningToken, SegmentKind, is_cancelled,
     retain_top_sorted,

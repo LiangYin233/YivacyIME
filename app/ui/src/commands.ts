@@ -12,26 +12,57 @@ type SettingsUpdate = Omit<SettingsState, "dictionaries">
   & Partial<Pick<SettingsState, "dictionaries">>;
 type Command<Args, Result> = { args: Args; result: Result };
 
+export type UiSettingsPatch = {
+  candidate_ui?: CandidateUiConfig;
+  candidate_tags?: CandidateTagConfig;
+};
+
+export type RuntimeSettingsPatch = {
+  extensions?: ExtensionConfig;
+  log_level?: string;
+  toggle_shortcuts?: ToggleShortcutKeyId[];
+  paired_symbols?: boolean;
+  paging_shortcut?: { id: PagingShortcutId; enabled: boolean };
+};
+
+export type EngineSettingsPatch = {
+  learning_enabled?: boolean;
+  octagram_context_enabled?: boolean;
+  reranker_enabled?: boolean;
+  reranker_context_enabled?: boolean;
+  abbreviation?: { id: AbbreviationPresetId; enabled: boolean };
+  fuzzy_pinyin?: FuzzyPinyinConfig;
+};
+
 export type SettingsChange =
-  | { type: "candidate_ui"; config: CandidateUiConfig }
-  | { type: "learning"; enabled: boolean }
-  | { type: "extensions"; extensions: ExtensionConfig }
-  | { type: "candidate_tags"; candidate_tags: CandidateTagConfig }
-  | { type: "log_level"; level: string }
-  | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
-  | { type: "paired_symbols"; enabled: boolean }
-  | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
-  | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
-  | { type: "fuzzy_pinyin"; fuzzy_pinyin: FuzzyPinyinConfig }
+  | ({ type: "ui" } & UiSettingsPatch)
+  | ({ type: "runtime" } & RuntimeSettingsPatch)
+  | ({ type: "engine" } & EngineSettingsPatch)
   | { type: "import_dictionary"; paths: string[] }
   | { type: "remove_dictionary"; files: string[] }
   | { type: "rebuild_dictionary" }
   | { type: "import_octagram_model"; path: string }
   | { type: "remove_octagram_model" }
-  | { type: "octagram_model_enabled"; enabled: boolean }
-  | { type: "octagram_context"; enabled: boolean }
-  | { type: "reranker"; enabled: boolean }
-  | { type: "reranker_context"; enabled: boolean };
+  | { type: "octagram_model_enabled"; enabled: boolean };
+
+export type UserDataRequest =
+  | { op: "list_entries"; layer: UserDictionaryLayer; offset: number; page_size: number; sort: UserDictionarySort; search: string }
+  | { op: "delete_entry"; layer: UserDictionaryLayer; code: string; text: string }
+  | { op: "clear"; scope: UserDictionaryLayer | "context_bigram" | "all" }
+  | { op: "list_bigrams"; offset: number; page_size: number; sort: UserDictionarySort; search: string }
+  | { op: "delete_bigram"; previous_word: string; next_word: string }
+  | { op: "list_overrides"; offset: number; page_size: number }
+  | { op: "clear_override"; code: string; text: string }
+  | { op: "clear_overrides" }
+  | { op: "export_data"; path: string }
+  | { op: "import_data"; path: string };
+
+export type UserDataResponse =
+  | { kind: "entries"; data: UserDictionaryPage }
+  | { kind: "bigrams"; data: UserContextBigramPage }
+  | { kind: "overrides"; data: CandidateOverridePage }
+  | { kind: "imported"; data: UserDataMergeReport }
+  | { kind: "ack" };
 
 type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsState>;
@@ -39,16 +70,7 @@ type SettingsCommands = {
   settings_restore_config: Command<{ file: ConfigIssue["file"] }, { backup_path: string | null; engine_applied: boolean }>;
   settings_get_engine_status: Command<undefined, EngineRuntimeStatus | null>;
   settings_restart_engine: Command<undefined, EngineRuntimeStatus>;
-  settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage | null>;
-  settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
-  settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "context_bigram" | "all" }, boolean>;
-  settings_get_candidate_override_page: Command<{ offset: number; pageSize: number }, CandidateOverridePage | null>;
-  settings_clear_candidate_override: Command<{ code: string; text: string }, boolean>;
-  settings_clear_all_candidate_overrides: Command<undefined, boolean>;
-  settings_export_user_data: Command<{ path: string }, boolean>;
-  settings_import_user_data: Command<{ path: string }, UserDataMergeReport>;
-  settings_get_user_context_bigram_page: Command<{ offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserContextBigramPage | null>;
-  settings_delete_user_context_bigram: Command<{ previousWord: string; nextWord: string }, boolean>;
+  settings_user_data: Command<{ request: UserDataRequest }, UserDataResponse | null>;
   settings_open_data_directory: Command<undefined, string>;
   settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;
   settings_take_pending_section: Command<undefined, SettingsSection | null>;

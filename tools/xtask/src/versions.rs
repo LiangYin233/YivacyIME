@@ -1,4 +1,4 @@
-use super::{ENGINE_MANIFEST, FRONTEND_MANIFEST};
+use super::ENGINE_MANIFEST;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -186,12 +186,6 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
     check_workspace_dependencies(&app, &local_member_dirs)?;
     check_workspace_dependencies(&engine, &local_member_dirs)?;
 
-    let ui = read_toml(&root.join(FRONTEND_MANIFEST))?;
-    expect_version(
-        ui["package"]["version"].as_str(),
-        &version,
-        FRONTEND_MANIFEST,
-    )?;
     for path in [
         "app/ui/package.json",
         "app/ui/package-lock.json",
@@ -208,7 +202,6 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
             )?;
         }
     }
-    expected.insert("yivacy-ui".to_owned(), version.clone());
 
     for workspace in [&app, &engine] {
         let required = workspace
@@ -218,11 +211,6 @@ pub(super) fn check(root: &Path) -> Result<String, String> {
             .collect::<Vec<_>>();
         check_lock(&workspace.root.join("Cargo.lock"), &expected, &required)?;
     }
-    check_lock(
-        &root.join("app/ui/src-tauri/Cargo.lock"),
-        &expected,
-        &["yivacy-ui"],
-    )?;
     Ok(version)
 }
 
@@ -310,11 +298,6 @@ fn set(root: &Path, target: &str) -> Result<String, String> {
         write_toml(&path, &document)?;
     }
 
-    let ui_manifest_path = root.join(FRONTEND_MANIFEST);
-    let mut ui = read_toml(&ui_manifest_path)?;
-    ui["package"]["version"] = value(version.as_str());
-    write_toml(&ui_manifest_path, &ui)?;
-
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/versions-ui.mjs");
     let status = Command::new("node")
         .arg(script)
@@ -326,7 +309,7 @@ fn set(root: &Path, target: &str) -> Result<String, String> {
         return Err("could not synchronize UI versions".to_owned());
     }
 
-    for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_MANIFEST] {
+    for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST] {
         let code = super::run_cargo(
             root,
             &[

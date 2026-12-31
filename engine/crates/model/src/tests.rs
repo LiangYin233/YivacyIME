@@ -1,51 +1,14 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::refresh::CandidateInput;
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-use yivacy_pinyin::{ReadingTrie, SyllableTrie};
-use yivacy_rules::{CandidateOverrideKind, EngineParameters};
-use yivacy_types::{
-    ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer, LearningToken,
-};
+use yivacy_types::{EngineParameters, LearnedWord, LearningToken};
+use yivacy_user::{LearnedWordIndex, UserOverlay};
 
-#[derive(Clone, Default)]
-pub(crate) struct TestLearnedLayer {
-    groups: Vec<LearnedWordGroup>,
-    trie: SyllableTrie,
-}
-
-impl TestLearnedLayer {
-    pub(crate) fn new(words: Vec<(Vec<String>, LearnedWord)>) -> Self {
-        let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
-        for (reading, word) in words {
-            if !reading.is_empty() {
-                grouped.entry(reading).or_default().push(word);
-            }
-        }
-        let mut groups = Vec::with_capacity(grouped.len());
-        let mut trie = SyllableTrie::default();
-        for (reading, mut group_words) in grouped {
-            group_words.sort_by(LearnedWord::preference_order);
-            let max_priority = group_words[0].preference_q16;
-            let group_index = groups.len();
-            trie.insert(&reading, group_index, max_priority);
-            groups.push(LearnedWordGroup {
-                reading,
-                words: group_words,
-            });
-        }
-        Self { groups, trie }
-    }
-}
-
-impl LearnedWordLayer for TestLearnedLayer {
-    fn reading_trie(&self) -> &dyn ReadingTrie {
-        &self.trie
-    }
-
-    fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
-        self.groups.get(group_index)
-    }
+pub(crate) fn make_overlay_with_words(words: Vec<(Vec<String>, LearnedWord)>) -> UserOverlay {
+    let mut overlay = UserOverlay::default();
+    overlay.set_learned_words(LearnedWordIndex::new(words));
+    overlay
 }
 
 pub(crate) fn make_dict(rows: &[(&str, &str, i32, &[&str])]) -> MemoryDictionary {
@@ -66,161 +29,6 @@ pub(crate) fn tok(code: &str, text: &str, reading: &[&str]) -> LearningToken {
         code: code.to_owned(),
         text: text.to_owned(),
         reading: reading.iter().map(|s| (*s).to_owned()).collect(),
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct TestUserContext {
-    pub(crate) bigrams: BTreeMap<(String, String), i32>,
-    pub(crate) history_scores: BTreeMap<(Vec<String>, String), i32>,
-    pub(crate) history_window: Option<usize>,
-    pub(crate) phrase_bonuses: BTreeMap<(String, String), i32>,
-    pub(crate) permanent: BTreeMap<(String, String), bool>,
-    pub(crate) overrides: BTreeMap<(String, String), CandidateOverrideKind>,
-    pub(crate) learned_words: Option<TestLearnedLayer>,
-    pub(crate) active: bool,
-}
-
-impl ContextScoreSnapshot for TestUserContext {
-    fn owner_id(&self) -> u64 {
-        std::ptr::from_ref(self) as u64
-    }
-
-    fn has_ranking_data(&self) -> bool {
-        self.active
-    }
-
-    fn has_scoring_data(&self) -> bool {
-        self.active
-            && (!self.bigrams.is_empty()
-                || !self.history_scores.is_empty()
-                || !self.phrase_bonuses.is_empty()
-                || !self.permanent.is_empty()
-                || self.learned_words.is_some())
-    }
-
-    fn context_score_bounds_q16(&self, history: &[String]) -> Option<(i32, i32)> {
-        if !self.active {
-            return Some((0, 0));
-        }
-        if !self.history_scores.is_empty() {
-            return None;
-        }
-        let Some(prev) = history.last().filter(|word| !word.is_empty()) else {
-            return Some((0, 0));
-        };
-        let mut lo = 0i32;
-        let mut hi = 0i32;
-        for ((p, _), &score) in &self.bigrams {
-            if p == prev {
-                lo = lo.min(score);
-                hi = hi.max(score);
-            }
-        }
-        Some((lo, hi))
-    }
-
-    fn code_phrase_bonus_bounds_q16(&self, code: &str) -> Option<(i32, i32)> {
-        let mut lo = 0i32;
-        let mut hi = 0i32;
-        for ((c, _), &score) in &self.phrase_bonuses {
-            if c == code {
-                lo = lo.min(score);
-                hi = hi.max(score);
-            }
-        }
-        Some((lo, hi))
-    }
-
-    fn context_history_window(&self, _history: &[String]) -> Option<usize> {
-        self.history_window
-    }
-
-    fn max_context_history_window(&self) -> Option<usize> {
-        self.history_window
-    }
-
-    fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
-        self.bigrams
-            .get(&(previous_word.to_owned(), next_word.to_owned()))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn score_context_q16(&self, history: &[String], next_word: &str) -> i32 {
-        let effective = match self.history_window {
-            Some(window) => {
-                let start = history.len().saturating_sub(window);
-                history[start..].to_vec()
-            }
-            None => history.to_vec(),
-        };
-        if let Some(&score) = self.history_scores.get(&(effective, next_word.to_owned())) {
-            return score;
-        }
-        history
-            .last()
-            .map_or(0, |prev| self.score_q16(prev, next_word))
-    }
-
-    fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
-        self.phrase_bonuses
-            .get(&(code.to_owned(), text.to_owned()))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn prefix_user_score_upper_bound_q16(
-        &self,
-        history: &[String],
-        code_prefix: &str,
-        weight_percent: u8,
-    ) -> Option<i32> {
-        if !self.active {
-            return Some(0);
-        }
-        let max_ctx = history
-            .last()
-            .and_then(|prev| {
-                self.bigrams
-                    .iter()
-                    .filter(|((p, _), _)| p == prev)
-                    .map(|(_, s)| *s)
-                    .max()
-            })
-            .unwrap_or(0)
-            .max(0);
-        let scaled_ctx =
-            i32::try_from(i64::from(max_ctx).saturating_mul(i64::from(weight_percent)) / 100)
-                .unwrap_or(i32::MAX);
-        let max_phrase = self
-            .phrase_bonuses
-            .iter()
-            .filter(|((c, _), _)| c.starts_with(code_prefix))
-            .map(|(_, s)| *s)
-            .max()
-            .unwrap_or(0)
-            .max(0);
-        Some(scaled_ctx.saturating_add(max_phrase))
-    }
-
-    fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
-        self.learned_words
-            .as_ref()
-            .map(|layer| layer as &dyn LearnedWordLayer)
-    }
-
-    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.permanent
-            .get(&(code.to_owned(), text.to_owned()))
-            .copied()
-            .unwrap_or(false)
-    }
-
-    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverrideKind> {
-        self.overrides
-            .get(&(code.to_owned(), text.to_owned()))
-            .copied()
     }
 }
 
@@ -251,7 +59,7 @@ pub(crate) fn refresh_with(
     dictionary: &MemoryDictionary,
     octagram: Option<&yivacy_lm::OctagramModel>,
     reranker: Option<&yivacy_lm::NeuralReranker>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     code: &str,
     parameters: &Arc<EngineParameters>,
 ) -> crate::refresh::CandidateOutput {
@@ -272,7 +80,7 @@ pub(crate) fn refresh_with(
 pub(crate) fn refresh_with_context(
     dictionary: &MemoryDictionary,
     reranker: Option<&yivacy_lm::NeuralReranker>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     code: &str,
     reranker_context: &str,
     parameters: &Arc<EngineParameters>,
@@ -294,59 +102,31 @@ pub(crate) fn refresh_with_context(
     .expect("uncancelled refresh should return candidates")
 }
 
-pub(crate) struct TestSnapshot(pub(crate) Arc<dyn ContextScoreSnapshot>);
-
-impl TestSnapshot {
-    pub(crate) fn snapshot(&self) -> &dyn ContextScoreSnapshot {
-        self.0.as_ref()
-    }
-}
-
 macro_rules! yivacy_tests {
     (prediction) => {
         use super::*;
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use yivacy_types::Q16_SCORE_UNIT;
-
-        struct FakeSnapshot {
-            scores: Vec<(String, i32)>,
-            requested_limit: AtomicUsize,
-        }
-
-        impl ContextScoreSnapshot for FakeSnapshot {
-            fn owner_id(&self) -> u64 {
-                0
-            }
-
-            fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
-                0
-            }
-
-            fn predict_context_bigrams(
-                &self,
-                _left_context: &str,
-                max_candidates: usize,
-            ) -> Vec<(String, i32)> {
-                self.requested_limit.store(max_candidates, Ordering::SeqCst);
-                self.scores.iter().take(max_candidates).cloned().collect()
-            }
-        }
+        use yivacy_user::UserOverlay;
 
         #[test]
         fn learned_predictions_use_the_requested_limit_and_log_scores() {
-            let snapshot = FakeSnapshot {
-                scores: vec![
-                    ("很".to_owned(), Q16_SCORE_UNIT * 2),
-                    ("很好".to_owned(), Q16_SCORE_UNIT),
-                ],
-                requested_limit: AtomicUsize::new(0),
-            };
-            let predictions = predict_next(None, Some(&snapshot), "今天天气", 2).unwrap();
-            assert_eq!(snapshot.requested_limit.load(Ordering::SeqCst), 2);
+            let mut overlay = UserOverlay::default();
+            overlay.insert_bigram("天气".into(), "很".into(), 20);
+            overlay.insert_bigram("天气".into(), "很好".into(), 5);
+            let predictions = predict_next(None, Some(&overlay), "今天天气", 2).unwrap();
             assert_eq!(predictions, vec![
-                NextPrediction { text: "很".to_owned(), logit: 2.0 * std::f32::consts::LN_2 },
-                NextPrediction { text: "很好".to_owned(), logit: std::f32::consts::LN_2 },
+                NextPrediction {
+                    text: "很".to_owned(),
+                    logit: bigram_log_score(overlay.score_q16("天气", "很")),
+                },
+                NextPrediction {
+                    text: "很好".to_owned(),
+                    logit: bigram_log_score(overlay.score_q16("天气", "很好")),
+                },
             ]);
+            let limited = predict_next(None, Some(&overlay), "今天天气", 1).unwrap();
+            assert_eq!(limited.len(), 1);
+            assert_eq!(limited[0].text, "很");
         }
 
         #[test]
@@ -457,16 +237,14 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::tests::{
-            build_gram_bytes, candidate_input, make_dict, TestLearnedLayer, TestSnapshot,
-            TestUserContext, refresh_with,
+            build_gram_bytes, candidate_input, make_dict, make_overlay_with_words, refresh_with,
         };
-        use std::collections::BTreeMap;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use yivacy_dict::DictionaryEntry;
         use yivacy_lm::{encode_unicode, OctagramModel};
-        use yivacy_rules::EngineParameters;
-        use yivacy_types::LearnedWord;
+        use yivacy_types::{EngineParameters, LearnedWord};
+        use yivacy_user::UserOverlay;
 
         #[test]
         fn refresh_combines_sources_filters_noise_prefixes_and_handles_cancellation() {
@@ -477,26 +255,21 @@ macro_rules! yivacy_tests {
                 ("nihaoma", "你好吗", 800, &["ni", "hao", "ma"]),
             ]);
             let params = Arc::new(EngineParameters::default());
-            let ctx = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["ni".into(), "hao".into()],
-                    LearnedWord {
-                        code: "nihao".into(),
-                        text: "泥嚎".into(),
-                        preference_q16: 12_000,
-                    },
-                )])),
-                ..Default::default()
-            };
-            let sink = TestSnapshot(Arc::new(ctx));
-            let out = refresh_with(&dict, None, None, Some(sink.snapshot()), "nihao", &params);
+            let ctx = make_overlay_with_words(vec![(
+                vec!["ni".into(), "hao".into()],
+                LearnedWord {
+                    code: "nihao".into(),
+                    text: "泥嚎".into(),
+                    preference_q16: 12_000,
+                },
+            )]);
+            let out = refresh_with(&dict, None, None, Some(&ctx), "nihao", &params);
 
             assert!(out.candidates.iter().any(|c| c.0.text == "你好" && !c.1.token_path.is_empty()));
             assert!(out.candidates.iter().any(|c| c.0.text == "泥嚎"));
             assert!(!out.candidates.iter().any(|c| c.0.text == "你好吗"));
 
-            let incomplete_out = refresh_with(&dict, None, None, Some(sink.snapshot()), "nihaom", &params);
+            let incomplete_out = refresh_with(&dict, None, None, Some(&ctx), "nihaom", &params);
             assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "你好吗"));
             assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "拟好"));
 
@@ -750,10 +523,10 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
 
-            let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
+            let run = |code: &str, sink: Option<&UserOverlay>| {
                 refresh_with(&dict, None, None, sink, code, &params)
             };
-            let contains = |code: &str, sink: Option<&dyn ContextScoreSnapshot>, text: &str| {
+            let contains = |code: &str, sink: Option<&UserOverlay>, text: &str| {
                 run(code, sink).candidates.iter().any(|c| c.0.text == text)
             };
 
@@ -809,26 +582,21 @@ macro_rules! yivacy_tests {
                     },
                 )
             };
-            let ctx = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![
-                    learned(
-                        "adgainaizhenhaohe",
-                        "AD钙奶真好喝",
-                        &["ad", "gai", "nai", "zhen", "hao", "he"],
-                    ),
-                    learned("makexiangmu", "make项目", &["make", "xiang", "mu"]),
-                    learned("woyaowug", "我要5G", &["wo", "yao", "wug"]),
-                ])),
-                ..Default::default()
-            };
-            let sink = TestSnapshot(Arc::new(ctx));
+            let ctx = make_overlay_with_words(vec![
+                learned(
+                    "adgainaizhenhaohe",
+                    "AD钙奶真好喝",
+                    &["ad", "gai", "nai", "zhen", "hao", "he"],
+                ),
+                learned("makexiangmu", "make项目", &["make", "xiang", "mu"]),
+                learned("woyaowug", "我要5G", &["wo", "yao", "wug"]),
+            ]);
             for (code, text) in [
                 ("adgainaizhenhaohe", "AD钙奶真好喝"),
                 ("makexiangmu", "make项目"),
                 ("woyaowug", "我要5G"),
             ] {
-                assert!(contains(code, Some(sink.snapshot()), text), "code={code}");
+                assert!(contains(code, Some(&ctx), text), "code={code}");
             }
         }
 
@@ -1129,7 +897,7 @@ macro_rules! yivacy_tests {
             ];
             let dict = MemoryDictionary::new(entries);
             let params = Arc::new(EngineParameters::default());
-            let run = |code: &str, sink: Option<&dyn ContextScoreSnapshot>| {
+            let run = |code: &str, sink: Option<&UserOverlay>| {
                 refresh_with(&dict, None, None, sink, code, &params)
             };
             fn texts(out: &CandidateOutput) -> Vec<&str> {
@@ -1167,20 +935,15 @@ macro_rules! yivacy_tests {
             assert!(!c_texts[..5].contains(&"C"), "got {c_texts:?}");
 
             // Single-vowel `wo` with learned `woshuo -> 我说` still keeps `我` at #1.
-            let learned = TestSnapshot(Arc::new(TestUserContext {
-                active: true,
-                phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["wo".into(), "shuo".into()],
-                    LearnedWord {
-                        code: "woshuo".into(),
-                        text: "我说".into(),
-                        preference_q16: 24_000,
-                    },
-                )])),
-                ..Default::default()
-            }));
-            let wo = run("wo", Some(learned.snapshot()));
+            let mut learned = UserOverlay::default();
+            learned.insert_phrase(
+                "woshuo".into(),
+                "我说".into(),
+                vec!["wo".into(), "shuo".into()],
+                24,
+                false,
+            );
+            let wo = run("wo", Some(&learned));
             let wo_texts = texts(&wo);
             assert_eq!(wo_texts[0], "我");
             assert!(wo_texts.contains(&"我说"), "got {wo_texts:?}");
@@ -1247,13 +1010,16 @@ macro_rules! yivacy_tests {
             let bengtai = run("bengtai", None);
             assert_eq!(bengtai.candidates[0].0.text, "崩台");
             assert!(bengtai.candidates.iter().any(|entry| entry.0.text == "本港台"));
-            let preferred = TestSnapshot(Arc::new(TestUserContext {
-                active: true,
-                phrase_bonuses: [(("bengangtai".into(), "本港台".into()), 1)].into(),
-                ..Default::default()
-            }));
+            let mut preferred = UserOverlay::default();
+            preferred.insert_phrase(
+                "bengangtai".into(),
+                "本港台".into(),
+                vec!["ben".into(), "gang".into(), "tai".into()],
+                10,
+                false,
+            );
             assert_eq!(
-                run("bengtai", Some(preferred.snapshot())).candidates[0].0.text,
+                run("bengtai", Some(&preferred)).candidates[0].0.text,
                 "本港台"
             );
         }
@@ -1423,23 +1189,21 @@ macro_rules! yivacy_tests {
             assert!(full_texts.contains(&"你好吗握们"));
 
             // Correction edges must not receive positive user preference boost.
-            let mut user_ctx = TestUserContext {
-                active: true,
-                history_window: Some(2),
-                ..Default::default()
-            };
-            user_ctx.phrase_bonuses.insert(("mingtian".into(), "明天".into()), 200_000);
-            user_ctx
-                .permanent
-                .insert(("mingtian".into(), "明天".into()), true);
-            let sink = TestSnapshot(Arc::new(user_ctx));
+            let mut user_ctx = UserOverlay::default();
+            user_ctx.insert_phrase(
+                "mingtian".into(),
+                "明天".into(),
+                vec!["ming".into(), "tian".into()],
+                100,
+                true,
+            );
             let user_dict = make_dict(&[
                 ("mi", "米", 20_000, &["mi"]),
                 ("g", "g", 1, &["g"]),
                 ("tian", "天", 20_000, &["tian"]),
                 ("mingtian", "明天", 30_000, &["ming", "tian"]),
             ]);
-            let typo_only = refresh_with(&user_dict, None, None, Some(sink.snapshot()), "migntian", &params);
+            let typo_only = refresh_with(&user_dict, None, None, Some(&user_ctx), "migntian", &params);
             let typo_no_user = refresh_with(&user_dict, None, None, None, "migntian", &params);
             let mingtian = typo_only
                 .candidates

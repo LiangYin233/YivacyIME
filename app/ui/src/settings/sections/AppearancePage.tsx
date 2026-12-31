@@ -116,7 +116,7 @@ export function AppearancePage() {
   const customColors = selectedTheme === undefined;
   const save = () => runPending(async () => {
     const config = { ...draft, candidate_menu_enabled: saved.candidate_menu_enabled };
-    if (await update({ type: "candidate_ui", config }, "候选框外观已保存并生效")) {
+    if (await update({ type: "ui", candidate_ui: config }, "候选框外观已保存并生效")) {
       setEdits(null);
     }
   });
@@ -222,7 +222,7 @@ export function AppearancePage() {
                           [option.id]: event.currentTarget.checked,
                         };
                         void runPending(() => update(
-                          { type: "candidate_tags", candidate_tags },
+                          { type: "ui", candidate_tags },
                           "候选标签设置已保存并生效",
                         ));
                       }}

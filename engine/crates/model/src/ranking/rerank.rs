@@ -14,7 +14,7 @@ use crate::policy::{RerankChannel, Spelling};
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use yivacy_lm::{LinearEosPolicy, RERANKER_MAX_SEQUENCE_LENGTH, RerankCandidate};
-use yivacy_rules::RerankerParameters;
+use yivacy_types::RerankerParameters;
 use yivacy_types::{CandidateAttribute, CandidateSource};
 
 /// The reranker handle plus the parameters and left context for this refresh.

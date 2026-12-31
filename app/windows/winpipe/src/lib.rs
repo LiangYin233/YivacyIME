@@ -1,7 +1,8 @@
 use std::io;
 use std::time::Duration;
 pub mod engine;
-pub mod iocp;
+#[cfg(windows)]
+pub mod message_window;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
@@ -62,6 +63,27 @@ fn validate_frame(frame: &[u8]) -> Result<(), PipeError> {
     Ok(())
 }
 
+fn validate_frame_batch(mut bytes: &[u8]) -> Result<(), PipeError> {
+    if bytes.is_empty() {
+        return Err(PipeError::InvalidFrame);
+    }
+    while !bytes.is_empty() {
+        let header: [u8; FRAME_HEADER_BYTES] = bytes
+            .get(..FRAME_HEADER_BYTES)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or(PipeError::InvalidFrame)?;
+        let length = frame_length_from_header(header)?;
+        let total = FRAME_HEADER_BYTES
+            .checked_add(length)
+            .ok_or(PipeError::FrameTooLarge)?;
+        if bytes.len() < total {
+            return Err(PipeError::InvalidFrame);
+        }
+        bytes = &bytes[total..];
+    }
+    Ok(())
+}
+
 /// Writes an already length-prefixed frame before `timeout` expires without copying.
 pub fn write_preframed_timeout(
     writer: &mut PipeStream,
@@ -69,10 +91,28 @@ pub fn write_preframed_timeout(
     timeout: Duration,
 ) -> Result<(), PipeError> {
     validate_frame(frame)?;
+    write_validated_timeout(writer, frame, timeout)
+}
+
+/// Writes one or more concatenated length-prefixed frames before `timeout` expires.
+pub fn write_preframed_batch_timeout(
+    writer: &mut PipeStream,
+    frames: &[u8],
+    timeout: Duration,
+) -> Result<(), PipeError> {
+    validate_frame_batch(frames)?;
+    write_validated_timeout(writer, frames, timeout)
+}
+
+fn write_validated_timeout(
+    writer: &mut PipeStream,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), PipeError> {
     #[cfg(windows)]
     {
         let deadline = InstantDeadline::after(timeout);
-        let result = writer.write_all_until(frame, deadline);
+        let result = writer.write_all_until(bytes, deadline);
         if result.is_err() {
             writer.shutdown();
         }
@@ -80,7 +120,7 @@ pub fn write_preframed_timeout(
     }
     #[cfg(not(windows))]
     {
-        let _ = (writer, timeout, frame);
+        let _ = (writer, timeout, bytes);
         Err(PipeError::Unsupported)
     }
 }
@@ -123,7 +163,7 @@ pub fn read_frame_timeout(
 }
 
 /// Reads one complete frame into `out` before `timeout` expires.
-pub(crate) fn read_frame_timeout_into(
+pub fn read_frame_timeout_into(
     reader: &mut PipeStream,
     timeout: Duration,
     out: &mut Vec<u8>,
@@ -672,8 +712,7 @@ pub(crate) mod windows_pipe {
         }
 
         /// Returns the PID connected to this server pipe instance.
-        #[cfg(test)]
-        pub(super) fn client_process_id(&self) -> io::Result<u32> {
+        pub fn client_process_id(&self) -> io::Result<u32> {
             use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
             let mut process_id = 0;
@@ -915,6 +954,132 @@ pub(crate) mod windows_pipe {
         }
     }
 
+    /// Cloneable stop handle that wakes a blocking [`PipeListener::accept`].
+    #[derive(Clone)]
+    pub struct ListenerStop {
+        event: Arc<OwnedHandle>,
+    }
+
+    impl ListenerStop {
+        pub fn stop(&self) {
+            use windows::Win32::System::Threading::SetEvent;
+            // SAFETY: `self.event` is a valid manual-reset event handle.
+            let _ = unsafe { SetEvent(raw_handle(&self.event)) };
+        }
+    }
+
+    /// Blocking, cancellable Named Pipe acceptor backed by overlapped `ConnectNamedPipe`.
+    pub struct PipeListener {
+        name: String,
+        wide: Cow<'static, [u16]>,
+        initial_pipe: Option<OwnedHandle>,
+        stop_event: Arc<OwnedHandle>,
+    }
+
+    impl PipeListener {
+        pub fn bind(name: String, first_instance: bool) -> Result<Self, PipeError> {
+            let wide = session_scoped_name(&name)?;
+            let stop_event = Arc::new(event_handle().map_err(PipeError::Io)?);
+            let initial_pipe =
+                create_server_pipe(&name, &wide, first_instance).map_err(PipeError::Io)?;
+            Ok(Self {
+                name,
+                wide,
+                initial_pipe: Some(initial_pipe),
+                stop_event,
+            })
+        }
+
+        pub fn stop_handle(&self) -> ListenerStop {
+            ListenerStop {
+                event: Arc::clone(&self.stop_event),
+            }
+        }
+
+        /// Creates and accepts the next client connection, returning `Ok(None)` when stopped.
+        pub fn accept(&mut self) -> Result<Option<PipeStream>, PipeError> {
+            use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, WAIT_OBJECT_0};
+            use windows::Win32::System::Pipes::ConnectNamedPipe;
+            use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+            let owned = match self.initial_pipe.take() {
+                Some(pipe) => pipe,
+                None => create_server_pipe(&self.name, &self.wide, false).map_err(PipeError::Io)?,
+            };
+            let handle = pipe_handle(owned);
+            let io_event = event_handle().map_err(PipeError::Io)?;
+            let mut operation = overlapped(&io_event);
+            // SAFETY: `handle.raw` is a valid overlapped server pipe handle and
+            // `operation` remains alive until completion or cancelled wait returns.
+            match unsafe { ConnectNamedPipe(raw_handle(&handle.raw), Some(&mut operation)) } {
+                Ok(()) => Ok(Some(PipeStream { handle })),
+                Err(error) if win32_code(&error) == ERROR_PIPE_CONNECTED.0 => {
+                    Ok(Some(PipeStream { handle }))
+                }
+                Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {
+                    let wait_handles = [raw_handle(&io_event), raw_handle(&self.stop_event)];
+                    let wait = unsafe { WaitForMultipleObjects(&wait_handles, false, INFINITE) };
+                    if wait == WAIT_OBJECT_0 {
+                        let mut transferred = 0;
+                        // SAFETY: completion was signaled on `io_event`.
+                        unsafe {
+                            GetOverlappedResult(
+                                raw_handle(&handle.raw),
+                                &operation,
+                                &mut transferred,
+                                false,
+                            )
+                        }
+                        .map_err(|error| PipeError::Io(pipe_io_error(error)))?;
+                        Ok(Some(PipeStream { handle }))
+                    } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+                        // SAFETY: cancel pending ConnectNamedPipe and wait for completion
+                        // before releasing `operation` and `io_event`.
+                        let _ = unsafe { CancelIoEx(raw_handle(&handle.raw), Some(&operation)) };
+                        let mut transferred = 0;
+                        let _ = unsafe {
+                            GetOverlappedResult(
+                                raw_handle(&handle.raw),
+                                &operation,
+                                &mut transferred,
+                                true,
+                            )
+                        };
+                        Ok(None)
+                    } else if wait == WAIT_FAILED {
+                        let err = io::Error::last_os_error();
+                        let _ = unsafe { CancelIoEx(raw_handle(&handle.raw), Some(&operation)) };
+                        let mut transferred = 0;
+                        let _ = unsafe {
+                            GetOverlappedResult(
+                                raw_handle(&handle.raw),
+                                &operation,
+                                &mut transferred,
+                                true,
+                            )
+                        };
+                        Err(PipeError::Io(err))
+                    } else {
+                        let _ = unsafe { CancelIoEx(raw_handle(&handle.raw), Some(&operation)) };
+                        let mut transferred = 0;
+                        let _ = unsafe {
+                            GetOverlappedResult(
+                                raw_handle(&handle.raw),
+                                &operation,
+                                &mut transferred,
+                                true,
+                            )
+                        };
+                        Err(PipeError::Io(io::Error::other(
+                            "unexpected pipe accept wait result",
+                        )))
+                    }
+                }
+                Err(error) => Err(PipeError::Io(pipe_io_error(error))),
+            }
+        }
+    }
+
     pub(crate) fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
@@ -1094,7 +1259,8 @@ impl ProcessMutex {
 
 #[cfg(windows)]
 pub use windows_pipe::{
-    PipeStream, is_current_process_app_container, is_process_app_container, process_image_path,
+    ListenerStop, PipeListener, PipeStream, is_current_process_app_container,
+    is_process_app_container, process_image_path,
 };
 
 #[cfg(not(windows))]
@@ -1105,6 +1271,33 @@ pub fn is_current_process_app_container() -> bool {
 #[cfg(not(windows))]
 #[derive(Clone)]
 pub struct PipeStream;
+
+#[cfg(not(windows))]
+#[derive(Clone)]
+pub struct ListenerStop;
+
+#[cfg(not(windows))]
+impl ListenerStop {
+    pub fn stop(&self) {}
+}
+
+#[cfg(not(windows))]
+pub struct PipeListener;
+
+#[cfg(not(windows))]
+impl PipeListener {
+    pub fn bind(_name: String, _first_instance: bool) -> Result<Self, PipeError> {
+        Err(PipeError::Unsupported)
+    }
+
+    pub fn stop_handle(&self) -> ListenerStop {
+        ListenerStop
+    }
+
+    pub fn accept(&mut self) -> Result<Option<PipeStream>, PipeError> {
+        Err(PipeError::Unsupported)
+    }
+}
 
 #[cfg(not(windows))]
 pub fn is_process_app_container(_pid: u32) -> io::Result<bool> {
@@ -1135,6 +1328,13 @@ impl PipeStream {
         _timeout: std::time::Duration,
     ) -> Result<Self, PipeError> {
         Err(PipeError::Unsupported)
+    }
+
+    pub fn client_process_id(&self) -> io::Result<u32> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "named pipe peer PIDs are only available on Windows",
+        ))
     }
 
     pub fn server_process_id(&self) -> io::Result<u32> {

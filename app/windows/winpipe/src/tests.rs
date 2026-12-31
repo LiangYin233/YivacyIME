@@ -127,19 +127,22 @@ macro_rules! yivacy_tests {
 
         #[cfg(windows)]
         #[test]
-        fn buffered_reads_overlapped_wake_and_iocp_reactor_work() {
-            use crate::iocp::{PipeReactor, ReactorConfig, ReactorControl, ReactorHandler};
-            use std::sync::mpsc;
-
+        fn buffered_reads_batch_writes_and_pipe_listener_work() {
             // 1. Pipelined back-to-back frames are read cleanly through buffered PipeStream reads.
             let pipe_buf = unique_name(r"\\.\pipe\YivacyIme.Test.Buf");
+            let mut combined = frame_bytes(b"first");
+            combined.extend_from_slice(&frame_bytes(b"second"));
+            validate_frame_batch(&combined).unwrap();
+            assert!(matches!(validate_frame(&combined), Err(PipeError::InvalidFrame)));
+            assert!(matches!(validate_frame_batch(&[]), Err(PipeError::InvalidFrame)));
+            assert!(matches!(validate_frame_batch(&combined[..combined.len() - 1]), Err(PipeError::InvalidFrame)));
+
             let srv = std::thread::spawn({
                 let pipe_buf = pipe_buf.clone();
+                let combined = combined.clone();
                 move || {
-                    let s = PipeStream::server_timeout(&pipe_buf, true, Duration::from_secs(2)).unwrap();
-                    let mut combined = frame_bytes(b"first");
-                    combined.extend_from_slice(&frame_bytes(b"second"));
-                    s.write_all_until(&combined, InstantDeadline::after(Duration::from_secs(2))).unwrap();
+                    let mut s = PipeStream::server_timeout(&pipe_buf, true, Duration::from_secs(2)).unwrap();
+                    write_preframed_batch_timeout(&mut s, &combined, Duration::from_secs(2)).unwrap();
                     s
                 }
             });
@@ -151,92 +154,60 @@ macro_rules! yivacy_tests {
             assert!(read_frame_timeout_into(&mut cli, Duration::from_secs(2), &mut scratch).unwrap());
             assert_eq!(scratch, b"second");
 
-            // 2. IOCP PipeReactor echoes frames from multiple clients and exits on shutdown_after_flush.
-            struct EchoHandler {
-                waker_tx: mpsc::Sender<crate::iocp::ReactorWaker>,
-                woken: std::sync::Arc<std::sync::atomic::AtomicBool>,
-            }
-            impl ReactorHandler for EchoHandler {
-                fn on_connect(&mut self, _connection: u64, _client_pid: u32, control: &mut ReactorControl<'_>) {
-                    let _ = self.waker_tx.send(control.waker());
-                }
-                fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
-                    let framed = frame_bytes(frame);
-                    assert!(control.send(connection, &framed));
-                    if frame == b"bye" {
-                        control.shutdown_after_flush(Duration::from_secs(1));
-                    }
-                }
-                fn on_disconnect(&mut self, _connection: u64, _control: &mut ReactorControl<'_>) {}
-                fn on_wake(&mut self, _control: &mut ReactorControl<'_>) {
-                    self.woken.store(true, std::sync::atomic::Ordering::Release);
-                }
-                fn on_accept_error(&mut self, _error: &PipeError) {}
-            }
-
-            let pipe_iocp = unique_name(r"\\.\pipe\YivacyIme.Test.Iocp");
-            let (waker_tx, waker_rx) = mpsc::channel();
-            let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let woken_copy = std::sync::Arc::clone(&woken);
-            let reactor_thread = std::thread::spawn({
-                let pipe_iocp = pipe_iocp.clone();
-                move || {
-                    PipeReactor::run(
-                        ReactorConfig {
-                            pipe_name: pipe_iocp,
-                            first_instance: true,
-                            accept_retry: Duration::from_millis(20),
-                            first_frame_timeout: Some(Duration::from_secs(2)),
-                            inter_frame_timeout: Some(Duration::from_secs(2)),
-                            write_timeout: Duration::from_secs(2),
-                        },
-                        &mut EchoHandler {
-                            waker_tx,
-                            woken: woken_copy,
-                        },
-                    )
-                    .unwrap();
-                }
+            // 2. PipeListener keeps first_instance exclusivity and wakes cleanly on ListenerStop.
+            let pipe_listen = unique_name(r"\\.\pipe\YivacyIme.Test.Listen");
+            let mut listener = PipeListener::bind(pipe_listen.clone(), true).unwrap();
+            assert!(PipeListener::bind(pipe_listen.clone(), true).is_err());
+            let stop = listener.stop_handle();
+            let accept_thread = std::thread::spawn(move || {
+                let conn = listener.accept().unwrap().expect("first client accepted");
+                let mut stream = conn;
+                let mut buf = Vec::new();
+                assert!(read_frame_after_idle_into(&mut stream, Duration::from_secs(2), &mut buf).unwrap());
+                assert_eq!(buf, b"ping");
+                write_preframed_timeout(&mut stream, &frame_bytes(b"pong"), Duration::from_secs(2)).unwrap();
+                assert!(listener.accept().unwrap().is_none(), "stop should wake accept");
             });
 
-            let mut c1 = PipeStream::connect(&pipe_iocp, Duration::from_secs(2)).unwrap();
-            let mut c2 = PipeStream::connect(&pipe_iocp, Duration::from_secs(2)).unwrap();
-            let waker = waker_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            waker.wake();
-
-            write_preframed_timeout(&mut c1, &frame_bytes(b"ping-1"), Duration::from_secs(2)).unwrap();
-            write_preframed_timeout(&mut c2, &frame_bytes(b"ping-2"), Duration::from_secs(2)).unwrap();
-            assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"ping-1");
-            assert_eq!(read_frame_timeout(&mut c2, Duration::from_secs(2)).unwrap().unwrap(), b"ping-2");
-
-            write_preframed_timeout(&mut c1, &frame_bytes(b"bye"), Duration::from_secs(2)).unwrap();
-            assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"bye");
-            reactor_thread.join().unwrap();
-            assert!(woken.load(std::sync::atomic::Ordering::Acquire));
+            let mut client = PipeStream::connect(&pipe_listen, Duration::from_secs(2)).unwrap();
+            write_preframed_timeout(&mut client, &frame_bytes(b"ping"), Duration::from_secs(2)).unwrap();
+            assert_eq!(read_frame_timeout(&mut client, Duration::from_secs(2)).unwrap().unwrap(), b"pong");
+            stop.stop();
+            accept_thread.join().unwrap();
         }
     };
-    (iocp) => {
+    (message_window) => {
         use super::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
 
         #[test]
-        fn write_accounting_continues_short_writes_and_bounds_pending_bytes() {
-            let mut op = IoOperation::new(OpKind::Write(7));
-            op.buf = b"abcdef".to_vec();
+        fn message_window_creates_finds_dispatches_and_cleans_up() {
+            let class = format!("YivacyMsgWinTest_{}", std::process::id());
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let seen_cb = Rc::clone(&seen);
+            let window = MessageWindow::create(&class, move |sig| {
+                seen_cb.borrow_mut().push(sig);
+            })
+            .expect("message window should create");
 
-            assert!(op.advance_write(2));
-            assert_eq!(op.write_offset, 2);
-            assert!(!op.write_complete());
-            assert_eq!(&op.buf[op.write_offset..], b"cdef");
+            let poster = find_message_window(&class).expect("should find message window");
+            assert_eq!(poster.process_id(), std::process::id());
+            assert!(poster.post(7));
+            assert!(window.poster().post(42));
 
-            assert!(op.advance_write(4));
-            assert!(op.write_complete());
-            assert!(!op.advance_write(0));
+            let mut msg = MSG::default();
+            // SAFETY: pumping messages created for our own test window on this thread.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&msg) };
+            }
+            assert_eq!(*seen.borrow(), vec![7, 42]);
 
-            assert_eq!(
-                next_pending_write_bytes(0, MAX_CONNECTION_PENDING_WRITE_BYTES),
-                Some(MAX_CONNECTION_PENDING_WRITE_BYTES)
-            );
-            assert_eq!(next_pending_write_bytes(MAX_CONNECTION_PENDING_WRITE_BYTES, 1), None);
+            drop(window);
+            assert!(find_message_window(&class).is_none());
         }
     };
     (engine) => {

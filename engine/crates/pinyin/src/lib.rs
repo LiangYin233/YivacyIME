@@ -7,11 +7,11 @@ mod trie;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
-use yivacy_rules::{PINYIN_RULES, PinyinParameters};
+use yivacy_types::{PINYIN_RULES, PinyinParameters};
 
 pub use graph::{PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratch};
 pub use rules::{SpellingRules, default_spelling_rules};
-pub use trie::{ReadingTrie, SyllableTrie};
+pub use trie::SyllableTrie;
 
 /// Shared Q16 spelling penalties used across pinyin graph matching, dictionary search, and decoding.
 pub mod scoring_penalties {

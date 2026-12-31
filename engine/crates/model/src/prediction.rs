@@ -2,9 +2,8 @@
 
 use std::collections::HashMap;
 use yivacy_lm::{CharPrediction, NeuralReranker};
-use yivacy_types::{
-    ContextScoreSnapshot, ErrorCode, ErrorDetail, Q16_SCORE_UNIT, RerankerError, YivacyError,
-};
+use yivacy_types::{ErrorCode, ErrorDetail, Q16_SCORE_UNIT, RerankerError, YivacyError};
+use yivacy_user::UserOverlay;
 
 const PREDICTION_USER_BIGRAM_ALPHA: f32 = 0.35;
 
@@ -23,7 +22,7 @@ const NEXT_PREDICTION_POOL: usize = 32;
 /// Returns [`ErrorCode::Internal`] when neural inference fails.
 pub fn predict_next(
     reranker: Option<&NeuralReranker>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
     left_context: &str,
     max_candidates: usize,
 ) -> Result<Vec<NextPrediction>, YivacyError> {

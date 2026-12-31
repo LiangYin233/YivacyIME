@@ -5,7 +5,7 @@ use crate::entry::RankedEntry;
 use yivacy_pinyin::{
     canonicalize_query_code, has_single_vowel_final, is_pinyin_syllable, strip_code_separators,
 };
-use yivacy_rules::{PinyinParameters, RerankerParameters};
+use yivacy_types::{PinyinParameters, RerankerParameters};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum QueryShape {

@@ -82,6 +82,7 @@ pub(super) struct Counters {
 }
 
 impl Counters {
+    #[cfg(feature = "storage")]
     pub(super) fn from_raw(frequency: i64, effective_frequency: f64, limits: &StoreLimits) -> Self {
         Self {
             frequency: frequency.clamp(0, limits.count_limit),

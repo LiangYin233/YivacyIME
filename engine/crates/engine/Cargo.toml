@@ -14,11 +14,11 @@ yivacy-dict.workspace = true
 yivacy-extensions.workspace = true
 yivacy-lm.workspace = true
 yivacy-model.workspace = true
-yivacy-rules.workspace = true
 yivacy-types.workspace = true
+yivacy-user = { workspace = true, default-features = false }
 
 [dev-dependencies]
-yivacy-user.workspace = true
+yivacy-user = { workspace = true, features = ["storage"] }
 
 [lints]
 workspace = true

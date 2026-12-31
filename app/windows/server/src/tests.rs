@@ -174,36 +174,39 @@ macro_rules! yivacy_tests {
             let thread = thread::spawn({
                 let pipe_name = pipe_name.clone();
                 move || {
-                    let mut core = ServerCore::new(
-                        Duration::from_millis(
-                            yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
-                        ),
-                        host,
-                    ).unwrap();
-                    PipeReactor::run(
-                        ReactorConfig {
-                            pipe_name,
-                            first_instance: true,
-                            accept_retry: Duration::from_millis(20),
-                            first_frame_timeout: Some(timeout),
-                            inter_frame_timeout: Some(timeout),
-                            write_timeout: timeout,
-                        },
-                        &mut core,
-                    ).unwrap();
+                    serve_on(host, pipe_name, yivacy_host::ServerParameters::DEFAULT).unwrap();
                 }
             });
             let deadline = std::time::Instant::now() + timeout;
             let mut control = PipeStream::connect(&pipe_name, timeout).unwrap();
             handshake(&mut control, deadline).unwrap();
             let output = dir.path().join("restored.json");
-            let imported = exchange(&mut control, &EngineRequest::UserDataImport { path: backup.to_string_lossy().into_owned() }, deadline);
-            let exported = exchange(&mut control, &EngineRequest::UserDataExport { path: output.to_string_lossy().into_owned() }, deadline);
+            let imported = exchange(
+                &mut control,
+                &EngineRequest::UserData(yivacy_ipc::engine::UserDataRequest::ImportData {
+                    path: backup.to_string_lossy().into_owned(),
+                }),
+                deadline,
+            );
+            let exported = exchange(
+                &mut control,
+                &EngineRequest::UserData(yivacy_ipc::engine::UserDataRequest::ExportData {
+                    path: output.to_string_lossy().into_owned(),
+                }),
+                deadline,
+            );
             let shut_down = exchange(&mut control, &EngineRequest::Shutdown { include_ui: false }, deadline);
             assert_eq!(shut_down.unwrap(), EngineResponse::Shutdown);
             thread.join().unwrap();
-            assert!(matches!(imported.unwrap(), EngineResponse::UserDataImported(report) if report.context_bigrams.added == 1));
-            assert_eq!(exported.unwrap(), EngineResponse::Ack);
+            assert!(matches!(
+                imported.unwrap(),
+                EngineResponse::UserData(yivacy_ipc::engine::UserDataResponse::Imported(report))
+                    if report.context_bigrams.added == 1
+            ));
+            assert_eq!(
+                exported.unwrap(),
+                EngineResponse::UserData(yivacy_ipc::engine::UserDataResponse::Ack)
+            );
             let restored: serde_json::Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
             assert_eq!(restored["context_bigrams"], serde_json::json!([{
                 "previous_word": "a", "next_word": "b", "frequency": 2, "effective_frequency": 2.0
@@ -211,7 +214,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn iocp_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
+        fn pipe_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
             use std::sync::atomic::AtomicBool;
             use yivacy_ipc::engine::InputMode;
             use yivacy_engine::{LearningEvent, LearningSink};
@@ -242,30 +245,11 @@ macro_rules! yivacy_tests {
             let engine = yivacy_engine::Engine::with_dictionary(dict)
                 .with_learning_sink(Arc::new(DropSentinelSink(Arc::clone(&host_dropped))));
             let host = EngineHost::new(engine).with_key_mappings(mappings);
-            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvIocp.{}", std::process::id());
-            let mut core = ServerCore::new(
-                Duration::from_millis(
-                    yivacy_host::ServerParameters::DEFAULT.shutdown_ack_timeout_ms,
-                ),
-                host,
-            )
-            .unwrap();
+            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvPipe.{}", std::process::id());
             let server_thread = thread::spawn({
                 let pipe_name = pipe_name.clone();
                 move || {
-                    PipeReactor::run(
-                        ReactorConfig {
-                            pipe_name,
-                            first_instance: true,
-                            accept_retry: Duration::from_millis(20),
-                            first_frame_timeout: Some(Duration::from_secs(2)),
-                            inter_frame_timeout: Some(Duration::from_secs(2)),
-                            write_timeout: Duration::from_secs(2),
-                        },
-                        &mut core,
-                    )
-                    .unwrap();
-                    core.host.is_none()
+                    serve_on(host, pipe_name, yivacy_host::ServerParameters::DEFAULT).unwrap();
                 }
             });
 
@@ -366,13 +350,11 @@ macro_rules! yivacy_tests {
                 (0, EngineResponse::UiPush(UiPush::Shutdown))
             ));
             assert!(host_dropped.load(Ordering::SeqCst));
-            assert!(server_thread.join().unwrap());
+            server_thread.join().unwrap();
         }
 
         #[test]
         fn query_worker_coalesces_unstarted_work() {
-            use std::time::Instant;
-
             let dict = yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
                 yivacy_dict::DictionaryEntry::from_syllables("好", ["hao"], 1_000),
@@ -386,11 +368,9 @@ macro_rules! yivacy_tests {
                 state: Mutex::new(QueryWorkerState {
                     pending: None,
                     latest: None,
-                    completed: None,
                     shutdown: false,
                 }),
                 notify: Condvar::new(),
-                waker: OnceLock::new(),
             };
             let mut tokens = Vec::new();
             let mut last_work = None;
@@ -436,8 +416,9 @@ macro_rules! yivacy_tests {
             });
             assert!(rejected_tok.load(AtomicOrdering::Acquire));
 
-            // Spawned worker executes submitted work and delivers the result.
-            let worker = QueryWorker::spawn().unwrap();
+            // Spawned worker executes submitted work and delivers the result over mpsc.
+            let (tx, rx) = mpsc::channel();
+            let worker = QueryWorker::spawn(tx).unwrap();
             let final_tok = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let final_query = session
                 .prepare_candidate_query(Arc::clone(&final_tok))
@@ -447,13 +428,9 @@ macro_rules! yivacy_tests {
                 query_id: 7,
                 query: final_query,
             });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let completed = loop {
-                if let Some(item) = worker.take_completed() {
-                    break item;
-                }
-                assert!(Instant::now() < deadline, "query worker timed out");
-                thread::yield_now();
+            let completed = match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                ServerEvent::QueryDone(item) => item,
+                _ => panic!("expected ServerEvent::QueryDone"),
             };
             assert_eq!(completed.query_id, 7);
             let applied = session
@@ -461,7 +438,7 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(applied.snapshot.candidates[0].text, "你好");
-            assert!(worker.take_completed().is_none());
+            assert!(rx.try_recv().is_err());
             worker.shutdown();
         }
     };

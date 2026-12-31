@@ -1,6 +1,6 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
-use yivacy_rules::PinyinParameters;
+use yivacy_types::PinyinParameters;
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.

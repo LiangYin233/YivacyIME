@@ -22,7 +22,7 @@ pub use data_transaction::{
 };
 pub use installed_resources::InstalledResources;
 pub use yivacy_dict::importer::BuildManifest;
-pub use yivacy_rules::{
+pub use yivacy_types::{
     AbbreviationConfig, ExtensionConfig, FuzzyPinyinConfig, OpenCcProfile, RerankerParameters,
 };
 

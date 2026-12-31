@@ -9,7 +9,7 @@ async function verifyValidCommands() {
   }
 
   const updated = await invokeSettings("settings_update", {
-    change: { type: "learning", enabled: false },
+    change: { type: "engine", learning_enabled: false },
   });
   // `settings_update` omits resource lists unless rebuilt or octagram-changed; optional property access is required.
   if (updated) {
@@ -18,12 +18,15 @@ async function verifyValidCommands() {
     void _mustCheckOptional;
   }
 
-  const page = await invokeSettings("settings_get_user_dictionary_page", {
-    layer: "frequency",
-    offset: 0,
-    pageSize: 8,
-    sort: "frequency",
-    search: "",
+  const page = await invokeSettings("settings_user_data", {
+    request: {
+      op: "list_entries",
+      layer: "frequency",
+      offset: 0,
+      page_size: 8,
+      sort: "frequency",
+      search: "",
+    },
   });
   void page;
 }
@@ -39,14 +42,14 @@ async function verifyInvalidCommands() {
   // @ts-expect-error invalid SettingsChange discriminant
   await invokeSettings("settings_update", { change: { type: "invalid_change" } });
 
-  // @ts-expect-error wrong type for pageSize
-  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: "8", sort: "frequency", search: "" });
+  // @ts-expect-error wrong type for page_size
+  await invokeSettings("settings_user_data", { request: { op: "list_entries", layer: "frequency", offset: 0, page_size: "8", sort: "frequency", search: "" } });
 
   // @ts-expect-error unknown sort discriminant
-  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: 8, sort: "by_weight", search: "" });
+  await invokeSettings("settings_user_data", { request: { op: "list_entries", layer: "frequency", offset: 0, page_size: 8, sort: "by_weight", search: "" } });
 
   // @ts-expect-error missing required `search`
-  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: 8, sort: "frequency" });
+  await invokeSettings("settings_user_data", { request: { op: "list_entries", layer: "frequency", offset: 0, page_size: 8, sort: "frequency" } });
 }
 
 void verifyValidCommands;

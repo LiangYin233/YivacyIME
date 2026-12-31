@@ -37,11 +37,11 @@ export function CandidateOverridePanel({ page, pageIndex, loading, onPageChange 
     if (clearingEntry || clearing) return;
     await runClearEntry(async () => {
       const cleared = await invokeSettings(
-        "settings_clear_candidate_override",
-        { code, text },
+        "settings_user_data",
+        { request: { op: "clear_override", code, text } },
         (message) => showToast(message, "error"),
       );
-      if (!cleared) return;
+      if (cleared?.kind !== "ack") return;
       onPageChange(clampPageIndex(pageIndex, Math.max(0, totalCount - 1)), true);
       showToast("已解除");
     });
@@ -51,11 +51,11 @@ export function CandidateOverridePanel({ page, pageIndex, loading, onPageChange 
     if (clearing) return;
     await runClear(async () => {
       const cleared = await invokeSettings(
-        "settings_clear_all_candidate_overrides",
-        undefined,
+        "settings_user_data",
+        { request: { op: "clear_overrides" } },
         (message) => showToast(message, "error"),
       );
-      if (!cleared) return;
+      if (cleared?.kind !== "ack") return;
       onPageChange(0, true);
       setConfirmingClear(false);
       showToast("候选干预已清空");
@@ -107,7 +107,7 @@ export function CandidateOverridePanel({ page, pageIndex, loading, onPageChange 
                     candidate_menu_enabled: event.currentTarget.checked,
                   };
                   void update(
-                    { type: "candidate_ui", config: candidate_ui },
+                    { type: "ui", candidate_ui },
                     event.currentTarget.checked ? "候选操作菜单已启用" : "候选操作菜单已停用",
                   );
                 }}

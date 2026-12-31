@@ -8,8 +8,8 @@ use super::storage::{
     encode_reading, map_io, source_value,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use yivacy_rules::{MergeCounts, UserDataMergeReport};
 use yivacy_types::YivacyError;
+use yivacy_types::{MergeCounts, UserDataMergeReport};
 
 fn record_update(counts: &mut MergeCounts, changed: bool) {
     if changed {

@@ -129,20 +129,10 @@ mod wakeup {
     use super::{SettingsWakeTarget, show_settings_target};
     use std::time::{Duration, Instant};
     use tauri::AppHandle;
-    use windows::Win32::Foundation::{
-        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
-        GWLP_USERDATA, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
-        RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-        WM_NCDESTROY, WNDCLASSW,
-    };
-    use windows::core::PCWSTR;
+    use yivacy_winpipe::message_window::MessageWindow;
+    pub(super) use yivacy_winpipe::message_window::find_message_window;
 
     const CLASS_NAME: &str = "YivacyUiWakeV1";
-    const WM_UI_SIGNAL: u32 = WM_APP + 1;
-    const CANDIDATE_CLASS: &str = "YivacyCandidateWake";
     const WAKE_TARGET_SETTINGS: usize = 0;
     const WAKE_TARGET_GUIDE: usize = 1;
     const POLL_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -158,150 +148,33 @@ mod wakeup {
     #[derive(Debug, PartialEq)]
     pub(super) enum Signal {
         Open(SettingsWakeTarget),
-        Reload,
         Stop,
     }
 
-    pub(super) const RELOAD: usize = 2;
-    pub(super) const STOP: usize = 3;
+    pub(super) const STOP: usize = 2;
 
     fn decode_signal(raw: usize) -> Option<Signal> {
         match raw {
             WAKE_TARGET_SETTINGS => Some(Signal::Open(SettingsWakeTarget::Settings)),
             WAKE_TARGET_GUIDE => Some(Signal::Open(SettingsWakeTarget::Guide)),
-            RELOAD => Some(Signal::Reload),
             STOP => Some(Signal::Stop),
             _ => None,
         }
     }
 
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(Some(0)).collect()
-    }
-
-    struct WakeupState(Box<dyn Fn(Signal)>);
-
-    /// Message-only window owned by the Tauri main thread.
-    pub(crate) struct MessageWindow {
-        window_raw: isize,
-    }
-
-    impl MessageWindow {
-        pub(super) fn create_with_class(
-            class_name: &str,
-            callback: impl Fn(Signal) + 'static,
-        ) -> Option<Self> {
-            let class_wide = wide(class_name);
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(window_proc),
-                lpszClassName: PCWSTR(class_wide.as_ptr()),
-                ..Default::default()
-            };
-            // SAFETY: `class_wide` is NUL-terminated for `RegisterClassW`.
-            let registered = unsafe { RegisterClassW(&class) };
-            if registered == 0 && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
-                return None;
+    pub(super) fn create_signal_window(
+        class_name: &str,
+        callback: impl Fn(Signal) + 'static,
+    ) -> Option<MessageWindow> {
+        MessageWindow::create(class_name, move |raw| {
+            if let Some(signal) = decode_signal(raw) {
+                callback(signal);
             }
-            let state = Box::into_raw(Box::new(WakeupState(Box::new(callback))));
-            // SAFETY: creating a message-only window on the current thread with no external pointers.
-            let Ok(window) = (unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    PCWSTR(class_wide.as_ptr()),
-                    PCWSTR::null(),
-                    WINDOW_STYLE(0),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(HWND_MESSAGE),
-                    None,
-                    None,
-                    None,
-                )
-            }) else {
-                // SAFETY: `state` was just allocated and ownership did not transfer.
-                unsafe { drop(Box::from_raw(state)) };
-                return None;
-            };
-            // SAFETY: `window` was just created on this thread and `state` stays valid until `WM_NCDESTROY`.
-            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state as isize) };
-            if unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } != state as isize {
-                // SAFETY: rollback after failed user-data write; `WM_NCDESTROY` will see 0 in `GWLP_USERDATA`.
-                unsafe {
-                    let _ = DestroyWindow(window);
-                    drop(Box::from_raw(state));
-                }
-                return None;
-            }
-            Some(Self {
-                window_raw: window.0 as isize,
-            })
-        }
-
-        #[cfg(test)]
-        pub(super) fn hwnd_raw(&self) -> isize {
-            self.window_raw
-        }
-    }
-
-    impl Drop for MessageWindow {
-        fn drop(&mut self) {
-            if self.window_raw == 0 {
-                return;
-            }
-            let hwnd = HWND(self.window_raw as *mut std::ffi::c_void);
-            // SAFETY: `PostMessageW(WM_CLOSE)` is thread-safe and lets the creating thread destroy the window.
-            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        }
-    }
-
-    unsafe extern "system" fn window_proc(
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if message == WM_UI_SIGNAL {
-                let Some(signal) = decode_signal(wparam.0) else {
-                    return LRESULT(0);
-                };
-                // SAFETY: reading the `WakeupState` pointer installed on this thread before `WM_NCDESTROY`.
-                let state =
-                    unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WakeupState;
-                if let Some(state) = unsafe { state.as_ref() } {
-                    (state.0)(signal);
-                }
-                return LRESULT(0);
-            }
-            if message == WM_NCDESTROY {
-                // SAFETY: clear user-data slot first and reclaim the `Box<WakeupState>` once on teardown.
-                let state = unsafe {
-                    let ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut WakeupState;
-                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-                    ptr
-                };
-                if !state.is_null() {
-                    // SAFETY: `state` was created with `Box::into_raw` when creating this window.
-                    unsafe { drop(Box::from_raw(state)) };
-                }
-            }
-            // SAFETY: forwarding unhandled messages to `DefWindowProcW` for this window.
-            unsafe { DefWindowProcW(window, message, wparam, lparam) }
-        }));
-        match result {
-            Ok(value) => value,
-            Err(_) => {
-                log::error!("panic in settings window message handler");
-                // SAFETY: default fallback return after catching an unwind.
-                unsafe { DefWindowProcW(window, message, wparam, lparam) }
-            }
-        }
+        })
     }
 
     pub(super) fn install(app: AppHandle) -> Option<MessageWindow> {
-        MessageWindow::create_with_class(CLASS_NAME, move |signal| match signal {
+        create_signal_window(CLASS_NAME, move |signal| match signal {
             Signal::Open(target) => {
                 if let Err(error) = show_settings_target(&app, target) {
                     log::debug!(
@@ -311,54 +184,14 @@ mod wakeup {
                 }
             }
             Signal::Stop => app.exit(0),
-            Signal::Reload => {}
         })
-    }
-
-    pub(super) fn candidate(callback: impl Fn() + 'static) -> Option<MessageWindow> {
-        MessageWindow::create_with_class(CANDIDATE_CLASS, move |signal| {
-            if signal == Signal::Reload {
-                callback();
-            }
-        })
-    }
-
-    pub(super) fn find(class_name: &str) -> Option<(HWND, u32)> {
-        let class = wide(class_name);
-        // SAFETY: class is NUL-terminated and lives through the lookup.
-        let hwnd = unsafe {
-            FindWindowExW(
-                Some(HWND_MESSAGE),
-                None,
-                PCWSTR(class.as_ptr()),
-                PCWSTR::null(),
-            )
-        }
-        .ok()?;
-        let mut pid = 0;
-        // SAFETY: pid points to writable storage.
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        Some((hwnd, pid))
-    }
-
-    pub(super) fn post(hwnd: HWND, value: usize) -> bool {
-        // SAFETY: the message contains an integer only, with no borrowed data.
-        unsafe { PostMessageW(Some(hwnd), WM_UI_SIGNAL, WPARAM(value), LPARAM(0)) }.is_ok()
-    }
-
-    pub(super) fn reload() {
-        if let Some((hwnd, _)) = find(CANDIDATE_CLASS)
-            && !post(hwnd, RELOAD)
-        {
-            log::warn!("failed to notify candidate window of changed preferences");
-        }
     }
 
     pub(crate) fn stop_settings(pid: u32) {
-        if let Some((hwnd, owner)) = find(CLASS_NAME)
-            && owner == pid
+        if let Some(poster) = find_message_window(CLASS_NAME)
+            && poster.process_id() == pid
         {
-            post(hwnd, STOP);
+            poster.post(STOP);
         }
     }
 
@@ -369,10 +202,9 @@ mod wakeup {
     ) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some((hwnd, pid)) = find(class_name) {
-                // SAFETY: pid identifies the owner of the settings window.
-                let _ = unsafe { AllowSetForegroundWindow(pid) };
-                if post(hwnd, encode_target(target)) {
+            if let Some(poster) = find_message_window(class_name) {
+                poster.allow_set_foreground();
+                if poster.post(encode_target(target)) {
                     return true;
                 }
             }
@@ -389,7 +221,9 @@ mod wakeup {
 }
 
 #[cfg(windows)]
-pub(crate) use wakeup::{MessageWindow, stop_settings};
+pub(crate) use wakeup::stop_settings;
+#[cfg(windows)]
+pub(crate) use yivacy_winpipe::message_window::MessageWindow;
 
 #[cfg(not(windows))]
 pub(crate) struct MessageWindow;
@@ -428,22 +262,25 @@ pub(crate) fn launch_settings(argument: &str) {
 
 pub(crate) fn notify_preferences_changed() {
     #[cfg(windows)]
-    wakeup::reload();
+    {
+        let result = crate::engine_client::exchange_ack(
+            &yivacy_ipc::engine::EngineRequest::ReloadUiPreferences,
+            crate::engine_client::DEFAULT_EXCHANGE_TIMEOUT,
+            "reload_ui_preferences",
+        );
+        if let Err(error) = result
+            && !crate::engine_client::is_engine_offline(&error)
+        {
+            log::warn!(
+                "failed to relay preference reload over engine pipe code={}",
+                error.code
+            );
+        }
+    }
 }
 
 #[cfg(windows)]
-pub(crate) fn install_candidate_wakeup(app: &AppHandle) -> Result<(), &'static str> {
-    let handle = app.clone();
-    let window = wakeup::candidate(move || reload_preferences(&handle))
-        .ok_or("failed to create candidate message window")?;
-    app.manage(window);
-    // Read after registration so a save during startup cannot be missed.
-    reload_preferences(app);
-    Ok(())
-}
-
-#[cfg(windows)]
-fn reload_preferences(app: &AppHandle) {
+pub(crate) fn reload_preferences(app: &AppHandle) {
     let cache = app.state::<crate::settings::UiPreferencesCache>();
     let Some(next) = cache.reload() else {
         return;

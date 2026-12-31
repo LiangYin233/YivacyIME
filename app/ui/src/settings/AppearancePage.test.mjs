@@ -17,9 +17,13 @@ test("AppearancePage previews edits, saves palettes, and locks custom colors", a
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_update") {
         const { change } = args;
-        state = change.type === "candidate_tags"
-          ? { ...state, candidate_tags: change.candidate_tags }
-          : { ...state, candidate_ui: change.config };
+        state = change.type === "ui"
+          ? {
+            ...state,
+            ...(change.candidate_tags ? { candidate_tags: change.candidate_tags } : {}),
+            ...(change.candidate_ui ? { candidate_ui: change.candidate_ui } : {}),
+          }
+          : state;
         return structuredClone(state);
       }
       return undefined;
@@ -64,7 +68,7 @@ test("AppearancePage previews edits, saves palettes, and locks custom colors", a
       assert.equal(first.container.querySelector(".appearance-save-status")?.textContent, "有未保存的更改");
 
       await clickElement(first.container.querySelector("#candidate-tag-onnx"));
-      const tagUpdate = dom.bridge.invokeCalls.find((call) => call.args?.change?.type === "candidate_tags");
+      const tagUpdate = dom.bridge.invokeCalls.find((call) => call.args?.change?.type === "ui" && call.args?.change?.candidate_tags);
       assert.deepEqual(tagUpdate?.args.change.candidate_tags, {
         gram: true,
         user: true,
@@ -84,10 +88,10 @@ test("AppearancePage previews edits, saves palettes, and locks custom colors", a
 
       await clickElement(saveButton());
       const blueTheme = CANDIDATE_THEMES.find((theme) => theme.id === "blue");
-      const update = dom.bridge.invokeCalls.find((call) => call.args?.change?.type === "candidate_ui");
+      const update = dom.bridge.invokeCalls.find((call) => call.args?.change?.type === "ui" && call.args?.change?.candidate_ui);
       assert.deepEqual(update?.args.change, {
-        type: "candidate_ui",
-        config: {
+        type: "ui",
+        candidate_ui: {
           ...state.candidate_ui,
           layout: "vertical",
           colors: blueTheme.colors,

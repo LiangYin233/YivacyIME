@@ -98,7 +98,7 @@ export function OverviewPage() {
   const saveExtensions = (
     patch: Partial<typeof settings.extensions>,
     message: string,
-  ) => saveInputPreference({ type: "extensions", extensions: { ...settings.extensions, ...patch } }, message);
+  ) => saveInputPreference({ type: "runtime", extensions: { ...settings.extensions, ...patch } }, message);
 
   return (
     <div className="page-stack overview-primary">
@@ -115,7 +115,7 @@ export function OverviewPage() {
               disabled={savingInputPreference}
               onChange={(id, enabled) => {
                 const keys = withToggled(TOGGLE_SHORTCUTS, settings.toggle_input_shortcuts, id, enabled);
-                void saveInputPreference({ type: "toggle_shortcuts", keys }, "切换快捷键已保存");
+                void saveInputPreference({ type: "runtime", toggle_shortcuts: keys }, "切换快捷键已保存");
               }}
             />
           </div>
@@ -127,7 +127,7 @@ export function OverviewPage() {
               ariaSuffix="翻页"
               value={settings.paging_shortcuts}
               disabled={savingInputPreference}
-              onChange={(id, enabled) => void saveInputPreference({ type: "paging_shortcut", id, enabled }, "翻页快捷键已保存")}
+              onChange={(id, enabled) => void saveInputPreference({ type: "runtime", paging_shortcut: { id, enabled } }, "翻页快捷键已保存")}
             />
           </div>
           <ToggleLine
@@ -136,7 +136,7 @@ export function OverviewPage() {
             hint="中文输入时自动补齐括号、引号和书名号，光标停在中间"
             checked={settings.paired_symbols}
             disabled={savingInputPreference}
-            onChange={(enabled) => void saveInputPreference({ type: "paired_symbols", enabled }, "符号成对输入设置已保存")}
+            onChange={(enabled) => void saveInputPreference({ type: "runtime", paired_symbols: enabled }, "符号成对输入设置已保存")}
           />
         </div>
       </section>
@@ -150,7 +150,7 @@ export function OverviewPage() {
             hint="例如 nh → 你好"
             checked={settings.first_letter_abbreviation}
             disabled={savingInputPreference}
-            onChange={(enabled) => void saveInputPreference({ type: "abbreviation", id: "first_letter", enabled }, "简拼设置已保存")}
+            onChange={(enabled) => void saveInputPreference({ type: "engine", abbreviation: { id: "first_letter", enabled } }, "简拼设置已保存")}
           />
           <ToggleLine
             id="retroflex-abbreviation"
@@ -158,7 +158,7 @@ export function OverviewPage() {
             hint="使用双字母声母简拼；末尾拼音补全始终保留"
             checked={settings.retroflex_abbreviation}
             disabled={savingInputPreference}
-            onChange={(enabled) => void saveInputPreference({ type: "abbreviation", id: "retroflex", enabled }, "简拼设置已保存")}
+            onChange={(enabled) => void saveInputPreference({ type: "engine", abbreviation: { id: "retroflex", enabled } }, "简拼设置已保存")}
           />
           <div className="setting-disclosure">
             <button
@@ -184,7 +184,7 @@ export function OverviewPage() {
                 disabled={savingInputPreference}
                 onChange={(id, enabled) => {
                   const fuzzy_pinyin = { ...settings.fuzzy_pinyin, [id]: enabled };
-                  void saveInputPreference({ type: "fuzzy_pinyin", fuzzy_pinyin }, "模糊音设置已保存");
+                  void saveInputPreference({ type: "engine", fuzzy_pinyin }, "模糊音设置已保存");
                 }}
               />
             </div>
@@ -200,7 +200,7 @@ export function OverviewPage() {
             label="个性化学习"
             checked={settings.learning_enabled}
             disabled={savingInputPreference}
-            onChange={(enabled) => void saveInputPreference({ type: "learning", enabled }, enabled ? "个性化学习已开启" : "个性化学习已关闭")}
+            onChange={(enabled) => void saveInputPreference({ type: "engine", learning_enabled: enabled }, enabled ? "个性化学习已开启" : "个性化学习已关闭")}
           />
           <ToggleLine
             id="emoji-enabled"

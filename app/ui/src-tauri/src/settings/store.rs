@@ -92,36 +92,77 @@ impl SettingsStateStore {
     pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
         use SettingsChange::*;
         match change {
-            CandidateUi { config } => self.update_ui_preferences(|preferences| {
-                preferences.candidate_ui = *config;
-            }),
-            Learning { enabled } => self.update_engine_parameters(|engine| {
-                engine.learning.enabled = enabled;
-                Ok(())
-            }),
-            Extensions { extensions } => self.update_runtime_config(|config| {
-                config.extensions = extensions;
-                Ok(())
-            }),
-            CandidateTags { candidate_tags } => self.update_ui_preferences(|preferences| {
-                preferences.candidate_tags = candidate_tags;
-            }),
-            LogLevel { level } => self.update_runtime_config(|config| {
-                if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
-                    return Err(UiError::new("invalid_log_level"));
+            Ui(patch) => self.update_ui_preferences(|preferences| {
+                if let Some(config) = patch.candidate_ui {
+                    preferences.candidate_ui = *config;
                 }
-                config.log_level = level;
+                if let Some(tags) = patch.candidate_tags {
+                    preferences.candidate_tags = tags;
+                }
+            }),
+            Runtime(patch) => self.update_runtime_config(|config| {
+                if let Some(extensions) = patch.extensions {
+                    config.extensions = extensions;
+                }
+                if let Some(level) = patch.log_level {
+                    if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
+                        return Err(UiError::new("invalid_log_level"));
+                    }
+                    config.log_level = level;
+                }
+                if let Some(keys) = patch.toggle_shortcuts {
+                    config.toggle_input_shortcuts = ToggleModifier::ALL
+                        .into_iter()
+                        .filter(|preset| keys.contains(preset))
+                        .flat_map(ToggleModifier::keys)
+                        .collect();
+                }
+                if let Some(enabled) = patch.paired_symbols {
+                    config.paired_symbols = enabled;
+                }
+                if let Some(toggle) = patch.paging_shortcut {
+                    config.paging_shortcuts = [
+                        PagingShortcut::PageUpDown,
+                        PagingShortcut::MinusEquals,
+                        PagingShortcut::Brackets,
+                    ]
+                    .into_iter()
+                    .filter(|preset| {
+                        if *preset == toggle.id {
+                            toggle.enabled
+                        } else {
+                            config.paging_shortcuts.contains(preset)
+                        }
+                    })
+                    .collect();
+                }
                 Ok(())
             }),
-            ToggleShortcuts { keys } => self.set_toggle_shortcuts(keys),
-            PairedSymbols { enabled } => self.update_runtime_config(|config| {
-                config.paired_symbols = enabled;
-                Ok(())
-            }),
-            PagingShortcut { id, enabled } => self.set_paging_shortcut(id, enabled),
-            Abbreviation { id, enabled } => self.set_abbreviation(id, enabled),
-            FuzzyPinyin { fuzzy_pinyin } => self.update_engine_parameters(|engine| {
-                engine.pinyin.fuzzy = fuzzy_pinyin;
+            Engine(patch) => self.update_engine_parameters(|engine| {
+                if let Some(enabled) = patch.learning_enabled {
+                    engine.learning.enabled = enabled;
+                }
+                if let Some(enabled) = patch.octagram_context_enabled {
+                    engine.octagram.context_enabled = enabled;
+                }
+                if let Some(enabled) = patch.reranker_enabled {
+                    engine.reranker.enabled = enabled;
+                }
+                if let Some(enabled) = patch.reranker_context_enabled {
+                    engine.reranker.context_enabled = enabled;
+                }
+                if let Some(toggle) = patch.abbreviation {
+                    let (mut first, mut retroflex) =
+                        abbreviations::selection(&engine.pinyin.abbreviations);
+                    match toggle.id {
+                        AbbreviationPreset::FirstLetter => first = toggle.enabled,
+                        AbbreviationPreset::Retroflex => retroflex = toggle.enabled,
+                    }
+                    abbreviations::apply(&mut engine.pinyin.abbreviations, first, retroflex);
+                }
+                if let Some(fuzzy_pinyin) = patch.fuzzy_pinyin {
+                    engine.pinyin.fuzzy = fuzzy_pinyin;
+                }
                 Ok(())
             }),
             ImportDictionary { paths } => dictionaries::import_dictionary_from_paths(
@@ -140,18 +181,6 @@ impl SettingsStateStore {
             OctagramModelEnabled { enabled } => {
                 octagram::set_octagram_model_enabled(self.root(), enabled)
             }
-            OctagramContext { enabled } => self.update_engine_parameters(|engine| {
-                engine.octagram.context_enabled = enabled;
-                Ok(())
-            }),
-            Reranker { enabled } => self.update_engine_parameters(|engine| {
-                engine.reranker.enabled = enabled;
-                Ok(())
-            }),
-            RerankerContext { enabled } => self.update_engine_parameters(|engine| {
-                engine.reranker.context_enabled = enabled;
-                Ok(())
-            }),
         }
     }
 
@@ -234,57 +263,6 @@ impl SettingsStateStore {
                 preferences,
                 false,
             ))
-        })
-    }
-
-    fn set_toggle_shortcuts(&self, keys: Vec<ToggleModifier>) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            config.toggle_input_shortcuts = ToggleModifier::ALL
-                .into_iter()
-                .filter(|preset| keys.contains(preset))
-                .flat_map(ToggleModifier::keys)
-                .collect();
-            Ok(())
-        })
-    }
-
-    fn set_paging_shortcut(
-        &self,
-        id: PagingShortcut,
-        enabled: bool,
-    ) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            config.paging_shortcuts = [
-                PagingShortcut::PageUpDown,
-                PagingShortcut::MinusEquals,
-                PagingShortcut::Brackets,
-            ]
-            .into_iter()
-            .filter(|preset| {
-                if *preset == id {
-                    enabled
-                } else {
-                    config.paging_shortcuts.contains(preset)
-                }
-            })
-            .collect();
-            Ok(())
-        })
-    }
-
-    fn set_abbreviation(
-        &self,
-        id: AbbreviationPreset,
-        enabled: bool,
-    ) -> Result<SettingsState, UiError> {
-        self.update_engine_parameters(|engine| {
-            let (mut first, mut retroflex) = abbreviations::selection(&engine.pinyin.abbreviations);
-            match id {
-                AbbreviationPreset::FirstLetter => first = enabled,
-                AbbreviationPreset::Retroflex => retroflex = enabled,
-            }
-            abbreviations::apply(&mut engine.pinyin.abbreviations, first, retroflex);
-            Ok(())
         })
     }
 }

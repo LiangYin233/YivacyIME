@@ -1,8 +1,8 @@
 //! Default physical-key mappings and shortcut presets for runtime configuration.
 
 use serde::{Deserialize, Serialize};
-use yivacy_keys::key_codes::*;
-use yivacy_keys::{CandidateNav, InputMode, KeyMapping, KeyModifiers, KeyOutput, KeyPattern};
+use yivacy_ipc::key_codes::*;
+use yivacy_ipc::keys::{CandidateNav, InputMode, KeyMapping, KeyModifiers, KeyOutput, KeyPattern};
 
 /// Preset keys that toggle Chinese/English input mode on tap.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

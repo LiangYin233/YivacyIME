@@ -5,12 +5,13 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_lm::{OCTAGRAM_CONTEXT_CHARS, OctagramModel, PreparedOctagramContext};
-use yivacy_types::{ContextScoreSnapshot, LearningToken};
+use yivacy_types::LearningToken;
+use yivacy_user::UserOverlay;
 
 #[derive(Debug)]
 pub(crate) struct HistorySnapshot {
     pub(crate) tokens: Arc<[String]>,
-    window_cache: OnceLock<(Option<usize>, u64)>,
+    window_cache: OnceLock<(usize, u64)>,
 }
 
 impl HistorySnapshot {
@@ -39,7 +40,7 @@ impl HistorySnapshot {
         }
     }
 
-    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (Option<usize>, u64) {
+    fn window_and_hash(&self, model: &UserOverlay) -> (usize, u64) {
         *self.window_cache.get_or_init(|| {
             let window = model.context_history_window(&self.tokens);
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -48,7 +49,7 @@ impl HistorySnapshot {
         })
     }
 
-    pub(crate) fn rank_key(&self, model: &dyn ContextScoreSnapshot) -> HistoryRankKey {
+    pub(crate) fn rank_key(&self, model: &UserOverlay) -> HistoryRankKey {
         let (window, hash) = self.window_and_hash(model);
         HistoryRankKey {
             tokens: Arc::clone(&self.tokens),
@@ -62,7 +63,7 @@ impl HistorySnapshot {
 #[derive(Clone, Debug)]
 pub(crate) struct HistoryRankKey {
     pub(crate) tokens: Arc<[String]>,
-    pub(crate) window: Option<usize>,
+    pub(crate) window: usize,
     pub(crate) hash: u64,
 }
 
@@ -88,8 +89,8 @@ impl PartialEq for HistoryRankKey {
 
 impl Eq for HistoryRankKey {}
 
-fn history_suffix(tokens: &[String], window: Option<usize>) -> &[String] {
-    let start = window.map_or(0, |window| tokens.len().saturating_sub(window));
+fn history_suffix(tokens: &[String], window: usize) -> &[String] {
+    let start = tokens.len().saturating_sub(window);
     &tokens[start..]
 }
 
@@ -187,7 +188,7 @@ pub(crate) struct BeamScoringContext<'a> {
     pub(crate) octagram: Option<&'a OctagramModel>,
     pub(crate) initial_context: &'a [LearningToken],
     pub(crate) octagram_context: &'a str,
-    pub(crate) user_context: Option<&'a dyn ContextScoreSnapshot>,
+    pub(crate) user_context: Option<&'a UserOverlay>,
     pub(crate) user_context_word: Option<&'a str>,
 }
 

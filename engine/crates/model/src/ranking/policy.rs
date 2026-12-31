@@ -12,7 +12,8 @@ use crate::defaults::display::{
 };
 use crate::entry::RankedEntry;
 use crate::policy::{QueryShape, Spelling};
-use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken};
+use yivacy_types::{Candidate, CandidateSource, LearningToken};
+use yivacy_user::UserOverlay;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CandidateRole {
@@ -129,14 +130,14 @@ fn take_at<T>(items: &mut Vec<T>, indices: &[usize]) -> Vec<T> {
     taken
 }
 
-fn has_entry_learning_preference(model: &dyn ContextScoreSnapshot, code: &str, text: &str) -> bool {
+fn has_entry_learning_preference(model: &UserOverlay, code: &str, text: &str) -> bool {
     model.phrase_bonus_q16(code, text) > 0 || model.is_permanent_phrase(code, text)
 }
 
 pub(super) fn candidate_has_learning_preference(
     candidate: &Candidate,
     token_path: Option<&[LearningToken]>,
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context: Option<&UserOverlay>,
 ) -> bool {
     let Some(model) = user_context else {
         return false;

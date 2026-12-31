@@ -472,8 +472,9 @@
       "channel": "engine",
       "direction": "UI -> server",
       "message": {
-        "kind": "user_dictionary_page",
+        "kind": "user_data",
         "payload": {
+          "op": "list_entries",
           "layer": "permanent",
           "offset": 0,
           "page_size": 8
@@ -485,16 +486,19 @@
       "channel": "engine",
       "direction": "server -> UI",
       "message": {
-        "kind": "user_dictionary_page",
+        "kind": "user_data",
         "payload": {
-          "total_count": 1,
-          "entries": [
-            {
-              "code": "nihao",
-              "text": "你好",
-              "frequency": null
-            }
-          ]
+          "kind": "entries",
+          "data": {
+            "total_count": 1,
+            "entries": [
+              {
+                "code": "nihao",
+                "text": "你好",
+                "frequency": null
+              }
+            ]
+          }
         }
       }
     },
@@ -503,8 +507,9 @@
       "channel": "engine",
       "direction": "UI -> server",
       "message": {
-        "kind": "user_dictionary_delete",
+        "kind": "user_data",
         "payload": {
+          "op": "delete_entry",
           "layer": "permanent",
           "code": "nihao",
           "text": "你好"
@@ -516,8 +521,9 @@
       "channel": "engine",
       "direction": "UI -> server",
       "message": {
-        "kind": "user_dictionary_clear",
+        "kind": "user_data",
         "payload": {
+          "op": "clear",
           "scope": "all"
         }
       }
@@ -527,8 +533,9 @@
       "channel": "engine",
       "direction": "UI -> server",
       "message": {
-        "kind": "user_data_export",
+        "kind": "user_data",
         "payload": {
+          "op": "export_data",
           "path": "C:\\Users\\example\\yivacy-user-data.json"
         }
       }

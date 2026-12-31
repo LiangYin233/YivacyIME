@@ -1,8 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    DEFAULT_EXCHANGE_TIMEOUT, USER_DATA_IMPORT_TIMEOUT, exchange, exchange_ack,
-    optional_engine_result, query_engine_status,
+    DEFAULT_EXCHANGE_TIMEOUT, USER_DATA_IMPORT_TIMEOUT, exchange, optional_engine_result,
+    query_engine_status,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -11,10 +11,7 @@ use serde::Deserialize;
 use std::process::Command;
 use tauri::State;
 use yivacy_ipc::engine::{
-    CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
-    UserContextBigramPageResponse, UserDataMergeReport, UserDictionaryClearScope,
-    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse, UserDictionarySort,
+    EngineRequest, EngineResponse, EngineStatus, UserDataRequest, UserDataResponse,
 };
 
 #[tauri::command]
@@ -86,31 +83,65 @@ fn restore_config_with_actions(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_get_user_dictionary_page(
-    layer: UserDictionaryLayer,
-    offset: u64,
-    page_size: u8,
-    sort: UserDictionarySort,
-    search: String,
-) -> Result<Option<UserDictionaryPageResponse>, UiError> {
-    optional_engine("user_dictionary_page_task_failed", move || {
+pub(crate) async fn settings_user_data(
+    request: UserDataRequest,
+) -> Result<Option<UserDataResponse>, UiError> {
+    let is_query = matches!(
+        request,
+        UserDataRequest::ListEntries { .. }
+            | UserDataRequest::ListBigrams { .. }
+            | UserDataRequest::ListOverrides { .. }
+    );
+    let timeout = if matches!(request, UserDataRequest::ImportData { .. }) {
+        USER_DATA_IMPORT_TIMEOUT
+    } else {
+        DEFAULT_EXCHANGE_TIMEOUT
+    };
+    let (task_error, prefix) = match &request {
+        UserDataRequest::ListEntries { .. } => {
+            ("user_dictionary_page_task_failed", "user_dictionary")
+        }
+        UserDataRequest::DeleteEntry { .. } => {
+            ("user_dictionary_delete_task_failed", "user_dictionary")
+        }
+        UserDataRequest::Clear { .. } => ("user_dictionary_clear_task_failed", "user_dictionary"),
+        UserDataRequest::ListBigrams { .. } => (
+            "user_context_bigram_page_task_failed",
+            "user_context_bigram",
+        ),
+        UserDataRequest::DeleteBigram { .. } => (
+            "user_context_bigram_delete_task_failed",
+            "user_context_bigram",
+        ),
+        UserDataRequest::ListOverrides { .. } => {
+            ("candidate_override_page_task_failed", "candidate_override")
+        }
+        UserDataRequest::ClearOverride { .. } => {
+            ("candidate_override_clear_task_failed", "candidate_override")
+        }
+        UserDataRequest::ClearOverrides => (
+            "candidate_override_clear_all_task_failed",
+            "candidate_override",
+        ),
+        UserDataRequest::ExportData { .. } => ("user_data_export_task_failed", "user_dictionary"),
+        UserDataRequest::ImportData { .. } => ("user_data_import_task_failed", "user_data_import"),
+    };
+    let send = move || {
         exchange(
-            &EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
-                layer,
-                offset,
-                page_size,
-                sort,
-                search,
-            }),
-            DEFAULT_EXCHANGE_TIMEOUT,
-            "user_dictionary",
+            &EngineRequest::UserData(request),
+            timeout,
+            prefix,
             |response| match response {
-                EngineResponse::UserDictionaryPage(page) => Some(page),
+                EngineResponse::UserData(payload) => Some(payload),
                 _ => None,
             },
         )
-    })
-    .await
+    };
+    if is_query {
+        optional_engine(task_error, send).await
+    } else {
+        super::run_blocking(task_error, send).await?.map(Some)
+    }
 }
 
 #[tauri::command]
@@ -147,10 +178,7 @@ pub(crate) async fn settings_update(
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
     super::run_blocking("settings_update_task_failed", move || {
-        let preferences_changed = matches!(
-            change,
-            SettingsChange::CandidateUi { .. } | SettingsChange::CandidateTags { .. }
-        );
+        let preferences_changed = matches!(change, SettingsChange::Ui(_));
         let next = settings.apply(change)?;
         if preferences_changed {
             crate::application::notify_preferences_changed();
@@ -163,86 +191,6 @@ pub(crate) async fn settings_update(
 #[tauri::command]
 pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
     super::run_blocking("engine_restart_task_failed", restart_engine).await?
-}
-
-async fn send_user_request(
-    request: EngineRequest,
-    task_error: &'static str,
-    prefix: &'static str,
-) -> Result<bool, UiError> {
-    super::run_blocking(task_error, move || {
-        exchange_ack(&request, DEFAULT_EXCHANGE_TIMEOUT, prefix)
-    })
-    .await??;
-    Ok(true)
-}
-
-#[tauri::command]
-pub(crate) async fn settings_delete_user_entry(
-    layer: UserDictionaryLayer,
-    code: String,
-    text: String,
-) -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
-        "user_dictionary_delete_task_failed",
-        "user_dictionary",
-    )
-    .await
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub(crate) async fn settings_clear_user_dictionary(
-    scope: UserDictionaryClearScope,
-) -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::UserDictionaryClear { scope },
-        "user_dictionary_clear_task_failed",
-        "user_dictionary",
-    )
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn settings_get_candidate_override_page(
-    offset: u64,
-    page_size: u8,
-) -> Result<Option<CandidateOverridePageResponse>, UiError> {
-    optional_engine("candidate_override_page_task_failed", move || {
-        exchange(
-            &EngineRequest::CandidateOverridePage { offset, page_size },
-            DEFAULT_EXCHANGE_TIMEOUT,
-            "candidate_override",
-            |response| match response {
-                EngineResponse::CandidateOverridePage(page) => Some(page),
-                _ => None,
-            },
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn settings_clear_candidate_override(
-    code: String,
-    text: String,
-) -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::CandidateOverrideClear { code, text },
-        "candidate_override_clear_task_failed",
-        "candidate_override",
-    )
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn settings_clear_all_candidate_overrides() -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::CandidateOverrideClearAll,
-        "candidate_override_clear_all_task_failed",
-        "candidate_override",
-    )
-    .await
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -309,76 +257,6 @@ pub(crate) async fn settings_open_guide_link(link: GuideExternalLink) -> Result<
         open_external_url(url)
     })
     .await?
-}
-
-#[tauri::command]
-pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::UserDataExport { path },
-        "user_data_export_task_failed",
-        "user_dictionary",
-    )
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn settings_import_user_data(
-    path: String,
-) -> Result<UserDataMergeReport, UiError> {
-    super::run_blocking("user_data_import_task_failed", move || {
-        exchange(
-            &EngineRequest::UserDataImport { path },
-            USER_DATA_IMPORT_TIMEOUT,
-            "user_data_import",
-            |response| match response {
-                EngineResponse::UserDataImported(report) => Some(report),
-                _ => None,
-            },
-        )
-    })
-    .await?
-}
-
-#[tauri::command]
-pub(crate) async fn settings_get_user_context_bigram_page(
-    offset: u64,
-    page_size: u8,
-    sort: UserDictionarySort,
-    search: String,
-) -> Result<Option<UserContextBigramPageResponse>, UiError> {
-    optional_engine("user_context_bigram_page_task_failed", move || {
-        exchange(
-            &EngineRequest::UserContextBigramPage {
-                offset,
-                page_size,
-                sort,
-                search,
-            },
-            DEFAULT_EXCHANGE_TIMEOUT,
-            "user_context_bigram",
-            |response| match response {
-                EngineResponse::UserContextBigramPage(page) => Some(page),
-                _ => None,
-            },
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn settings_delete_user_context_bigram(
-    previous_word: String,
-    next_word: String,
-) -> Result<bool, UiError> {
-    send_user_request(
-        EngineRequest::UserContextBigramDelete {
-            previous_word,
-            next_word,
-        },
-        "user_context_bigram_delete_task_failed",
-        "user_context_bigram",
-    )
-    .await
 }
 
 #[cfg(test)]

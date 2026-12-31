@@ -4,7 +4,7 @@ macro_rules! yivacy_tests {
         use crate::tests::make_dict;
         use std::sync::Arc;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_rules::EngineParameters;
+        use yivacy_types::EngineParameters;
 
         #[test]
         fn edge_budget_pruning_enforces_full_spelling_and_mixed_route_limits() {

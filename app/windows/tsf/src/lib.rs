@@ -10,10 +10,6 @@
 
 /// NUL-terminated UTF-16 copy of one string for Win32 and registry calls.
 #[cfg(windows)]
-pub(crate) fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-
 mod debug;
 
 #[cfg(windows)]

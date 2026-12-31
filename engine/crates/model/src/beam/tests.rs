@@ -9,15 +9,15 @@ macro_rules! yivacy_tests {
         };
         use crate::refresh::CandidateInput;
         use crate::tests::{
-            build_gram_bytes, candidate_input, make_dict, refresh_with, tok, TestLearnedLayer,
-            TestSnapshot, TestUserContext,
+            build_gram_bytes, candidate_input, make_dict, make_overlay_with_words, refresh_with,
+            tok,
         };
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use yivacy_dict::DictionaryEntry;
         use yivacy_lm::encode_unicode;
-        use yivacy_rules::EngineParameters;
-        use yivacy_types::LearnedWord;
+        use yivacy_types::{EngineParameters, LearnedWord};
+        use yivacy_user::UserOverlay;
 
         #[test]
         fn path_reservations_follow_spelling_and_omission_budget() {
@@ -31,8 +31,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn permanent_attribute_uses_the_decoded_reading_for_partial_input() {
-            let mut model = TestUserContext::default();
-            model.permanent.insert(("de".into(), "得".into()), true);
+            let mut model = UserOverlay::default();
+            model.insert_phrase("de".into(), "得".into(), vec!["de".into()], 10, true);
             let is_user = |reading| {
                 candidate_has_permanent_user_entry(
                     Some(&model), "de", "得", &[tok("de", "得", &[reading])],
@@ -476,10 +476,7 @@ macro_rules! yivacy_tests {
                 true,
                 2,
             );
-            let no_tail_pref_ctx = TestUserContext {
-                active: true,
-                ..Default::default()
-            };
+            let no_tail_pref_ctx = UserOverlay::default();
             let yishi_bucket = cache_gram.get_or_prepare_bucket(
                 &dict,
                 &yishi_edge,
@@ -504,14 +501,15 @@ macro_rules! yivacy_tests {
             assert_eq!(texts(&xian_plain), vec!["西安", "先"]);
 
             // Tail entry beyond octagram_bucket_limit with user preference must be retained.
-            let mut tail_pref_ctx = TestUserContext {
-                active: true,
-                ..Default::default()
-            };
-            tail_pref_ctx.permanent.insert(("yi".into(), "易".into()), true);
-            tail_pref_ctx
-                .phrase_bonuses
-                .insert(("yishi".into(), "遗失".into()), 24_576);
+            let mut tail_pref_ctx = UserOverlay::default();
+            tail_pref_ctx.insert_phrase("yi".into(), "易".into(), vec!["yi".into()], 10, true);
+            tail_pref_ctx.insert_phrase(
+                "yishi".into(),
+                "遗失".into(),
+                vec!["yi".into(), "shi".into()],
+                10,
+                false,
+            );
             let mut tail_cache = PreparedEntryCache::default();
             let yi_with_pref = tail_cache.get_or_prepare_bucket(
                 &dict,
@@ -696,12 +694,8 @@ macro_rules! yivacy_tests {
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
-            let mut ctx = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            ctx.history_scores.insert((vec!["前".into()], "一".into()), 2_000);
+            let mut ctx = UserOverlay::default();
+            ctx.insert_bigram("前".into(), "一".into(), 10);
             let dict_bucket =
                 prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, Some(&ctx));
             let prepared_edge = super::learned::PreparedBeamEdgeData {
@@ -808,18 +802,14 @@ macro_rules! yivacy_tests {
         #[test]
         fn learned_corrections_keep_competing_ends_and_obey_the_sentence_budget() {
             let dict = make_dict(&[("ma", "吗", 1000, &["ma"])]);
-            let user = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["ni".into(), "hao".into()],
-                    LearnedWord {
-                        code: "nihao".into(),
-                        text: "尼豪".into(),
-                        preference_q16: 20_000,
-                    },
-                )])),
-                ..Default::default()
-            };
+            let user = make_overlay_with_words(vec![(
+                vec!["ni".into(), "hao".into()],
+                LearnedWord {
+                    code: "nihao".into(),
+                    text: "尼豪".into(),
+                    preference_q16: 20_000,
+                },
+            )]);
             let params = Arc::new(EngineParameters::default());
             let run = |code, params: &Arc<EngineParameters>| {
                 refresh_with(&dict, None, None, Some(&user), code, params)
@@ -895,18 +885,14 @@ macro_rules! yivacy_tests {
             )
             .is_none());
 
-            let ctx = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["ni".into(), "hao".into()],
-                    LearnedWord {
-                        code: "nihao".into(),
-                        text: "尼豪".into(),
-                        preference_q16: 20_000,
-                    },
-                )])),
-                ..Default::default()
-            };
+            let ctx = make_overlay_with_words(vec![(
+                vec!["ni".into(), "hao".into()],
+                LearnedWord {
+                    code: "nihao".into(),
+                    text: "尼豪".into(),
+                    preference_q16: 20_000,
+                },
+            )]);
             let search = BeamSearchSettings::new(8, 8);
             let settings = BeamModelSettings::for_dictionary(&dict, 50, 1);
             let decoded = beam_candidates_with_analysis(
@@ -1023,18 +1009,14 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            let user_context = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["ni".into()],
-                    LearnedWord {
-                        code: "ni".into(),
-                        text: "拟".into(),
-                        preference_q16: 12_000,
-                    },
-                )])),
-                ..Default::default()
-            };
+            let user_context = make_overlay_with_words(vec![(
+                vec!["ni".into()],
+                LearnedWord {
+                    code: "ni".into(),
+                    text: "拟".into(),
+                    preference_q16: 12_000,
+                },
+            )]);
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
@@ -1090,11 +1072,7 @@ macro_rules! yivacy_tests {
                     preference_q16: 50_000,
                 },
             ));
-            let user_context = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(words)),
-                ..Default::default()
-            };
+            let user_context = make_overlay_with_words(words);
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
@@ -1251,14 +1229,9 @@ macro_rules! yivacy_tests {
                 assert_eq!(row.beam_fork, row.candidate.text != "他在看书", "{texts:?}");
             }
 
-            // Bounded 1-word user context (e.g. UserOverlay) keeps Markov recombination enabled,
-            // whereas unbounded or multi-word windows conservatively disable it.
-            let mut bounded_ctx = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            bounded_ctx.phrase_bonuses.insert(("zai".into(), "在".into()), 1_000);
+            // 1-word bigram UserOverlay keeps Markov recombination enabled.
+            let mut bounded_ctx = UserOverlay::default();
+            bounded_ctx.insert_phrase("zai".into(), "在".into(), vec!["zai".into()], 5, false);
             let decoded_bounded = beam_candidates_with_analysis(
                 &dict,
                 &analysis,
@@ -1275,30 +1248,6 @@ macro_rules! yivacy_tests {
                 .map(|d| d.candidate.text.as_str())
                 .collect();
             assert!(bounded_texts.contains(&"它在看书"), "{bounded_texts:?}");
-
-            for window in [None, Some(2)] {
-                let unbounded_ctx = TestUserContext {
-                    active: true,
-                    history_window: window,
-                    ..Default::default()
-                };
-                let decoded_unbounded = beam_candidates_with_analysis(
-                    &dict,
-                    &analysis,
-                    settings,
-                    &model_settings,
-                    None,
-                    &[],
-                    Some(&unbounded_ctx),
-                    None,
-                )
-                .unwrap();
-                assert_eq!(
-                    decoded_unbounded.len(),
-                    1,
-                    "window={window:?} must disable recombination and keep 1 path"
-                );
-            }
         }
 
         #[test]
@@ -1314,18 +1263,14 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
 
             // Give "添气" a huge user bigram bonus if "今天" were treated as user history.
-            let mut user = TestUserContext {
-                active: true,
-                ..Default::default()
-            };
-            user.bigrams.insert(("今天".into(), "添气".into()), 200_000);
-            let sink = TestSnapshot(Arc::new(user));
+            let mut user = UserOverlay::default();
+            user.insert_bigram("今天".into(), "添气".into(), 200);
 
             let baseline = refresh_with(
                 &dict,
                 Some(&model),
                 None,
-                Some(sink.snapshot()),
+                Some(&user),
                 "tianqi",
                 &params,
             );
@@ -1335,7 +1280,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 Some(&model),
                 None,
-                Some(sink.snapshot()),
+                Some(&user),
                 &CandidateInput {
                     octagram_context: "今天",
                     ..candidate_input("tianqi", &params)
@@ -1380,21 +1325,17 @@ macro_rules! yivacy_tests {
             ]))
             .unwrap();
             let params = Arc::new(EngineParameters::default());
-            let learned = TestSnapshot(Arc::new(TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["wo".into(), "men".into()],
-                    LearnedWord {
-                        code: "women".into(),
-                        text: "我门".into(),
-                        preference_q16: 60_000,
-                    },
-                )])),
-                ..Default::default()
-            }));
+            let learned = make_overlay_with_words(vec![(
+                vec!["wo".into(), "men".into()],
+                LearnedWord {
+                    code: "women".into(),
+                    text: "我门".into(),
+                    preference_q16: 60_000,
+                },
+            )]);
 
             for use_gram in [false, true] {
-                for sink in [None, Some(learned.snapshot())] {
+                for sink in [None, Some(&learned)] {
                     let octagram = use_gram.then_some(&model);
                     let run = |code: &str, previous_cache: Option<&crate::refresh::RefreshCache>| {
                         crate::refresh::refresh(
@@ -1442,18 +1383,14 @@ macro_rules! yivacy_tests {
                 ("xian", "先", 500, &["xian"]),
             ]);
             let analysis = SegmentationAnalysis::new(&dict, "xian", 0);
-            let ctx = TestUserContext {
-                learned_words: Some(TestLearnedLayer::new(vec![(
-                    vec!["xi".into(), "an".into()],
-                    LearnedWord {
-                        code: "xian".into(),
-                        text: "西安".into(),
-                        preference_q16: 16_384,
-                    },
-                )])),
-                active: true,
-                ..Default::default()
-            };
+            let ctx = make_overlay_with_words(vec![(
+                vec!["xi".into(), "an".into()],
+                LearnedWord {
+                    code: "xian".into(),
+                    text: "西安".into(),
+                    preference_q16: 16_384,
+                },
+            )]);
             let settings = BeamModelSettings::for_dictionary(&dict, 20, 32);
             let decoded = beam_candidates_with_analysis(
                 &dict,
@@ -1486,19 +1423,14 @@ macro_rules! yivacy_tests {
                 ("kaixin", "开心", 1_000, &["kai", "xin"]),
             ]);
             let params = Arc::new(EngineParameters::default());
-            let mut ctx = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            ctx.bigrams.insert(("你好".into(), "开心".into()), 80_000);
-            let sink = TestSnapshot(Arc::new(ctx));
+            let mut ctx = UserOverlay::default();
+            ctx.insert_bigram("你好".into(), "开心".into(), 10_000);
 
             let first = refresh_with(
                 &dict,
                 None,
                 None,
-                Some(sink.snapshot()),
+                Some(&ctx),
                 "kaixin",
                 &params,
             );
@@ -1508,7 +1440,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
-                Some(sink.snapshot()),
+                Some(&ctx),
                 &CandidateInput {
                     user_context_word: Some("你好"),
                     previous_cache: Some(&first.cache),
@@ -2091,7 +2023,7 @@ macro_rules! yivacy_tests {
                             params: &Arc<EngineParameters>,
                             ctx: &[LearningToken],
                             user_word: Option<&str>,
-                            sink: Option<&dyn ContextScoreSnapshot>,
+                            sink: Option<&UserOverlay>,
                             prev: Option<&crate::refresh::RefreshCache>| {
                 crate::refresh::refresh(
                     dict,
@@ -2126,7 +2058,7 @@ macro_rules! yivacy_tests {
             let check_sequence = |name: &str,
                                   dict: &MemoryDictionary,
                                   params: &Arc<EngineParameters>,
-                                  sink: Option<&dyn ContextScoreSnapshot>,
+                                  sink: Option<&UserOverlay>,
                                   steps: &[&str]| {
                 let mut prev: Option<crate::refresh::RefreshCache> = None;
                 for (step_idx, &code) in steps.iter().enumerate() {
@@ -2174,38 +2106,34 @@ macro_rules! yivacy_tests {
                 check_sequence(name, &dict_a, params, None, &step_refs);
             }
 
-            // 2. With user learning & multiple history windows.
-            for window in [Some(0), Some(1), Some(2), None] {
-                let mut ctx = TestUserContext {
-                    active: true,
-                    history_window: window,
-                    learned_words: Some(TestLearnedLayer::new(vec![
-                        (
-                            vec!["wo".into(), "men".into()],
-                            LearnedWord {
-                                code: "women".into(),
-                                text: "我门".into(),
-                                preference_q16: 50_000,
-                            },
-                        ),
-                        (
-                            vec!["xi".into(), "an".into()],
-                            LearnedWord {
-                                code: "xian".into(),
-                                text: "西安".into(),
-                                preference_q16: 40_000,
-                            },
-                        ),
-                    ])),
-                    ..Default::default()
-                };
-                ctx.bigrams.insert(("我们".into(), "今天".into()), 25_000);
-                let sink = TestSnapshot(Arc::new(ctx));
+            // 2. With user learning (phrases+learned only, and with bigram context).
+            for with_bigram in [false, true] {
+                let mut ctx = make_overlay_with_words(vec![
+                    (
+                        vec!["wo".into(), "men".into()],
+                        LearnedWord {
+                            code: "women".into(),
+                            text: "我门".into(),
+                            preference_q16: 50_000,
+                        },
+                    ),
+                    (
+                        vec!["xi".into(), "an".into()],
+                        LearnedWord {
+                            code: "xian".into(),
+                            text: "西安".into(),
+                            preference_q16: 40_000,
+                        },
+                    ),
+                ]);
+                if with_bigram {
+                    ctx.insert_bigram("我们".into(), "今天".into(), 25);
+                }
                 check_sequence(
-                    &format!("learned_w{window:?}"),
+                    &format!("learned_bg{with_bigram}"),
                     &dict_a,
                     &corr_params,
-                    Some(sink.snapshot()),
+                    Some(&ctx),
                     &[
                         "w",
                         "wo",
@@ -2403,14 +2331,10 @@ macro_rules! yivacy_tests {
                 6,
                 40,
             );
-            let mut user = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            user.bigrams.insert(("前".into(), "boost".into()), 90_000);
-            user.bigrams.insert(("零".into(), "other".into()), 0);
-            user.phrase_bonuses.insert(("de".into(), "phr".into()), 60_000);
+            let mut user = UserOverlay::default();
+            user.insert_bigram("前".into(), "boost".into(), 90);
+            user.insert_bigram("零".into(), "other".into(), 1);
+            user.insert_phrase("de".into(), "phr".into(), vec!["de".into()], 60, false);
             let mut prepared_cache = PreparedEntryCache::default();
             let user_dict_bucket = prepared_cache.get_or_prepare_bucket(
                 &fixture.dict,
@@ -2419,7 +2343,11 @@ macro_rules! yivacy_tests {
                 Some(&fixture.model),
                 Some(&user),
             );
-            assert_eq!(user_dict_bucket.max_phrase_bonus_q16, 60_000);
+            assert!(user_dict_bucket.max_phrase_bonus_q16 > 0);
+            assert_eq!(
+                user_dict_bucket.max_phrase_bonus_q16,
+                user.phrase_bonus_q16("de", "phr")
+            );
             let prepared_edge = super::learned::PreparedBeamEdgeData {
                 dictionary_entries: user_dict_bucket,
                 learned_metadata: Vec::new(),
@@ -2566,13 +2494,9 @@ macro_rules! yivacy_tests {
                 (&e2e_rear, 160_000),
             ]))
             .unwrap();
-            let mut e2e_user = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            e2e_user.bigrams.insert(("我们".into(), "低频".into()), 85_000);
-            e2e_user.phrase_bonuses.insert(("shi".into(), "偏词".into()), 70_000);
+            let mut e2e_user = UserOverlay::default();
+            e2e_user.insert_bigram("我们".into(), "低频".into(), 85);
+            e2e_user.insert_phrase("shi".into(), "偏词".into(), vec!["shi".into()], 70, false);
             let analysis = SegmentationAnalysis::new(&e2e_dict, "womendeshi", 1);
             let search = BeamSearchSettings::new(8, 8);
             for octagram in [None, Some(&e2e_model)] {
@@ -2653,140 +2577,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn negative_phrase_bounds_preserved_and_entry_upper_bound_dominates_weak_hit() {
-            let mut rows: Vec<(&str, String, i32, &[&str])> = Vec::new();
-            let de_reading: &[&str] = &["de"];
-            for i in 0..20 {
-                rows.push(("de", format!("字{i:02}"), 50_000 - i * 1_000, de_reading));
-            }
-            rows.push(("de", "neg".into(), 49_500, de_reading));
-            let row_refs: Vec<_> = rows
-                .iter()
-                .map(|(code, text, weight, reading)| (*code, text.as_str(), *weight, *reading))
-                .collect();
-            let mut unused_gram = encode_unicode("闲");
-            unused_gram.extend_from_slice(&encode_unicode("词"));
-            let fixture = de_octagram_edge_fixture(&row_refs, &[(&unused_gram, 100_000)], 6, 40);
-            let mut user = TestUserContext {
-                active: true,
-                history_window: Some(1),
-                ..Default::default()
-            };
-            user.phrase_bonuses.insert(("de".into(), "neg".into()), -5_000);
-            assert_eq!(user.code_phrase_bonus_bounds_q16("de"), Some((-5_000, 0)));
-
-            let settings = BeamModelSettings::for_dictionary(
-                &fixture.dict,
-                crate::defaults::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                crate::defaults::ranking_defaults::BOUNDARY_PENALTY_UNITS,
-            );
-            let mut prepared_cache = PreparedEntryCache::default();
-            let user_dict_bucket = prepared_cache.get_or_prepare_bucket(
-                &fixture.dict,
-                &fixture.beam_edge.edge,
-                &settings,
-                None,
-                Some(&user),
-            );
-            let neg_row = user_dict_bucket
-                .entries
-                .iter()
-                .find(|entry| {
-                    fixture
-                        .dict
-                        .entry_view(user_dict_bucket.key_id, entry.row_id)
-                        .text()
-                        == "neg"
-                })
-                .expect("negative phrase row must be present");
-            assert_eq!(
-                neg_row.metadata.phrase_bonus_q16(),
-                -5_000,
-                "negative phrase bonus must not be overwritten with zero"
-            );
-
-            let prepared_edge = super::learned::PreparedBeamEdgeData {
-                dictionary_entries: user_dict_bucket,
-                learned_metadata: Vec::new(),
-            };
-            let scoring = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context_word: None,
-                user_context: Some(&user),
-            };
-            let env = BeamDecodeEnv {
-                dictionary: &fixture.dict,
-                settings: &settings,
-                scoring: &scoring,
-                cancellation: None,
-            };
-            let mut arena = PathArena::default();
-            let history = HistorySnapshot::new(vec!["无".to_owned()]);
-            let mut path = test_path(&mut arena, &["无"], "", "无", 10_000);
-            path.edge_count = 1;
-            let pctx = path_ctx(&arena, &path, Some(&history));
-            let req = EdgeRankRequest {
-                env,
-                path: &pctx,
-                edge: &fixture.beam_edge,
-                prepared: &prepared_edge,
-                ends_input: false,
-                prepared_context: None,
-            };
-            let mut pruned_oct = OctagramContextCache::with_default_limit();
-            let mut pruned_sc = BeamScoreCache::new(
-                &mut pruned_oct,
-                env.settings.user_context_weight_percent(),
-            );
-            let mut pruned_rc = BeamRankCache::default();
-            let mut pruned_scratch = RankEdgeScratch::new();
-            edge_ranking::rank_edge_entries_with_mode::<true>(
-                &req,
-                &mut pruned_sc,
-                &mut pruned_rc,
-                &mut pruned_scratch,
-            )
-            .unwrap();
-
-            let mut full_oct = OctagramContextCache::with_default_limit();
-            let mut full_sc = BeamScoreCache::new(
-                &mut full_oct,
-                env.settings.user_context_weight_percent(),
-            );
-            let mut full_rc = BeamRankCache::default();
-            let mut full_scratch = RankEdgeScratch::new();
-            edge_ranking::rank_edge_entries_with_mode::<false>(
-                &req,
-                &mut full_sc,
-                &mut full_rc,
-                &mut full_scratch,
-            )
-            .unwrap();
-            let pruned_res: Vec<_> = pruned_scratch
-                .ranked_entries()
-                .iter()
-                .map(|e| (e.entry.text(), e.scores))
-                .collect();
-            let full_res: Vec<_> = full_scratch
-                .ranked_entries()
-                .iter()
-                .map(|e| (e.entry.text(), e.scores))
-                .collect();
-            assert_eq!(pruned_res, full_res);
-            let neg_score = pruned_res
-                .iter()
-                .find(|(text, _)| *text == "neg")
-                .expect("neg stays in top candidates")
-                .1
-                .0;
-            let top_score = pruned_res[0].1.0;
-            assert!(
-                neg_score < top_score,
-                "negative phrase bonus must reduce neg score below top entry ({neg_score} vs {top_score})"
-            );
-
+        fn entry_upper_bound_dominates_weak_hit() {
             // When bonus_q16 > miss_boundary, weak hit relief still cannot exceed entry_upper_bound.
             let upper = edge_ranking::entry_upper_bound(0, 20_000, 5_000, 0, true, 50_000, 10_000);
             let raw_boundary = 50_000i32.min(10_000 + 5_000);

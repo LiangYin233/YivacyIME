@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use yivacy_host::AbbreviationConfig;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AbbreviationPreset {
     FirstLetter,

@@ -55,8 +55,12 @@ test("appearance draft and pending restart survive navigation, save, failure, an
     if (cmd === "settings_get_engine_status") return null;
     if (cmd === "settings_take_pending_section") return null;
     if (cmd === "settings_update") {
-      if (args.change.type === "learning") state.learning_enabled = args.change.enabled;
-      if (args.change.type === "candidate_ui") state.candidate_ui = args.change.config;
+      if (args.change.type === "engine" && args.change.learning_enabled !== undefined) {
+        state.learning_enabled = args.change.learning_enabled;
+      }
+      if (args.change.type === "ui" && args.change.candidate_ui !== undefined) {
+        state.candidate_ui = args.change.candidate_ui;
+      }
       return structuredClone(state);
     }
     if (cmd === "settings_restart_engine") {
@@ -272,17 +276,20 @@ test("SettingsApp holds one inert overlay during model removal and UserPage dele
         };
       });
     }
-    if (cmd === "settings_get_user_dictionary_page") {
-      pageQueries.push({ layer: args.layer, offset: args.offset });
-      const rows = args.layer === "permanent" ? permanentEntries : frequencyEntries;
-      return { total_count: rows.length, entries: rows.slice(args.offset, args.offset + args.pageSize) };
+    if (cmd === "settings_user_data" && args.request.op === "list_entries") {
+      pageQueries.push({ layer: args.request.layer, offset: args.request.offset });
+      const rows = args.request.layer === "permanent" ? permanentEntries : frequencyEntries;
+      return {
+        kind: "entries",
+        data: { total_count: rows.length, entries: rows.slice(args.request.offset, args.request.offset + args.request.page_size) },
+      };
     }
-    if (cmd === "settings_delete_user_entry") {
-      deleteRequests.push(args);
-      const retain = (entry) => !(entry.code === args.code && entry.text === args.text);
-      if (args.layer === "permanent") permanentEntries = permanentEntries.filter(retain);
+    if (cmd === "settings_user_data" && args.request.op === "delete_entry") {
+      deleteRequests.push({ layer: args.request.layer, code: args.request.code, text: args.request.text });
+      const retain = (entry) => !(entry.code === args.request.code && entry.text === args.request.text);
+      if (args.request.layer === "permanent") permanentEntries = permanentEntries.filter(retain);
       else frequencyEntries = frequencyEntries.filter(retain);
-      return true;
+      return { kind: "ack" };
     }
     return undefined;
   }, async ({ mounted }) => {
@@ -340,33 +347,33 @@ test("UserPage merges imported data, clears each dataset, and recovers from offl
     if (cmd === "settings_get_state") return createSampleSettings();
     if (cmd === "settings_get_engine_status") return null;
     if (cmd === "settings_take_pending_section") return null;
-    if (offline && (
-      cmd === "settings_get_user_dictionary_page"
-      || cmd === "settings_get_user_context_bigram_page"
-      || cmd === "settings_get_candidate_override_page"
+    if (offline && cmd === "settings_user_data" && (
+      args.request.op === "list_entries"
+      || args.request.op === "list_bigrams"
+      || args.request.op === "list_overrides"
     )) return null;
-    if (cmd === "settings_get_user_dictionary_page") {
-      const rows = args.layer === "permanent" ? entries : frequency;
-      return { total_count: rows.length, entries: rows.slice() };
+    if (cmd === "settings_user_data" && args.request.op === "list_entries") {
+      const rows = args.request.layer === "permanent" ? entries : frequency;
+      return { kind: "entries", data: { total_count: rows.length, entries: rows.slice() } };
     }
-    if (cmd === "settings_get_candidate_override_page") {
-      return { total_count: overrides.length, entries: overrides.slice() };
+    if (cmd === "settings_user_data" && args.request.op === "list_overrides") {
+      return { kind: "overrides", data: { total_count: overrides.length, entries: overrides.slice() } };
     }
-    if (cmd === "settings_get_user_context_bigram_page") {
-      const rows = bigrams.filter((row) => row.previous_word.includes(args.search) || row.next_word.includes(args.search));
-      return { total_count: rows.length, entries: rows.slice(args.offset, args.offset + args.pageSize) };
+    if (cmd === "settings_user_data" && args.request.op === "list_bigrams") {
+      const rows = bigrams.filter((row) => row.previous_word.includes(args.request.search) || row.next_word.includes(args.request.search));
+      return { kind: "bigrams", data: { total_count: rows.length, entries: rows.slice(args.request.offset, args.request.offset + args.request.page_size) } };
     }
-    if (cmd === "settings_delete_user_context_bigram") {
-      assert.deepEqual(args, { previousWord: "今天", nextWord: "天气" });
+    if (cmd === "settings_user_data" && args.request.op === "delete_bigram") {
+      assert.deepEqual(args.request, { op: "delete_bigram", previous_word: "今天", next_word: "天气" });
       bigrams.shift();
-      return true;
+      return { kind: "ack" };
     }
     if (cmd === "plugin:dialog|open" || cmd === "plugin:dialog|save") {
       assert.deepEqual(args.options.filters, [{ name: "JSON 文件", extensions: ["json"] }]);
       return selected;
     }
-    if (cmd === "settings_import_user_data") {
-      assert.equal(args.path, path);
+    if (cmd === "settings_user_data" && args.request.op === "import_data") {
+      assert.equal(args.request.path, path);
       if (failImport) throw { code: "user_data_import_4005" };
       entries.push({ code: "zici", text: "自词", frequency: 1, probation: true });
       frequency.push({ code: "tianqi", text: "天气", frequency: 3 });
@@ -376,37 +383,40 @@ test("UserPage merges imported data, clears each dataset, and recovers from offl
       );
       overrides.push({ code: "nihao", text: "你好", kind: "pinned", weight: 1 });
       return {
-        permanent: { added: 1, updated: 0, unchanged: 0 },
-        frequency: { added: 0, updated: 1, unchanged: 0 },
-        context_bigrams: { added: 2, updated: 0, unchanged: 0 },
-        overrides: { added: 0, updated: 1, unchanged: 0 },
-        reading_conflicts: 0,
+        kind: "imported",
+        data: {
+          permanent: { added: 1, updated: 0, unchanged: 0 },
+          frequency: { added: 0, updated: 1, unchanged: 0 },
+          context_bigrams: { added: 2, updated: 0, unchanged: 0 },
+          overrides: { added: 0, updated: 1, unchanged: 0 },
+          reading_conflicts: 0,
+        },
       };
     }
-    if (cmd === "settings_export_user_data") {
-      assert.equal(args.path, path);
-      return true;
+    if (cmd === "settings_user_data" && args.request.op === "export_data") {
+      assert.equal(args.request.path, path);
+      return { kind: "ack" };
     }
-    if (cmd === "settings_clear_all_candidate_overrides") {
+    if (cmd === "settings_user_data" && args.request.op === "clear_overrides") {
       overrides.length = 0;
-      return true;
+      return { kind: "ack" };
     }
-    if (cmd === "settings_clear_user_dictionary") {
-      scopes.push(args.scope);
-      if (args.scope === "frequency") {
+    if (cmd === "settings_user_data" && args.request.op === "clear") {
+      scopes.push(args.request.scope);
+      if (args.request.scope === "frequency") {
         frequency.length = 0;
-        return true;
+        return { kind: "ack" };
       }
-      if (args.scope === "context_bigram") {
+      if (args.request.scope === "context_bigram") {
         bigrams.length = 0;
-        return true;
+        return { kind: "ack" };
       }
-      assert.equal(args.scope, "permanent");
+      assert.equal(args.request.scope, "permanent");
       clearCalls += 1;
       return new Promise((resolve) => {
         resolveClear = () => {
           entries.length = 0;
-          resolve(true);
+          resolve({ kind: "ack" });
         };
       });
     }
@@ -434,7 +444,7 @@ test("UserPage merges imported data, clears each dataset, and recovers from offl
 
     await clickElement(importButton);
     await flushUi();
-    assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_data"), false);
+    assert.equal(dom.bridge.invokeCalls.some(({ cmd, args }) => cmd === "settings_user_data" && args.request.op === "import_data"), false);
 
     selected = path;
     await clickElement(importButton);
@@ -472,8 +482,8 @@ test("UserPage merges imported data, clears each dataset, and recovers from offl
     await act(async () => new Promise((resolve) => setTimeout(resolve, 230)));
     await flushUi();
     const query = dom.bridge.invokeCalls.findLast(({ cmd, args }) =>
-      cmd === "settings_get_user_context_bigram_page" && args.pageSize > 0);
-    assert.deepEqual(query.args, { offset: 0, pageSize: 8, sort: "alphabetical", search: "天气" });
+      cmd === "settings_user_data" && args.request.op === "list_bigrams" && args.request.page_size > 0);
+    assert.deepEqual(query.args.request, { op: "list_bigrams", offset: 0, page_size: 8, sort: "alphabetical", search: "天气" });
     assert.doesNotMatch(find("#user-table-bigram").textContent, /明天/);
     await clickElement(find("#user-table-bigram .row-menu"));
     await flushUi();
@@ -599,8 +609,8 @@ test("closing waits for a second save still queued behind the first", async () =
       return null;
     }
     mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(Probe)));
-    const first = update({ type: "reranker", enabled: false });
-    const second = update({ type: "reranker", enabled: true });
+    const first = update({ type: "engine", reranker_enabled: false });
+    const second = update({ type: "engine", reranker_enabled: true });
     await flushUi(1);
     assert.equal(saves.length, 1);
     let closed = false;

@@ -1,15 +1,17 @@
 //! User dictionary management and import/export value types.
 
+#[cfg(feature = "storage")]
 use super::policy::StoreLimits;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "storage")]
 use std::collections::HashSet;
-pub use yivacy_rules::{
+pub use yivacy_types::{
     CandidateOverrideRow, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
     UserDictionaryRow, UserDictionarySort,
 };
-use yivacy_types::{
-    CandidateSource, ErrorCode, YivacyError, is_valid_entry_text, valid_entry_code, valid_reading,
-};
+use yivacy_types::{CandidateSource, is_valid_entry_text, valid_entry_code};
+#[cfg(feature = "storage")]
+use yivacy_types::{ErrorCode, YivacyError, valid_reading};
 
 /// An explicit user-data export. Export is opt-in and may contain
 /// committed text; the runtime never writes this structure to its diagnostics.
@@ -48,6 +50,7 @@ pub struct UserContextBigram {
     pub effective_frequency: f64,
 }
 
+#[cfg(feature = "storage")]
 impl UserDataExport {
     pub(super) fn validate_with_limits(&self, limits: &StoreLimits) -> Result<(), YivacyError> {
         let mut keys = HashSet::with_capacity(self.entries.len());
@@ -89,6 +92,7 @@ impl UserDataExport {
     }
 }
 
+#[cfg(feature = "storage")]
 fn valid_effective_frequency(limits: &StoreLimits, value: f64) -> bool {
     value.is_finite() && (0.0..=limits.count_limit as f64).contains(&value)
 }

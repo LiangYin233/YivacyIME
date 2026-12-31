@@ -19,17 +19,24 @@ test("OctagramPage dispatches typed octagram and reranker changes", async () => 
       if (cmd === "settings_get_engine_status") return null;
       if (cmd === "settings_update") {
         const { change } = args;
-        if (change.type === "octagram_context") {
-          state = { ...state, octagram_context_enabled: change.enabled };
+        if (change.type === "engine") {
+          state = {
+            ...state,
+            ...(change.octagram_context_enabled !== undefined
+              ? { octagram_context_enabled: change.octagram_context_enabled }
+              : {}),
+            ...(change.reranker_enabled !== undefined
+              ? { reranker_enabled: change.reranker_enabled }
+              : {}),
+            ...(change.reranker_context_enabled !== undefined
+              ? { reranker_context_enabled: change.reranker_context_enabled }
+              : {}),
+          };
         } else if (change.type === "octagram_model_enabled") {
           state = {
             ...state,
             octagram_model: state.octagram_model && { ...state.octagram_model, enabled: change.enabled },
           };
-        } else if (change.type === "reranker") {
-          state = { ...state, reranker_enabled: change.enabled };
-        } else if (change.type === "reranker_context") {
-          state = { ...state, reranker_context_enabled: change.enabled };
         }
         return state;
       }
@@ -65,9 +72,9 @@ test("OctagramPage dispatches typed octagram and reranker changes", async () => 
         .filter((call) => call.cmd === "settings_update")
         .map((call) => call.args.change);
       assert.deepEqual(updates, [
-        { type: "reranker_context", enabled: false },
-        { type: "reranker", enabled: false },
-        { type: "octagram_context", enabled: true },
+        { type: "engine", reranker_context_enabled: false },
+        { type: "engine", reranker_enabled: false },
+        { type: "engine", octagram_context_enabled: true },
       ]);
       assert.equal(rerankerToggle.checked, false);
       assert.equal(octagramToggle.checked, true);

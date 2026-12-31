@@ -13,15 +13,13 @@ macro_rules! yivacy_tests {
         #[test]
         fn diagnostics_locate_a_blocked_match_between_merge_and_quota() {
             use yivacy_lm::diagnostics;
-            use yivacy_rules::CandidateOverrideKind;
+            use yivacy_types::CandidateOverrideKind;
 
             let dict = make_dict(&[("ni", "你", 900, &["ni"]), ("ni", "泥", 300, &["ni"])]);
-            let mut user = crate::tests::TestUserContext {
-                active: true,
-                ..Default::default()
-            };
-            user.overrides.insert(
-                ("ni".into(), "你".into()),
+            let mut user = yivacy_user::UserOverlay::default();
+            user.set_override(
+                "ni".into(),
+                "你".into(),
                 CandidateOverrideKind::Blocked,
             );
             diagnostics::enable(true);
@@ -41,8 +39,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn prefix_preference_uses_the_decoded_reading() {
-            let mut model = crate::tests::TestUserContext::default();
-            model.phrase_bonuses.insert(("de".into(), "得".into()), 100);
+            let mut model = yivacy_user::UserOverlay::default();
+            model.insert_phrase("de".into(), "得".into(), vec!["de".into()], 10, true);
             let candidate = Candidate {
                 id: 0,
                 text: "得".into(),
@@ -318,7 +316,7 @@ macro_rules! yivacy_tests {
             assert_eq!(last, "吃");
             assert!(ranker.root_history.is_none());
 
-            let user = crate::tests::TestUserContext::default();
+            let user = yivacy_user::UserOverlay::default();
             let scoring_with_user = BeamScoringContext {
                 user_context: Some(&user),
                 ..scoring
@@ -970,7 +968,7 @@ macro_rules! yivacy_tests {
         use crate::{
             refresh::CandidateInput,
             tests::{
-                candidate_input, refresh_with, refresh_with_context, TestSnapshot, TestUserContext,
+                candidate_input, refresh_with, refresh_with_context,
             },
         };
         use super::*;
@@ -978,7 +976,7 @@ macro_rules! yivacy_tests {
         use std::sync::Arc;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_lm::NeuralReranker;
-        use yivacy_rules::EngineParameters;
+        use yivacy_types::EngineParameters;
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
         #[test]
@@ -1029,7 +1027,7 @@ macro_rules! yivacy_tests {
             ]);
             let analysis = SegmentationAnalysis::new(&dict, code, 0);
             let settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
-            let user = TestUserContext { active: true, ..Default::default() };
+            let user = yivacy_user::UserOverlay::default();
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
@@ -1496,10 +1494,11 @@ macro_rules! yivacy_tests {
                     tok("renmin", "人民", &["ren", "min"]),
                     tok("yiyuan", "医院", &["yi", "yuan"]),
                 ]);
-                let mut user = TestUserContext { active: true, ..Default::default() };
-                user.overrides.insert(
-                    ("sichuanshengrenminyiyuan".into(), candidate.text.clone()),
-                    yivacy_rules::CandidateOverrideKind::Blocked,
+                let mut user = yivacy_user::UserOverlay::default();
+                user.set_override(
+                    "sichuanshengrenminyiyuan".into(),
+                    candidate.text.clone(),
+                    yivacy_types::CandidateOverrideKind::Blocked,
                 );
                 let blocked = refresh_with(&dict, None, Some(&reranker), Some(&user), code, &params);
                 assert!(blocked.candidates.iter().all(|(c, _)| c.text != candidate.text));
@@ -1681,7 +1680,7 @@ macro_rules! yivacy_tests {
                     "jintiantianqizhenhao",
                     "",
                     &inputs,
-                    yivacy_rules::FuzzyPinyinConfig::default(),
+                    yivacy_types::FuzzyPinyinConfig::default(),
                     yivacy_lm::LinearEosPolicy::Include,
                     Some(&cancelled),
                 )
@@ -1766,26 +1765,19 @@ macro_rules! yivacy_tests {
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.
-            let user_ctx = TestUserContext {
-                active: true,
-                phrase_bonuses: [(
-                    ("jintiantianqizhenhao".into(), "今田天起真好".into()),
-                    80_000,
-                )]
-                .into(),
-                permanent: [(
-                    ("jintiantianqizhenhao".into(), "今田天起真好".into()),
-                    true,
-                )]
-                .into(),
-                ..Default::default()
-            };
-            let sink = TestSnapshot(Arc::new(user_ctx));
+            let mut user_ctx = yivacy_user::UserOverlay::default();
+            user_ctx.insert_phrase(
+                "jintiantianqizhenhao".into(),
+                "今田天起真好".into(),
+                vec!["jin".into(), "tian".into(), "tian".into(), "qi".into(), "zhen".into(), "hao".into()],
+                10,
+                true,
+            );
             let user_out = refresh_with(
                 &dict,
                 None,
                 Some(&reranker),
-                Some(sink.snapshot()),
+                Some(&user_ctx),
                 "jintiantianqizhenhao",
                 &params,
             );
@@ -1928,7 +1920,7 @@ macro_rules! yivacy_tests {
                 .filter(|c| c.0.has_attribute(CandidateAttribute::Onnx))
                 .count();
             assert!(
-                onnx_count <= usize::from(yivacy_rules::RerankerParameters::DEFAULT.max_candidates),
+                onnx_count <= usize::from(yivacy_types::RerankerParameters::DEFAULT.max_candidates),
                 "expected at most 20 Onnx-reranked candidates, got {onnx_count}"
             );
         }
@@ -1942,13 +1934,14 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("事实", ["shi", "shi"], 100_000),
                 DictionaryEntry::from_syllables("试一试", ["shi", "shi"], 90_000),
             ]);
-            let user_ctx = TestUserContext {
-                active: true,
-                phrase_bonuses: [(("shishi".into(), "施氏家".into()), 80_000)].into(),
-                permanent: [(("shishi".into(), "施氏家".into()), true)].into(),
-                ..Default::default()
-            };
-            let sink = TestSnapshot(Arc::new(user_ctx));
+            let mut user_ctx = yivacy_user::UserOverlay::default();
+            user_ctx.insert_phrase(
+                "shishi".into(),
+                "施氏家".into(),
+                vec!["shi".into(), "shi".into()],
+                10,
+                true,
+            );
             let params = Arc::new(EngineParameters::default());
             #[cfg(feature = "evaluation-diagnostics")]
             {
@@ -1958,7 +1951,7 @@ macro_rules! yivacy_tests {
             let out = refresh_with_context(
                 &dict,
                 Some(&reranker),
-                Some(sink.snapshot()),
+                Some(&user_ctx),
                 "shishi",
                 "这是一个真实的",
                 &params,

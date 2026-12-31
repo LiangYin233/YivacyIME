@@ -9,12 +9,18 @@ use super::policy::{
 use crate::learning_defaults;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
+#[cfg(feature = "storage")]
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use yivacy_rules::{CandidateOverrideKind, UserDictionaryClearScope, UserDictionaryLayer};
+#[cfg(any(feature = "storage", test))]
+use yivacy_types::UserDictionaryClearScope;
+#[cfg(feature = "storage")]
+use yivacy_types::UserDictionaryLayer;
 use yivacy_types::{
-    CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
-    PhraseLearningMode, authoritative_reading, learning_phrase_code,
+    CandidateOverrideKind, CandidateSource, LearnedWord, LearningEvent, LearningToken,
+    MAX_ENTRY_CODE_BYTES, PhraseLearningMode, authoritative_reading, learning_phrase_code,
+    override_reading, valid_entry_code,
 };
 
 static NEXT_USER_OVERLAY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
@@ -105,6 +111,7 @@ pub(super) struct OutgoingContext {
 }
 
 /// Persisted SQLite row mutations derived from a single accepted [`LearningEvent`].
+#[cfg_attr(not(feature = "storage"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(super) struct EventMutation {
     pub(super) decay_factor: Option<f64>,
@@ -112,6 +119,7 @@ pub(super) struct EventMutation {
     pub(super) contexts: Vec<ContextMutation>,
 }
 
+#[cfg_attr(not(feature = "storage"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(super) enum PhraseMutation {
     Upsert {
@@ -125,12 +133,14 @@ pub(super) enum PhraseMutation {
     DeleteProbation(String, String),
 }
 
+#[cfg_attr(not(feature = "storage"), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PhraseOperation {
     Frequency(CandidateSource),
     Permanent,
 }
 
+#[cfg_attr(not(feature = "storage"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(super) enum ContextMutation {
     Bigram {
@@ -183,6 +193,7 @@ impl Default for UserOverlay {
     }
 }
 
+#[cfg(feature = "storage")]
 pub(super) type PublishedIndex = Arc<RwLock<Arc<UserOverlay>>>;
 
 impl UserOverlay {
@@ -529,11 +540,48 @@ impl UserOverlay {
             .insert(text, kind);
     }
 
-    pub(super) fn set_override(&mut self, code: String, text: String, kind: CandidateOverrideKind) {
+    pub fn set_override(&mut self, code: String, text: String, kind: CandidateOverrideKind) {
         self.insert_loaded_override(code, text, kind);
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    pub fn set_learned_words(&mut self, index: LearnedWordIndex) {
+        self.learned_word_index = index;
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub fn insert_bigram(&mut self, previous_word: String, next_word: String, frequency: i64) {
+        let counters = Counters {
+            frequency,
+            effective_frequency: frequency as f64,
+        };
+        self.insert_loaded_bigram(previous_word, next_word, counters);
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    pub fn insert_phrase(
+        &mut self,
+        code: String,
+        text: String,
+        reading: Vec<String>,
+        frequency: i64,
+        permanent: bool,
+    ) {
+        let counters = Counters {
+            frequency,
+            effective_frequency: frequency as f64,
+        };
+        let entry = Some(LayerEntry { counters, reading });
+        if permanent {
+            self.insert_loaded_phrase(code, text, None, entry);
+        } else {
+            self.insert_loaded_phrase(code, text, entry, None);
+        }
+        self.rebuild_phrase_indexes();
+        self.owner_id = next_user_overlay_owner_id();
+    }
+
+    #[cfg(feature = "storage")]
     pub(super) fn remove_override(&mut self, code: &str, text: &str) {
         let overrides = Arc::make_mut(&mut self.overrides);
         if let Some(entries) = overrides.get_mut(code) {
@@ -545,11 +593,13 @@ impl UserOverlay {
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    #[cfg(feature = "storage")]
     pub(super) fn clear_overrides(&mut self) {
         Arc::make_mut(&mut self.overrides).clear();
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    #[cfg(feature = "storage")]
     pub(super) fn delete_bigram(&mut self, previous_word: &str, next_word: &str) {
         let outgoing = Arc::make_mut(&mut self.outgoing);
         if let Some(out) = outgoing.get_mut(previous_word)
@@ -573,6 +623,7 @@ impl UserOverlay {
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    #[cfg(feature = "storage")]
     pub(super) fn delete_phrase(&mut self, layer: UserDictionaryLayer, code: &str, text: &str) {
         let mut changed = false;
         if let Some(entries) = self.phrases.get_mut(code) {
@@ -598,6 +649,7 @@ impl UserOverlay {
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    #[cfg(any(feature = "storage", test))]
     pub(super) fn clear_scope(&mut self, scope: UserDictionaryClearScope) {
         match scope {
             UserDictionaryClearScope::Frequency => {
@@ -641,6 +693,7 @@ impl UserOverlay {
         self.owner_id = next_user_overlay_owner_id();
     }
 
+    #[cfg(feature = "storage")]
     pub(super) fn apply_frequency_adjustment(
         &mut self,
         layer: UserDictionaryLayer,
@@ -726,31 +779,29 @@ impl UserOverlay {
             })
     }
 
-    /// Captures immutable ranking state from this in-memory overlay.
-    pub fn context_score_snapshot(&self) -> Arc<dyn ContextScoreSnapshot> {
-        Arc::new(self.clone())
-    }
-
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.clear_scope(UserDictionaryClearScope::All);
     }
 }
 
-impl ContextScoreSnapshot for UserOverlay {
-    fn owner_id(&self) -> u64 {
+impl UserOverlay {
+    pub fn owner_id(&self) -> u64 {
         self.owner_id
     }
 
-    fn has_ranking_data(&self) -> bool {
-        !self.outgoing.is_empty() || !self.phrases.is_empty() || !self.overrides.is_empty()
+    pub fn has_ranking_data(&self) -> bool {
+        !self.outgoing.is_empty()
+            || !self.phrases.is_empty()
+            || !self.overrides.is_empty()
+            || !self.learned_word_index.is_empty()
     }
 
-    fn has_scoring_data(&self) -> bool {
-        !self.outgoing.is_empty() || !self.phrases.is_empty()
+    pub fn has_scoring_data(&self) -> bool {
+        !self.outgoing.is_empty() || !self.phrases.is_empty() || !self.learned_word_index.is_empty()
     }
 
-    fn context_score_bounds_q16(&self, history: &[String]) -> Option<(i32, i32)> {
+    pub fn context_score_bounds_q16(&self, history: &[String]) -> Option<(i32, i32)> {
         let Some(previous) = history.last().filter(|word| !word.is_empty()) else {
             return Some((0, 0));
         };
@@ -768,7 +819,7 @@ impl ContextScoreSnapshot for UserOverlay {
         Some((i32::MIN, upper))
     }
 
-    fn code_phrase_bonus_bounds_q16(&self, code: &str) -> Option<(i32, i32)> {
+    pub fn code_phrase_bonus_bounds_q16(&self, code: &str) -> Option<(i32, i32)> {
         let upper = self
             .phrases
             .get(code)
@@ -778,17 +829,17 @@ impl ContextScoreSnapshot for UserOverlay {
         Some((0, upper))
     }
 
-    fn context_history_window(&self, history: &[String]) -> Option<usize> {
-        Some(history.last().is_some_and(|previous_word| {
+    pub fn context_history_window(&self, history: &[String]) -> usize {
+        history.last().is_some_and(|previous_word| {
             !previous_word.is_empty() && self.outgoing.contains_key(previous_word)
-        }) as usize)
+        }) as usize
     }
 
-    fn max_context_history_window(&self) -> Option<usize> {
-        Some(usize::from(!self.outgoing.is_empty()))
+    pub fn has_bigram_context(&self) -> bool {
+        !self.outgoing.is_empty()
     }
 
-    fn predict_context_bigrams(
+    pub fn predict_context_bigrams(
         &self,
         left_context: &str,
         max_candidates: usize,
@@ -832,7 +883,7 @@ impl ContextScoreSnapshot for UserOverlay {
             .collect()
     }
 
-    fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+    pub fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
         if previous_word.is_empty() {
             return 0;
         }
@@ -858,14 +909,20 @@ impl ContextScoreSnapshot for UserOverlay {
         )
     }
 
-    fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+    pub fn score_context_q16(&self, history: &[String], next_word: &str) -> i32 {
+        history
+            .last()
+            .map_or(0, |previous_word| self.score_q16(previous_word, next_word))
+    }
+
+    pub fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
         self.phrases
             .get(code)
             .and_then(|entries| entries.get(text))
             .map_or(0, |state| state.preference_q16)
     }
 
-    fn prefix_user_score_upper_bound_q16(
+    pub fn prefix_user_score_upper_bound_q16(
         &self,
         history: &[String],
         code_prefix: &str,
@@ -909,30 +966,64 @@ impl ContextScoreSnapshot for UserOverlay {
         Some(weighted_context.saturating_add(phrase_upper))
     }
 
-    fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
+    pub fn learned_word_layer(&self) -> Option<&LearnedWordIndex> {
         (!self.learned_word_index.is_empty()).then_some(&self.learned_word_index)
     }
 
-    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
+    pub fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
         self.phrases
             .get(code)
             .and_then(|entries| entries.get(text))
             .is_some_and(|state| state.mature(text))
     }
 
-    fn has_learned_phrase(&self, code: &str, text: &str) -> bool {
+    pub fn has_learned_phrase(&self, code: &str, text: &str) -> bool {
         self.phrases
             .get(code)
             .and_then(|entries| entries.get(text))
             .is_some()
     }
 
-    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverrideKind> {
+    pub fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverrideKind> {
         self.overrides
             .get(code)
             .and_then(|entries| entries.get(text))
             .copied()
     }
+}
+
+/// Looks a candidate's override up under its canonical reading, then its raw code.
+///
+/// Returns the stored code together with the override, so a caller can clear
+/// exactly the row the lookup found.
+#[must_use]
+pub fn lookup_candidate_override(
+    snapshot: &UserOverlay,
+    raw_code: &str,
+    canonical_text: &str,
+    token_path: &[LearningToken],
+) -> Option<(String, CandidateOverrideKind)> {
+    let mut reading = [0; MAX_ENTRY_CODE_BYTES];
+    let canonical = override_reading(token_path, &mut reading);
+    if let Some(code) = canonical
+        && let Some(entry) = snapshot.candidate_override(code, canonical_text)
+    {
+        return Some((code.to_owned(), entry));
+    }
+    if !valid_entry_code(raw_code) {
+        return None;
+    }
+    let mut buffer = [0; MAX_ENTRY_CODE_BYTES];
+    let normalized = &mut buffer[..raw_code.len()];
+    normalized.copy_from_slice(raw_code.as_bytes());
+    normalized.make_ascii_lowercase();
+    let code = std::str::from_utf8(normalized).ok()?;
+    if canonical == Some(code) {
+        return None;
+    }
+    snapshot
+        .candidate_override(code, canonical_text)
+        .map(|entry| (code.to_owned(), entry))
 }
 
 #[cfg(test)]

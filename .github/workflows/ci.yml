@@ -54,11 +54,10 @@ jobs:
           workspaces: |
             .
             engine
-            app/ui/src-tauri
 
       - name: Fetch locked Cargo dependencies
         run: |
-          foreach ($manifest in @("Cargo.toml", "engine/Cargo.toml", "app/ui/src-tauri/Cargo.toml")) {
+          foreach ($manifest in @("Cargo.toml", "engine/Cargo.toml")) {
             cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path $manifest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

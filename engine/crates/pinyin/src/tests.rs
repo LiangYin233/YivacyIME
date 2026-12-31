@@ -6,7 +6,7 @@ use super::{
 use crate::scoring_penalties;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use yivacy_rules::{AbbreviationConfig, EngineParameters};
+use yivacy_types::{AbbreviationConfig, EngineParameters};
 
 fn match_single_reading(
     graph: &PinyinGraph,

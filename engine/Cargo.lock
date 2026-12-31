@@ -1035,7 +1035,6 @@ dependencies = [
  "serde-saphyr",
  "sha2",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -1047,7 +1046,6 @@ dependencies = [
  "yivacy-extensions",
  "yivacy-lm",
  "yivacy-model",
- "yivacy-rules",
  "yivacy-types",
  "yivacy-user",
 ]
@@ -1060,7 +1058,6 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -1084,7 +1081,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -1096,24 +1092,15 @@ dependencies = [
  "yivacy-dict",
  "yivacy-lm",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
+ "yivacy-user",
 ]
 
 [[package]]
 name = "yivacy-pinyin"
 version = "0.0.0"
 dependencies = [
- "yivacy-rules",
  "yivacy-types",
-]
-
-[[package]]
-name = "yivacy-rules"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1122,7 +1109,6 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
- "yivacy-rules",
 ]
 
 [[package]]
@@ -1133,7 +1119,6 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 

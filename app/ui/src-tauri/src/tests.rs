@@ -865,8 +865,8 @@ macro_rules! yivacy_tests {
             };
             const PEER: &str = "YIVACY_TEST_MESSAGE_CLASS";
             if let Ok(class_name) = std::env::var(PEER) {
-                let (hwnd, owner) = wakeup::find(&class_name).unwrap();
-                assert_ne!(owner, std::process::id());
+                let poster = wakeup::find_message_window(&class_name).unwrap();
+                assert_ne!(poster.process_id(), std::process::id());
                 assert!(wakeup::notify_window(
                     &class_name,
                     SettingsWakeTarget::Settings,
@@ -877,14 +877,13 @@ macro_rules! yivacy_tests {
                     SettingsWakeTarget::Guide,
                     Duration::from_millis(200)
                 ));
-                assert!(wakeup::post(hwnd, wakeup::RELOAD));
-                assert!(wakeup::post(hwnd, wakeup::STOP));
+                assert!(poster.post(wakeup::STOP));
                 return;
             }
             let class_name = format!("YivacyUiWakeTest{}", std::process::id());
             let received = Rc::new(RefCell::new(Vec::new()));
             let received_clone = Rc::clone(&received);
-            let wakeup = wakeup::MessageWindow::create_with_class(&class_name, move |target| {
+            let wakeup = wakeup::create_signal_window(&class_name, move |target| {
                 received_clone.borrow_mut().push(target);
             })
             .expect("test wakeup window should be created");
@@ -911,12 +910,10 @@ macro_rules! yivacy_tests {
             let expected = [
                 wakeup::Signal::Open(SettingsWakeTarget::Settings),
                 wakeup::Signal::Open(SettingsWakeTarget::Guide),
-                wakeup::Signal::Reload,
                 wakeup::Signal::Stop,
             ];
             assert_eq!(received.borrow().as_slice(), expected.as_slice());
             drop(wakeup);
-            // Draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop` destroys the window.
             pump();
             assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
         }

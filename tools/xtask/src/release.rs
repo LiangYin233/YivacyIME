@@ -13,18 +13,50 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
 }
 
 fn verify_checked(root: &Path) -> Result<i32, String> {
-    let jobs = parallel_jobs(3)?;
-    run_parallel_branches(vec![
+    let jobs = parallel_jobs(2)?;
+    let code = run_parallel_branches(vec![
         Box::new(|| verify_workspace(root, ENGINE_MANIFEST, &jobs)),
-        Box::new(|| {
-            let code = verify_workspace(root, APP_MANIFEST, &jobs)?;
-            if code != 0 {
-                return Ok(code);
-            }
-            run_harness_fixtures(root, &jobs)
-        }),
-        Box::new(|| verify_frontend_and_ui(root, &jobs)),
-    ])
+        Box::new(|| verify_frontend_assets(root)),
+    ])?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let jobs = parallel_jobs(1)?;
+    let code = verify_workspace(root, APP_MANIFEST, &jobs)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let code = run_harness_fixtures(root, &jobs)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    for arguments in [
+        &[
+            "clippy",
+            "--all-targets",
+            "--features",
+            "custom-protocol",
+            "--locked",
+            "--offline",
+            "--jobs",
+            &jobs,
+        ][..],
+        &[
+            "test",
+            "--features",
+            "custom-protocol",
+            "--locked",
+            "--offline",
+            "--jobs",
+            &jobs,
+        ][..],
+    ] {
+        let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, arguments)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    Ok(0)
 }
 
 fn verify_workspace(root: &Path, manifest: &str, jobs: &str) -> Result<i32, String> {
@@ -64,53 +96,18 @@ fn run_harness_fixtures(root: &Path, jobs: &str) -> Result<i32, String> {
     )
 }
 
-fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
-    let code = run_parallel_branches(vec![
-        Box::new(|| run_cargo_for_manifest(root, FRONTEND_MANIFEST, &["fmt", "--", "--check"])),
-        Box::new(|| ensure_frontend_dependencies(root)),
-    ])?;
+fn verify_frontend_assets(root: &Path) -> Result<i32, String> {
+    let code = ensure_frontend_dependencies(root)?;
     if code != 0 {
         return Ok(code);
     }
-
     let frontend = root.join(FRONTEND_DIR);
     let npm = npm_command();
-    let code = run_parallel_branches(vec![
+    run_parallel_branches(vec![
         Box::new(|| run_in(&frontend, npm, &["run", "typecheck"])),
         Box::new(|| run_in(&frontend, npm, &["run", "test"])),
         Box::new(|| package::build_frontend_dist(root)),
-    ])?;
-    if code != 0 {
-        return Ok(code);
-    }
-
-    for arguments in [
-        &[
-            "clippy",
-            "--all-targets",
-            "--features",
-            "custom-protocol",
-            "--locked",
-            "--offline",
-            "--jobs",
-            jobs,
-        ][..],
-        &[
-            "test",
-            "--features",
-            "custom-protocol",
-            "--locked",
-            "--offline",
-            "--jobs",
-            jobs,
-        ][..],
-    ] {
-        let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, arguments)?;
-        if code != 0 {
-            return Ok(code);
-        }
-    }
-    Ok(0)
+    ])
 }
 
 pub(super) fn release(root: &Path) -> Result<i32, String> {

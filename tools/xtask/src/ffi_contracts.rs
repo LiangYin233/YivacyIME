@@ -5,7 +5,7 @@ use std::path::Path;
 const FFI_HEADER: &str = "engine/ffi/include/yivacy_ffi.h";
 const FFI_SRC_DIR: &str = "engine/ffi/src";
 const FFI_LIB_RS: &str = "engine/ffi/src/lib.rs";
-const ERROR_CODE_RS: &str = "engine/crates/rules/src/error.rs";
+const ERROR_CODE_RS: &str = "engine/crates/types/src/error.rs";
 
 /// Verifies that `engine/ffi/include/yivacy_ffi.h` stays in sync with the Rust C ABI surface.
 pub(super) fn check(root: &Path) -> Result<(), String> {

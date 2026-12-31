@@ -3,7 +3,6 @@
 use crate::is_pinyin_syllable;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-pub use yivacy_types::ReadingTrie;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SyllableTrieNode {
@@ -86,34 +85,32 @@ impl SyllableTrie {
             node = child;
         }
     }
-}
 
-impl ReadingTrie for SyllableTrie {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
-    fn root(&self) -> usize {
+    pub fn root(&self) -> usize {
         0
     }
 
-    fn child(&self, node: usize, syllable: &str) -> Option<usize> {
+    pub fn child(&self, node: usize, syllable: &str) -> Option<usize> {
         self.nodes
             .get(node)
             .and_then(|item| item.children.get(syllable).copied())
     }
 
-    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
+    pub fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
         self.nodes
             .get(node)
             .map_or(&[], |item| item.non_pinyin_children.as_slice())
     }
 
-    fn group_index(&self, node: usize) -> Option<usize> {
+    pub fn group_index(&self, node: usize) -> Option<usize> {
         self.nodes.get(node).and_then(|item| item.group_index)
     }
 
-    fn subtree_max_priority(&self, node: usize) -> i32 {
+    pub fn subtree_max_priority(&self, node: usize) -> i32 {
         self.nodes
             .get(node)
             .map_or(i32::MIN, |item| item.max_priority)

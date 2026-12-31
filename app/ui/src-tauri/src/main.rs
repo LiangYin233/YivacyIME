@@ -130,16 +130,7 @@ fn main() {
                 settings::commands::settings_get_engine_status,
                 settings::commands::settings_restart_engine,
                 settings::commands::settings_update,
-                settings::commands::settings_get_user_dictionary_page,
-                settings::commands::settings_delete_user_entry,
-                settings::commands::settings_clear_user_dictionary,
-                settings::commands::settings_get_candidate_override_page,
-                settings::commands::settings_clear_candidate_override,
-                settings::commands::settings_clear_all_candidate_overrides,
-                settings::commands::settings_export_user_data,
-                settings::commands::settings_import_user_data,
-                settings::commands::settings_get_user_context_bigram_page,
-                settings::commands::settings_delete_user_context_bigram,
+                settings::commands::settings_user_data,
             ])
             .setup(move |app| {
                 let window = app.get_webview_window("settings").expect("settings window");
@@ -171,7 +162,7 @@ fn main() {
             ])
             .setup(move |app| {
                 #[cfg(windows)]
-                application::install_candidate_wakeup(app.handle())?;
+                application::reload_preferences(app.handle());
                 let state = app.state::<CandidateState>().inner().clone();
                 if let Some(window) = app.get_webview_window("candidate") {
                     #[cfg(windows)]

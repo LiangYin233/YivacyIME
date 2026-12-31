@@ -1,8 +1,8 @@
 //! Code-aware candidate feature extraction and linear scoring.
 
 use serde::Deserialize;
-use yivacy_rules::{FuzzyPinyinConfig, fuzzy_syllable_equivalents};
 use yivacy_types::{CandidateAttribute, ErrorCode, ErrorDetail, RerankerError, YivacyError};
+use yivacy_types::{FuzzyPinyinConfig, fuzzy_syllable_equivalents};
 
 use super::LinearEosPolicy;
 use super::ort_backend::LmTextScore;

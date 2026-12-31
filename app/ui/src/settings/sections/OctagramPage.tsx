@@ -41,11 +41,11 @@ export function OctagramPage() {
             ariaLabel="启用 YivacyIME-LM 神经重排"
             checked={settings.reranker_enabled}
             disabled={busy}
-            onChange={(enabled) => void update({ type: "reranker", enabled })}
+            onChange={(enabled) => void update({ type: "engine", reranker_enabled: enabled })}
           />
         </div>
         <ContextSetting
-          type="reranker_context"
+          field="reranker_context_enabled"
           id="reranker-context-toggle"
           model="神经重排"
           description="结合同会话最近已上屏文字做端侧条件重排"
@@ -80,7 +80,7 @@ export function OctagramPage() {
           </div>
         ) : null}
         <ContextSetting
-          type="octagram_context"
+          field="octagram_context_enabled"
           id="octagram-context-toggle"
           model="Octagram"
           description="保留同会话已上屏文字作搭配前文"
@@ -100,8 +100,8 @@ export function OctagramPage() {
   );
 }
 
-function ContextSetting({ type, id, model, description, checked, disabled }: {
-  type: "reranker_context" | "octagram_context";
+function ContextSetting({ field, id, model, description, checked, disabled }: {
+  field: "reranker_context_enabled" | "octagram_context_enabled";
   id: string;
   model: string;
   description: string;
@@ -121,7 +121,7 @@ function ContextSetting({ type, id, model, description, checked, disabled }: {
         ariaLabel={`${model} ${label}`}
         checked={checked}
         disabled={disabled}
-        onChange={(enabled) => void update({ type, enabled })}
+        onChange={(enabled) => void update({ type: "engine", [field]: enabled })}
       />
     </div>
   );

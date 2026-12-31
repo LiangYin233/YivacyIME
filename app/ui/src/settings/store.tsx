@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { hasTauri, invokeSettings, subscribeEvent, trackSettingsRequest } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
+import { applySettingsTheme } from "./theme";
 import type { CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
 
 type ToastTone = "success" | "error";
@@ -52,6 +53,7 @@ function applyOptimisticChange(state: SettingsState, change: SettingsChange): Se
         ...state,
         ...(change.candidate_ui !== undefined ? { candidate_ui: change.candidate_ui } : {}),
         ...(change.candidate_tags !== undefined ? { candidate_tags: change.candidate_tags } : {}),
+        ...(change.settings_theme !== undefined ? { settings_theme: change.settings_theme } : {}),
       };
     case "runtime": {
       let next = state;
@@ -218,7 +220,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       const optimisticId = optimistic ? ++optimisticSeq.current : undefined;
       if (optimisticId !== undefined && committedSettingsRef.current !== null) {
         pendingOptimisticRef.current.push({ id: optimisticId, change });
-        setSettings(projectOptimistic(committedSettingsRef.current, pendingOptimisticRef.current));
+        const nextOptimistic = projectOptimistic(committedSettingsRef.current, pendingOptimisticRef.current);
+        setSettings(nextOptimistic);
+        if (change.type === "ui" && change.settings_theme !== undefined) {
+          applySettingsTheme(change.settings_theme);
+        }
       }
       return enqueueSettings(async () => {
         if (operationBlocking) setBlocking(operationBlocking);
@@ -265,6 +271,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  const activeSettingsTheme = settings?.settings_theme;
+  useEffect(() => {
+    if (activeSettingsTheme !== undefined) applySettingsTheme(activeSettingsTheme);
+  }, [activeSettingsTheme]);
 
   useEffect(() => {
     let active = true;

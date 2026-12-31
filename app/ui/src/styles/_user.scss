@@ -4,27 +4,27 @@
 .user-dictionary-actions { width: 100%; }
 .user-tabs {
   display: flex; gap: 4px; min-width: 0; padding: 4px; overflow-x: auto;
-  border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface;
+  border: 1px solid var(--soft-border); border-radius: tokens.$panel-radius; background: var(--surface);
 }
 .user-tab {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1 0 auto;
   min-height: 40px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px;
-  color: tokens.$text-secondary; background: transparent; font: inherit; font-size: tokens.$text-sm; font-weight: 500; white-space: nowrap;
+  color: var(--text-secondary); background: transparent; font: inherit; font-size: tokens.$text-sm; font-weight: 500; white-space: nowrap;
   transition: color .15s, background .15s, border-color .15s;
-  &:hover { color: tokens.$brand-strong; background: #f1f8f3; }
-  &[aria-selected="true"] { border-color: #d4eadc; color: tokens.$brand-strong; background: #e8f5ec; font-weight: 600; }
-  &:focus-visible { outline: 2px solid tokens.$focus-ring; outline-offset: 2px; }
+  &:hover { color: var(--brand-text); background: var(--surface-hover); }
+  &[aria-selected="true"] { border-color: var(--accent-border); color: var(--brand-text); background: var(--nav-active-background); font-weight: 600; }
+  &:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 }
 .user-probation {
   display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 5px;
-  font-size: tokens.$text-xs; color: #794800; background: #fff0cc;
+  font-size: tokens.$text-xs; color: var(--probation-text); background: var(--probation-background);
 }
 .user-tab-count {
-  min-width: 22px; padding: 2px 6px; border-radius: 10px; color: tokens.$text-accent; background: #d8eee0;
+  min-width: 22px; padding: 2px 6px; border-radius: 10px; color: var(--accent-pill-text); background: var(--accent-pill-background);
   font-size: tokens.$text-xs; font-variant-numeric: tabular-nums; text-align: center;
 }
 .user-tab-panel:not([hidden]) { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
-.user-tab-panel:focus-visible { outline: 2px solid tokens.$focus-ring; outline-offset: 3px; border-radius: tokens.$panel-radius; }
+.user-tab-panel:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: tokens.$panel-radius; }
 .user-data-table { min-width: 0; overflow: hidden; }
 .user-data-table .table-toolbar:not(.table-footer) { flex-wrap: wrap; }
 .user-data-table .user-table-controls { flex: 1 1 300px; min-width: 0; justify-content: flex-end; }
@@ -34,7 +34,7 @@
 .user-data-table table { width: 100%; min-width: 540px; table-layout: fixed; }
 .user-data-table th, .user-data-table td { padding: 11px 14px; text-align: left; vertical-align: middle; overflow-wrap: anywhere; }
 .user-data-table td { white-space: normal; }
-.user-data-table th { color: tokens.$text-muted; font-size: tokens.$text-xs; font-weight: 500; }
+.user-data-table th { color: var(--text-muted); font-size: tokens.$text-xs; font-weight: 500; }
 .user-data-table th:nth-child(1) { width: 27%; }
 .user-data-table th:nth-child(2) { width: 34%; }
 .user-data-table th:nth-child(3) { width: 20%; }
@@ -47,9 +47,9 @@
 .user-override-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; min-width: 0; }
 .user-danger-zone {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
-  min-width: 0; padding: 16px 19px; border: 1px solid #efd8d3; border-radius: tokens.$panel-radius; background: #fffaf9;
-  h2 { margin: 0; color: tokens.$text-primary; font-size: tokens.$text-sm; font-weight: 600; }
-  p { margin: 5px 0 0; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.55; }
+  min-width: 0; padding: 16px 19px; border: 1px solid var(--danger-border-subtle); border-radius: tokens.$panel-radius; background: var(--danger-zone-background);
+  h2 { margin: 0; color: var(--text-primary); font-size: tokens.$text-sm; font-weight: 600; }
+  p { margin: 5px 0 0; color: var(--text-secondary); font-size: tokens.$text-xs; line-height: 1.55; }
   .danger-button { flex: 0 0 auto; }
 }
 

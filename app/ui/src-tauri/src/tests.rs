@@ -767,6 +767,11 @@ macro_rules! yivacy_tests {
             assert_eq!(existing.candidate_ui.layout, CandidateLayout::Horizontal);
             assert_eq!(existing.candidate_ui.candidates_per_page, 5);
             assert_eq!(existing.candidate_ui.dark_colors.background, "#20262C");
+            assert_eq!(existing.settings_theme, SettingsTheme::System);
+            let dark_theme: UiPreferences =
+                serde_json::from_str(r#"{"settings_theme":"dark"}"#).unwrap();
+            assert_eq!(dark_theme.settings_theme, SettingsTheme::Dark);
+            assert_eq!(serde_json::to_value(&dark_theme).unwrap()["settings_theme"], "dark");
             let partial: UiPreferences =
                 serde_json::from_str(r#"{"candidate_tags":{"gram":true}}"#).unwrap();
             assert_eq!(
@@ -802,6 +807,7 @@ macro_rules! yivacy_tests {
                 r#"{"candidate_ui":{"layout":"diagonal"}}"#,
                 r#"{"candidate_ui":{"unknown":true}}"#,
                 r#"{"candidate_tags":{"unknown":true}}"#,
+                r#"{"settings_theme":"sepia"}"#,
             ] {
                 assert!(serde_json::from_str::<UiPreferences>(invalid).is_err());
             }

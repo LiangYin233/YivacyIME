@@ -12,6 +12,22 @@ pub(crate) fn configure_settings_backdrop(window: &WebviewWindow) {
     }
 }
 
+pub(crate) fn apply_settings_window_theme(
+    window: &WebviewWindow,
+    theme: crate::ui_preferences::SettingsTheme,
+) {
+    use tauri::Theme;
+
+    let native = match theme {
+        crate::ui_preferences::SettingsTheme::System => None,
+        crate::ui_preferences::SettingsTheme::Light => Some(Theme::Light),
+        crate::ui_preferences::SettingsTheme::Dark => Some(Theme::Dark),
+    };
+    if let Err(error) = window.set_theme(native) {
+        log::debug!("settings window theme could not be applied: {error}");
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
     use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};

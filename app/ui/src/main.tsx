@@ -7,9 +7,18 @@ const params = new URLSearchParams(window.location.search);
 const isMenu = params.has("candidate-menu");
 const isSettings = !isMenu && (params.has("settings") || params.has("guide"));
 
-// Apply the candidate window's transparent document mode before its first
-// paint so the measured candidate page appears on a transparent native window.
-if (!isSettings) {
+// Apply the candidate or settings document mode before first paint so neither
+// window flashes an unstyled background during module loading.
+if (isSettings) {
+  document.documentElement.className = "settings-document";
+  document.body.className = "settings-body";
+  try {
+    const cached = window.localStorage.getItem("yivacy-settings-theme");
+    if (cached === "light" || cached === "dark") document.documentElement.dataset.theme = cached;
+  } catch {
+    /* optional cache */
+  }
+} else {
   document.documentElement.className = "candidate-document";
   document.body.className = "candidate-body";
 }

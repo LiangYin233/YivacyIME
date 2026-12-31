@@ -68,6 +68,7 @@ const defaultSettings: SettingsState = {
   candidate_ui: DEFAULT_CANDIDATE_UI,
   extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "unchanged" },
   candidate_tags: { gram: false, user: true, onnx: false, correction: true },
+  settings_theme: "system",
   learning_enabled: true,
   octagram_context_enabled: false,
   reranker_enabled: true,
@@ -162,6 +163,7 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
     case "ui":
       if (change.candidate_ui !== undefined) draft.candidate_ui = change.candidate_ui;
       if (change.candidate_tags !== undefined) draft.candidate_tags = change.candidate_tags;
+      if (change.settings_theme !== undefined) draft.settings_theme = change.settings_theme;
       break;
     case "runtime":
       if (change.extensions !== undefined) draft.extensions = change.extensions;

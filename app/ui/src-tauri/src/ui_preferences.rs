@@ -114,11 +114,25 @@ impl Default for CandidateTagConfig {
     }
 }
 
+/// Color theme mode for the settings window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsTheme {
+    /// Follow the operating system color scheme.
+    #[default]
+    System,
+    /// Always use the light theme.
+    Light,
+    /// Always use the dark theme.
+    Dark,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPreferences {
     pub candidate_ui: CandidateUiConfig,
     pub candidate_tags: CandidateTagConfig,
+    pub settings_theme: SettingsTheme,
 }
 
 impl Validate for CandidateColors {

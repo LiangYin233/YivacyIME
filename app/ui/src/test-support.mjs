@@ -45,6 +45,7 @@ export function createSampleSettings(overrides = {}) {
     candidate_ui: createDefaultCandidateUi(),
     extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "unchanged" },
     candidate_tags: { gram: true, user: true, onnx: true, correction: true },
+    settings_theme: "system",
     learning_enabled: true,
     octagram_context_enabled: false,
     reranker_enabled: true,

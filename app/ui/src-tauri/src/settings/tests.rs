@@ -470,6 +470,18 @@ macro_rules! yivacy_tests {
             }));
             assert_eq!(state.candidate_tags, updated_tags);
             assert_eq!(state.candidate_ui.candidates_per_page, 5);
+            let state = apply(SettingsChange::Ui(UiSettingsPatch {
+                settings_theme: Some(crate::ui_preferences::SettingsTheme::Dark),
+                ..Default::default()
+            }));
+            assert_eq!(
+                state.settings_theme,
+                crate::ui_preferences::SettingsTheme::Dark
+            );
+            assert_eq!(
+                ui_preferences::load(&root).settings_theme,
+                crate::ui_preferences::SettingsTheme::Dark
+            );
             // Invalid candidate UI fails validation and keeps the last valid config on disk.
             ui.colors.accent = "bad".into();
             let error = apply_err(SettingsChange::Ui(UiSettingsPatch {

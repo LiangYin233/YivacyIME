@@ -4,7 +4,7 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import CheckOutlinedIcon from "@mui/icons-material/CheckOutlined";
 import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
-import logoUrl from "../../../../../assets/logoWithoutBg.svg?no-inline";
+import { BrandLogo } from "../components/BrandLogo";
 import { CalligraphyPhrase } from "../components/CalligraphyPhrase";
 import { hasTauri, invokeSettings } from "../../ipc";
 import type { GuideExternalLink } from "../../types";
@@ -107,7 +107,7 @@ export function GuidePage() {
     <div className="guide-shell" aria-busy={busy} inert={busy}>
       <header className="guide-topbar">
         <div className="guide-brand">
-          <img className="guide-brand-logo" src={logoUrl} alt="Yivacy IME" />
+          <BrandLogo className="guide-brand-logo" />
         </div>
         <nav ref={stepperRef} className="guide-stepper" aria-label="引导进度">
           {GUIDE_STEPS.map((item, index) => {

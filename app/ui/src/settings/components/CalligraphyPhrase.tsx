@@ -41,7 +41,6 @@ export function CalligraphyPhrase() {
               <path
                 className={stroke.emphasis ? "guide-calligraphy-fill is-brand" : "guide-calligraphy-fill"}
                 d={stroke.d}
-                fill="#1A241F"
                 fillRule="nonzero"
                 clipPath={`url(#${uid}-${stroke.id})`}
               />
@@ -49,7 +48,6 @@ export function CalligraphyPhrase() {
                 className="guide-calligraphy-outline"
                 d={stroke.d}
                 fill="none"
-                stroke="#1A241F"
                 strokeWidth={1.15}
                 strokeLinecap="round"
                 strokeLinejoin="round"

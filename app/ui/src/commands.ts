@@ -3,7 +3,7 @@ import type {
   CandidateMenuTarget, CandidateOverridePage, CandidatePreferences, CandidateSnapshot,
   CandidateStateEvent, CandidateTagConfig, CandidateUiConfig, CandidateViewport,
   CandidateWindowLimits, ConfigIssue, EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig,
-  GuideExternalLink, PagingShortcutId, SettingsSection, SettingsState, ToggleShortcutKeyId,
+  GuideExternalLink, PagingShortcutId, SettingsSection, SettingsState, SettingsTheme, ToggleShortcutKeyId,
   UserContextBigramPage, UserDataMergeReport, UserDictionaryLayer, UserDictionaryPage,
   UserDictionarySort,
 } from "./types";
@@ -15,6 +15,7 @@ type Command<Args, Result> = { args: Args; result: Result };
 export type UiSettingsPatch = {
   candidate_ui?: CandidateUiConfig;
   candidate_tags?: CandidateTagConfig;
+  settings_theme?: SettingsTheme;
 };
 
 export type RuntimeSettingsPatch = {

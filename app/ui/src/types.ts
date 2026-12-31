@@ -238,10 +238,13 @@ export type FuzzyPinyinConfig = {
   f_h: boolean;
 };
 
+export type SettingsTheme = "system" | "light" | "dark";
+
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   extensions: ExtensionConfig;
   candidate_tags: CandidateTagConfig;
+  settings_theme: SettingsTheme;
   learning_enabled: boolean;
   octagram_context_enabled: boolean;
   reranker_enabled: boolean;

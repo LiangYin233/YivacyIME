@@ -99,6 +99,9 @@ impl SettingsStateStore {
                 if let Some(tags) = patch.candidate_tags {
                     preferences.candidate_tags = tags;
                 }
+                if let Some(theme) = patch.settings_theme {
+                    preferences.settings_theme = theme;
+                }
             }),
             Runtime(patch) => self.update_runtime_config(|config| {
                 if let Some(extensions) = patch.extensions {
@@ -336,6 +339,7 @@ fn settings_from_parts(
         candidate_ui: ui_preferences.candidate_ui,
         extensions: config.extensions,
         candidate_tags: ui_preferences.candidate_tags,
+        settings_theme: ui_preferences.settings_theme,
         learning_enabled: engine.learning.enabled,
         octagram_context_enabled: engine.octagram.context_enabled,
         reranker_enabled: engine.reranker.enabled,

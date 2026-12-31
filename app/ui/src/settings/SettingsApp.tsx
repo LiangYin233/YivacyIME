@@ -10,7 +10,7 @@ import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import logoUrl from "../../../../assets/logoWithoutBg.svg?no-inline";
+import { BrandLogo } from "./components/BrandLogo";
 import type { SettingsSection } from "../types";
 import { useSettings } from "./store";
 import { ImportOverlay } from "./components/ImportOverlay";
@@ -114,7 +114,7 @@ export function SettingsApp() {
         >
           <aside className="settings-sidebar">
             <div className="brand">
-              <img className="brand-logo" src={logoUrl} alt="Yivacy IME" />
+              <BrandLogo className="brand-logo" />
             </div>
             <nav className="settings-nav" aria-label="设置导航">
               {(Object.keys(SECTIONS) as SidebarSection[]).map((section) => {

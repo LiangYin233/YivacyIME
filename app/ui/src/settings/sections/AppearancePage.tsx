@@ -19,8 +19,10 @@ import {
   DEFAULT_CANDIDATE_UI,
   type CandidateColorMode,
 } from "../../candidate/appearance";
+import { useSystemColorMode } from "../../candidate/useCandidateAppearance";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
+import { resolveEffectiveColorMode } from "../theme";
 import { usePendingAction } from "../usePendingAction";
 
 const CANDIDATE_TAG_OPTIONS: { id: keyof CandidateTagConfig; label: string }[] = [
@@ -108,7 +110,10 @@ export function AppearancePage() {
   const setDraft = (next: CandidateUiConfig) => setEdits(sameCandidateUi(next, saved) ? null : next);
   const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
-  const [colorMode, setColorMode] = useState<CandidateColorMode>("light");
+  const systemColorMode = useSystemColorMode();
+  const [colorMode, setColorMode] = useState<CandidateColorMode>(() => (
+    resolveEffectiveColorMode(settings.settings_theme, systemColorMode)
+  ));
   const colorKey = colorMode === "dark" ? "dark_colors" : "colors";
   const lightTheme = candidateThemeForColors(draft.colors);
   const darkTheme = candidateThemeForColors(draft.dark_colors);

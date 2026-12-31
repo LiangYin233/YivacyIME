@@ -7,6 +7,7 @@ import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import WifiOffOutlinedIcon from "@mui/icons-material/WifiOffOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
+import { isSettingsTheme } from "../theme";
 import { SettingsSelect } from "../components/SettingsSelect";
 
 const PRIVACY_GUARANTEES = [
@@ -46,6 +47,24 @@ export function SystemPage() {
             <span className="data-directory"><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
             <button className="row-menu" title="打开数据目录" aria-label="打开数据目录" onClick={() => void openDataDirectory()}><FolderOpenOutlinedIcon fontSize="inherit" /></button>
           </div>
+          <label className="setting-line" htmlFor="settings-theme">
+            <span><strong>外观主题</strong><small>切换设置窗口的浅色或深色界面</small></span>
+            <SettingsSelect
+              id="settings-theme"
+              width="compact"
+              value={settings.settings_theme}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (isSettingsTheme(value)) {
+                  void update({ type: "ui", settings_theme: value });
+                }
+              }}
+            >
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </SettingsSelect>
+          </label>
           <label className="setting-line log-level-setting">
             <span><strong>日志级别</strong></span>
             <SettingsSelect id="log-level" width="compact" value={settings.log_level} onChange={(event) => {

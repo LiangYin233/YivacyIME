@@ -9,7 +9,7 @@ use crate::settings::lifecycle::restart_engine;
 use crate::settings::{PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore};
 use serde::Deserialize;
 use std::process::Command;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use yivacy_ipc::engine::{
     EngineRequest, EngineResponse, EngineStatus, UserDataRequest, UserDataResponse,
 };
@@ -48,11 +48,12 @@ pub(crate) struct RestoreResult {
 
 #[tauri::command]
 pub(crate) async fn settings_restore_config(
+    app: AppHandle,
     settings: State<'_, SettingsStateStore>,
     file: super::recovery::ConfigFile,
 ) -> Result<RestoreResult, UiError> {
     let settings = settings.inner().clone();
-    super::run_blocking("config_restore_task_failed", move || {
+    let result = super::run_blocking("config_restore_task_failed", move || {
         restore_config_with_actions(
             &settings,
             file,
@@ -60,7 +61,16 @@ pub(crate) async fn settings_restore_config(
             || restart_engine().is_ok(),
         )
     })
-    .await?
+    .await??;
+    if matches!(file, super::recovery::ConfigFile::Ui)
+        && let Some(window) = app.get_webview_window("settings")
+    {
+        crate::application::apply_settings_window_theme(
+            &window,
+            crate::ui_preferences::SettingsTheme::default(),
+        );
+    }
+    Ok(result)
 }
 
 fn restore_config_with_actions(
@@ -173,19 +183,31 @@ pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>,
 
 #[tauri::command]
 pub(crate) async fn settings_update(
+    app: AppHandle,
     settings: State<'_, SettingsStateStore>,
     change: SettingsChange,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    super::run_blocking("settings_update_task_failed", move || {
-        let preferences_changed = matches!(change, SettingsChange::Ui(_));
+    let theme_changed = matches!(
+        &change,
+        SettingsChange::Ui(patch) if patch.settings_theme.is_some()
+    );
+    let candidate_preferences_changed = matches!(
+        &change,
+        SettingsChange::Ui(patch) if patch.candidate_ui.is_some() || patch.candidate_tags.is_some()
+    );
+    let next = super::run_blocking("settings_update_task_failed", move || {
         let next = settings.apply(change)?;
-        if preferences_changed {
+        if candidate_preferences_changed {
             crate::application::notify_preferences_changed();
         }
-        Ok(next)
+        Ok::<_, UiError>(next)
     })
-    .await?
+    .await??;
+    if theme_changed && let Some(window) = app.get_webview_window("settings") {
+        crate::application::apply_settings_window_theme(&window, next.settings_theme);
+    }
+    Ok(next)
 }
 
 #[tauri::command]

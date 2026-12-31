@@ -1,23 +1,6 @@
-/* Surfaces */
-$page-background: #f7f9f8;
-$page-text: #1d2923;
-$surface: #ffffff;
-$soft-border: #e2e9e5;
-$focus-ring: #4f9668;
+/* Layout constants */
 $control-radius: 8px;
 $panel-radius: 12px;
-
-/* Brand. Filled controls that carry white text use $brand-strong so the label
-   reaches 5.3:1; the lighter $brand stays for accents, sliders and borders. */
-$brand: #168b55;
-$brand-strong: #117a49;
-
-/* Text colors retain readable contrast across the neutral surfaces above. */
-$text-primary: #1d2923;
-$text-secondary: #53645b;
-$text-muted: #627269;
-$text-accent: #167a4a;
-$text-danger: #9b4d40;
 
 /*
  * Type scale. 12px is the floor: at 100% display scaling 1 CSS px is 1 physical
@@ -31,3 +14,254 @@ $text-lg: 16px;
 
 /* Base line height for settings copy; rows that center themselves ignore it. */
 $line-body: 1.55;
+
+/* Theme tokens (light default). */
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --page-background: #f7f9f8;
+  --page-text: #1d2923;
+  --sidebar-background: #eff5f1;
+  --surface: #ffffff;
+  --surface-subtle: #f8fbf9;
+  --surface-item: #f7fbf8;
+  --surface-hover: #f3faf6;
+  --control-background: #ffffff;
+  --sticky-footer-background: rgba(255, 255, 255, .72);
+  --overlay-backdrop: rgba(17, 43, 29, .42);
+  --locked-overlay-background: rgba(255, 255, 255, .88);
+  --preview-backdrop: rgba(128, 148, 138, .08);
+
+  /* Borders */
+  --soft-border: #e2e9e5;
+  --border-subtle: #eaf2ed;
+  --border-row: #eef4ef;
+  --control-border: #cce0d4;
+  --control-border-muted: #d5e5dc;
+  --control-border-hover: #96cbb0;
+  --focus-ring: #4f9668;
+  --focus-border: #69bb8b;
+  --focus-glow: #e4f6eb;
+
+  /* Brand */
+  --brand: #168b55;
+  --brand-strong: #117a49;
+  --brand-strong-hover: #0e7545;
+  --brand-text: #117a49;
+  --primary-border: #168251;
+
+  /* Text */
+  --text-primary: #1d2923;
+  --text-secondary: #53645b;
+  --text-muted: #627269;
+  --text-accent: #167a4a;
+  --text-danger: #9b4d40;
+  --text-danger-hover: #7e362c;
+  --text-warning: #8c4d1f;
+
+  /* Navigation & accent tints */
+  --nav-hover-background: #e5f1e9;
+  --nav-active-background: #dcefe4;
+  --accent-tint: #f0faf4;
+  --accent-row-selected: #f1faf5;
+  --accent-border: #d5ecdd;
+  --accent-border-strong: #9fd8b7;
+  --accent-pill-background: #d6f1e0;
+  --accent-pill-text: #14663d;
+  --accent-badge-background: #e2f3e8;
+  --accent-badge-text: #17663e;
+  --accent-symbol-background: #e3f5e9;
+  --accent-symbol-text: #1d7048;
+  --accent-soft-background: #eef8f1;
+  --accent-icon-background: #e4f4f2;
+  --accent-icon-text: #3f7a80;
+  --accent-callout-icon-border: #8bcaa3;
+  --accent-callout-icon-text: #2b7249;
+  --muted-symbol-background: #edf4ef;
+  --muted-symbol-text: #476b58;
+  --empty-icon: #8fb29c;
+
+  /* Controls */
+  --toggle-track: #cbdcd2;
+  --toggle-thumb: #ffffff;
+  --toggle-thumb-shadow: 0 1px 3px #759889;
+  --restart-btn-background: rgba(255, 255, 255, .86);
+  --restart-btn-border: #cde2d5;
+  --restart-btn-hover-border: #93cbb0;
+  --restart-btn-hover-background: #ffffff;
+
+  /* Status & semantic */
+  --status-online: #2aa568;
+  --status-checking: #c59a43;
+  --status-offline: #c87d70;
+  --engine-offline-text: #8c534a;
+  --engine-checking-text: #7a6340;
+  --danger-background: #fff8f7;
+  --danger-hover-background: #fff0ed;
+  --danger-soft-hover: #fff5f3;
+  --danger-zone-background: #fffaf9;
+  --danger-border: #eccbc5;
+  --danger-border-subtle: #efd8d3;
+  --danger-border-hover: #dba59b;
+  --warning-background: #fff8f1;
+  --warning-border: #ebd0bc;
+  --probation-text: #794800;
+  --probation-background: #fff0cc;
+  --toast-background: #234c3b;
+  --toast-error-background: #84392f;
+  --spinner-track: #d7ecdf;
+
+  /* Shadows */
+  --panel-shadow: 0 2px 8px rgba(29, 41, 35, .04);
+  --topbar-shadow: 0 2px 10px rgba(26, 36, 31, .06);
+  --primary-shadow: 0 3px 6px rgba(22, 139, 85, .16);
+  --notice-shadow: 0 -4px 16px rgba(29, 41, 35, .06);
+  --dialog-shadow: 0 18px 50px rgba(16, 40, 27, .24);
+  --toast-shadow: 0 8px 24px rgba(35, 52, 58, .19);
+
+  /* Scrollbar */
+  --scrollbar-thumb: #a8cbb6;
+  --scrollbar-thumb-hover: #78ad8d;
+
+  /* Brand marks & guide */
+  --logo-wordmark: #1a241f;
+  --logo-ime: #1b8755;
+  --calligraphy-ink: #1a241f;
+  --calligraphy-brand: #1b8755;
+  --guide-background: #f2f5f3;
+  --guide-border: #d1ddd5;
+  --guide-accent: #10b981;
+  --guide-brand-hover: #166f46;
+  --theme-ink-display: var(--theme-ink, var(--brand));
+}
+
+@mixin dark-theme-tokens {
+  color-scheme: dark;
+
+  /* Surfaces (aligned with candidate Midnight #20262C palette) */
+  --page-background: #1d2329;
+  --page-text: #edf3f0;
+  --sidebar-background: #171c21;
+  --surface: #242b32;
+  --surface-subtle: #1f262c;
+  --surface-item: #1f262c;
+  --surface-hover: #2b353d;
+  --control-background: #1b2127;
+  --sticky-footer-background: rgba(36, 43, 50, .82);
+  --overlay-backdrop: rgba(8, 12, 16, .64);
+  --locked-overlay-background: rgba(29, 35, 41, .9);
+  --preview-backdrop: rgba(0, 0, 0, .2);
+
+  /* Borders */
+  --soft-border: #323d46;
+  --border-subtle: #2d3740;
+  --border-row: #2b353d;
+  --control-border: #3e4b56;
+  --control-border-muted: #394550;
+  --control-border-hover: #539b77;
+  --focus-ring: #68cf97;
+  --focus-border: #5bc28c;
+  --focus-glow: rgba(104, 207, 151, .2);
+
+  /* Brand */
+  --brand: #2cb87a;
+  --brand-strong: #15824f;
+  --brand-strong-hover: #18965b;
+  --brand-text: #8ce2b3;
+  --primary-border: #259e65;
+
+  /* Text */
+  --text-primary: #edf3f0;
+  --text-secondary: #b4c2bb;
+  --text-muted: #93a49b;
+  --text-accent: #8ce2b3;
+  --text-danger: #f29d8f;
+  --text-danger-hover: #f7b5aa;
+  --text-warning: #f0c078;
+
+  /* Navigation & accent tints */
+  --nav-hover-background: #222e29;
+  --nav-active-background: #263d32;
+  --accent-tint: #203129;
+  --accent-row-selected: #23382e;
+  --accent-border: #345444;
+  --accent-border-strong: #467a60;
+  --accent-pill-background: #2a4739;
+  --accent-pill-text: #9be8be;
+  --accent-badge-background: #264335;
+  --accent-badge-text: #95e5b9;
+  --accent-symbol-background: #264034;
+  --accent-symbol-text: #8ce2b3;
+  --accent-soft-background: #24332d;
+  --accent-icon-background: #223b3c;
+  --accent-icon-text: #87ced1;
+  --accent-callout-icon-border: #4d8a6c;
+  --accent-callout-icon-text: #8ce2b3;
+  --muted-symbol-background: #2a333b;
+  --muted-symbol-text: #a5b4ac;
+  --empty-icon: #6e8679;
+
+  /* Controls */
+  --toggle-track: #3e4b56;
+  --toggle-thumb: #edf3f0;
+  --toggle-thumb-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  --restart-btn-background: #232b32;
+  --restart-btn-border: #3c4b45;
+  --restart-btn-hover-border: #539b77;
+  --restart-btn-hover-background: #2b3833;
+
+  /* Status & semantic */
+  --status-online: #38c982;
+  --status-checking: #dfb358;
+  --status-offline: #e58e7e;
+  --engine-offline-text: #efa193;
+  --engine-checking-text: #e6c67e;
+  --danger-background: #332220;
+  --danger-hover-background: #402926;
+  --danger-soft-hover: #3a2522;
+  --danger-zone-background: #2b201f;
+  --danger-border: #633c36;
+  --danger-border-subtle: #543530;
+  --danger-border-hover: #825048;
+  --warning-background: #362c1c;
+  --warning-border: #69532e;
+  --probation-text: #f6cd7c;
+  --probation-background: #423318;
+  --toast-background: #1f5c40;
+  --toast-error-background: #7c3329;
+  --spinner-track: #2e4239;
+
+  /* Shadows */
+  --panel-shadow: 0 2px 10px rgba(0, 0, 0, .28);
+  --topbar-shadow: 0 2px 12px rgba(0, 0, 0, .3);
+  --primary-shadow: 0 3px 8px rgba(0, 0, 0, .28);
+  --notice-shadow: 0 -4px 18px rgba(0, 0, 0, .36);
+  --dialog-shadow: 0 18px 50px rgba(0, 0, 0, .55);
+  --toast-shadow: 0 8px 24px rgba(0, 0, 0, .42);
+
+  /* Scrollbar */
+  --scrollbar-thumb: #45535e;
+  --scrollbar-thumb-hover: #5e7180;
+
+  /* Brand marks & guide */
+  --logo-wordmark: #edf3f0;
+  --logo-ime: #3ed18c;
+  --calligraphy-ink: #edf3f0;
+  --calligraphy-brand: #4ad997;
+  --guide-background: #1d2329;
+  --guide-border: #38444e;
+  --guide-accent: #31c48d;
+  --guide-brand-hover: #18965b;
+  --theme-ink-display: color-mix(in srgb, var(--theme-ink, var(--brand-text)) 58%, #ffffff);
+}
+
+:root[data-theme="dark"] {
+  @include dark-theme-tokens;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    @include dark-theme-tokens;
+  }
+}

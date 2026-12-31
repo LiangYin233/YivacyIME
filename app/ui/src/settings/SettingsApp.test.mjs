@@ -148,6 +148,49 @@ test("corrupt config recovers into the settings shell and privacy navigation", a
   });
 });
 
+test("SystemPage switches settings theme immediately and persists without requiring restart", async () => {
+  const state = createSampleSettings();
+  await withSettings(async (cmd, args) => {
+    if (cmd === "settings_get_state") return structuredClone(state);
+    if (cmd === "settings_get_engine_status") return null;
+    if (cmd === "settings_take_pending_section") return "system";
+    if (cmd === "settings_update") {
+      if (args.change.type === "ui" && args.change.settings_theme !== undefined) {
+        state.settings_theme = args.change.settings_theme;
+      }
+      return structuredClone(state);
+    }
+    return undefined;
+  }, async ({ dom, mounted }) => {
+    await flushUi(4);
+    const select = mounted.container.querySelector("#settings-theme");
+    assert.equal(select.value, "system");
+    assert.equal(dom.document.documentElement.hasAttribute("data-theme"), false);
+
+    await setSelectValue(select, "dark");
+    assert.equal(dom.document.documentElement.dataset.theme, "dark");
+    assert.equal(dom.window.localStorage.getItem("yivacy-settings-theme"), "dark");
+    assert.equal(mounted.container.querySelector(".restart-notice"), null);
+
+    await setSelectValue(select, "light");
+    assert.equal(dom.document.documentElement.dataset.theme, "light");
+    assert.equal(dom.window.localStorage.getItem("yivacy-settings-theme"), "light");
+
+    await setSelectValue(select, "system");
+    assert.equal(dom.document.documentElement.hasAttribute("data-theme"), false);
+    assert.equal(dom.window.localStorage.getItem("yivacy-settings-theme"), "system");
+
+    const updates = dom.bridge.invokeCalls
+      .filter((call) => call.cmd === "settings_update")
+      .map((call) => call.args.change);
+    assert.deepEqual(updates, [
+      { type: "ui", settings_theme: "dark" },
+      { type: "ui", settings_theme: "light" },
+      { type: "ui", settings_theme: "system" },
+    ]);
+  });
+});
+
 test("SettingsApp polls only while visible and keeps restart status over a stale poll", async () => {
   let pending;
   let statusCalls = 0;

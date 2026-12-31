@@ -2,7 +2,7 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
-use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig};
+use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig, SettingsTheme};
 use serde::{Deserialize, Serialize};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleModifier};
 use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
@@ -79,6 +79,7 @@ pub(crate) struct AbbreviationToggle {
 pub(crate) struct UiSettingsPatch {
     pub(crate) candidate_ui: Option<Box<CandidateUiConfig>>,
     pub(crate) candidate_tags: Option<CandidateTagConfig>,
+    pub(crate) settings_theme: Option<SettingsTheme>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +120,7 @@ pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
     extensions: ExtensionConfig,
     candidate_tags: CandidateTagConfig,
+    pub(crate) settings_theme: SettingsTheme,
     learning_enabled: bool,
     octagram_context_enabled: bool,
     reranker_enabled: bool,

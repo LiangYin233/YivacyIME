@@ -136,6 +136,9 @@ fn main() {
                 let window = app.get_webview_window("settings").expect("settings window");
                 #[cfg(windows)]
                 configure_settings_backdrop(&window);
+                let initial_theme =
+                    crate::ui_preferences::load(&settings::default_data_root()).settings_theme;
+                application::apply_settings_window_theme(&window, initial_theme);
                 let wakeup = application::install_settings_wakeup(app.handle().clone())
                     .ok_or("failed to create settings message window")?;
                 app.manage(wakeup);

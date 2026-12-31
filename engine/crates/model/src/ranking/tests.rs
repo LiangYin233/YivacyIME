@@ -1447,6 +1447,30 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn legal_syllables_allow_a_competing_edit_but_respect_disabled_correction() {
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 100_000),
+                DictionaryEntry::from_syllables("买", ["mai"], 100_000),
+                DictionaryEntry::from_syllables("次", ["ci"], 100_000),
+                DictionaryEntry::from_syllables("买菜", ["mai", "cai"], 100_000),
+            ]);
+            let run = |edits| {
+                let mut params = EngineParameters::default();
+                params.pinyin.max_correction_edits = edits;
+                refresh_with(&dict, None, Some(&reranker), None, "womaici", &Arc::new(params))
+            };
+            let result = run(1);
+            assert_eq!(result.cache.analysis().spelling, Spelling::Confident);
+            for text in ["我买次", "我买菜"] {
+                assert!(result.candidates.iter().any(|(c, _)| {
+                    c.text == text && c.has_attribute(CandidateAttribute::Onnx)
+                }), "{text}: {:?}", result.candidates);
+            }
+            assert!(run(0).candidates.iter().all(|(c, _)| !c.is_correction()));
+        }
+
+        #[test]
         fn long_rerank_limits_batches_and_variant_rerank_scores_unsupported_slot_zero() {
             let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([

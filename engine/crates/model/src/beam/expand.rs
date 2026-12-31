@@ -1,4 +1,4 @@
-//! Beam position expansion, start-word diversification, and score floors.
+//! Beam position expansion, local search budgets, and score floors.
 
 use super::cache::BeamPrefixSnapshot;
 use super::edge_ranking::{
@@ -18,13 +18,22 @@ use std::sync::Arc;
 use yivacy_lm::OctagramContextCache;
 use yivacy_types::is_cancelled;
 
-pub(super) struct StartDiversification {
-    pub(super) positions: Vec<bool>,
+/// The two widened modes share a width, but only ambiguous initials need
+/// extra segmentation and prefix slots on short inputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BeamMode {
+    Standard,
+    OctagramStart,
+    AmbiguousInitials,
+}
+
+pub(super) struct BeamPlan {
+    pub(super) modes: Vec<BeamMode>,
     pub(super) beam_width: usize,
     pub(super) reserve: BeamPathReserve,
 }
 
-impl StartDiversification {
+impl BeamPlan {
     pub(super) fn for_decode(
         code_len: usize,
         search: BeamSearchSettings,
@@ -33,20 +42,43 @@ impl StartDiversification {
         edges_by_start: &[Vec<BeamEdge<'_>>],
         reserve: BeamPathReserve,
     ) -> Self {
-        let mut positions = vec![false; code_len + 1];
-        if scoring.octagram.is_none() || scoring.has_initial_octagram_context() {
+        let mut modes = vec![BeamMode::Standard; code_len + 1];
+        let diversify_start = scoring.octagram.is_some() && !scoring.has_initial_octagram_context();
+        if diversify_start {
+            for edge in edges_by_start.first().into_iter().flatten() {
+                if edge.edge.end < code_len {
+                    modes[edge.edge.end] = BeamMode::OctagramStart;
+                }
+            }
+        }
+        // Count the alternatives still usable after abbreviation suppression.
+        // Restrict extra work to the boundaries between ambiguous initials.
+        if !analysis.spelling.is_full() && code_len >= 3 {
+            let mut previous_ambiguous = false;
+            for (start, edges) in edges_by_start.iter().enumerate() {
+                let ambiguous = edges
+                    .iter()
+                    .filter(|item| {
+                        let edge = &item.edge;
+                        edge.is_abbreviation && edge.correction_edits == 0 && edge.end == start + 1
+                    })
+                    .nth(decoder_defaults::AMBIGUOUS_INITIAL_BRANCHES - 1)
+                    .is_some();
+                if ambiguous && previous_ambiguous {
+                    modes[start] = BeamMode::AmbiguousInitials;
+                    modes[start + 1] = BeamMode::AmbiguousInitials;
+                }
+                previous_ambiguous = ambiguous;
+            }
+        }
+        if modes.iter().all(|&mode| mode == BeamMode::Standard) {
             return Self {
-                positions,
+                modes,
                 beam_width: search.beam_width,
                 reserve,
             };
         }
-        for edge in edges_by_start.first().into_iter().flatten() {
-            if edge.edge.end < code_len {
-                positions[edge.edge.end] = true;
-            }
-        }
-        let beam_width = decoder_defaults::OCTAGRAM_START_BEAM_WIDTH
+        let beam_width = decoder_defaults::DIVERSIFIED_BEAM_WIDTH
             .max(search.beam_width)
             .min(search.beam_width.saturating_mul(2));
         let reserve = BeamPathReserve::new(
@@ -56,7 +88,7 @@ impl StartDiversification {
             code_len,
         );
         Self {
-            positions,
+            modes,
             beam_width,
             reserve,
         }

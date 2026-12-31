@@ -7,7 +7,7 @@
 
 use super::learned::BeamEdge;
 use super::path::{BeamPathReserve, PartialPath, PathArena};
-use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification};
+use super::{BeamDecodeEnv, BeamMode, BeamPlan, BeamSearchSettings};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::defaults::{cache_defaults, decoder_defaults};
 use crate::entry::RankedEntry;
@@ -136,8 +136,8 @@ pub(super) struct BeamPrefixSnapshot {
     pub(super) search: BeamSearchSettings,
     pub(super) full_spelling_coverage: bool,
     pub(super) max_correction_edits: u8,
-    pub(super) start_beam_width: usize,
-    pub(super) start_positions: Arc<[bool]>,
+    pub(super) widened_beam_width: usize,
+    pub(super) modes: Arc<[BeamMode]>,
     pub(super) min_suffix_edits: Arc<[u8]>,
     pub(super) edges_by_start: Vec<Arc<SnapshotEdgeBucket>>,
     pub(super) finalized_beams: Vec<Arc<[PartialPath]>>,
@@ -294,7 +294,7 @@ pub(super) struct SnapshotReuseQuery<'a> {
     pub(super) search: BeamSearchSettings,
     pub(super) reserve: BeamPathReserve,
     pub(super) long_sentence_diversity: bool,
-    pub(super) start: &'a StartDiversification,
+    pub(super) plan: &'a BeamPlan,
     pub(super) edges_by_start: &'a [Vec<BeamEdge<'a>>],
     pub(super) min_suffix_edits: &'a [u8],
 }
@@ -307,8 +307,8 @@ impl BeamPrefixSnapshot {
             || self.max_correction_edits != query.analysis.max_sentence_correction_edits
             || self.reserve_for_width(self.search.beam_width) != query.reserve
             || decoder_defaults::is_long_input(self.code_len()) != query.long_sentence_diversity
-            || self.start_beam_width != query.start.beam_width
-            || self.reserve_for_width(self.start_beam_width) != query.start.reserve
+            || self.widened_beam_width != query.plan.beam_width
+            || self.reserve_for_width(self.widened_beam_width) != query.plan.reserve
         {
             return 0;
         }
@@ -317,7 +317,7 @@ impl BeamPrefixSnapshot {
         let limit = code_len.min(prev_code_len);
         let mut horizon = 0;
         for (pos, curr_edges) in query.edges_by_start.iter().enumerate().take(limit) {
-            if self.start_positions[pos] != query.start.positions[pos]
+            if self.modes[pos] != query.plan.modes[pos]
                 || self.min_suffix_edits[pos] != query.min_suffix_edits[pos]
             {
                 break;

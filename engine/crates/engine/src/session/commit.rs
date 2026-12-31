@@ -5,9 +5,7 @@ use super::{
     CandidateRefresh, ClearPublish, CommittedContext, CompositionMode, EditResult,
     PartialSelection, Session, collect_selected_code, collect_selected_text, selected_utf16_len,
 };
-use crate::candidates::{
-    CandidateLearning, default_commit_candidate, first_selectable_candidate, take_candidate_id,
-};
+use crate::candidates::{CandidateLearning, first_selectable_candidate, take_candidate_id};
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_types::{
@@ -75,33 +73,15 @@ fn is_direct_selection_auto_learnable(
 }
 
 impl Session {
-    /// Commit with current candidates, computing a stale batch directly into
-    /// the commit draft. Only an empty extension needs to display that batch.
+    /// Accept the first selectable candidate, refreshing a stale batch if needed.
+    /// A partial candidate locks its prefix and leaves the remainder active.
     ///
     /// # Errors
     /// Reports owner-thread, computation and commit errors.
     pub fn commit_current(&mut self) -> Result<EditResult, YivacyError> {
-        self.ensure_owner_thread()?;
-        if !self.composing_with_stale_candidates() {
-            return self.commit_default_candidate("");
-        }
-        let batch = self.compute_candidates_sync()?;
-        if self.mode.is_extension() && batch.candidates.is_empty() {
-            return Ok(self.publish_computation(batch, None));
-        }
-        if self.mode.is_selecting() {
-            let selector = batch
-                .learning
-                .mode_option(batch.candidates[0].id)
-                .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-            return self.apply_mode_option(selector, CandidateRefresh::Immediate);
-        }
-        let prepared = self.prepare_default(&batch.candidates, &batch.learning)?;
-        #[cfg(feature = "benchmark-timings")]
-        {
-            self.last_candidate_timings = batch.timings;
-        }
-        self.finish_commit(prepared, "")
+        Ok(self
+            .commit_with_suffix(None, "", CandidateRefresh::Immediate)?
+            .unwrap_or_else(|| EditResult::new(self.shared_snapshot(), false)))
     }
 
     /// Commit the displayed text without selecting a candidate.
@@ -110,6 +90,10 @@ impl Session {
     /// Returns an error for invalid thread, composition or commit bounds.
     pub fn commit_preedit(&mut self) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
+        self.commit_unconverted("")
+    }
+
+    fn commit_unconverted(&mut self, suffix: &str) -> Result<EditResult, YivacyError> {
         if !self.is_composing() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
@@ -118,7 +102,7 @@ impl Session {
         } else {
             CommitSelection::RawInput
         };
-        self.commit_selection(selection, "")
+        self.commit_selection(selection, suffix)
     }
 
     /// Append punctuation or mapped text to the selected conversion in one commit.
@@ -134,15 +118,39 @@ impl Session {
         refresh: CandidateRefresh,
     ) -> Result<Option<EditResult>, YivacyError> {
         self.ensure_owner_thread()?;
-        let refreshed = if selected.is_none() && self.composing_with_stale_candidates() {
-            Some(self.refresh()?)
+        if let Some(id) = selected {
+            return self.select_with_suffix(id, refresh, suffix).map(Some);
+        }
+        let refreshed = if self.composing_with_stale_candidates() {
+            let batch = self.compute_candidates_sync()?;
+            // Commit a complete result without publishing an intermediate snapshot.
+            // Prefix and menu selections need the batch for the next transition.
+            if !self.mode.is_selecting()
+                && let Some(first) =
+                    first_selectable_candidate(&batch.candidates, self.is_extension())
+                && checked_candidate_span(first, &self.input)? == self.input.len()
+            {
+                let prepared = self.prepare_commit(
+                    &self.input,
+                    &self.selection_history,
+                    CommitSelection::Candidate(first),
+                    &batch.candidates,
+                    &batch.learning,
+                )?;
+                #[cfg(feature = "benchmark-timings")]
+                {
+                    self.last_candidate_timings = batch.timings;
+                }
+                return self.finish_commit(prepared, suffix).map(Some);
+            }
+            Some(self.publish_computation(batch, None))
         } else {
             None
         };
-        match selected.or_else(|| self.first_selectable_id()) {
+        match self.first_selectable_id() {
             Some(id) => self.select_with_suffix(id, refresh, suffix).map(Some),
             None if self.is_extension() => Ok(refreshed),
-            None => self.commit_default_candidate(suffix).map(Some),
+            None => self.commit_unconverted(suffix).map(Some),
         }
     }
 
@@ -166,57 +174,6 @@ impl Session {
         };
         self.handle(Action::CommitText(text))
             .map(|edit| Some(edit.with_changed(false)))
-    }
-
-    pub(super) fn commit_default_candidate(
-        &mut self,
-        suffix: &str,
-    ) -> Result<EditResult, YivacyError> {
-        if self.is_extension() && (!self.candidates_current || self.snapshot.candidates.is_empty())
-        {
-            return Ok(EditResult::new(self.shared_snapshot(), false));
-        }
-        if !self.candidates_current {
-            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-        }
-        if self.mode.is_selecting() {
-            return self.commit_mode_option(
-                self.snapshot.candidates[0].id,
-                suffix,
-                CandidateRefresh::Immediate,
-            );
-        }
-        if self.input.is_empty() && self.selection_history.is_empty() {
-            return Err(YivacyError::new(ErrorCode::NoComposition));
-        }
-        let prepared = self.prepare_default(&self.snapshot.candidates, &self.candidate_learning)?;
-        self.finish_commit(prepared, suffix)
-    }
-
-    fn prepare_default(
-        &self,
-        candidates: &[Candidate],
-        learning: &CandidateLearning,
-    ) -> Result<PreparedCommit, YivacyError> {
-        let candidate = if self.mode.is_extension() {
-            candidates.first()
-        } else {
-            default_commit_candidate(candidates, self.input.len())
-        };
-        let selection = if let Some(candidate) = candidate {
-            CommitSelection::Candidate(candidate)
-        } else if self.input.is_empty() {
-            CommitSelection::SelectedText
-        } else {
-            CommitSelection::RawInput
-        };
-        self.prepare_commit(
-            &self.input,
-            &self.selection_history,
-            selection,
-            candidates,
-            learning,
-        )
     }
 
     fn commit_mode_option(
@@ -318,7 +275,7 @@ impl Session {
             CommitSelection::Candidate(candidate) => {
                 let metadata = if candidate.source == CandidateSource::Dictionary {
                     let (metadata, step_changed_default) =
-                        learning.selection_learning(candidates, candidate.id, input.len())?;
+                        learning.selection_learning(candidates, candidate.id)?;
                     changed_default |= step_changed_default;
                     metadata
                 } else {
@@ -763,8 +720,7 @@ fn lock_candidate_prefix(
     candidates: &[Candidate],
     learning: &CandidateLearning,
 ) -> Result<(), YivacyError> {
-    let (metadata, changed_default) =
-        learning.selection_learning(candidates, candidate.id, input.len())?;
+    let (metadata, changed_default) = learning.selection_learning(candidates, candidate.id)?;
     let code = input
         .consume_prefix(span)
         .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;

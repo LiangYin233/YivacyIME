@@ -30,6 +30,66 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn beam_widens_only_between_ambiguous_initials() {
+            let dict = MemoryDictionary::new(
+                ["ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bo"]
+                    .into_iter()
+                    .map(|syllable| DictionaryEntry::from_syllables("字", [syllable], 100)),
+            );
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let search = BeamSearchSettings::new(24, 32);
+            let plan = |code: &str| {
+                let analysis = SegmentationAnalysis::new(&dict, code, 0);
+                let mut edges = build_beam_edges(&dict, &analysis, code.len(), 0, &scoring, None).unwrap();
+                suppress_redundant_beam_abbreviations(&mut edges);
+                BeamPlan::for_decode(code.len(), search, &analysis, &scoring, &edges, BeamPathReserve::None)
+            };
+            let mixed = plan("babb");
+            assert!(mixed.beam_width > search.beam_width);
+            use BeamMode::{AmbiguousInitials, Standard};
+            assert_eq!(mixed.modes, [Standard, Standard, Standard, AmbiguousInitials, AmbiguousInitials]);
+            assert_eq!(plan("baba").beam_width, search.beam_width);
+        }
+
+        #[test]
+        fn octagram_start_widens_short_full_spelling_without_diversity_slots() {
+            let dict = make_dict(&[
+                ("ba", "八", 10_000, &["ba"]),
+                ("ge", "个", 10_000, &["ge"]),
+            ]);
+            let key = encode_unicode("八个");
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 100_000)])).unwrap();
+            let scoring = BeamScoringContext {
+                octagram: Some(&model),
+                initial_context: &[],
+                octagram_context: "",
+                user_context_word: None,
+                user_context: None,
+            };
+            let code = "bage";
+            let analysis = SegmentationAnalysis::new(&dict, code, 0);
+            assert!(analysis.spelling.is_full());
+            let search = BeamSearchSettings::new(24, 32);
+            let mut edges = build_beam_edges(&dict, &analysis, code.len(), 0, &scoring, None).unwrap();
+            suppress_redundant_beam_abbreviations(&mut edges);
+            let plan = BeamPlan::for_decode(
+                code.len(), search, &analysis, &scoring, &edges, BeamPathReserve::None,
+            );
+            let lattice = BeamLattice::new(
+                code.len(), search, &analysis, true, BeamPathReserve::None, plan,
+                PathArena::default(), None,
+            );
+            assert!(lattice.beam_width_and_reserve(2).0 > search.beam_width);
+            assert!(!lattice.diversify_at(2));
+        }
+
+        #[test]
         fn permanent_attribute_uses_the_decoded_reading_for_partial_input() {
             let mut model = UserOverlay::default();
             model.insert_phrase("de".into(), "得".into(), vec!["de".into()], 10, true);

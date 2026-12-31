@@ -100,7 +100,7 @@ pub enum Action {
     Delete,
     /// Move the code cursor by signed Unicode-scalar positions.
     MoveCursor { delta: i32 },
-    /// Commit the selected candidate, or the first visible candidate.
+    /// Accept the first selectable candidate, locking only its prefix for partial matches.
     Commit,
     /// Commit this literal text and end the current composition.
     CommitText(String),

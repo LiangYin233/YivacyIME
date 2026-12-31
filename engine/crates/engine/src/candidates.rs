@@ -206,10 +206,17 @@ impl CandidateLearning {
         &self,
         candidates: &[Candidate],
         candidate_id: u32,
-        input_code_len: usize,
     ) -> Result<(Option<&CandidateMetadata>, bool), YivacyError> {
-        let changed_default = selection_changed_default(candidates, candidate_id, input_code_len)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        if !candidates
+            .iter()
+            .any(|candidate| candidate.id == candidate_id)
+        {
+            return Err(YivacyError::new(ErrorCode::Internal));
+        }
+        // Only dictionary selections can learn. Compare with the same default
+        // that an implicit commit would accept, including corrections and prefixes.
+        let changed_default =
+            first_selectable_candidate(candidates, false).map(|c| c.id) != Some(candidate_id);
         Ok((self.metadata(candidate_id), changed_default))
     }
 }
@@ -222,7 +229,7 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
     Ok(id)
 }
 
-/// The first candidate selected by a physical commit without a current highlight.
+/// The first candidate selected by any commit without an explicit selection.
 pub(super) fn first_selectable_candidate(
     candidates: &[Candidate],
     extension_mode: bool,
@@ -230,38 +237,6 @@ pub(super) fn first_selectable_candidate(
     candidates
         .iter()
         .find(|candidate| extension_mode || candidate.source != CandidateSource::Generated)
-}
-
-pub(super) fn default_commit_candidate(
-    candidates: &[Candidate],
-    input_code_len: usize,
-) -> Option<&Candidate> {
-    candidates.iter().find(|candidate| {
-        usize::from(candidate.consumed_code_len) == input_code_len
-            && candidate.source != CandidateSource::Generated
-            && !candidate.is_correction()
-    })
-}
-
-pub(super) fn selection_changed_default(
-    candidates: &[Candidate],
-    candidate_id: u32,
-    input_code_len: usize,
-) -> Option<bool> {
-    if !candidates
-        .iter()
-        .any(|candidate| candidate.id == candidate_id)
-    {
-        return None;
-    }
-    let default_candidate_id = default_commit_candidate(candidates, input_code_len)
-        .or_else(|| {
-            candidates
-                .iter()
-                .find(|candidate| !candidate.is_correction())
-        })
-        .map(|candidate| candidate.id);
-    Some(default_candidate_id != Some(candidate_id))
 }
 
 /// Stably moves every pinned candidate to the front, leaving the rest in order.

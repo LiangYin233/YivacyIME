@@ -224,6 +224,34 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn adaptive_batch_keeps_leaders_and_prefers_single_character_changes() {
+            let texts = ["南方", "北方", "北", "北方人", "东方", "南风", "北风"];
+            assert_eq!(refine_batch(&texts, 1, 2, 4), [0, 1, 4, 6]);
+            assert_eq!(refine_batch(&texts, 1, 2, 5), [0, 1, 4, 6]);
+            assert_eq!(refine_batch(&texts, 0, 2, 4), [0, 1, 4, 5]);
+        }
+
+        #[test]
+        fn adaptive_order_matches_rescoring_its_noncontiguous_subset() {
+            let model = open_test_reranker();
+            let rows: Vec<_> = ["事实", "试试", "实施", "事事"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| make_candidate(i as u32, text, "shishi", -100_000, Vec::new()))
+                .collect();
+            let pool: Vec<_> = rows.iter().map(input).collect();
+            let context = TextScoringContext::Host("这是一个真实的");
+            let fuzzy = FuzzyPinyinConfig::default();
+            let (indices, order) = model.rerank_adaptive("shishi", context, &pool, fuzzy, 3, None).unwrap();
+            assert_eq!(indices, [0, 1, 3]);
+            let selected: Vec<_> = indices.iter().map(|&i| pool[i]).collect();
+            let direct = model.rerank_order(
+                "shishi", context, &selected, fuzzy, LinearEosPolicy::Include, None,
+            ).unwrap();
+            assert_eq!(order, direct);
+        }
+
+        #[test]
         fn variant_score_caps_engine_prior_and_protects_exact_candidates() {
             assert!((character_score(0.35, 4096, -1.0, None) + 0.757_398_5).abs() < 1e-6);
             let neural = variant_score(4.0, -100.0, false, false);

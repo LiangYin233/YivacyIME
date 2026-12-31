@@ -345,7 +345,7 @@ impl<'a> CandidateRanker<'a> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let rerank_channel = self.rerank_channel();
+        let rerank_channel = self.rerank_channel(&candidates);
         let (mut ranked, sentence_limit) = crate::measure_stage!(timings, final_merge_ns, {
             self.select_candidates(candidates, rerank_channel, cancellation)
         })?;

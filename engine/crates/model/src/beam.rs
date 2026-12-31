@@ -44,7 +44,7 @@ use yivacy_types::{CandidateAttribute, LearningToken};
 use yivacy_user::UserOverlay;
 
 use edges::{build_beam_edges, suppress_redundant_beam_abbreviations};
-use expand::StartDiversification;
+use expand::{BeamMode, BeamPlan};
 pub use timings::BeamStageTimings;
 
 /// Search limits for one beam decode.
@@ -160,7 +160,7 @@ pub(crate) struct BeamLattice {
     max_correction_edits: u8,
     allow_recombination: bool,
     reserve: BeamPathReserve,
-    start: StartDiversification,
+    plan: BeamPlan,
 }
 
 impl BeamLattice {
@@ -174,7 +174,7 @@ impl BeamLattice {
         analysis: &SegmentationAnalysis,
         allow_recombination: bool,
         reserve: BeamPathReserve,
-        start: StartDiversification,
+        plan: BeamPlan,
         arena: PathArena,
         root: Option<PartialPath>,
     ) -> Self {
@@ -194,7 +194,7 @@ impl BeamLattice {
             max_correction_edits: analysis.max_sentence_correction_edits,
             allow_recombination,
             reserve,
-            start,
+            plan,
         }
     }
 
@@ -203,36 +203,34 @@ impl BeamLattice {
     }
 
     fn beam_width_and_reserve(&self, position: usize) -> (usize, usize, BeamPathReserve, bool) {
+        let (width, reserve) = match self.plan.modes[position] {
+            BeamMode::Standard => (self.search.beam_width, self.reserve),
+            BeamMode::OctagramStart | BeamMode::AmbiguousInitials => {
+                (self.plan.beam_width, self.plan.reserve)
+            }
+        };
         if position == self.terminal_pos() {
-            return (
-                self.search.limit.max(self.search.beam_width),
-                usize::MAX,
-                self.reserve,
-                false,
-            );
-        }
-        let recombine = self.allow_recombination;
-        if self.start.positions[position] {
-            (
-                self.start.beam_width,
-                self.search.paths_per_context,
-                self.start.reserve,
-                recombine,
-            )
+            (self.search.limit.max(width), usize::MAX, reserve, false)
         } else {
             (
-                self.search.beam_width,
+                width,
                 self.search.paths_per_context,
-                self.reserve,
-                recombine,
+                reserve,
+                self.allow_recombination,
             )
         }
+    }
+
+    fn diversify_at(&self, position: usize) -> bool {
+        decoder_defaults::is_long_input(self.terminal_pos())
+            || self.plan.modes[position] == BeamMode::AmbiguousInitials
     }
 
     fn prune_if_pending(&mut self, position: usize) {
         if self.pending_prune[position] {
             let (beam_width, paths_per_context, reserve, recombine) =
                 self.beam_width_and_reserve(position);
+            self.prune_scratch.long_sentence_diversity = self.diversify_at(position);
             prune_paths(
                 &mut self.arena,
                 &mut self.beams[position],
@@ -269,12 +267,14 @@ impl BeamLattice {
 
     fn push_and_maybe_prune(&mut self, end: usize, path: PartialPath) {
         let (beam_width, paths_per_context, reserve, recombine) = self.beam_width_and_reserve(end);
+        let diversify = self.diversify_at(end);
         let target = &mut self.beams[end];
         target.push(path);
         let threshold = beam_width
             .saturating_mul(decoder_defaults::PRUNE_BATCH_MULTIPLIER)
             .max(decoder_defaults::PRUNE_BATCH_MINIMUM);
         if target.len() >= threshold {
+            self.prune_scratch.long_sentence_diversity = diversify;
             prune_paths(
                 &mut self.arena,
                 target,
@@ -421,7 +421,7 @@ impl BeamLattice {
         }
 
         let min_suffix_edits = suppress_redundant_beam_abbreviations(&mut edges_by_start);
-        let start = StartDiversification::for_decode(
+        let plan = BeamPlan::for_decode(
             code_len,
             search,
             analysis,
@@ -436,7 +436,7 @@ impl BeamLattice {
                 search,
                 reserve,
                 long_sentence_diversity,
-                start: &start,
+                plan: &plan,
                 edges_by_start: &edges_by_start,
                 min_suffix_edits: &min_suffix_edits,
             })
@@ -487,7 +487,7 @@ impl BeamLattice {
             analysis,
             allow_recombination,
             reserve,
-            start,
+            plan,
             initial_arena,
             root,
         );
@@ -495,7 +495,6 @@ impl BeamLattice {
             lattice.prune_scratch.last_word_limit = decoder_defaults::LAST_WORD_LIMIT;
         }
         lattice.prune_scratch.octagram_history_diversity = env.scoring.octagram.is_some();
-        lattice.prune_scratch.long_sentence_diversity = long_sentence_diversity;
         let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos) = lattice
             .expand_positions::<PRUNE>(
                 env,
@@ -572,8 +571,8 @@ impl BeamLattice {
             search,
             full_spelling_coverage: analysis.spelling.is_full(),
             max_correction_edits,
-            start_beam_width: lattice.start.beam_width,
-            start_positions: Arc::from(std::mem::take(&mut lattice.start.positions)),
+            widened_beam_width: lattice.plan.beam_width,
+            modes: Arc::from(std::mem::take(&mut lattice.plan.modes)),
             min_suffix_edits: Arc::from(min_suffix_edits),
             edges_by_start: snapshot_edges_by_start,
             finalized_beams,

@@ -151,6 +151,86 @@ macro_rules! yivacy_tests {
             assert_eq!(sink.take().len(), 1);
         }
 
+        #[test]
+        fn implicit_commits_accept_the_same_correction_without_learning() {
+            let sink = Arc::new(RecordingSink::default());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今", ["jin"], 1_000),
+                DictionaryEntry::from_syllables("天", ["tian"], 1_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 10_000),
+            ]);
+            let engine = Engine::with_dictionary(dict).with_learning_sink(Arc::clone(&sink));
+            let mut reference = engine.new_session();
+            let typed = insert(&mut reference, "jintain");
+            let first = &typed.candidates[0];
+            assert!(first.is_correction());
+            let space = reference.commit_with_suffix(None, "", CandidateRefresh::Deferred)
+                .unwrap().unwrap().snapshot;
+            let expected = space.committed.as_ref().unwrap();
+            assert_eq!(expected.text, "今天");
+            assert_eq!(expected.candidate_id, first.id);
+            for stale in [false, true] {
+                for current in [false, true] {
+                    let mut session = engine.new_session();
+                    let _ = session.edit(Action::InsertText("jintain".into())).unwrap();
+                    if !stale {
+                        refresh(&mut session);
+                    }
+                    let generation = session.snapshot().generation;
+                    let result = if current {
+                        session.commit_current().unwrap()
+                    } else {
+                        session.handle(Action::Commit).unwrap()
+                    };
+                    assert_eq!(result.snapshot.committed.as_ref(), Some(expected));
+                    assert_eq!(result.snapshot.generation, generation + 1);
+                    assert!(!session.is_composing());
+                }
+            }
+            assert!(sink.take().is_empty());
+        }
+
+        #[test]
+        fn implicit_commits_reject_stale_explicit_ids_and_preserve_raw_preedit() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(Arc::clone(&sink), ExtensionConfig::default());
+            let mut session = engine.new_session();
+            let id = insert(&mut session, "ni").candidates[0].id;
+            let _ = session.edit(Action::InsertText("hao".into())).unwrap();
+            let before = session.shared_snapshot();
+            assert_eq!(
+                session.commit_with_suffix(Some(id), "", CandidateRefresh::Deferred).unwrap_err().code(),
+                ErrorCode::CandidateOutOfRange,
+            );
+            assert_eq!(session.snapshot(), before.as_ref());
+            assert!(!session.candidates_current());
+            assert_eq!(commit(&mut session).committed.as_ref().unwrap().text, "你好");
+            assert_eq!(sink.take().len(), 1);
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+            assert_eq!(session.commit_preedit().unwrap().snapshot.committed.as_ref().unwrap().text, "nihao");
+            assert!(sink.take().is_empty());
+        }
+
+        #[test]
+        fn implicit_commits_lock_a_pinned_prefix_before_committing_the_remainder() {
+            let db = TempDb::new("implicit-prefix");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            store.set_override("ni".into(), "你".into(), CandidateOverrideKind::Pinned).unwrap();
+            let engine = make_engine(store, ExtensionConfig::default());
+            for stale in [false, true] {
+                let mut session = engine.new_session();
+                let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+                if !stale {
+                    assert_eq!(refresh(&mut session).candidates[0].text, "你");
+                }
+                let partial = commit(&mut session);
+                assert!(partial.committed.is_none());
+                assert_eq!(partial.preedit, "你hao");
+                assert_eq!(partial.candidates[0].text, "好");
+                assert_eq!(session.commit_current().unwrap().snapshot.committed.as_ref().unwrap().text, "你好");
+            }
+        }
+
         fn candidate_id(snapshot: &Snapshot, text: &str) -> u32 {
             candidate(snapshot, text).id
         }
@@ -2145,6 +2225,22 @@ macro_rules! yivacy_tests {
                 .expect("dictionary candidates carry decoded metadata");
             candidate_override_code(&candidate.code, &metadata.token_path)
         }
+        #[test]
+        fn implicit_commits_and_learning_share_the_first_selectable_candidate() {
+            let engine = make_compute_engine(None);
+            let mut batch = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            let rows = &mut batch.candidates;
+            let ordinary = rows[1].id;
+            rows[0].attributes.push(CandidateAttribute::Correction);
+            assert!(!batch.learning.selection_learning(rows, rows[0].id).unwrap().1);
+            assert!(batch.learning.selection_learning(rows, ordinary).unwrap().1);
+            rows[0].source = CandidateSource::Generated;
+            rows[0].attributes.clear();
+            assert_eq!(first_selectable_candidate(rows, false).unwrap().id, ordinary);
+            assert_eq!(first_selectable_candidate(rows, true).unwrap().id, rows[0].id);
+            assert!(!batch.learning.selection_learning(rows, ordinary).unwrap().1);
+        }
+
         #[test]
         fn candidate_overrides_filter_block_pin_and_keep_unrelated_ranking() {
             let db = TempDb::new("compute-overrides");

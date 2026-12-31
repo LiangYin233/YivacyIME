@@ -1022,6 +1022,63 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "engine")]
         #[test]
+        fn implicit_commits_accept_corrections_with_a_query_in_flight() {
+            let bytes = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 10_000),
+            ]).to_image_bytes().to_vec();
+            let engine = open_test_engine(&bytes, false, null_mut(), null());
+            // SAFETY: The strings and engine stay live until all operations finish.
+            // Each query is consumed by query_run, and each snapshot is released once.
+            unsafe {
+                for kind in [YIVACY_SESSION_OP_COMMIT, YIVACY_SESSION_OP_COMMIT_CURRENT] {
+                    let mut session = null_mut();
+                    ok(yivacy_session_new(engine, &mut session));
+                    let pending = start_query(session, op(YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, c"jintain".as_ptr()));
+                    let mut update = YivacyUpdate::default();
+                    ok(yivacy_session_update(session, &op(kind, 0, null()), YIVACY_QUERY_ASYNC, &mut update));
+                    let view = &*yivacy_snapshot_view(update.snapshot);
+                    assert!(update.query.is_null() && view.committed.has_commit);
+                    assert_eq!(CStr::from_ptr(view.committed.text), c"今天");
+                    let mut late = null_mut();
+                    ok(yivacy_query_run(pending, &mut late));
+                    assert!(late.is_null());
+                    yivacy_snapshot_destroy(update.snapshot);
+                    yivacy_session_destroy(session);
+                }
+                yivacy_engine_destroy(engine);
+            }
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
+        fn implicit_commits_respect_the_requested_refresh_mode_in_extension_menus() {
+            let bytes = test_dictionary_bytes();
+            let engine = open_test_engine(&bytes, true, null_mut(), null());
+            // SAFETY: Each session owns its pending work, and each result is released once.
+            unsafe {
+                for mode in [YIVACY_QUERY_SYNC, YIVACY_QUERY_ASYNC] {
+                    for kind in [YIVACY_SESSION_OP_COMMIT, YIVACY_SESSION_OP_COMMIT_CURRENT] {
+                        let mut session = null_mut();
+                        ok(yivacy_session_new(engine, &mut session));
+                        insert_text(session, "uu", null_mut());
+                        let mut update = YivacyUpdate::default();
+                        ok(yivacy_session_update(session, &op(kind, 0, null()), mode, &mut update));
+                        let view = &*yivacy_snapshot_view(update.snapshot);
+                        assert_eq!(CStr::from_ptr(view.preedit), c"uusj");
+                        assert!(!view.committed.has_commit);
+                        assert_eq!(view.candidates_current, mode == YIVACY_QUERY_SYNC);
+                        assert_eq!(update.query.is_null(), mode == YIVACY_QUERY_SYNC);
+                        yivacy_query_destroy(update.query);
+                        yivacy_snapshot_destroy(update.snapshot);
+                        yivacy_session_destroy(session);
+                    }
+                }
+                yivacy_engine_destroy(engine);
+            }
+        }
+
+        #[cfg(feature = "engine")]
+        #[test]
         fn character_edits_cancel_superseded_work_and_commit_before_completion() {
             let bytes = test_dictionary_bytes();
             let engine = open_test_engine(&bytes, false, null_mut(), null());

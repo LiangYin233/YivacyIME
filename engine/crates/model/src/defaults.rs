@@ -66,7 +66,9 @@ pub(crate) mod decoder_defaults {
     pub(crate) const LONG_SENTENCE_BEAM_WIDTH: usize = 32;
     pub(crate) const VERY_LONG_SENTENCE_BEAM_WIDTH: usize = 40;
     pub(crate) const LAST_WORD_LIMIT: usize = 8;
-    pub(crate) const OCTAGRAM_START_BEAM_WIDTH: usize = 40;
+    pub(crate) const DIVERSIFIED_BEAM_WIDTH: usize = 40;
+    /// Distinct outgoing abbreviated readings needed to widen a local beam.
+    pub(crate) const AMBIGUOUS_INITIAL_BRANCHES: usize = 8;
     pub(crate) const PRUNE_BATCH_MULTIPLIER: usize = 2;
     pub(crate) const PRUNE_BATCH_MINIMUM: usize = 32;
     pub(crate) const LEARNED_MATCHES_PER_START: usize = 1;
@@ -154,6 +156,8 @@ pub(crate) mod display {
     pub(crate) const MAX_RERANK_CHARACTERS: usize = 32;
     pub(crate) const MAX_RERANK_LEXICAL_WORDS: usize = 8;
     pub(crate) const MAX_RERANK_VARIANT_WORDS: usize = 16;
+    /// Leave enough leaders for a representative first pass.
+    pub(crate) const MIN_ADAPTIVE_BATCH: usize = 16;
 
     /// Leading candidates retained when adding mixed paths to a Variant batch.
     pub(crate) const VARIANT_RESERVED_LEADERS: usize = 3;

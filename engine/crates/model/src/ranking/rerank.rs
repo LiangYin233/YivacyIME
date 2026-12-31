@@ -8,7 +8,7 @@ use super::policy::CandidateRole;
 use super::quota::SentenceSlots;
 use super::{CandidateRanker, append_attribute};
 use crate::DictionaryReranker;
-use crate::defaults::{display, ranking_defaults};
+use crate::defaults::{decoder_defaults, display, ranking_defaults};
 use crate::entry::{CandidateMatchKind, RankedEntry};
 use crate::policy::{RerankChannel, Spelling};
 use crate::timings::CandidateStageTimings;
@@ -118,7 +118,7 @@ impl<'a> CandidateRanker<'a> {
         binding: RerankerBinding<'_>,
         channel: RerankChannel,
         entries: &mut [RankedEntry],
-        indices: &[usize],
+        indices: &mut Vec<usize>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         if yivacy_types::is_cancelled(cancellation) {
@@ -160,7 +160,7 @@ impl<'a> CandidateRanker<'a> {
                 cancellation,
             );
         }
-        for &index in indices {
+        for &index in indices.iter() {
             let entry = &mut entries[index];
             if entry.token_path.is_empty() {
                 self.ensure_token_path(entry, None, cancellation)?;
@@ -199,6 +199,24 @@ impl<'a> CandidateRanker<'a> {
                 }
             })
             .collect();
+        let limit = channel.batch_limit(binding.params);
+        if channel == RerankChannel::Long && indices.len() > limit {
+            let (subset, order) = binding.model.rerank_adaptive(
+                code,
+                context,
+                &selected,
+                fuzzy,
+                limit,
+                cancellation,
+            )?;
+            for (slot, &source) in subset.iter().enumerate() {
+                indices[slot] = indices[source];
+            }
+            indices.truncate(subset.len());
+            #[cfg(feature = "evaluation-diagnostics")]
+            self.record_batch(binding, entries, indices, channel);
+            return Some(order);
+        }
         let eos_policy = match channel {
             RerankChannel::Variant => {
                 return binding.model.rerank_variants(
@@ -218,8 +236,45 @@ impl<'a> CandidateRanker<'a> {
             .rerank_order(code, context, &selected, fuzzy, eos_policy, cancellation)
     }
 
-    pub(super) fn rerank_channel(&self) -> Option<(RerankerBinding<'a>, RerankChannel)> {
+    /// A legal syllable sequence can still be a typo. Compare the best
+    /// complete paths before the exact-spelling merge caps correction scores.
+    fn competing_correction(&self, candidates: &[RankedEntry]) -> bool {
+        if self.complete_code_exists || self.analysis.correction_edges.is_empty() {
+            return false;
+        }
+        let mut exact = None;
+        let mut corrected = None;
+        for entry in candidates {
+            if entry.match_kind != CandidateMatchKind::FullSpelling
+                || entry.uses_penalized_embedded_literal
+            {
+                continue;
+            }
+            let candidate = &entry.candidate;
+            if candidate.is_correction() {
+                if candidate.text.chars().count() >= display::SHORT_RERANK_MIN_CHARS {
+                    corrected = corrected.max(Some(candidate.score_q16));
+                }
+            } else {
+                exact = exact.max(Some(candidate.score_q16));
+            }
+        }
+        exact.zip(corrected).is_some_and(|(best, alternative)| {
+            alternative.saturating_add(self.analysis.spelling.edit_penalty_q16()) >= best
+        })
+    }
+
+    pub(super) fn rerank_channel(
+        &self,
+        candidates: &[RankedEntry],
+    ) -> Option<(RerankerBinding<'a>, RerankChannel)> {
         let binding = self.reranker?;
+        if binding.params.enabled
+            && self.analysis.spelling == Spelling::Confident
+            && self.competing_correction(candidates)
+        {
+            return Some((binding, RerankChannel::Variant));
+        }
         let channel = RerankChannel::select(
             self.analysis.spelling,
             self.query.flat_len,
@@ -240,8 +295,6 @@ impl<'a> CandidateRanker<'a> {
             "partial_input"
         } else if candidate.source != CandidateSource::Dictionary {
             "non_dictionary"
-        } else if confident && candidate.is_correction() {
-            "correction_under_confident"
         } else if confident && candidate.is_abbreviation() {
             "abbr_under_confident"
         } else if entry.is_prefix_completion {
@@ -273,6 +326,12 @@ impl<'a> CandidateRanker<'a> {
         channel: RerankChannel,
     ) -> Result<CandidateRole, &'static str> {
         let len = self.rerank_eligibility(entry, binding)?;
+        if self.analysis.spelling == Spelling::Confident
+            && entry.candidate.is_correction()
+            && (channel != RerankChannel::Variant || len < display::SHORT_RERANK_MIN_CHARS)
+        {
+            return Err("correction_under_confident");
+        }
         let lexical = matches!(channel, RerankChannel::Lexical(_));
         if lexical && entry.match_kind != CandidateMatchKind::FullSpelling {
             return Err("not_full_spelling");
@@ -325,8 +384,34 @@ impl<'a> CandidateRanker<'a> {
         ranked: &[RankedEntry],
         start: usize,
     ) -> Option<Vec<usize>> {
-        let limit = channel.batch_limit(binding.params);
-        let cap = channel.sentence_limit(binding.params);
+        let check_typo =
+            channel == RerankChannel::Variant && self.analysis.spelling == Spelling::Confident;
+        let mut limit = channel.batch_limit(binding.params);
+        if check_typo {
+            // A plausible legal spelling already has a strong prior. Only
+            // compare its leading interpretations with the best local edits.
+            limit = limit.min(display::SHORT_RERANK_MAX_CANDIDATES);
+        }
+        let mut cap = channel.sentence_limit(binding.params);
+        if check_typo {
+            cap.slots = limit.div_ceil(2);
+        }
+        // A dense abbreviation beam can fill the batch with composed paths.
+        // Let them use spare slots while leaving room for a correction.
+        if channel == RerankChannel::Variant
+            && !self.analysis.spelling.is_full()
+            && !decoder_defaults::is_long_input(self.query.flat_len)
+            && ranked
+                .iter()
+                .take(limit)
+                .filter(|entry| {
+                    entry.candidate.is_abbreviation() && self.is_composed_sentence(entry)
+                })
+                .count()
+                >= decoder_defaults::AMBIGUOUS_INITIAL_BRANCHES
+        {
+            cap.slots = (2 * cap.slots).min(limit.saturating_sub(1));
+        }
         let mut sentence_cap = SentenceSlots::new(cap.slots, cap.reserve_shape);
         let mut remaining = ranked.iter().enumerate().skip(start);
         let mut selected = Vec::with_capacity(limit);
@@ -352,7 +437,24 @@ impl<'a> CandidateRanker<'a> {
         if selected.len() < limit {
             selected.extend(sentence_cap.backfill());
         }
-        if channel == RerankChannel::Long && selected.len() == limit {
+        if channel == RerankChannel::Long
+            && selected.len() == limit
+            && decoder_defaults::is_long_input(self.query.flat_len)
+            && (display::MIN_ADAPTIVE_BATCH..decoder_defaults::MAX_BEAM_CANDIDATES).contains(&limit)
+        {
+            // A single-fork reserve can displace the only coherent combination
+            // of two alternatives. Let the first pass choose the anchor instead.
+            selected.extend(
+                remaining
+                    .by_ref()
+                    .filter_map(|(index, entry)| {
+                        (self.batch_role(entry, binding, channel)
+                            == Ok(CandidateRole::ComposedSentence))
+                        .then_some(index)
+                    })
+                    .take(decoder_defaults::MAX_BEAM_CANDIDATES - limit),
+            );
+        } else if channel == RerankChannel::Long && selected.len() == limit {
             // Score sorting can bury a single fork under combinations of other
             // forks. Replace only trailing ordinary sentences, never the leader.
             let mut slots = (1..selected.len()).rev();
@@ -442,7 +544,7 @@ impl<'a> CandidateRanker<'a> {
             return None;
         }
         if let Some((binding, channel)) = rerank_channel
-            && let Some((selected, channel)) = self.rerank_batch(binding, channel, ranked)
+            && let Some((mut selected, channel)) = self.rerank_batch(binding, channel, ranked)
         {
             if yivacy_types::is_cancelled(cancellation) {
                 return None;
@@ -450,7 +552,7 @@ impl<'a> CandidateRanker<'a> {
             #[cfg(feature = "evaluation-diagnostics")]
             self.record_batch(binding, ranked, &selected, channel);
             let order = crate::measure_stage!(timings, rerank_ns, {
-                self.rerank_order(binding, channel, ranked, &selected, cancellation)
+                self.rerank_order(binding, channel, ranked, &mut selected, cancellation)
             });
             #[cfg(feature = "evaluation-diagnostics")]
             for &index in &selected {

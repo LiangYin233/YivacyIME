@@ -686,9 +686,11 @@ impl Session {
     /// Returns [`YivacyError`] if called off the session owner thread or if the
     /// action fails validation, preedit/commit bounds, or candidate computation.
     pub fn handle(&mut self, action: Action) -> Result<EditResult, YivacyError> {
+        if matches!(action, Action::Commit) {
+            return self.commit_current();
+        }
         self.ensure_owner_thread()?;
         match action {
-            Action::Commit => self.commit_default_candidate(""),
             Action::CommitText(text) => self.commit_literal_text(text),
             other => self.apply_composition_edit(other, CandidateRefresh::Immediate),
         }

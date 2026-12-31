@@ -319,13 +319,19 @@ unsafe fn apply_session_op(
         YIVACY_SESSION_OP_CANCEL => session.handle(Action::Cancel),
         YIVACY_SESSION_OP_RESET => session.handle(Action::Reset),
         crate::YIVACY_SESSION_OP_COMMIT_PREEDIT => session.commit_preedit(),
-        crate::YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX => {
-            let selected = match op.arg {
-                -1 => None,
-                id => Some(u32::try_from(id).map_err(|_| INVALID_INPUT)?),
+        YIVACY_SESSION_OP_COMMIT
+        | crate::YIVACY_SESSION_OP_COMMIT_CURRENT
+        | crate::YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX => {
+            let (selected, suffix) = if op.kind == crate::YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX {
+                let selected = match op.arg {
+                    -1 => None,
+                    id => Some(u32::try_from(id).map_err(|_| INVALID_INPUT)?),
+                };
+                // SAFETY: Only the suffix operation supplies a terminated UTF-8 string.
+                (selected, unsafe { required_utf8_str(op.text) }?)
+            } else {
+                (None, "")
             };
-            // SAFETY: The host supplies a terminated UTF-8 suffix for this operation.
-            let suffix = unsafe { required_utf8_str(op.text) }?;
             let edit = session.commit_with_suffix(selected, suffix, refresh)?;
             return handle.update(
                 edit.is_some_and(|edit| edit.candidates_changed),
@@ -333,8 +339,6 @@ unsafe fn apply_session_op(
                 refresh,
             );
         }
-        crate::YIVACY_SESSION_OP_COMMIT_CURRENT => session.commit_current(),
-        YIVACY_SESSION_OP_COMMIT => session.handle(Action::Commit),
         YIVACY_SESSION_OP_SELECT_CANDIDATE => {
             session.select_candidate(u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?, refresh)
         }

@@ -72,6 +72,31 @@ fn restore_original_top1(order: &mut [usize]) {
     }
 }
 
+/// Keep the first pass intact and spend the remaining slots on local alternatives.
+/// Preserve engine order within the final batch because rank is a model feature.
+fn refine_batch(texts: &[&str], leader: usize, first: usize, limit: usize) -> Vec<usize> {
+    let anchor = texts[leader];
+    let length = anchor.chars().count();
+    let mut selected: Vec<_> = (0..first).collect();
+    for (index, text) in texts.iter().enumerate().skip(first) {
+        if selected.len() == limit {
+            break;
+        }
+        if text.chars().count() == length
+            && anchor
+                .chars()
+                .zip(text.chars())
+                .filter(|(a, b)| a != b)
+                .take(2)
+                .count()
+                == 1
+        {
+            selected.push(index);
+        }
+    }
+    selected
+}
+
 fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
     if let Some(&winner) = order.first()
         && winner != 0
@@ -310,6 +335,52 @@ impl NeuralReranker {
         Some(order)
     }
 
+    /// Scores a bounded subset of a crowded sentence pool. The returned order
+    /// is relative to the returned pool indices, in their original order.
+    pub fn rerank_adaptive(
+        &self,
+        code: &str,
+        context: TextScoringContext<&str>,
+        pool: &[RerankCandidate<'_>],
+        fuzzy: FuzzyPinyinConfig,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<(Vec<usize>, Vec<usize>)> {
+        let limit = limit.min(pool.len());
+        // Use at most a third of the inference budget for the second pass.
+        // Unrelated tails do not justify another model call.
+        let first = limit - limit / 3;
+        let texts: Vec<_> = pool.iter().map(|row| row.candidate.text.as_str()).collect();
+        let mut scores = self
+            .inner
+            .scorer
+            .score_texts(context, &texts[..first], cancellation)?;
+        let (preview, initial) = self.linear_order(
+            code,
+            &pool[..first],
+            &scores,
+            fuzzy,
+            LinearEosPolicy::Include,
+        )?;
+        let indices = refine_batch(&texts, *preview.first()?, first, limit);
+        let (mut order, combined) = if indices.len() == first {
+            (preview, initial)
+        } else {
+            let tail: Vec<_> = indices[first..].iter().map(|&i| texts[i]).collect();
+            scores.extend(
+                self.inner
+                    .scorer
+                    .score_texts(context, &tail, cancellation)?,
+            );
+            let batch: Vec<_> = indices.iter().map(|&i| pool[i]).collect();
+            self.linear_order(code, &batch, &scores, fuzzy, LinearEosPolicy::Include)?
+        };
+        #[cfg(feature = "evaluation-diagnostics")]
+        crate::diagnostics::scores("rerank_score", &combined);
+        apply_top1_hysteresis(&mut order, &combined, TOP1_HYSTERESIS_MARGIN);
+        Some((indices, order))
+    }
+
     fn linear_order(
         &self,
         code: &str,
@@ -383,6 +454,8 @@ impl NeuralReranker {
             !candidate.is_abbreviation() && !candidate.is_correction()
         };
         let protect_exact = (0..candidates.len()).any(is_exact);
+        let abbreviated_input =
+            !protect_exact && candidates.iter().any(|row| !row.candidate.is_correction());
         let max_base_score = candidates
             .iter()
             .map(|input| input.candidate.score_q16)
@@ -393,9 +466,15 @@ impl NeuralReranker {
             .zip(scores.iter().copied())
             .map(|(input, score)| {
                 let candidate = input.candidate;
-                let base_delta = (i64::from(candidate.score_q16) - i64::from(max_base_score))
+                let mut base_delta = (i64::from(candidate.score_q16) - i64::from(max_base_score))
                     as f32
                     / Q16_SCORE_UNIT as f32;
+                // The decoder charges each edit (including keyboard distance
+                // and omitted letters) over the whole path. Compare that cost
+                // to mean token loss on the same per-syllable scale.
+                if !abbreviated_input && candidate.is_correction() && !candidate.is_abbreviation() {
+                    base_delta /= input.reading.len().max(1) as f32;
+                }
                 variant_score(
                     score.mean_nll_no_eos,
                     base_delta,

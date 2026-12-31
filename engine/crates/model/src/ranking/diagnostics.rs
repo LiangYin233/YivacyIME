@@ -357,7 +357,11 @@ impl CandidateRanker<'_> {
             }
             .into();
             trace["batch"] = json!(selected.iter().map(|i| i + 1).collect::<Vec<_>>());
-            trace["scores"] = vec![json!({}); selected.len()].into();
+            if let Some(scores) = trace["scores"].as_array_mut() {
+                scores.truncate(selected.len());
+            } else {
+                trace["scores"] = vec![json!({}); selected.len()].into();
+            }
             if let Some(rank) = trace["pre_rerank_rank"].as_u64() {
                 let index = rank as usize - 1;
                 let included = selected.contains(&index);

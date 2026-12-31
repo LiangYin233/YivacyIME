@@ -165,7 +165,8 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn clear_committed_contexts(&mut self) {
+    /// Discard rolling context after an external edit.
+    pub fn clear_committed_contexts(&mut self) {
         self.clear_model_left_context();
         self.last_committed_learning_word = None;
     }
@@ -181,7 +182,8 @@ impl Session {
         }
     }
 
-    pub(super) fn expire_host_context_if_idle(&mut self) {
+    /// Release a one-shot host context when no composition retains it.
+    pub fn expire_host_context_if_idle(&mut self) {
         if self.host_context_authoritative
             && self.input.is_empty()
             && self.selection_history.is_empty()

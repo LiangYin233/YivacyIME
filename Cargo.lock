@@ -1387,6 +1387,7 @@ dependencies = [
  "serde_json",
  "yivacy-engine",
  "yivacy-host",
+ "yivacy-keys",
  "yivacy-user",
 ]
 
@@ -1401,6 +1402,7 @@ dependencies = [
  "tempfile",
  "windows",
  "yivacy-dict",
+ "yivacy-keys",
  "yivacy-rules",
 ]
 
@@ -1411,7 +1413,15 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_json",
+ "yivacy-keys",
  "yivacy-rules",
+]
+
+[[package]]
+name = "yivacy-keys"
+version = "0.0.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

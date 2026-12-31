@@ -5,17 +5,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use routing::{KeyRouter, KeyRoutingDecision};
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, EditResult, Engine,
-    EngineOpenError, EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail,
-    ExtensionResources, IoErrorKind, KeyInputEvent, KeyRoutingDecision, LearningSink, LeftContext,
-    NeuralRerankerInputs, ResourceKind, Session, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, EditResult, Engine, EngineOpenError,
+    EngineOpenOptions, EngineOpenStage, ErrorCode, ErrorDetail, ExtensionResources, IoErrorKind,
+    LearningSink, LeftContext, NeuralRerankerInputs, ResourceKind, Session, YivacyError,
 };
 use yivacy_host::files::{RerankerFilePaths, mmap_file};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
     ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
-    KeyDecisionResponse, KeyEffect, KeyEventPhase, KeyPreflightRule, KeyRouteRequest,
+    KeyDecisionResponse, KeyEffect, KeyMapping, KeyPreflightRule, KeyRouteRequest,
     MAX_HOST_LEFT_CONTEXT_UTF16, TextEdit, UserDictionaryDeleteRequest, error_code,
 };
 use yivacy_ipc::{
@@ -28,6 +28,7 @@ use yivacy_winpipe::is_process_app_container;
 use yivacy_winpipe::process_image_path;
 
 mod projection;
+mod routing;
 mod view;
 
 use projection::{CandidateProjection, PresentationState};
@@ -49,7 +50,7 @@ pub struct HostOptions {
     pub octagram_model_id: Option<String>,
     pub reranker_paths: Option<RerankerFilePaths>,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
-    pub key_mappings: Vec<ConfigKeyMapping>,
+    pub key_mappings: Vec<KeyMapping>,
     pub extensions: ExtensionConfig,
     pub extension_resources: Option<Arc<ExtensionResources>>,
 }
@@ -177,6 +178,7 @@ struct InFlightQuery {
 }
 
 struct ActiveSession {
+    router: KeyRouter,
     owner: ConnectionId,
     session: Session,
     query_in_flight: Option<InFlightQuery>,
@@ -188,10 +190,11 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
-    fn new(owner: ConnectionId, session: Session) -> Self {
+    fn new(owner: ConnectionId, session: Session, router: KeyRouter) -> Self {
         Self {
             owner,
             session,
+            router,
             query_in_flight: None,
             deferred_key: None,
             presentation: None,
@@ -343,7 +346,7 @@ pub struct EngineHost {
     pending_ui_target: Option<UiOpenTarget>,
     needs_dictionary_guide: bool,
     guide_prompted: bool,
-    key_mappings: Vec<ConfigKeyMapping>,
+    key_mappings: Vec<KeyMapping>,
     key_preflight: Vec<KeyPreflightRule>,
     learning: Option<Arc<LearningStore>>,
     next_query_id: QueryId,
@@ -438,7 +441,7 @@ impl EngineHost {
         let key_preflight = options
             .key_mappings
             .iter()
-            .map(ConfigKeyMapping::preflight_rule)
+            .map(KeyMapping::preflight_rule)
             .collect();
         Ok(Self {
             engine,
@@ -879,11 +882,10 @@ impl EngineHost {
     fn attach(&mut self, request_id: u64, connection: ConnectionId) -> HostStep {
         let mut step = HostStep::default();
         self.clear_session(&mut step);
-        let session = self
-            .engine
-            .new_session_with_key_mappings(self.key_mappings.clone());
+        let session = self.engine.new_session();
+        let router = KeyRouter::new(self.key_mappings.clone());
         let edit = view::text_edit(session.snapshot(), session.teardown_policy());
-        self.session = Some(ActiveSession::new(connection, session));
+        self.session = Some(ActiveSession::new(connection, session, router));
         step.push_reply(connection, request_id, EngineResponse::Update(edit));
         step
     }
@@ -978,23 +980,17 @@ impl EngineHost {
             );
         }
         let mut step = HostStep::default();
-        let (left_context, event) = prepare_route_key(active, role, &mut route);
+        let left_context = prepare_route_key(active, role, &mut route);
         if active
-            .session
-            .event_requires_candidates(event, &route.context)
+            .router
+            .requires_candidates(&active.session, route.stroke, &route.context)
         {
             active.deferred_key = Some((request_id, route));
             self.reconcile_active_session(&mut step);
             return step;
         }
-        if self.apply_route_key(
-            request_id,
-            connection,
-            route,
-            event,
-            left_context,
-            &mut step,
-        ) == Some(true)
+        if self.apply_route_key(request_id, connection, route, left_context, &mut step)
+            == Some(true)
         {
             self.flush_composition_end(&mut step);
         }
@@ -1010,8 +1006,8 @@ impl EngineHost {
         let Some((request_id, mut route)) = active.deferred_key.take() else {
             return;
         };
-        let (left_context, event) = prepare_route_key(active, role, &mut route);
-        if self.apply_route_key(request_id, owner, route, event, left_context, step) == Some(true) {
+        let left_context = prepare_route_key(active, role, &mut route);
+        if self.apply_route_key(request_id, owner, route, left_context, step) == Some(true) {
             self.flush_composition_end(step);
         }
     }
@@ -1021,7 +1017,6 @@ impl EngineHost {
         request_id: u64,
         connection: ConnectionId,
         route: KeyRouteRequest,
-        event: KeyInputEvent,
         left_context: Option<String>,
         step: &mut HostStep,
     ) -> Option<bool> {
@@ -1059,17 +1054,21 @@ impl EngineHost {
                 return None;
             }
         }
-        let mut decision = match active.session.route_key_event(event, &route.context) {
-            Ok(decision) => decision,
-            Err(failure) => {
-                step.push_reply(
-                    connection,
-                    request_id,
-                    error_response(failure.code().as_u32()),
-                );
-                return None;
-            }
-        };
+        let mut decision =
+            match active
+                .router
+                .route(&mut active.session, route.stroke, &route.context)
+            {
+                Ok(decision) => decision,
+                Err(failure) => {
+                    step.push_reply(
+                        connection,
+                        request_id,
+                        error_response(failure.code().as_u32()),
+                    );
+                    return None;
+                }
+            };
 
         let entered_composition = self.needs_dictionary_guide
             && !self.guide_prompted
@@ -1324,7 +1323,7 @@ fn prepare_route_key(
     active: &ActiveSession,
     role: Option<ClientRole>,
     route: &mut KeyRouteRequest,
-) -> (Option<String>, KeyInputEvent) {
+) -> Option<String> {
     // Host text describes this physical key only; never retain it on a deferred key.
     let left_context = route
         .left_context
@@ -1347,11 +1346,7 @@ fn prepare_route_key(
             .is_some_and(|host| host.selectable && host.generation == active.projection.generation),
         Some(CandidatePresentation::Hidden) | None => false,
     };
-    let event = KeyInputEvent {
-        phase: KeyEventPhase::Down,
-        stroke: route.stroke,
-    };
-    (left_context, event)
+    left_context
 }
 
 fn owned_session_mut(

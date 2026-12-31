@@ -1,11 +1,10 @@
-//! Runtime session, candidate, snapshot, and key-routing value types.
+//! Runtime session, candidate, and snapshot value types.
 
 use crate::learning::LearningToken;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use yivacy_rules::KeyStroke;
 
 /// Returns whether a cooperative cancellation token has been signaled.
 #[inline]
@@ -91,8 +90,8 @@ pub fn text_unit_len(text: &str) -> usize {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Action {
-    /// Append one printable key to the current code buffer.
-    Key(KeyStroke),
+    /// Insert one Unicode scalar to the current code buffer.
+    InsertChar(char),
     /// Insert a bounded string into the code buffer as one edit.
     InsertText(String),
     /// Remove one Unicode scalar before the cursor.
@@ -251,27 +250,6 @@ pub struct Snapshot {
     pub status: SnapshotStatus,
     /// Commit produced by this action, if it committed a candidate.
     pub committed: Option<CommitResult>,
-}
-
-/// One physical key event sent to an engine session.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct KeyInputEvent {
-    pub phase: yivacy_rules::KeyEventPhase,
-    pub stroke: KeyStroke,
-}
-
-/// Engine decision produced for one routed key event.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyRoutingDecision {
-    pub disposition: yivacy_rules::KeyDisposition,
-    pub effect: Option<yivacy_rules::KeyEffect>,
-    pub snapshot: Option<Arc<Snapshot>>,
-    pub candidates_current: bool,
-    /// True when this decision replaces the published candidate contents.
-    pub candidates_changed: bool,
-    /// True when the host must route the release of this key: a tap mapping is
-    /// waiting for it.
-    pub awaits_release: bool,
 }
 
 #[cfg(test)]

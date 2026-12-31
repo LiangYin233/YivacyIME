@@ -2,7 +2,7 @@
 //!
 //! The runtime owns immutable dictionary-backed engine state and creates one
 //! mutable [`Session`] per input context. This facade orchestrates input
-//! buffers, key routing, candidate decoding, and extension composition. Data
+//! buffers, candidate decoding, and extension composition. Data
 //! storage, protocol handling, and process lifecycle belong to the host.
 
 /// Unified release version of Yivacy IME (overridden at build time via `YIVACY_BUILD_VERSION`).
@@ -30,18 +30,13 @@ pub use engine::{
     OctagramParameters, PinyinParameters, RerankerParameters, SharedResourceBytes,
     default_engine_parameters,
 };
-pub use session::{EditResult, LeftContext, LogicalKey, Session, SessionCapabilities};
+pub use session::{EditResult, LeftContext, Session, SessionCapabilities};
 pub use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateNav as ConfigCandidateNav, CandidateOverrideKind, CandidateSource, CommitResult,
-    ContextScoreSnapshot, DictImageError, ErrorCode, ErrorDetail, InputMode as ConfigInputMode,
-    IoErrorKind, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
-    KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-    LearningEvent, LearningSink, LearningToken, OctagramError, PhraseLearningMode, RerankerError,
-    ResourceKind, Snapshot, SnapshotStatus, UserStoreError, YivacyError, is_valid_entry_text,
-    valid_entry_code, valid_reading,
+    CandidateOverrideKind, CandidateSource, CommitResult, ContextScoreSnapshot, DictImageError,
+    ErrorCode, ErrorDetail, IoErrorKind, LearningEvent, LearningSink, LearningToken, OctagramError,
+    PhraseLearningMode, RerankerError, ResourceKind, Snapshot, SnapshotStatus, UserStoreError,
+    YivacyError, is_valid_entry_text, valid_entry_code, valid_reading,
 };
 
 #[cfg(feature = "evaluation-diagnostics")]

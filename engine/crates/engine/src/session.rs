@@ -4,7 +4,6 @@ mod commit;
 mod context;
 mod edit;
 mod input;
-mod key_routing;
 
 use super::candidates::{
     CandidateComputation, CandidateInput, CandidateLearning, CandidateQuery, CandidateQueryResult,
@@ -17,16 +16,14 @@ use context::{CommittedContext, selected_token_context};
 use edit::CandidateRefresh;
 pub use edit::EditResult;
 use input::InputBuffer;
-use key_routing::KeyRouteState;
-pub use key_routing::LogicalKey;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_extensions::{ExtensionModeKind, TeardownPolicy};
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, KeyMapping as ConfigKeyMapping,
-    LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, LearningToken, Snapshot,
+    SnapshotStatus, YivacyError,
 };
 
 /// Explicit composition mode owned by [`Session`].
@@ -92,7 +89,6 @@ pub struct Session {
     mode: CompositionMode,
     #[cfg(feature = "benchmark-timings")]
     last_candidate_timings: CandidateStageTimings,
-    key_state: KeyRouteState,
     snapshot: Arc<Snapshot>,
 }
 
@@ -192,7 +188,7 @@ struct ClearPublish {
 }
 
 impl Session {
-    pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
+    pub(super) fn new(engine: Engine) -> Self {
         static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
@@ -214,7 +210,6 @@ impl Session {
             mode: CompositionMode::Normal,
             #[cfg(feature = "benchmark-timings")]
             last_candidate_timings: CandidateStageTimings::default(),
-            key_state: KeyRouteState::new(key_mappings),
             snapshot: Arc::new(Snapshot {
                 preedit: String::new(),
                 cursor_utf16: 0,
@@ -294,8 +289,46 @@ impl Session {
         yivacy_model::predict_next(reranker, snapshot.as_deref(), text, limit)
     }
 
-    fn is_composing(&self) -> bool {
+    /// Whether the session has editable input or a locked selection.
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
         !self.input.is_empty() || !self.selection_history.is_empty()
+    }
+
+    /// Whether an extension owns the current composition.
+    #[must_use]
+    pub fn is_extension(&self) -> bool {
+        self.mode.is_extension()
+    }
+
+    /// Whether numeric input accepts decimal points and signs.
+    #[must_use]
+    pub fn is_num_extension_mode(&self) -> bool {
+        matches!(
+            self.mode,
+            CompositionMode::ExtensionMode {
+                kind: ExtensionModeKind::Num
+            }
+        )
+    }
+
+    /// First selectable candidate in the current batch.
+    #[must_use]
+    pub fn first_selectable_id(&self) -> Option<u32> {
+        if !self.candidates_current {
+            return None;
+        }
+        super::candidates::first_selectable_candidate(
+            &self.snapshot.candidates,
+            self.is_extension(),
+        )
+        .map(|c| c.id)
+    }
+
+    /// Whether the foreground composition needs a candidate query.
+    #[must_use]
+    pub fn composing_with_stale_candidates(&self) -> bool {
+        self.is_composing() && !self.candidates_current
     }
 
     /// Returns the teardown policy matching the current composition mode.
@@ -544,8 +577,9 @@ impl Session {
         Arc::clone(&self.snapshot)
     }
 
-    /// Returns the current snapshot without a commit result.
-    fn unchanged(&self) -> Arc<Snapshot> {
+    /// Shares the latest snapshot without copying candidate rows.
+    #[must_use]
+    pub fn shared_snapshot(&self) -> Arc<Snapshot> {
         Arc::clone(&self.snapshot)
     }
 
@@ -667,7 +701,7 @@ impl Session {
                 if self.mode.is_extension()
                     && (!self.candidates_current || self.snapshot.candidates.is_empty())
                 {
-                    return Ok(EditResult::new(self.unchanged(), false));
+                    return Ok(EditResult::new(self.shared_snapshot(), false));
                 }
                 if !self.candidates_current {
                     return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -690,7 +724,7 @@ impl Session {
         self.ensure_owner_thread()?;
         if !matches!(
             action,
-            Action::Key(_)
+            Action::InsertChar(_)
                 | Action::InsertText(_)
                 | Action::Backspace
                 | Action::Delete

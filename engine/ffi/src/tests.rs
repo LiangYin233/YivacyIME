@@ -785,7 +785,7 @@ macro_rules! yivacy_tests {
                     ErrorCode::InvalidHandle.as_u32()
                 );
                 assert!(!applied && snapshot.is_null());
-                let mut update = YivacyUpdate { snapshot: std::ptr::dangling_mut(), query: std::ptr::dangling_mut(), ..Default::default() };
+                let mut update = YivacyUpdate { snapshot: std::ptr::dangling_mut(), query: std::ptr::dangling_mut() };
                 assert_eq!(
                     yivacy_session_update(null_mut(), null(), YIVACY_QUERY_ASYNC, &mut update),
                     ErrorCode::InvalidHandle.as_u32()
@@ -796,7 +796,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "engine")]
         #[test]
-        fn portable_sentence_path_and_key_disposition() {
+        fn portable_sentence_path_preedit_and_suffix_commits() {
             let bytes = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50_000),
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 40_000),
@@ -824,29 +824,20 @@ macro_rules! yivacy_tests {
                         assert_eq!(std::slice::from_raw_parts(syllable.data.cast::<u8>(), syllable.len), expected.as_bytes());
                     }
                 }
-                let route = |key| {
-                    let event = YivacyKeyEvent { key, ..Default::default() };
-                    let mut out = YivacyUpdate::default();
-                    ok(yivacy_session_route_key(session, &event, YIVACY_QUERY_SYNC, &mut out));
-                    assert!(out.query.is_null());
-                    out
-                };
-                let punctuation = route(u32::from(','));
-                assert!(!punctuation.consumed && punctuation.allow_punctuation && punctuation.snapshot.is_null());
-                let entered = route(YIVACY_KEY_ENTER);
-                assert!(entered.consumed);
+                let mut entered = YivacyUpdate::default();
+                ok(yivacy_session_update(session, &op(YIVACY_SESSION_OP_COMMIT_PREEDIT, 0, null()), YIVACY_QUERY_SYNC, &mut entered));
+                assert!(entered.query.is_null());
                 assert_eq!(CStr::from_ptr((*yivacy_snapshot_view(entered.snapshot)).committed.text), c"nihaojintian");
                 yivacy_snapshot_destroy(entered.snapshot);
-                for key in [YIVACY_KEY_ESCAPE, YIVACY_KEY_BACKSPACE, u32::from('1'), u32::from(' ')] {
-                    let idle = route(key);
-                    assert!(!idle.consumed && idle.snapshot.is_null());
-                }
-                let typed = route(u32::from('n'));
-                yivacy_snapshot_destroy(typed.snapshot);
-                let cancelled = route(YIVACY_KEY_ESCAPE);
-                assert!(cancelled.consumed);
-                assert_eq!((*yivacy_snapshot_view(cancelled.snapshot)).status, YIVACY_SNAPSHOT_STATUS_IDLE);
-                yivacy_snapshot_destroy(cancelled.snapshot);
+                let insert = op(YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, c"nihao".as_ptr());
+                ok(yivacy_session_update(session, &insert, YIVACY_QUERY_SYNC, &mut update));
+                let id = find_nihao(update.snapshot);
+                yivacy_snapshot_destroy(update.snapshot);
+                let suffix = op(YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX, i64::from(id), c"，".as_ptr());
+                ok(yivacy_session_update(session, &suffix, YIVACY_QUERY_ASYNC, &mut update));
+                assert!(update.query.is_null());
+                assert_eq!(CStr::from_ptr((*yivacy_snapshot_view(update.snapshot)).committed.text), c"你好，");
+                yivacy_snapshot_destroy(update.snapshot);
                 close_session(engine, session);
             }
         }
@@ -880,17 +871,14 @@ macro_rules! yivacy_tests {
                 assert_eq!(bytes_of(*token.reading.add(1)), b"hao");
                 ok(yivacy_session_candidate_token_path(session, u32::MAX, &mut path));
                 assert!(path.tokens.is_null() && path.count == 0);
-                let mut event = YivacyKeyEvent { key: YIVACY_KEY_LEFT, ..Default::default() };
-                ok(yivacy_session_route_key(session, &event, YIVACY_QUERY_ASYNC, &mut update));
+                let movement = op(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, -1, null());
+                ok(yivacy_session_update(session, &movement, YIVACY_QUERY_ASYNC, &mut update));
                 assert!(update.query.is_null());
                 assert_eq!((*yivacy_snapshot_view(update.snapshot)).candidates, view.candidates);
                 yivacy_snapshot_destroy(update.snapshot);
-                event.key = u32::from('1');
-                event.page_start = u32::try_from(index).unwrap();
-                event.page_len = 1;
-                event.generation = view.generation;
-                ok(yivacy_session_route_key(session, &event, YIVACY_QUERY_ASYNC, &mut update));
-                assert!(update.consumed && !update.query.is_null());
+                let select = op(YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, i64::from(rows[index].id), null());
+                ok(yivacy_session_update(session, &select, YIVACY_QUERY_ASYNC, &mut update));
+                assert!(!update.query.is_null());
                 assert_eq!(CStr::from_ptr((*yivacy_snapshot_view(update.snapshot)).preedit), c"你好shijie");
                 yivacy_snapshot_destroy(update.snapshot);
                 let pending = update.query;
@@ -928,22 +916,21 @@ macro_rules! yivacy_tests {
             unsafe {
                 let mut session = null_mut();
                 ok(yivacy_session_new(engine, &mut session));
-                let route = |key| {
-                    let event = YivacyKeyEvent { key, ..Default::default() };
+                let edit = |kind, arg| {
+                    let event = op(kind, arg, null());
                     let mut out = YivacyUpdate::default();
-                    ok(yivacy_session_route_key(session, &event, YIVACY_QUERY_ASYNC, &mut out));
-                    assert!(out.consumed);
+                    ok(yivacy_session_update(session, &event, YIVACY_QUERY_ASYNC, &mut out));
                     yivacy_snapshot_destroy(out.snapshot);
                     out.query
                 };
-                let query = route(u32::from('n'));
-                assert!(route(YIVACY_KEY_DELETE).is_null());
-                assert!(route(YIVACY_KEY_HOME).is_null());
-                assert!(route(YIVACY_KEY_BACKSPACE).is_null());
+                let query = edit(YIVACY_SESSION_OP_EDIT_CHAR, i64::from(b'n'));
+                assert!(edit(YIVACY_SESSION_OP_EDIT_DELETE, 0).is_null());
+                assert!(edit(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0).is_null());
+                assert!(edit(YIVACY_SESSION_OP_EDIT_BACKSPACE, 0).is_null());
                 let mut result = null_mut();
                 ok(yivacy_query_run(query, &mut result));
                 assert!(!result.is_null());
-                assert!(route(YIVACY_KEY_END).is_null());
+                assert!(edit(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 1).is_null());
                 let mut snap = null_mut();
                 ok(yivacy_session_apply_query(session, result, null_mut(), &mut snap));
                 let view = &*yivacy_snapshot_view(snap);
@@ -951,22 +938,22 @@ macro_rules! yivacy_tests {
                 assert!(view.candidates_current && view.candidate_count > 0);
                 yivacy_snapshot_destroy(snap);
                 let mut out = YivacyUpdate::default();
-                let digit = YivacyKeyEvent { key: u32::from('0'), page_len: 9, ..Default::default() };
-                ok(yivacy_session_route_key(session, &digit, YIVACY_QUERY_ASYNC, &mut out));
+                let digit = op(YIVACY_SESSION_OP_EDIT_CHAR, i64::from(b'0'), null());
+                ok(yivacy_session_update(session, &digit, YIVACY_QUERY_ASYNC, &mut out));
                 let view = &*yivacy_snapshot_view(out.snapshot);
                 assert_eq!(CStr::from_ptr(view.preedit), c"n0");
-                assert!(out.consumed && !out.query.is_null());
+                assert!(!out.query.is_null());
                 assert!(view.candidates.is_null() && !view.candidates_current);
                 assert_eq!(view.status, YIVACY_SNAPSHOT_STATUS_COMPOSING);
                 assert!(view.candidates_changed);
                 yivacy_snapshot_destroy(out.snapshot);
                 yivacy_query_destroy(out.query);
-                let retry = route(YIVACY_KEY_LEFT);
+                let retry = edit(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, -1);
                 assert!(!retry.is_null());
                 ok(yivacy_query_run(retry, &mut result));
                 assert!(!result.is_null());
                 yivacy_query_result_destroy(result);
-                let final_query = route(YIVACY_KEY_RIGHT);
+                let final_query = edit(YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 1);
                 assert!(!final_query.is_null());
                 close_session(engine, session);
                 ok(yivacy_query_run(final_query, &mut result));
@@ -976,7 +963,7 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "engine")]
         #[test]
-        fn logical_keys_cancel_superseded_work_and_commit_before_completion() {
+        fn character_edits_cancel_superseded_work_and_commit_before_completion() {
             let bytes = test_dictionary_bytes();
             let engine = open_test_engine(&bytes, false, null_mut(), null());
             // SAFETY: Exclusive session access, unique ownership of queries, results and snapshots.
@@ -986,10 +973,10 @@ macro_rules! yivacy_tests {
                 let mut update = YivacyUpdate::default();
                 let mut pending = null_mut::<YivacyCandidateQuery>();
                 let mut late = null_mut();
-                for ch in "niHao".chars() {
-                    let event = YivacyKeyEvent { key: u32::from(ch), ..Default::default() };
-                    ok(yivacy_session_route_key(session, &event, YIVACY_QUERY_ASYNC, &mut update));
-                    assert!(update.consumed && !update.query.is_null());
+                for ch in "nihao".chars() {
+                    let event = op(YIVACY_SESSION_OP_EDIT_CHAR, i64::from(u32::from(ch)), null());
+                    ok(yivacy_session_update(session, &event, YIVACY_QUERY_ASYNC, &mut update));
+                    assert!(!update.query.is_null());
                     yivacy_snapshot_destroy(update.snapshot);
                     if !pending.is_null() {
                         let mut cancelled = null_mut();
@@ -1014,9 +1001,9 @@ macro_rules! yivacy_tests {
                 ok(yivacy_session_apply_query(session, late, null_mut(), &mut update.snapshot));
                 assert!(update.snapshot.is_null());
                 assert_eq!(yivacy_session_update(session, &commit, 0, &mut update), ErrorCode::NoComposition.as_u32());
-                let invalid = YivacyKeyEvent { key: 0xd800, ..Default::default() };
-                assert_eq!(yivacy_session_route_key(session, &invalid, 0, &mut update), ErrorCode::InvalidInput.as_u32());
-                assert!(update.snapshot.is_null() && update.query.is_null() && !update.consumed);
+                let invalid = op(YIVACY_SESSION_OP_EDIT_CHAR, 0xd800, null());
+                assert_eq!(yivacy_session_update(session, &invalid, 0, &mut update), ErrorCode::InvalidInput.as_u32());
+                assert!(update.snapshot.is_null() && update.query.is_null());
                 close_session(engine, session);
             }
         }
@@ -1134,7 +1121,7 @@ macro_rules! yivacy_tests {
                         assert!((*yivacy_snapshot_view(committed)).committed.has_commit);
                         let mut update = YivacyUpdate::default();
                         ok(yivacy_session_update(session, &op(kind, 0, null()), mode, &mut update));
-                        assert!(update.consumed && update.snapshot.is_null() && update.query.is_null());
+                        assert!(update.snapshot.is_null() && update.query.is_null());
                         yivacy_snapshot_destroy(committed);
                     }
                 }
@@ -1156,7 +1143,7 @@ macro_rules! yivacy_tests {
                     let mut menu = YivacyUpdate::default();
                     let missing = op(YIVACY_SESSION_OP_COMMIT_CANDIDATE, i64::from(u32::MAX), null());
                     ok(yivacy_session_update(session, &missing, mode, &mut menu));
-                    assert!(menu.consumed && menu.query.is_null() && !menu.snapshot.is_null());
+                    assert!(menu.query.is_null() && !menu.snapshot.is_null());
                     let view = &*yivacy_snapshot_view(menu.snapshot);
                     assert!(view.candidates_changed && !view.committed.has_commit);
                     assert_eq!(CStr::from_ptr(view.preedit), c"uu");
@@ -1171,7 +1158,7 @@ macro_rules! yivacy_tests {
                     ] {
                         let mut update = YivacyUpdate::default();
                         ok(yivacy_session_update(session, &op(kind, 0, null()), mode, &mut update));
-                        assert!(update.consumed && update.query.is_null() && !update.snapshot.is_null());
+                        assert!(update.query.is_null() && !update.snapshot.is_null());
                         let view = &*yivacy_snapshot_view(update.snapshot);
                         assert_eq!(view.candidates_changed, changed);
                         assert_eq!(view.candidate_count, 0);
@@ -1588,7 +1575,7 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[cfg(all(feature = "engine", feature = "user-learning"))]
+        #[cfg(feature = "engine")]
         fn find_nihao(snap: *const YivacySnapshot) -> u32 {
             // SAFETY: `snap` is a valid snapshot for the duration of the call.
             let view = unsafe { &*yivacy_snapshot_view(snap) };

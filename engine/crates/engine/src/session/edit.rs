@@ -36,7 +36,8 @@ impl EditResult {
         Self::new(snapshot, true)
     }
 
-    pub(super) fn with_changed(mut self, candidates_changed: bool) -> Self {
+    /// Set the candidate replacement flag for the host projection.
+    pub fn with_changed(mut self, candidates_changed: bool) -> Self {
         self.candidates_changed = candidates_changed;
         self
     }
@@ -57,7 +58,7 @@ impl Session {
                 let locked = selected_utf16_len(&self.selection_history) as u32;
                 Arc::make_mut(&mut self.snapshot).cursor_utf16 = locked + self.input.cursor_utf16();
             }
-            return Ok(EditResult::new(self.unchanged(), false));
+            return Ok(EditResult::new(self.shared_snapshot(), false));
         }
 
         let was_mode = self.mode;
@@ -91,7 +92,7 @@ impl Session {
             && (refresh == CandidateRefresh::Deferred || self.candidates_current)
         {
             // Backspace at the start and delete at the end are no-ops.
-            return Ok(EditResult::new(self.unchanged(), false));
+            return Ok(EditResult::new(self.shared_snapshot(), false));
         } else if refresh == CandidateRefresh::Deferred && !next_mode.is_selecting() {
             if was_mode.is_selecting() {
                 // Leaving the menu for a provider mode: drop the menu labels
@@ -100,7 +101,7 @@ impl Session {
                     candidates_current: false,
                 }
             } else {
-                // Edits arrive on the foreground key path. Keep that path bounded:
+                // Edits arrive on the foreground edit path. Keep that path bounded:
                 // both segmentation and candidate ranking run once the input has
                 // settled in `refresh_candidates`.
                 PlannedPublish::Retain
@@ -170,7 +171,10 @@ impl Session {
         let mut history_len = self.selection_history.len();
 
         match action {
-            Action::Key(_) | Action::InsertText(_) | Action::Delete | Action::MoveCursor { .. } => {
+            Action::InsertChar(_)
+            | Action::InsertText(_)
+            | Action::Delete
+            | Action::MoveCursor { .. } => {
                 input.apply(&action)?;
             }
             Action::Backspace if !self.selection_history.is_empty() => {

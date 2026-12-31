@@ -213,7 +213,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn iocp_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
             use std::sync::atomic::AtomicBool;
-            use yivacy_engine::{ConfigInputMode as InputMode, LearningEvent, LearningSink};
+            use yivacy_ipc::engine::InputMode;
+            use yivacy_engine::{LearningEvent, LearningSink};
             use yivacy_ipc::engine::{KeyRouteRequest, KeyRoutingContext, KeyStroke};
 
             struct DropSentinelSink(Arc<AtomicBool>);
@@ -371,7 +372,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn query_worker_coalesces_unstarted_work() {
             use std::time::Instant;
-            use yivacy_ipc::engine::KeyStroke;
 
             let dict = yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
@@ -396,11 +396,7 @@ macro_rules! yivacy_tests {
             let mut last_work = None;
             for (query_id, ch) in [(1u64, 'n'), (2, 'i'), (3, 'h'), (4, 'a'), (5, 'o')] {
                 let _ = session
-                    .edit(yivacy_engine::Action::Key(KeyStroke {
-                        virtual_key: ch.to_ascii_uppercase() as u16,
-                        unicode: Some(ch),
-                        ..Default::default()
-                    }))
+                    .edit(yivacy_engine::Action::InsertChar(ch))
                     .unwrap();
                 let tok = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let query = session.prepare_candidate_query(Arc::clone(&tok)).unwrap();

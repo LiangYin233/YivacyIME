@@ -35,21 +35,10 @@ struct Update {
     uint32_t status;
     Snapshot snapshot;
     Query query;
-    bool consumed;
-    bool allow_punctuation;
-
     Update(uint32_t code, YivacyUpdate &&raw) noexcept
         : status(code), snapshot(std::exchange(raw.snapshot, nullptr)),
-          query(std::exchange(raw.query, nullptr)),
-          consumed(raw.consumed), allow_punctuation(raw.allow_punctuation) {}
+          query(std::exchange(raw.query, nullptr)) {}
 };
-
-[[nodiscard]] inline Update route(YivacySession *session, YivacyKeyEvent event,
-                                  uint32_t mode = YIVACY_QUERY_ASYNC) noexcept {
-    YivacyUpdate raw{};
-    const auto code = yivacy_session_route_key(session, &event, mode, &raw);
-    return {code, std::move(raw)};
-}
 
 [[nodiscard]] inline Update apply(YivacySession *session, YivacySessionOp op,
                                   uint32_t mode = YIVACY_QUERY_ASYNC) noexcept {

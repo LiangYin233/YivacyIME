@@ -1,7 +1,7 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
 use yivacy_rules::PinyinParameters;
-use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
+use yivacy_types::{Action, ErrorCode, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -84,10 +84,10 @@ impl InputBuffer {
         self.symbols.iter().map(|ch| ch.len_utf16()).sum()
     }
 
-    /// Applies a textual key or one cursor/edit operation to a draft buffer.
+    /// Applies text or one cursor/edit operation to a draft buffer.
     pub(super) fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
         match action {
-            Action::Key(stroke) => self.insert_key(*stroke),
+            Action::InsertChar(ch) => self.insert_chars(std::iter::once(*ch), 1),
             Action::InsertText(text) => self.insert_text(text),
             Action::Backspace => Ok(self.backspace()),
             Action::Delete => Ok(self.delete()),
@@ -132,16 +132,6 @@ impl InputBuffer {
         self.symbols.clear();
         self.cursor = 0;
         true
-    }
-
-    fn insert_key(&mut self, stroke: KeyStroke) -> Result<bool, YivacyError> {
-        if stroke.modifiers.has_host_shortcut() {
-            return Ok(false);
-        }
-        let Some(unicode) = stroke.unicode else {
-            return Ok(false);
-        };
-        self.insert_chars(std::iter::once(unicode), 1)
     }
 
     fn insert_text(&mut self, text: &str) -> Result<bool, YivacyError> {

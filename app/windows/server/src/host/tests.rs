@@ -3,9 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_engine::{
-            ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping, KeyDisposition,
-        };
+        use yivacy_ipc::engine::KeyDisposition;
         use yivacy_ipc::engine::{
             CandidateAction, CandidateActionRequest, CandidateOverrideKind,
             CandidateOverridePageResponse, KeyRouteRequest, KeyRoutingContext, KeyStroke,
@@ -42,10 +40,10 @@ macro_rules! yivacy_tests {
                 }
             }
 
-            pub fn with_key_mappings(mut self, mappings: Vec<ConfigKeyMapping>) -> Self {
+            pub fn with_key_mappings(mut self, mappings: Vec<KeyMapping>) -> Self {
                 self.key_preflight = mappings
                     .iter()
-                    .map(ConfigKeyMapping::preflight_rule)
+                    .map(KeyMapping::preflight_rule)
                     .collect();
                 self.key_mappings = mappings;
                 self
@@ -1390,6 +1388,548 @@ macro_rules! yivacy_tests {
             assert_eq!(host.candidates[0].text, "你好");
             assert_eq!(host.generation, 7);
             assert!(host.selectable);
+        }
+    };
+    (routing) => {
+        use super::*;
+        use std::sync::atomic::AtomicBool;
+        use yivacy_engine::{CandidateSource, DictionaryEntry, Engine, ExtensionConfig, ExtensionResources, MemoryDictionary};
+        use yivacy_ipc::engine::{KeyMappingTrigger as Trigger, KeyModifiers, KeyOutput as Output, KeyPattern, key_codes};
+
+        fn make_engine() -> Engine {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("泥嚎", ["ni", "hao"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+                DictionaryEntry::from_syllables("汉语", ["han", "yu"], 2_000),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 1_000),
+            ]);
+            Engine::with_dictionary(dict).with_extension_resources(
+                Arc::new(ExtensionResources::builtin()), ExtensionConfig::default())
+        }
+        fn mapping(
+            virtual_key: u16,
+            unicode: Option<char>,
+            input_mode: Option<InputMode>,
+            when_composing: Option<bool>,
+            trigger: Trigger,
+            output: Output,
+        ) -> KeyMapping {
+            KeyMapping {
+                key: KeyPattern {
+                    virtual_key,
+                    scan_code: None,
+                    extended: None,
+                    unicode,
+                    modifiers: KeyModifiers(0),
+                    input_mode,
+                    when_composing,
+                },
+                trigger,
+                output,
+            }
+        }
+        fn tap_mapping(virtual_key: u16, output: Output) -> KeyMapping {
+            mapping(virtual_key, None, None, None, Trigger::Tap, output)
+        }
+        fn down_mapping(
+            virtual_key: u16,
+            unicode: Option<char>,
+            input_mode: Option<InputMode>,
+            when_composing: Option<bool>,
+            output: Output,
+        ) -> KeyMapping {
+            mapping(
+                virtual_key,
+                unicode,
+                input_mode,
+                when_composing,
+                Trigger::Down,
+                output,
+            )
+        }
+        fn committed_text(decision: &KeyRoutingDecision) -> Option<&str> {
+            decision
+                .snapshot
+                .as_ref()?
+                .committed
+                .as_ref()
+                .map(|commit| commit.text.as_str())
+        }
+        fn viewport(
+            generation: u64,
+            page_start: u32,
+            page_len: u16,
+            selected_index: Option<u32>,
+        ) -> KeyCandidateViewport {
+            KeyCandidateViewport {
+                generation,
+                page_start,
+                page_len,
+                selected_index,
+            }
+        }
+        fn route(
+            router: &mut KeyRouter, session: &mut Session,
+            stroke: KeyStroke,
+            ctx: &KeyRoutingContext,
+        ) -> KeyRoutingDecision {
+            router.route(session, stroke, ctx).unwrap()
+        }
+        fn text_stroke(virtual_key: u16, unicode: char) -> KeyStroke {
+            KeyStroke {
+                virtual_key,
+                unicode: Some(unicode),
+                ..KeyStroke::text(unicode)
+            }
+        }
+        fn insert(session: &mut Session, text: &str) -> Arc<Snapshot> {
+            session.handle(Action::InsertText(text.to_owned())).unwrap().snapshot
+        }
+        fn cancel(session: &mut Session) -> Arc<Snapshot> {
+            session.handle(Action::Cancel).unwrap().snapshot
+        }
+        fn chinese_context() -> KeyRoutingContext {
+            KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                ..KeyRoutingContext::default()
+            }
+        }
+        fn commit_after_mapping(virtual_key: u16, text: &str) -> KeyMapping {
+            mapping(
+                virtual_key,
+                None,
+                Some(InputMode::Chinese),
+                None,
+                Trigger::Down,
+                Output::CommitTextAfterComposition {
+                    text: text.to_owned(),
+                },
+            )
+        }
+        #[test]
+        fn alternating_quotes_and_pending_navigation() {
+            let engine = make_engine();
+            let mappings = vec![
+                tap_mapping(key_codes::VK_SHIFT, Output::ToggleInputMode),
+                down_mapping(
+                    key_codes::VK_OEM_7,
+                    None,
+                    Some(InputMode::Chinese),
+                    None,
+                    Output::AlternateTextAfterComposition {
+                        first: "“".into(),
+                        second: "”".into(),
+                    },
+                ),
+                down_mapping(
+                    key_codes::VK_SPACE,
+                    Some(' '),
+                    None,
+                    Some(true),
+                    Output::Commit,
+                ),
+                down_mapping(
+                    key_codes::VK_RIGHT,
+                    None,
+                    None,
+                    Some(true),
+                    Output::Navigate {
+                        nav: CandidateNav::Move { delta: 1 },
+                    },
+                ),
+            ];
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(mappings);
+            let ctx = chinese_context();
+            let quote = text_stroke(key_codes::VK_OEM_7, '\'');
+            assert_eq!(
+                committed_text(&route(&mut router, &mut session, quote, &ctx)),
+                Some("“")
+            );
+            assert_eq!(
+                committed_text(&route(&mut router, &mut session, quote, &ctx)),
+                Some("”")
+            );
+            cancel(&mut session);
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+            let right = KeyStroke {
+                virtual_key: key_codes::VK_RIGHT,
+                ..KeyStroke::default()
+            };
+            let generation = session.snapshot().generation;
+            let nav = route(
+                &mut router, &mut session,
+                right,
+                &KeyRoutingContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: Some(viewport(generation, 0, 0, None)),
+                    ..KeyRoutingContext::default()
+                },
+            );
+            assert_eq!(nav.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                nav.effect,
+                Some(KeyEffect::Navigate {
+                    nav: CandidateNav::Move { delta: 1 }
+                })
+            );
+            cancel(&mut session);
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
+            let committed = route(
+                &mut router, &mut session,
+                text_stroke(key_codes::VK_SPACE, ' '),
+                &ctx,
+            );
+            assert_eq!(committed.disposition, KeyDisposition::Consume);
+            assert_eq!(committed_text(&committed), Some("你好"));
+        }
+        fn numbered_mapping(virtual_key: u16, ordinal: u8) -> KeyMapping {
+            mapping(
+                virtual_key,
+                None,
+                Some(InputMode::Chinese),
+                Some(true),
+                Trigger::Down,
+                Output::SelectCandidateAt { ordinal },
+            )
+        }
+        fn route_numbered(
+            router: &mut KeyRouter, session: &mut Session,
+            ordinal: u8,
+            viewport: Option<KeyCandidateViewport>,
+        ) -> KeyRoutingDecision {
+            route(
+                router, session,
+                KeyStroke {
+                    virtual_key: key_codes::VK_1 + u16::from(ordinal) - 1,
+                    unicode: Some(char::from(b'0' + ordinal)),
+                    ..KeyStroke::text('1')
+                },
+                &KeyRoutingContext {
+                    input_mode: InputMode::Chinese,
+                    viewport,
+                    ..KeyRoutingContext::default()
+                },
+            )
+        }
+        fn test_candidates(session: &Session) -> Vec<String> {
+            session
+                .snapshot()
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.clone())
+                .collect()
+        }
+        #[test]
+        fn numbered_keys_and_out_of_range_seats_handle_stale_generations() {
+            let engine = make_engine();
+            let numbers = || {
+                vec![
+                    numbered_mapping(key_codes::VK_1, 1),
+                    numbered_mapping(key_codes::VK_2, 2),
+                    numbered_mapping(key_codes::VK_3, 3),
+                    numbered_mapping(key_codes::VK_9, 9),
+                ]
+            };
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(numbers());
+            let typed = insert(&mut session, "nihao");
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2);
+            let decision = route_numbered(
+                &mut router, &mut session,
+                1,
+                Some(viewport(typed.generation, 1, 2, None)),
+            );
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(committed_text(&decision), Some(candidates[1].as_str()));
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(numbers());
+            insert(&mut session, "ni");
+            let stale = session.snapshot().generation;
+            insert(&mut session, "hao");
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2);
+            let decision = route_numbered(&mut router, &mut session, 2, Some(viewport(stale, 5, 2, None)));
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(committed_text(&decision), Some(candidates[1].as_str()));
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(numbers());
+            insert(&mut session, "ni");
+            let generation = session.snapshot().generation;
+            let decision = route_numbered(&mut router, &mut session, 3, Some(viewport(generation, 0, 2, None)));
+            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+            let snapshot = decision.snapshot.expect("cancel publishes a snapshot");
+            assert!(snapshot.committed.is_none());
+            assert!(snapshot.preedit.is_empty());
+            assert!(session.snapshot().preedit.is_empty());
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(numbers());
+            insert(&mut session, "ni");
+            let stale = session.snapshot().generation;
+            insert(&mut session, "hao");
+            assert!(session.snapshot().candidates.len() < 9);
+            let decision = route_numbered(&mut router, &mut session, 9, Some(viewport(stale, 0, 8, None)));
+            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+            let snapshot = decision.snapshot.expect("cancel publishes a snapshot");
+            assert!(snapshot.committed.is_none());
+            assert!(snapshot.preedit.is_empty());
+        }
+        #[test]
+        fn space_commits_highlighted_candidate_and_ignores_stale_viewport_selection() {
+            let engine = make_engine();
+            let route_space = |router: &mut KeyRouter, session: &mut Session, viewport: Option<KeyCandidateViewport>| {
+                route(
+                    router, session,
+                    text_stroke(key_codes::VK_SPACE, ' '),
+                    &KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        viewport,
+                        ..KeyRoutingContext::default()
+                    },
+                )
+            };
+            let space_mapping = mapping(
+                key_codes::VK_SPACE,
+                Some(' '),
+                None,
+                Some(true),
+                Trigger::Down,
+                Output::Commit,
+            );
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(vec![space_mapping.clone()]);
+            insert(&mut session, "nihao");
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2);
+            let generation = session.snapshot().generation;
+            let decision = route_space(&mut router, &mut session, Some(viewport(generation, 0, 2, Some(1))));
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(committed_text(&decision), Some(candidates[1].as_str()));
+            let mut session = engine.new_session();
+            let mut router = KeyRouter::new(vec![space_mapping]);
+            insert(&mut session, "ni");
+            let stale = session.snapshot().generation;
+            insert(&mut session, "hao");
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2);
+            let decision = route_space(&mut router, &mut session, Some(viewport(stale, 0, 2, Some(1))));
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(committed_text(&decision), Some(candidates[0].as_str()));
+            insert(&mut session, "jia");
+            let generated_index = session
+                .snapshot()
+                .candidates
+                .iter()
+                .position(|candidate| candidate.source == CandidateSource::Generated)
+                .expect("jia should include a generated symbol candidate");
+            let decision = route_space(
+                &mut router, &mut session,
+                Some(viewport(
+                    stale,
+                    0,
+                    generated_index as u16 + 1,
+                    Some(generated_index as u32),
+                )),
+            );
+            assert_eq!(committed_text(&decision), Some("jia"));
+            assert_eq!(
+                decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| commit.source),
+                Some(CandidateSource::Fallback)
+            );
+        }
+
+        #[test]
+        fn numpad_and_digit_punctuation() {
+            let engine = Engine::with_dictionary(MemoryDictionary::new([
+                DictionaryEntry::from_syllables("家", ["jia"], 2_000),
+            ])).with_extension_resources(
+                Arc::new(ExtensionResources::builtin()),
+                ExtensionConfig {
+                    opencc_profile: yivacy_engine::OpenCcProfile::S2t,
+                    ..ExtensionConfig::default()
+                },
+            );
+            let ctx = chinese_context();
+            let mut num_session = engine.new_session();
+            let mut router = KeyRouter::new(vec![numbered_mapping(key_codes::VK_1, 1)]);
+            insert(&mut num_session, "uusz");
+            for virtual_key in [
+                key_codes::VK_SUBTRACT,
+                key_codes::VK_NUMPAD1,
+                key_codes::VK_NUMPAD0,
+                key_codes::VK_NUMPAD0,
+                key_codes::VK_DECIMAL,
+                key_codes::VK_NUMPAD5,
+            ] {
+                let res = route(
+                    &mut router, &mut num_session,
+                    KeyStroke {
+                        virtual_key,
+                        ..KeyStroke::default()
+                    },
+                    &ctx,
+                );
+                assert_eq!(res.disposition, KeyDisposition::Consume);
+            }
+            let query = num_session
+                .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+                .unwrap();
+            let result = query.run().unwrap().unwrap();
+            let _ = num_session.apply_candidate_query(result).unwrap().unwrap();
+            let num_snap = num_session.snapshot();
+            assert_eq!(num_snap.preedit, "uusz-100.5");
+            assert_eq!(num_snap.candidates[0].text, "負壹佰點伍");
+            let select_one = route(
+                &mut router, &mut num_session,
+                text_stroke(key_codes::VK_1, '1'),
+                &ctx,
+            );
+            assert_eq!(committed_text(&select_one), Some("負壹佰點伍"));
+            let mut punct_mappings = vec![
+                commit_after_mapping(key_codes::VK_OEM_PERIOD, "。"),
+                commit_after_mapping(key_codes::VK_OEM_1, "："),
+                commit_after_mapping(key_codes::VK_OEM_COMMA, "，"),
+            ];
+            punct_mappings[1].key.modifiers = KeyModifiers(KeyModifiers::SHIFT);
+            let mut punct_session = engine.new_session();
+            let mut router = KeyRouter::new(punct_mappings);
+            let digit_ctx = KeyRoutingContext {
+                preceded_by_digit: true,
+                ..ctx.clone()
+            };
+            for (virtual_key, modifiers, expected_half, expected_full) in [
+                (key_codes::VK_OEM_PERIOD, 0u16, ".", "。"),
+                (key_codes::VK_OEM_1, KeyModifiers::SHIFT, ":", "："),
+                (key_codes::VK_OEM_COMMA, 0u16, ",", "，"),
+            ] {
+                let stroke = KeyStroke {
+                    virtual_key,
+                    modifiers: KeyModifiers(modifiers),
+                    ..KeyStroke::default()
+                };
+                let half = route(&mut router, &mut punct_session, stroke, &digit_ctx);
+                assert_eq!(committed_text(&half), Some(expected_half));
+                let full = route(&mut router, &mut punct_session, stroke, &ctx);
+                assert_eq!(committed_text(&full), Some(expected_full));
+            }
+            insert(&mut punct_session, "jia");
+            let composing_period = route(
+                &mut router, &mut punct_session,
+                text_stroke(key_codes::VK_OEM_PERIOD, '.'),
+                &digit_ctx,
+            );
+            assert_eq!(committed_text(&composing_period), Some("家。"));
+
+        }
+        #[test]
+        fn unmapped_keys_pass_through() {
+            let mut router = KeyRouter::default();
+            let mut session = make_engine().new_session();
+            let ctx = chinese_context();
+            let shift_a = KeyStroke {
+                virtual_key: key_codes::VK_A,
+                unicode: Some('A'),
+                modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                ..KeyStroke::text('A')
+            };
+            let idle_route = route(&mut router, &mut session, shift_a, &ctx);
+            assert_eq!(idle_route.disposition, KeyDisposition::PassThrough);
+            let shift_down = KeyStroke {
+                virtual_key: key_codes::VK_SHIFT,
+                modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                ..KeyStroke::default()
+            };
+            let shift_res = route(&mut router, &mut session, shift_down, &ctx);
+            assert_eq!(shift_res.disposition, KeyDisposition::PassThrough);
+            let backspace = KeyStroke {
+                virtual_key: key_codes::VK_BACK,
+                ..KeyStroke::default()
+            };
+            let back_res = route(&mut router, &mut session, backspace, &ctx);
+            assert_eq!(back_res.disposition, KeyDisposition::PassThrough);
+        }
+        #[test]
+        fn preflight_rules_match_key_down_consumption() {
+            let engine = make_engine();
+            let outputs = [
+                Output::InsertCode { text: "n".into() },
+                Output::CommitText { text: "甲".into() },
+                Output::CommitTextAfterComposition { text: "，".into() },
+                Output::AlternateTextAfterComposition {
+                    first: "“".into(),
+                    second: "”".into(),
+                },
+                Output::MoveCursor { delta: -1 },
+                Output::Backspace,
+                Output::Delete,
+                Output::Cancel,
+                Output::Commit,
+                Output::SelectCandidate,
+                Output::SelectCandidateAt { ordinal: 1 },
+                Output::Navigate {
+                    nav: CandidateNav::Move { delta: 1 },
+                },
+                Output::ToggleInputMode,
+                Output::Consume,
+                Output::PassThrough,
+            ];
+            let stroke = text_stroke(key_codes::VK_A, 'a');
+            for output in outputs {
+                let down_mapping = mapping(
+                    key_codes::VK_A,
+                    Some('a'),
+                    Some(InputMode::Chinese),
+                    None,
+                    Trigger::Down,
+                    output.clone(),
+                );
+                let rule = down_mapping.preflight_rule();
+                for composing in [false, true] {
+                    let mut session = engine.new_session();
+            let mut router = KeyRouter::new(vec![down_mapping.clone()]);
+                    let mut ctx = chinese_context();
+                    if composing {
+                        let res = insert(&mut session, "ni");
+                        ctx.viewport = Some(viewport(
+                            res.generation,
+                            0,
+                            res.candidates.len() as u16,
+                            Some(0),
+                        ));
+                    }
+                    let decision = route(&mut router, &mut session, stroke, &ctx);
+                    let claims_key_down = decision.disposition == KeyDisposition::Consume
+                        || (composing && matches!(output, Output::PassThrough));
+                    assert_eq!(
+                        rule.consumes(composing),
+                        claims_key_down,
+                        "mismatch for {output:?} composing={composing}"
+                    );
+                }
+                let tap_mapping = KeyMapping {
+                    trigger: Trigger::Tap,
+                    output,
+                    ..down_mapping
+                };
+                if matches!(tap_mapping.output, Output::ToggleInputMode) {
+                    assert_eq!(
+                        tap_mapping.preflight_rule().consume,
+                        yivacy_ipc::engine::KeyPreflightConsume::TapToggle
+                    );
+                    assert!(!tap_mapping.preflight_rule().consumes(false));
+                    assert!(!tap_mapping.preflight_rule().consumes(true));
+                } else {
+                    assert!(tap_mapping.preflight_rule().consumes(false));
+                    assert!(tap_mapping.preflight_rule().consumes(true));
+                }
+            }
         }
     };
 }

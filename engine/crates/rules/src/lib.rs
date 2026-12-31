@@ -8,8 +8,6 @@
 mod candidate_override;
 mod error;
 mod extensions;
-pub mod key_codes;
-mod key_mapping;
 mod parameters;
 pub mod pinyin;
 mod time;
@@ -20,7 +18,6 @@ pub use candidate_override::{
 };
 pub use error::ErrorCode;
 pub use extensions::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
-pub use key_mapping::*;
 pub use parameters::*;
 pub use pinyin::{PINYIN_RULES, fuzzy_syllable_equivalents};
 pub use time::LocalDateTime;

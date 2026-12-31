@@ -18,8 +18,8 @@ use crate::{
 };
 use std::ffi::c_char;
 use yivacy_engine::{
-    Action, CandidateAction, CandidateQuery, CandidateQueryResult, ErrorCode, KeyStroke,
-    LeftContext, Session, SessionCapabilities, YivacyError,
+    Action, CandidateAction, CandidateQuery, CandidateQueryResult, ErrorCode, LeftContext, Session,
+    SessionCapabilities, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -75,21 +75,9 @@ pub struct YivacyTokenPathView {
 
 #[repr(C)]
 #[derive(Default)]
-pub struct YivacyKeyEvent {
-    pub key: u32,
-    pub generation: u64,
-    pub page_start: u32,
-    pub page_len: u16,
-    pub selected_index: u16,
-}
-
-#[repr(C)]
-#[derive(Default)]
 pub struct YivacyUpdate {
     pub snapshot: *mut YivacySnapshot,
     pub query: *mut YivacyCandidateQuery,
-    pub consumed: bool,
-    pub allow_punctuation: bool,
 }
 
 impl YivacySession {
@@ -111,8 +99,6 @@ impl YivacySession {
         Ok(YivacyUpdate {
             snapshot: Box::into_raw(Box::new(snapshot)),
             query: query.map_or(std::ptr::null_mut(), Box::into_raw),
-            consumed: true,
-            allow_punctuation: false,
         })
     }
 }
@@ -254,59 +240,9 @@ pub unsafe extern "C" fn yivacy_session_update(
                 YIVACY_SESSION_OP_BREAK_CONTEXT | YIVACY_SESSION_OP_REFRESH_CANDIDATES
             ) && session.inner.snapshot().preedit.is_empty()
             {
-                return Ok(YivacyUpdate {
-                    consumed: true,
-                    ..Default::default()
-                });
+                return Ok(YivacyUpdate::default());
             }
             session.update(changed, include, asynchronous)
-        })
-    }
-}
-
-/// Routes a logical key-down with an optional page selection.
-///
-/// # Safety
-/// Supply an exclusive session, readable event and disjoint writable output.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn yivacy_session_route_key(
-    session: *mut YivacySession,
-    event: *const YivacyKeyEvent,
-    mode: u32,
-    out: *mut YivacyUpdate,
-) -> u32 {
-    use yivacy_engine::{KeyCandidateViewport, KeyDisposition, LogicalKey};
-    // SAFETY: Inputs and output are valid and disjoint per caller contract.
-    unsafe {
-        session_out(session, out, |session| {
-            let asynchronous = asynchronous(mode)?;
-            let event = event.as_ref().ok_or(INVALID_INPUT)?;
-            let key = match event.key {
-                crate::YIVACY_KEY_BACKSPACE => LogicalKey::Backspace,
-                crate::YIVACY_KEY_DELETE => LogicalKey::Delete,
-                crate::YIVACY_KEY_LEFT => LogicalKey::Left,
-                crate::YIVACY_KEY_RIGHT => LogicalKey::Right,
-                crate::YIVACY_KEY_HOME => LogicalKey::Home,
-                crate::YIVACY_KEY_END => LogicalKey::End,
-                crate::YIVACY_KEY_ESCAPE => LogicalKey::Escape,
-                crate::YIVACY_KEY_ENTER => LogicalKey::Enter,
-                scalar => LogicalKey::Character(char::from_u32(scalar).ok_or(INVALID_INPUT)?),
-            };
-            let viewport = (event.page_len != 0).then_some(KeyCandidateViewport {
-                generation: event.generation,
-                page_start: event.page_start,
-                page_len: event.page_len,
-                selected_index: Some(u32::from(event.selected_index)),
-            });
-            let decision = session.inner.route_logical_key(key, viewport)?;
-            let mut update = if decision.snapshot.is_some() {
-                session.update(decision.candidates_changed, true, asynchronous)?
-            } else {
-                YivacyUpdate::default()
-            };
-            update.consumed = decision.disposition == KeyDisposition::Consume;
-            update.allow_punctuation = !update.consumed && session.inner.allows_punctuation(key);
-            Ok(update)
         })
     }
 }
@@ -341,7 +277,7 @@ fn parse_candidate_action(action: u32, delta: i64) -> Result<CandidateAction, Yi
 /// # Safety
 ///
 /// `op.text` must be a valid NUL-terminated UTF-8 string when `op.kind` is
-/// `YIVACY_SESSION_OP_EDIT_INSERT_TEXT` or `YIVACY_SESSION_OP_COMMIT_TEXT`.
+/// an insert-text, commit-text or commit-with-suffix operation.
 unsafe fn apply_session_op(
     session: &mut Session,
     op: &YivacySessionOp,
@@ -349,9 +285,9 @@ unsafe fn apply_session_op(
     let result = match op.kind {
         YIVACY_SESSION_OP_EDIT_CHAR => {
             let scalar = u32::try_from(op.arg).map_err(|_| INVALID_INPUT)?;
-            session.edit(Action::Key(KeyStroke::text(
+            session.edit(Action::InsertChar(
                 char::from_u32(scalar).ok_or(INVALID_INPUT)?,
-            )))
+            ))
         }
         YIVACY_SESSION_OP_EDIT_INSERT_TEXT | YIVACY_SESSION_OP_COMMIT_TEXT => {
             // SAFETY: Both text operations require a valid string.
@@ -386,6 +322,19 @@ unsafe fn apply_session_op(
         YIVACY_SESSION_OP_CANCEL => session.handle(Action::Cancel),
         YIVACY_SESSION_OP_RESET => session.handle(Action::Reset),
         YIVACY_SESSION_OP_REFRESH_CANDIDATES => session.refresh_candidates(),
+        crate::YIVACY_SESSION_OP_COMMIT_PREEDIT => session.commit_preedit(),
+        crate::YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX => {
+            let selected = match op.arg {
+                -1 => None,
+                id => Some(u32::try_from(id).map_err(|_| INVALID_INPUT)?),
+            };
+            // SAFETY: The host supplies a terminated UTF-8 suffix for this operation.
+            let suffix = unsafe { required_utf8_str(op.text) }?;
+            let generation = session.snapshot().generation;
+            let edit = session.commit_with_suffix(selected, suffix)?;
+            return Ok(edit.is_some_and(|edit| edit.candidates_changed)
+                || generation != session.snapshot().generation);
+        }
         crate::YIVACY_SESSION_OP_COMMIT_CURRENT => session.commit_current(),
         YIVACY_SESSION_OP_COMMIT => session.handle(Action::Commit),
         YIVACY_SESSION_OP_COMMIT_CANDIDATE => {

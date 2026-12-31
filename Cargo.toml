@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "app/shared/ipc",
+    "app/shared/keys",
     "app/shared/logging",
     "app/shared/host",
     "app/windows/winpipe",
@@ -28,6 +29,7 @@ yivacy-host = { path = "app/shared/host" }
 yivacy-dict = { path = "engine/crates/dict" }
 yivacy-user = { path = "engine/crates/user" }
 yivacy-engine = { path = "engine/crates/engine" }
+yivacy-keys = { path = "app/shared/keys" }
 yivacy-ipc = { path = "app/shared/ipc" }
 yivacy-winpipe = { path = "app/windows/winpipe" }
 yivacy-registration = { path = "app/windows/registration" }

@@ -33,13 +33,15 @@ pub mod error_code {
     pub const INTERNAL: u32 = yivacy_rules::ErrorCode::Internal.as_u32();
 }
 
-pub use yivacy_rules::{
-    CandidateAction, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig, InputMode,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping,
+pub use yivacy_keys::{
+    InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyIdentity, KeyMapping,
     KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume, KeyPreflightRule,
-    KeyRoutingContext, KeyStroke, MergeCounts, TeardownPolicy, UserContextBigramRow,
-    UserDataMergeReport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow,
-    UserDictionarySort, key_codes, with_virtual_keys,
+    KeyRoutingContext, KeyStroke, key_codes, with_virtual_keys,
+};
+pub use yivacy_rules::{
+    CandidateAction, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig, MergeCounts,
+    TeardownPolicy, UserContextBigramRow, UserDataMergeReport, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
 };
 
 fn is_zero_u32(value: &u32) -> bool {

@@ -11,6 +11,7 @@ dictionary-build = ["yivacy-dict/compiler"]
 
 [dependencies]
 yivacy-rules.workspace = true
+yivacy-keys.workspace = true
 yivacy-dict.workspace = true
 serde.workspace = true
 serde_json.workspace = true

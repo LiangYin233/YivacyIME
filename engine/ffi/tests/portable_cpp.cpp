@@ -37,8 +37,8 @@ static void test_composition(const char *dictionary) {
     assert(yivacy_session_candidate_token_path(s, find(page, "你好今天"), &path) == YIVACY_OK);
     assert(path.count == 2 && ffi::text(path.tokens[1].text) == "今天");
     assert(ffi::text(path.tokens[0].reading[1]) == "hao");
-    auto reset = ffi::route(s, {YIVACY_KEY_ESCAPE, 0, 0, 0, 0});
-    assert(reset.status == YIVACY_OK && reset.consumed);
+    auto reset = ffi::apply(s, {YIVACY_SESSION_OP_CANCEL, 0, 0, nullptr});
+    assert(reset.status == YIVACY_OK);
     auto full = ffi::apply(s, {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, "nihaoshijie"},
                            YIVACY_QUERY_SYNC);
     assert(full.status == YIVACY_OK);
@@ -62,9 +62,9 @@ static void test_composition(const char *dictionary) {
     }
     auto next = ffi::apply(s, {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, "nihao"});
     assert(next.query);
-    auto space = ffi::route(s, {' ', page->generation, 99, 9, 8});
-    assert(space.status == YIVACY_OK && space.consumed);
-    assert(std::string_view(yivacy_snapshot_view(space.snapshot.get())->committed.text) == "你好");
+    auto selected = ffi::apply(s, {YIVACY_SESSION_OP_COMMIT_CURRENT, 0, 0, nullptr});
+    assert(selected.status == YIVACY_OK);
+    assert(std::string_view(yivacy_snapshot_view(selected.snapshot.get())->committed.text) == "你好");
     auto cancelled = ffi::run(std::move(next.query));
     assert(cancelled.status == YIVACY_OK && !cancelled.value);
 }
@@ -83,18 +83,18 @@ int main(int argc, char **argv) {
     auto [opened, session] = ffi::new_session(engine.get());
     assert(opened == YIVACY_OK && session);
     auto *handle = session.get();
-    auto [predicted, prediction] = ffi::predict(engine.get(), "你好", 0);
+    auto [predicted, prediction] = ffi::predict(handle, "你好", 0);
     assert(predicted == YIVACY_ERR_UNSUPPORTED_PACK && !prediction);
     auto rejected = std::async(std::launch::async, [handle] {
-        return ffi::route(handle, {'a', 0, 0, 0, 0});
+        return ffi::apply(handle, {YIVACY_SESSION_OP_EDIT_CHAR, 0, 'a', nullptr});
     }).get();
     assert(rejected.status == YIVACY_ERR_INVALID_HANDLE && !rejected.snapshot && !rejected.query);
     auto invalid = ffi::candidate_action(handle, 0, YIVACY_CANDIDATE_ACTION_PIN);
     assert(invalid.status == YIVACY_ERR_CANDIDATE_OUT_OF_RANGE && !invalid.query);
     auto edit = ffi::apply(handle, {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, "uusz100"});
     assert(edit.status == YIVACY_OK && edit.snapshot && edit.query);
-    auto home = ffi::route(handle, {YIVACY_KEY_HOME, 0, 0, 0, 0});
-    assert(home.status == YIVACY_OK && home.consumed && !home.query);
+    auto home = ffi::apply(handle, {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0, 0, nullptr});
+    assert(home.status == YIVACY_OK && !home.query);
     auto click = ffi::apply(handle, {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0, 2, nullptr});
     assert(click.status == YIVACY_OK && !click.query);
     auto [rc, result] = std::async(std::launch::async, ffi::run, std::move(edit.query)).get();
@@ -105,11 +105,11 @@ int main(int argc, char **argv) {
     assert(view->candidate_count && view->candidates_current && view->cursor_utf8_bytes == 2);
     YivacyTokenPathView path{};
     assert(yivacy_session_candidate_token_path(handle, view->candidates[0].id, &path) == YIVACY_OK);
-    auto space = ffi::route(handle, {' ', view->generation, 0, 1, 0});
-    assert(space.status == YIVACY_OK && space.consumed && !space.query);
+    auto selected = ffi::apply(handle, {YIVACY_SESSION_OP_COMMIT_CANDIDATE, 0, view->candidates[0].id, nullptr});
+    assert(selected.status == YIVACY_OK && !selected.query);
     auto idle = ffi::apply(handle, {YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, 0, nullptr});
     assert(idle.status == YIVACY_OK && !idle.snapshot && !idle.query);
     session.reset();
-    assert(std::string_view(yivacy_snapshot_view(space.snapshot.get())->committed.text) == "壹佰");
+    assert(std::string_view(yivacy_snapshot_view(selected.snapshot.get())->committed.text) == "壹佰");
     assert(std::string_view(view->preedit) == "uusz100");
 }

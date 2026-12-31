@@ -1,7 +1,7 @@
 //! Candidate presentation types shared between engine server, UI, and TSF UIless hosts.
 
 use serde::{Deserialize, Serialize};
-use yivacy_rules::KeyCandidateViewport;
+use yivacy_keys::KeyCandidateViewport;
 
 /// Maximum number of candidate seats in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
@@ -164,7 +164,7 @@ pub struct CandidateStateUpdate {
     pub anchor: ScreenRect,
 }
 
-pub use yivacy_rules::CandidateNav;
+pub use yivacy_keys::CandidateNav;
 
 /// Resolves navigation for a nonempty list. Page changes leave selection policy
 /// to the caller. Moves return the absolute candidate index.

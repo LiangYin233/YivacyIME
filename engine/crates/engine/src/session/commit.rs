@@ -18,7 +18,7 @@ use yivacy_types::{
     lookup_candidate_override,
 };
 
-pub(super) enum CommitSelection<'a> {
+enum CommitSelection<'a> {
     Candidate(&'a Candidate),
     RawInput,
     SelectedText,
@@ -104,13 +104,79 @@ impl Session {
         self.finish_commit(prepared, "")
     }
 
+    /// Commit the displayed text without selecting a candidate.
+    ///
+    /// # Errors
+    /// Returns an error for invalid thread, composition or commit bounds.
+    pub fn commit_preedit(&mut self) -> Result<EditResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        if !self.is_composing() {
+            return Err(YivacyError::new(ErrorCode::NoComposition));
+        }
+        let selection = if self.input.is_empty() {
+            CommitSelection::SelectedText
+        } else {
+            CommitSelection::RawInput
+        };
+        self.commit_selection(selection, "")
+    }
+
+    /// Append punctuation or mapped text to the selected conversion in one commit.
+    /// Resolve stale candidates for implicit selection. Explicit IDs must belong
+    /// to the current batch. An empty extension produces no commit.
+    ///
+    /// # Errors
+    /// Reports invalid selections, owner-thread, computation and commit failures.
+    pub fn commit_with_suffix(
+        &mut self,
+        selected: Option<u32>,
+        suffix: &str,
+    ) -> Result<Option<EditResult>, YivacyError> {
+        self.ensure_owner_thread()?;
+        if selected.is_none() {
+            self.refresh_if_stale()?;
+        }
+        let empty = self.snapshot.candidates.is_empty();
+        if selected.is_none() && self.is_extension() && empty {
+            return Ok(None);
+        }
+        let edit = match selected.or_else(|| self.first_selectable_id()) {
+            Some(id) => self.commit_candidate_with_suffix(id, suffix)?,
+            None => self.commit_default_candidate(suffix)?,
+        };
+        let changed = edit.snapshot.committed.is_some() || !empty;
+        Ok(Some(edit.with_changed(changed)))
+    }
+
+    /// Insert a symbol after the current conversion, or apply decimal punctuation when idle.
+    ///
+    /// # Errors
+    /// Reports the same errors as [`Self::commit_with_suffix`] and literal commits.
+    pub fn input_symbol(
+        &mut self,
+        text: String,
+        selected: Option<u32>,
+        preceded_by_digit: bool,
+    ) -> Result<Option<EditResult>, YivacyError> {
+        if self.is_composing() {
+            return self.commit_with_suffix(selected, &text);
+        }
+        let text = if preceded_by_digit {
+            smart_digit_punctuation(text)
+        } else {
+            text
+        };
+        self.handle(Action::CommitText(text))
+            .map(|edit| Some(edit.with_changed(false)))
+    }
+
     pub(super) fn commit_default_candidate(
         &mut self,
         suffix: &str,
     ) -> Result<EditResult, YivacyError> {
         if self.mode.is_selecting() {
             let Some(candidate) = self.snapshot.candidates.first() else {
-                return Ok(EditResult::new(self.unchanged(), false));
+                return Ok(EditResult::new(self.shared_snapshot(), false));
             };
             return self.commit_mode_option(candidate.id, suffix);
         }
@@ -157,19 +223,18 @@ impl Session {
             .mode_option(candidate_id)
             .map(str::to_owned)
         else {
-            return Ok(EditResult::new(self.unchanged(), false));
+            return Ok(EditResult::new(self.shared_snapshot(), false));
         };
         if suffix.is_empty() {
             return self.apply_mode_option(&selector);
         }
-        let _ = self.handle(Action::Cancel)?;
         self.commit_literal_text(suffix.to_owned(), "")
     }
 
     /// Replaces the selector region with `selector` and enters the chosen mode.
     fn apply_mode_option(&mut self, selector: &str) -> Result<EditResult, YivacyError> {
         let Some(kind) = self.engine.extension_resources.selector_kind(selector) else {
-            return Ok(EditResult::new(self.unchanged(), false));
+            return Ok(EditResult::new(self.shared_snapshot(), false));
         };
         let prefix_len = EXTENSION_ENTRY.len();
         let raw_input = self.input.as_string();
@@ -182,7 +247,7 @@ impl Session {
         Ok(self.publish_computation(computation, None))
     }
 
-    pub(super) fn commit_selection(
+    fn commit_selection(
         &mut self,
         selection: CommitSelection<'_>,
         suffix: &str,
@@ -242,10 +307,15 @@ impl Session {
         let partial_selection = !selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
-                let (metadata, step_changed_default) =
-                    learning.selection_learning(candidates, candidate.id, input.len())?;
-                changed_default |= step_changed_default;
-                match metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
+                let metadata = if candidate.source == CandidateSource::Dictionary {
+                    let (metadata, step_changed_default) =
+                        learning.selection_learning(candidates, candidate.id, input.len())?;
+                    changed_default |= step_changed_default;
+                    metadata
+                } else {
+                    None
+                };
+                match metadata {
                     Some(metadata) => {
                         canonical_text.push_str(&metadata.canonical_text);
                         is_correction |= is_correction_candidate(candidate);
@@ -619,7 +689,7 @@ impl Session {
     }
 
     /// Resolve the draft as if the leading candidate had been selected before
-    /// this punctuation key. Never publish or learn from an unfinished draft.
+    /// this punctuation operation. Never publish or learn from an unfinished draft.
     fn commit_after_partial(
         &mut self,
         mut input: InputBuffer,
@@ -713,4 +783,13 @@ fn lock_candidate_prefix(
         is_correction: is_correction_candidate(candidate),
     });
     Ok(())
+}
+
+fn smart_digit_punctuation(text: String) -> String {
+    match text.as_str() {
+        "。" => ".".to_owned(),
+        "：" => ":".to_owned(),
+        "，" => ",".to_owned(),
+        _ => text,
+    }
 }

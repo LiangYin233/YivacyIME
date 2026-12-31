@@ -45,17 +45,11 @@ macro_rules! yivacy_tests {
 
     (session) => {
         use super::*;
-        use yivacy_rules::KeyModifiers;
 
         #[test]
-        fn wire_types_round_trip_and_classify_host_shortcuts() {
-            let action = Action::Key(KeyStroke {
-                modifiers: KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL),
-                ..KeyStroke::text('你')
-            });
+        fn wire_types_round_trip() {
+            let action = Action::InsertChar('你');
             let encoded = serde_json::to_value(&action).unwrap();
-            assert_eq!(encoded["type"], "key");
-            assert_eq!(encoded["value"]["modifiers"], 3);
             assert_eq!(serde_json::from_value::<Action>(encoded).unwrap(), action);
 
             let candidate = Candidate {
@@ -71,16 +65,6 @@ macro_rules! yivacy_tests {
             let round_trip: Candidate =
                 serde_json::from_value(serde_json::to_value(&candidate).unwrap()).unwrap();
             assert_eq!(round_trip, candidate);
-
-            assert!(!KeyModifiers(0).has_host_shortcut());
-            assert!(!KeyModifiers(KeyModifiers::SHIFT).has_host_shortcut());
-            for bit in [
-                KeyModifiers::CONTROL,
-                KeyModifiers::ALT,
-                KeyModifiers::SUPER,
-            ] {
-                assert!(KeyModifiers(bit).has_host_shortcut(), "bit {bit:#x}");
-            }
         }
 
         #[test]

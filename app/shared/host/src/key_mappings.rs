@@ -1,8 +1,8 @@
 //! Default physical-key mappings and shortcut presets for runtime configuration.
 
 use serde::{Deserialize, Serialize};
-use yivacy_rules::key_codes::*;
-use yivacy_rules::{
+use yivacy_keys::key_codes::*;
+use yivacy_keys::{
     CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
 

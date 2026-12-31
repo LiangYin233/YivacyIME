@@ -12,7 +12,7 @@ pub use yivacy_rules::{
     EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
     RerankerParameters, default_engine_parameters,
 };
-use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
+use yivacy_types::{ErrorCode, LearningSink, YivacyError};
 
 /// Resource stage at which [`Engine::open`] failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,16 +293,10 @@ impl Engine {
         }
     }
 
-    /// Opens one session pinned to the caller thread without host key mappings.
+    /// Opens a composition session pinned to the caller thread.
     #[must_use]
     pub fn new_session(&self) -> Session {
-        self.new_session_with_key_mappings(Vec::new())
-    }
-
-    /// Opens one session pinned to the caller thread with host key mappings attached.
-    #[must_use]
-    pub fn new_session_with_key_mappings(&self, key_mappings: Vec<ConfigKeyMapping>) -> Session {
-        Session::new(self.clone(), key_mappings)
+        Session::new(self.clone())
     }
 
     /// Returns the number of distinct built-in candidate rows.

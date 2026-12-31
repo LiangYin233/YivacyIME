@@ -1,6 +1,8 @@
-//! Platform-neutral key mapping values consumed by the engine session router.
+//! Platform-neutral key mapping values shared by host keyboard adapters.
 
-use crate::key_codes::*;
+pub mod key_codes;
+
+use key_codes::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -9,15 +11,6 @@ pub enum InputMode {
     #[default]
     Chinese,
     English,
-}
-
-/// Which edge of a physical key press is being routed.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyEventPhase {
-    #[default]
-    Down,
-    Up,
 }
 
 fn is_zero_u16(value: &u16) -> bool {

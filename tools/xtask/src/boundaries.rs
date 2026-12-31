@@ -58,6 +58,11 @@ const DICT_COMPILER_ONLY: &[&str] = &["ferrous-opencc", "pinyin", "serde-saphyr"
 /// Declarative dependency allowlists: `(manifest, allowed_deps, subject)`.
 const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
     (
+        "app/shared/keys/Cargo.toml",
+        &["serde"],
+        "host key definitions",
+    ),
+    (
         "app/shared/host/Cargo.toml",
         &[
             "memmap2",
@@ -66,6 +71,7 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
             "sha2", // Package file digests and stable database ownership keys.
             "tempfile",
             "yivacy-dict",
+            "yivacy-keys",
             "yivacy-rules",
             "windows",
         ],

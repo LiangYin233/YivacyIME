@@ -14,14 +14,15 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GW_CHILD, GW_HWNDNEXT,
     GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetCursorPos, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE,
-    OBJID_WINDOW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WM_CONTEXTMENU, WM_CREATE,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PARENTNOTIFY, WM_RBUTTONDBLCLK,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowRect, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindowVisible,
+    LoadCursorW, MA_NOACTIVATE, OBJID_WINDOW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetWindowLongPtrW,
+    SetWindowPos, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_PARENTNOTIFY, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_CAPTION,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -227,6 +228,8 @@ struct PopupSlot {
     pointer: RefCell<Option<PointerSink>>,
     tracking: Cell<bool>,
     bounds: Cell<Option<RECT>>,
+    window: Cell<isize>,
+    hand_cursor: Cell<bool>,
 }
 
 impl PopupSlot {
@@ -235,6 +238,8 @@ impl PopupSlot {
             pointer: RefCell::new(None),
             tracking: Cell::new(false),
             bounds: Cell::new(None),
+            window: Cell::new(0),
+            hand_cursor: Cell::new(false),
         }
     }
 }
@@ -276,8 +281,38 @@ fn observe(window: HWND, popup: Popup, send: PointerSink) -> windows::core::Resu
         slot.pointer.replace(Some(send));
         slot.tracking.set(false);
         slot.bounds.set(None);
+        slot.window.set(window.0 as isize);
+        slot.hand_cursor.set(false);
     });
     Ok(())
+}
+
+fn apply_cursor(hand: bool) {
+    let id = if hand { IDC_HAND } else { IDC_ARROW };
+    // SAFETY: standard system cursor identifiers require no module handle.
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, id) {
+            SetCursor(Some(cursor));
+        }
+    }
+}
+
+/// Updates the native cursor shape for a popup when hovered clickability changes.
+pub(super) fn set_hand_cursor(popup: Popup, hand: bool) {
+    let (raw, next) = with_slot(popup, |slot| {
+        let next = hand && slot.tracking.get();
+        slot.hand_cursor.set(next);
+        (slot.window.get(), next)
+    });
+    if raw == 0 {
+        return;
+    }
+    let window = HWND(raw as *mut _);
+    let mut cursor = POINT::default();
+    // SAFETY: writes screen coordinates into a stack `POINT` for our own popup HWND.
+    if unsafe { GetCursorPos(&mut cursor) }.is_ok() && hit_visible_surface(window, popup, cursor) {
+        apply_cursor(next);
+    }
 }
 
 fn track_mouse_leave(window: HWND, popup: Popup) {
@@ -321,6 +356,8 @@ fn sync_visibility(window: HWND, msg: u32, id: usize, popup: Popup) {
         with_slot(popup, |slot| {
             slot.pointer.take();
             slot.tracking.set(false);
+            slot.window.set(0);
+            slot.hand_cursor.set(false);
         });
         *lock_surface(popup) = EMPTY_SURFACE;
         // SAFETY: comctl32 supplies the live subclass HWND and id during teardown.
@@ -346,7 +383,10 @@ fn sync_visibility(window: HWND, msg: u32, id: usize, popup: Popup) {
         return;
     };
     if event == EVENT_OBJECT_IME_HIDE {
-        with_slot(popup, |slot| slot.tracking.set(false));
+        with_slot(popup, |slot| {
+            slot.tracking.set(false);
+            slot.hand_cursor.set(false);
+        });
         set_passthrough(popup, false);
         pointer(popup, "leave", LPARAM(0));
     } else if event == EVENT_OBJECT_IME_CHANGE && with_slot(popup, |slot| slot.tracking.get()) {
@@ -355,7 +395,10 @@ fn sync_visibility(window: HWND, msg: u32, id: usize, popup: Popup) {
         if unsafe { GetCursorPos(&mut cursor) }.is_ok()
             && !hit_visible_surface(window, popup, cursor)
         {
-            with_slot(popup, |slot| slot.tracking.set(false));
+            with_slot(popup, |slot| {
+                slot.tracking.set(false);
+                slot.hand_cursor.set(false);
+            });
             pointer(popup, "leave", LPARAM(0));
         }
     }
@@ -400,8 +443,18 @@ fn handle_window_message(
             pointer(popup, "move", lp);
         }
         WM_MOUSELEAVE => {
-            with_slot(popup, |slot| slot.tracking.set(false));
+            with_slot(popup, |slot| {
+                slot.tracking.set(false);
+                slot.hand_cursor.set(false);
+            });
             pointer(popup, "leave", lp);
+        }
+        WM_SETCURSOR => {
+            if (lp.0 as u32 & 0xffff) == HTCLIENT {
+                let hand = with_slot(popup, |slot| slot.hand_cursor.get());
+                apply_cursor(hand);
+                return LRESULT(1);
+            }
         }
         // Never let Tao capture or focus on any mouse button press.
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {

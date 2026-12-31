@@ -154,6 +154,7 @@ fn main() {
                 candidate_window::candidate_content_size,
                 candidate_window::candidate_timing_enabled,
                 candidate_window::candidate_timing_mark,
+                candidate_window::candidate_popup_cursor,
                 candidate_window::candidate_select,
                 candidate_window::candidate_viewport,
                 candidate_window::candidate_action,

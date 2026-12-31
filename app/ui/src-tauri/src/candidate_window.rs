@@ -195,6 +195,26 @@ pub(crate) fn candidate_timing_mark(mark: String, native_revision: u64) {
     log::debug!("candidate timing mark={mark} native_revision={native_revision}");
 }
 
+/// Updates the native cursor shape for a candidate popup window.
+#[tauri::command]
+pub(crate) fn candidate_popup_cursor(window: WebviewWindow, pointer: bool) {
+    #[cfg(windows)]
+    {
+        let popup = match window.label() {
+            "candidate" => crate::candidate_native::Popup::Candidate,
+            "candidate-menu" => crate::candidate_native::Popup::Menu,
+            _ => return,
+        };
+        let _ = window.run_on_main_thread(move || {
+            crate::candidate_native::set_hand_cursor(popup, pointer);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, pointer);
+    }
+}
+
 #[tauri::command]
 pub(crate) fn candidate_select(
     state: State<'_, CandidateState>,

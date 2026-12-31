@@ -143,6 +143,19 @@ test("CandidateMenu adapts actions to non-user, pinned, and non-actionable candi
     assert.ok(disabled.every((item) => item.disabled));
     await clickElement(disabled[1]);
     assert.equal(actions().length, 3);
+
+    const cursors = () => dom.bridge.invokeCalls
+      .filter((call) => call.cmd === "candidate_popup_cursor")
+      .map((call) => call.args.pointer);
+    dom.document.elementFromPoint = () => mounted.container.querySelector(".candidate-menu-item");
+    await openMenu(dom, { ...target, menu_id: 10, actionable: true });
+    await act(async () => dom.bridge.emit("candidate-menu-pointer", { kind: "move", x: 20, y: 12 }));
+    await flushUi(2);
+    assert.deepEqual(cursors(), [true]);
+
+    await openMenu(dom, { ...target, menu_id: 11, actionable: false });
+    await flushUi(2);
+    assert.deepEqual(cursors(), [true, false]);
   } finally {
     await mounted.unmount();
     await dom.cleanup();

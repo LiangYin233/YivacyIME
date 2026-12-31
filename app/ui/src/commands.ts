@@ -79,6 +79,7 @@ type SettingsCommands = {
 };
 
 export type CandidateCommands = {
+  candidate_popup_cursor: { pointer: boolean };
   candidate_select: { candidateId: number; snapshotRevision: number };
   candidate_menu_open: { candidateId: number; snapshotRevision: number; anchorX: number; anchorY: number };
   candidate_menu_ready: undefined;

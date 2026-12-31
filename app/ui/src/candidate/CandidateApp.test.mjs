@@ -471,3 +471,40 @@ test("CandidateApp updates tag annotations and system color mode while the windo
     assert.equal(color(), appearance.colors.background);
   });
 });
+
+test("CandidateApp syncs native hand cursor for clickable rows and resets on disable or leave", async () => {
+  await withApp({}, async ({ dom, primary }) => {
+    await emit(dom, "candidate-snapshot", snapshotPayload());
+    const cursors = () => dom.bridge.invokeCalls
+      .filter((call) => call.cmd === "candidate_popup_cursor")
+      .map((call) => call.args.pointer);
+
+    let hit = () => primary().querySelector('[data-candidate-id="11"]');
+    dom.document.elementFromPoint = () => hit();
+
+    await emit(dom, "candidate-pointer", { kind: "move", x: 20, y: 12 });
+    await emit(dom, "candidate-pointer", { kind: "move", x: 24, y: 12 });
+    assert.deepEqual(cursors(), [true]);
+
+    await emit(dom, "candidate-state", {
+      state: { immediate: true, visible: true, selectable: false, anchor: { left: 100, top: 200, right: 120, bottom: 224 } },
+      native_revision: 2,
+    });
+    assert.deepEqual(cursors(), [true, false]);
+
+    await emit(dom, "candidate-state", {
+      state: { immediate: true, visible: true, selectable: true, anchor: { left: 100, top: 200, right: 120, bottom: 224 } },
+      native_revision: 3,
+    });
+    assert.deepEqual(cursors(), [true, false, true]);
+
+    hit = () => primary().querySelector(".page-indicator");
+    await emit(dom, "candidate-pointer", { kind: "move", x: 240, y: 12 });
+    assert.deepEqual(cursors(), [true, false, true, false]);
+
+    hit = () => primary().querySelector('[data-candidate-id="12"]');
+    await emit(dom, "candidate-pointer", { kind: "move", x: 100, y: 12 });
+    await emit(dom, "candidate-pointer", { kind: "leave", x: 0, y: 0 });
+    assert.deepEqual(cursors(), [true, false, true, false, true, false]);
+  });
+});

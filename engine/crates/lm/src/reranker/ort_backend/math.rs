@@ -31,9 +31,8 @@ pub(in crate::reranker) fn select_top_k(
 /// keeps the range-reduced argument `r` accurate across `[-86.0, 0.0]`.
 #[inline]
 fn fast_exp_nonpositive_f32(x: f32) -> f32 {
-    if x < -86.0 {
-        return 0.0;
-    }
+    let underflow = x < -86.0;
+    let x = if underflow { 0.0 } else { x };
     const LN_2_HI: f32 = f32::from_bits(0x3f31_7200);
     const LN_2_LO: f32 = 1.428_606_8e-6;
     let t = x * std::f32::consts::LOG2_E;
@@ -45,38 +44,44 @@ fn fast_exp_nonpositive_f32(x: f32) -> f32 {
             + r * (0.5
                 + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
     let scale = f32::from_bits(((k + 127) as u32) << 23);
-    poly * scale
+    if underflow { 0.0 } else { poly * scale }
 }
 
 pub(in crate::reranker) fn row_logsumexp(logits: &[f32]) -> Option<f64> {
     if logits.is_empty() {
         return None;
     }
-    let mut peak = f32::NEG_INFINITY;
-    let mut non_finite = false;
-    for &value in logits {
-        non_finite |= !value.is_finite();
-        if value > peak {
-            peak = value;
+    let (chunks, tail) = logits.as_chunks::<8>();
+    let mut peaks = [f32::NEG_INFINITY; 8];
+    let mut invalid = [false; 8];
+    for chunk in chunks {
+        for i in 0..8 {
+            invalid[i] |= !chunk[i].is_finite();
+            if chunk[i] > peaks[i] {
+                peaks[i] = chunk[i];
+            }
         }
     }
-    if non_finite || !peak.is_finite() {
+    if invalid.contains(&true) || tail.iter().any(|x| !x.is_finite()) {
         return None;
     }
+    let peak = peaks
+        .into_iter()
+        .chain(tail.iter().copied())
+        .fold(f32::NEG_INFINITY, f32::max);
     let mut exp_sum = 0.0f64;
-    let mut chunks = logits.chunks_exact(8);
-    for chunk in &mut chunks {
-        let mut lane_sum = 0.0f32;
-        for &value in chunk {
-            lane_sum += fast_exp_nonpositive_f32(value - peak);
+    // Evaluate independent lanes together, keeping the original addition order.
+    let mut buffer = [0.0f32; 128];
+    for block in logits.chunks(buffer.len()) {
+        let exps = &mut buffer[..block.len()];
+        for (out, &value) in exps.iter_mut().zip(block) {
+            *out = fast_exp_nonpositive_f32(value - peak);
         }
-        exp_sum += f64::from(lane_sum);
+        for chunk in exps.chunks(8) {
+            let sum = chunk.iter().fold(0.0f32, |sum, &value| sum + value);
+            exp_sum += f64::from(sum);
+        }
     }
-    let mut rem_sum = 0.0f32;
-    for &value in chunks.remainder() {
-        rem_sum += fast_exp_nonpositive_f32(value - peak);
-    }
-    exp_sum += f64::from(rem_sum);
     if !exp_sum.is_finite() || exp_sum <= 0.0 {
         return None;
     }
@@ -84,6 +89,7 @@ pub(in crate::reranker) fn row_logsumexp(logits: &[f32]) -> Option<f64> {
     lse.is_finite().then_some(lse)
 }
 
+#[cfg(test)]
 pub(in crate::reranker) fn token_nll(logits: &[f32], target_id: usize) -> Option<f64> {
     if target_id >= logits.len() {
         return None;
@@ -91,4 +97,10 @@ pub(in crate::reranker) fn token_nll(logits: &[f32], target_id: usize) -> Option
     let lse = row_logsumexp(logits)?;
     let nll = lse - f64::from(logits[target_id]);
     nll.is_finite().then_some(nll)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(math);
 }

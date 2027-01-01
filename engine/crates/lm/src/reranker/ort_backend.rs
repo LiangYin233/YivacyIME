@@ -5,7 +5,7 @@ use super::tokenizer::{BpeTokenizer, ScopedTokenCache, context_layout};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::session::builder::{GraphOptimizationLevel, PrepackedWeights};
-use ort::value::Tensor;
+use ort::value::TensorRef;
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::hash_map::Entry;
 use std::path::Path;
@@ -21,12 +21,13 @@ mod math;
 
 #[cfg(test)]
 pub(super) use cache::MAX_NLL_CACHE_ENTRIES;
+use cache::PrefixNormalizers;
 pub(super) use cache::{LastLogitsCache, LmScoreCache, LmTextScore};
 use cancellation::{ActiveCancellableRun, ActiveRunGuard, CancellableRunState};
+#[cfg(not(test))]
+use math::{row_logsumexp, select_top_k};
 #[cfg(test)]
 pub(super) use math::{row_logsumexp, select_top_k, token_nll};
-#[cfg(not(test))]
-use math::{row_logsumexp, select_top_k, token_nll};
 
 static ORT_ENV: OnceLock<Result<Environment, YivacyError>> = OnceLock::new();
 
@@ -50,6 +51,7 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct EncodedRow {
+    pub(super) input_row: usize,
     pub(super) cand_offset: usize,
     pub(super) cand_len: usize,
     pub(super) candidate_start: usize,
@@ -57,8 +59,9 @@ pub(super) struct EncodedRow {
 }
 
 impl EncodedRow {
-    pub(super) fn total_len(self) -> usize {
-        self.candidate_start + self.cand_len + usize::from(self.has_eos)
+    // The preceding position predicts each target, including EOS when present.
+    fn input_len(self) -> usize {
+        self.candidate_start + self.target_count() - 1
     }
 
     pub(super) fn target_count(self) -> usize {
@@ -68,10 +71,51 @@ impl EncodedRow {
 
 pub(super) struct PreparedBatch {
     pub(super) input_data: Vec<i64>,
-    pub(super) batch_size: usize,
     pub(super) seq_len: usize,
     pub(super) rows: Vec<EncodedRow>,
     pub(super) token_cache: ScopedTokenCache,
+}
+
+impl PreparedBatch {
+    /// A causal row predicts every shorter prefix, including its EOS score.
+    /// Compare unpadded IDs including BOS and the actual truncated context.
+    pub(super) fn compact_inputs(rows: &mut [EncodedRow], data: &mut [i64], width: usize) -> usize {
+        let input = |i: usize| &data[i * width..i * width + rows[i].input_len()];
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        order.sort_unstable_by(|&a, &b| input(b).cmp(input(a)));
+        // In reverse lexical order, a prefix immediately follows its extensions.
+        let mut source = order[0];
+        let mut covered = Vec::new();
+        for &i in &order[1..] {
+            if input(source).starts_with(input(i)) {
+                covered.push((i, source));
+            } else {
+                source = i;
+            }
+        }
+        if covered.is_empty() {
+            for (i, row) in rows.iter_mut().enumerate() {
+                row.input_row = i;
+            }
+            return rows.len();
+        }
+        let mut keep = vec![true; rows.len()];
+        for &(i, _) in &covered {
+            keep[i] = false;
+        }
+        let mut batch_size = 0;
+        for (i, row) in rows.iter_mut().enumerate() {
+            if keep[i] {
+                row.input_row = batch_size;
+                data.copy_within(i * width..(i + 1) * width, row.input_row * width);
+                batch_size += 1;
+            }
+        }
+        for (i, source) in covered {
+            rows[i].input_row = rows[source].input_row;
+        }
+        batch_size
+    }
 }
 
 struct TempOptimizedModel {
@@ -88,6 +132,7 @@ pub(crate) struct OrtLmScorer {
     session: Mutex<Session>,
     tokenizer: Arc<BpeTokenizer>,
     cache: Arc<Mutex<LmScoreCache>>,
+    normalizers: Mutex<PrefixNormalizers>,
     last_logits_cache: Mutex<LastLogitsCache>,
     cancellable_run: Mutex<CancellableRunState>,
     prepacked_weights: Option<PrepackedWeights>,
@@ -170,6 +215,7 @@ impl OrtLmScorer {
             session: Mutex::new(session),
             tokenizer: Arc::new(tokenizer),
             cache: Arc::new(Mutex::new(LmScoreCache::default())),
+            normalizers: Mutex::default(),
             last_logits_cache: Mutex::new(LastLogitsCache::default()),
             cancellable_run: Mutex::new(CancellableRunState::default()),
             prepacked_weights: None,
@@ -217,6 +263,7 @@ impl OrtLmScorer {
             session: Mutex::new(session),
             tokenizer: Arc::new(tokenizer),
             cache: Arc::new(Mutex::new(LmScoreCache::default())),
+            normalizers: Mutex::default(),
             last_logits_cache: Mutex::new(LastLogitsCache::default()),
             cancellable_run: Mutex::new(CancellableRunState::default()),
             prepacked_weights: Some(prepacked),
@@ -248,6 +295,7 @@ impl OrtLmScorer {
             session: Mutex::new(session),
             tokenizer: Arc::clone(&self.tokenizer),
             cache: Arc::clone(&self.cache),
+            normalizers: Mutex::default(),
             last_logits_cache: Mutex::new(LastLogitsCache::default()),
             cancellable_run: Mutex::new(CancellableRunState::default()),
             prepacked_weights: self.prepacked_weights.clone(),
@@ -265,6 +313,11 @@ impl OrtLmScorer {
     #[cfg(test)]
     pub(super) fn last_logits_cache_for_test(&self) -> std::sync::MutexGuard<'_, LastLogitsCache> {
         self.last_logits_cache.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn normalizer_stats(&self) -> (usize, usize) {
+        self.normalizers.lock().unwrap().stats()
     }
 
     #[cfg(test)]
@@ -325,22 +378,16 @@ impl OrtLmScorer {
         if use_cache && let Some(last_position) = lock_cache().get(prefix) {
             return score(last_position);
         }
-        self.with_logits(
-            prefix.to_vec(),
-            1,
-            prefix_len,
-            cancellation,
-            |logits, vocab_size| {
-                let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
-                if last_position.iter().any(|value| !value.is_finite()) {
-                    return None;
-                }
-                if use_cache {
-                    lock_cache().insert(Box::from(prefix), last_position);
-                }
-                score(last_position)
-            },
-        )
+        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
+            let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+            if last_position.iter().any(|value| !value.is_finite()) {
+                return None;
+            }
+            if use_cache {
+                lock_cache().insert(Box::from(prefix), last_position);
+            }
+            score(last_position)
+        })
     }
 
     pub(super) fn score_next_characters<'a>(
@@ -443,7 +490,7 @@ impl OrtLmScorer {
         #[cfg(feature = "evaluation-diagnostics")]
         let mut details = Vec::new();
         let computed = self.score_uncached_batch(
-            left_context,
+            context,
             &uncached_texts,
             cancellation,
             #[cfg(feature = "evaluation-diagnostics")]
@@ -508,12 +555,13 @@ impl OrtLmScorer {
             let (_context_len, candidate_start, has_eos) =
                 context_layout(context_ids, cand_len, RERANKER_MAX_SEQUENCE_LENGTH)?;
             let row = EncodedRow {
+                input_row: rows.len(),
                 cand_offset,
                 cand_len,
                 candidate_start,
                 has_eos,
             };
-            seq_len = seq_len.max(row.total_len());
+            seq_len = seq_len.max(row.input_len());
             rows.push(row);
         }
         let batch_size = rows.len();
@@ -524,21 +572,17 @@ impl OrtLmScorer {
         let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
         for (row_idx, row) in rows.iter().enumerate() {
             let offset = row_idx * seq_len;
-            let dst = &mut input_data[offset..offset + row.total_len()];
+            let dst = &mut input_data[offset..offset + row.input_len()];
             dst[0] = self.tokenizer.bos_id;
             let context_len = row.candidate_start - 1;
             dst[1..row.candidate_start]
                 .copy_from_slice(&context_slice[context_slice.len() - context_len..]);
-            let cand_end = row.candidate_start + row.cand_len;
-            dst[row.candidate_start..cand_end]
-                .copy_from_slice(token_cache.tokens(row.cand_offset, row.cand_len));
-            if row.has_eos {
-                dst[cand_end] = self.tokenizer.eos_id;
-            }
+            let candidate_input = &mut dst[row.candidate_start..];
+            candidate_input
+                .copy_from_slice(token_cache.tokens(row.cand_offset, candidate_input.len()));
         }
         Some(PreparedBatch {
             input_data,
-            batch_size,
             seq_len,
             rows,
             token_cache,
@@ -547,7 +591,7 @@ impl OrtLmScorer {
 
     pub(super) fn score_uncached_batch(
         &self,
-        left_context: &str,
+        context: super::TextScoringContext<&str>,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
         #[cfg(feature = "evaluation-diagnostics")] details: &mut Vec<crate::diagnostics::TokenLoss>,
@@ -556,124 +600,136 @@ impl OrtLmScorer {
             return None;
         }
         let PreparedBatch {
-            input_data,
-            batch_size,
+            mut input_data,
             seq_len,
-            rows,
+            mut rows,
             token_cache,
-        } = self.prepare_batch(left_context, texts, cancellation)?;
+        } = self.prepare_batch(context.text(), texts, cancellation)?;
 
-        self.with_logits(
-            input_data,
-            batch_size,
-            seq_len,
-            cancellation,
-            |logits, out_vocab| {
-                let mut scores = Vec::with_capacity(batch_size);
-                let mut prefix_lse = (batch_size > 1).then(|| {
-                    HashMap::<(usize, &[i64]), (f64, usize)>::with_capacity_and_hasher(
-                        batch_size.saturating_mul(4),
-                        Default::default(),
-                    )
-                });
-                for (row_idx, row) in rows.iter().enumerate() {
+        // Packed attention is quadratic in the number of distinct prefixes.
+        // Bound each eight-head f32 attention tensor to 8 MiB even if none match.
+        const MAX_POSITIONS: usize = 512;
+        let rows_per_run = MAX_POSITIONS / seq_len;
+        let mut scores = Vec::with_capacity(rows.len());
+        for (rows, data) in rows
+            .chunks_mut(rows_per_run)
+            .zip(input_data.chunks_mut(rows_per_run * seq_len))
+        {
+            let batch_size = PreparedBatch::compact_inputs(rows, data, seq_len);
+            let input_data = &data[..batch_size * seq_len];
+            self.with_logits(
+                input_data,
+                batch_size,
+                seq_len,
+                cancellation,
+                |logits, out_vocab| {
+                    let mut prefix_lse =
+                        HashMap::with_capacity_and_hasher(rows.len() * 4, Default::default());
+                    let mut saved =
+                        matches!(context, super::TextScoringContext::Session(_)).then(|| {
+                            self.normalizers
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        });
+                    for row in rows.iter() {
+                        if is_cancelled(cancellation) {
+                            return None;
+                        }
+                        // The encoder includes BOS and at least one scoring target.
+                        let target_count = row.target_count();
+                        if target_count == 0 {
+                            return None;
+                        }
+                        let start = row.input_row * seq_len;
+                        let first_prediction = start + row.candidate_start - 1;
+                        let cand_tokens = token_cache.tokens(row.cand_offset, row.cand_len);
+                        let mut sum_nll = 0.0f64;
+                        let mut sum_nll_no_eos = 0.0f64;
+                        let mut count_no_eos = 0usize;
+                        let mut eos = None;
+                        let targets = cand_tokens
+                            .iter()
+                            .copied()
+                            .chain(row.has_eos.then_some(self.tokenizer.eos_id));
+                        for (offset, target) in targets.enumerate() {
+                            let target_id = usize::try_from(target).ok()?;
+                            if target_id >= out_vocab {
+                                return None;
+                            }
+                            let position = first_prediction + offset;
+                            let prefix = &input_data[start..=position];
+                            let (lse, source) = *match prefix_lse.entry(prefix) {
+                                Entry::Occupied(entry) => entry.into_mut(),
+                                Entry::Vacant(entry) => {
+                                    let source = position * out_vocab;
+                                    let lse = match saved.as_mut().and_then(|c| c.get(prefix)) {
+                                        Some(value) => value,
+                                        None => row_logsumexp(&logits[source..source + out_vocab])?,
+                                    };
+                                    entry.insert((lse, source))
+                                }
+                            };
+                            let loss = lse - f64::from(logits[source + target_id]);
+                            sum_nll += loss;
+                            let is_eos = row.has_eos && offset + 1 == target_count;
+                            if is_eos {
+                                eos = Some(loss);
+                            } else {
+                                sum_nll_no_eos += loss;
+                                count_no_eos += 1;
+                            }
+                            if !sum_nll.is_finite() {
+                                return None;
+                            }
+                        }
+                        #[cfg(feature = "evaluation-diagnostics")]
+                        details.push(crate::diagnostics::TokenLoss::new(
+                            sum_nll,
+                            target_count,
+                            eos,
+                        ));
+                        let mean_nll = sum_nll / target_count as f64;
+                        let mean_nll = mean_nll as f32;
+                        let sum_nll = sum_nll as f32;
+                        let mean_nll_no_eos = if count_no_eos > 0 {
+                            (sum_nll_no_eos / count_no_eos as f64) as f32
+                        } else {
+                            mean_nll
+                        };
+                        let sum_nll_no_eos = sum_nll_no_eos as f32;
+                        let eos_nll = eos.unwrap_or_default() as f32;
+                        if !mean_nll.is_finite()
+                            || !sum_nll.is_finite()
+                            || !mean_nll_no_eos.is_finite()
+                            || !sum_nll_no_eos.is_finite()
+                            || !eos_nll.is_finite()
+                        {
+                            return None;
+                        }
+                        scores.push(LmTextScore {
+                            mean_nll,
+                            sum_nll,
+                            mean_nll_no_eos,
+                            sum_nll_no_eos,
+                            eos_nll,
+                        });
+                    }
                     if is_cancelled(cancellation) {
                         return None;
                     }
-                    // The encoder includes BOS and at least one scoring target.
-                    let target_count = row.target_count();
-                    if target_count == 0 {
-                        return None;
+                    if let Some(cache) = saved.as_mut() {
+                        cache.remember(prefix_lse);
                     }
-                    let first_prediction = row_idx * seq_len + row.candidate_start - 1;
-                    let cand_tokens = token_cache.tokens(row.cand_offset, row.cand_len);
-                    let mut sum_nll = 0.0f64;
-                    let mut sum_nll_no_eos = 0.0f64;
-                    let mut count_no_eos = 0usize;
-                    let mut eos = None;
-                    let targets = cand_tokens
-                        .iter()
-                        .copied()
-                        .chain(row.has_eos.then_some(self.tokenizer.eos_id));
-                    for (offset, target) in targets.enumerate() {
-                        let target_id = usize::try_from(target).ok()?;
-                        if target_id >= out_vocab {
-                            return None;
-                        }
-                        let loss = if let Some(cache) = prefix_lse.as_mut() {
-                            let key = (row.candidate_start, &cand_tokens[..offset]);
-                            let (lse, source_row_start) = match cache.get(&key).copied() {
-                                Some(cached) => cached,
-                                None => {
-                                    let row_start = (first_prediction + offset) * out_vocab;
-                                    let slice = &logits[row_start..row_start + out_vocab];
-                                    let lse = row_logsumexp(slice)?;
-                                    cache.insert(key, (lse, row_start));
-                                    (lse, row_start)
-                                }
-                            };
-                            let loss = lse - f64::from(logits[source_row_start + target_id]);
-                            if !loss.is_finite() {
-                                return None;
-                            }
-                            loss
-                        } else {
-                            let row_start = (first_prediction + offset) * out_vocab;
-                            let slice = &logits[row_start..row_start + out_vocab];
-                            token_nll(slice, target_id)?
-                        };
-                        sum_nll += loss;
-                        let is_eos = row.has_eos && offset + 1 == target_count;
-                        if is_eos {
-                            eos = Some(loss);
-                        } else {
-                            sum_nll_no_eos += loss;
-                            count_no_eos += 1;
-                        }
-                        if !sum_nll.is_finite() {
-                            return None;
-                        }
-                    }
-                    #[cfg(feature = "evaluation-diagnostics")]
-                    details.push(crate::diagnostics::TokenLoss::new(
-                        sum_nll,
-                        target_count,
-                        eos,
-                    ));
-                    let mean_nll = sum_nll / target_count as f64;
-                    let mean_nll = mean_nll as f32;
-                    let sum_nll = sum_nll as f32;
-                    let mean_nll_no_eos = if count_no_eos > 0 {
-                        (sum_nll_no_eos / count_no_eos as f64) as f32
-                    } else {
-                        mean_nll
-                    };
-                    let sum_nll_no_eos = sum_nll_no_eos as f32;
-                    let eos_nll = eos.unwrap_or_default() as f32;
-                    if !mean_nll.is_finite()
-                        || !sum_nll.is_finite()
-                        || !mean_nll_no_eos.is_finite()
-                        || !sum_nll_no_eos.is_finite()
-                        || !eos_nll.is_finite()
-                    {
-                        return None;
-                    }
-                    scores.push(LmTextScore {
-                        mean_nll,
-                        sum_nll,
-                        mean_nll_no_eos,
-                        sum_nll_no_eos,
-                        eos_nll,
-                    });
-                }
-                Some(scores)
-            },
-        )
+                    Some(())
+                },
+            )?;
+        }
+        Some(scores)
     }
 
-    fn with_logits<T>(
+    pub(super) fn with_logits<T>(
         &self,
-        input_data: Vec<i64>,
+        input_data: &[i64],
         batch_size: usize,
         seq_len: usize,
         cancellation: Option<&AtomicBool>,
@@ -682,7 +738,7 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
-        let input_tensor = Tensor::from_array(([batch_size, seq_len], input_data)).ok()?;
+        let input_tensor = TensorRef::from_array_view(([batch_size, seq_len], input_data)).ok()?;
         let mut session = self
             .session
             .lock()

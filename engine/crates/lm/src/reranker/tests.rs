@@ -796,7 +796,7 @@ macro_rules! yivacy_tests {
             ];
             let expected = scorer
                 .score_uncached_batch(
-                    ctx,
+                    TextScoringContext::Host(ctx),
                     &large_cands,
                     None,
                     #[cfg(feature = "evaluation-diagnostics")]
@@ -1166,6 +1166,151 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn compact_batch_preserves_target_order_and_terminal_scores() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let max = "你".repeat(RERANKER_MAX_SEQUENCE_LENGTH - 1);
+            let shorter = "你".repeat(RERANKER_MAX_SEQUENCE_LENGTH - 2);
+            for (ctx, texts, expected_rows) in [
+                ("天气", &["你", "早", "你好", "早上", "你好啊", "你好吗", "你"][..], 3),
+                ("", &[shorter.as_str(), max.as_str()], 1),
+                ("上文", &[shorter.as_str(), "你"], 2),
+            ] {
+                let mut batch = scorer.prepare_batch(ctx, texts, None).unwrap();
+                let original = batch.input_data.clone();
+                let size = ort_backend::PreparedBatch::compact_inputs(
+                    &mut batch.rows, &mut batch.input_data, batch.seq_len,
+                );
+                assert_eq!(size, expected_rows);
+                for (i, row) in batch.rows.iter().enumerate() {
+                    let len = row.candidate_start + row.target_count() - 1;
+                    let src = i * batch.seq_len;
+                    let dst = row.input_row * batch.seq_len;
+                    assert_eq!(&original[src..src + len], &batch.input_data[dst..dst + len]);
+                }
+                let host = TextScoringContext::Host(ctx);
+                let scores = scorer.score_texts(host, texts, None).unwrap();
+                for (&text, score) in texts.iter().zip(scores) {
+                    assert_eq!(score, scorer.score_texts(host, &[text], None).unwrap()[0]);
+                }
+            }
+        }
+
+        #[test]
+        fn packed_attention_preserves_softmax_order_for_branching_prefixes() {
+            // This batch crosses an int8 rounding threshold on row 2 if the
+            // softmax runs in packed prefix order instead of sequence order.
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            const ROWS: usize = 12;
+            const WIDTH: usize = 24;
+            let mut seed = 3_u32;
+            let mut ids = [0_i64; ROWS * WIDTH];
+            for id in &mut ids {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *id = i64::from(5 + seed % 7_000);
+            }
+            ids[0] = 2;
+            for i in 1..ROWS {
+                ids.copy_within(..6, i * WIDTH);
+            }
+            let (packed, vocab) = scorer.with_logits(&ids, ROWS, WIDTH, None, |logits, vocab| {
+                Some((logits.to_vec(), vocab))
+            }).unwrap();
+            for (i, input) in ids.chunks_exact(WIDTH).enumerate() {
+                let start = i * WIDTH * vocab;
+                scorer.with_logits(input, 1, WIDTH, None, |logits, _| {
+                    let expected = &packed[start..start + logits.len()];
+                    assert!(logits == expected, "packed logits changed at row {i}");
+                    Some(())
+                }).unwrap();
+            }
+        }
+
+        #[test]
+        fn packed_attention_splits_long_batches_without_changing_scores() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let texts = ["甲", "乙", "丙", "丁", "戊", "己"]
+                .map(|word| word.repeat(96));
+            let candidates = texts.each_ref().map(String::as_str);
+            let context = TextScoringContext::Host("之前");
+            let scores = scorer.score_texts(context, &candidates, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 2);
+            assert_eq!(scores.len(), candidates.len());
+            for (text, score) in candidates.into_iter().zip(scores) {
+                assert_eq!(score, scorer.score_texts(context, &[text], None).unwrap()[0]);
+            }
+        }
+
+        #[test]
+        fn session_prefix_normalizers_reuse_only_matching_tokens_and_bypass_host() {
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let context = "我们";
+            let session = TextScoringContext::Session(context);
+            let host = TextScoringContext::Host(context);
+            scorer.score_texts(session, &["今天天气"], None).unwrap();
+            let initial = scorer.normalizer_stats();
+            assert!(initial.0 > 0);
+            assert_eq!(initial.1, 0);
+            let next = ["今天去", "今天来", "今天"];
+            let reference = scorer.score_texts(host, &next, None).unwrap();
+            assert_eq!(scorer.normalizer_stats(), initial);
+            let actual = scorer.score_texts(session, &next, None).unwrap();
+            assert_eq!(actual, reference);
+            let reused = scorer.normalizer_stats();
+            assert!(reused.1 >= 3);
+            let other = TextScoringContext::Session("你们");
+            scorer.score_texts(other, &next, None).unwrap();
+            assert_eq!(scorer.normalizer_stats().1, reused.1);
+            let before = scorer.normalizer_stats();
+            let cancelled = std::sync::atomic::AtomicBool::new(true);
+            assert!(scorer.score_texts(session, &["今天走"], Some(&cancelled)).is_none());
+            assert_eq!(scorer.normalizer_stats(), before);
+        }
+
+        #[test]
+        fn causal_batch_uses_only_positions_before_the_last_target() {
+            let assets = reranker_test_assets();
+            let tok = BpeTokenizer::from_bytes(&assets.tokenizer_bytes).unwrap();
+            let reranker = open_test_reranker();
+            let scorer = &reranker.inner.scorer;
+            let max_candidate = "你".repeat(RERANKER_MAX_SEQUENCE_LENGTH - 1);
+            for (context, texts) in [
+                ("", &["你", "你好", "你好世界"][..]),
+                ("我们昨天去了公园然后", &["今天", "今天天气很好", "今天天气真好"]),
+                ("", &[max_candidate.as_str(), "学习"]),
+            ] {
+                let rows: Vec<_> = texts.iter().map(|text| {
+                    encode_with_context(&tok, context, text, RERANKER_MAX_SEQUENCE_LENGTH).unwrap()
+                }).collect();
+                let width = rows.iter().map(|(ids, _)| ids.len()).max().unwrap();
+                let infer = |input, width: usize| {
+                    scorer.with_logits(input, rows.len(), width, None, |logits, vocab| {
+                        let mut scores = Vec::new();
+                        for (row, (ids, start)) in rows.iter().enumerate() {
+                            for (pos, &target) in ids.iter().enumerate().skip(*start) {
+                                let offset = (row * width + pos - 1) * vocab;
+                                scores.push(ort_backend::token_nll(
+                                    &logits[offset..offset + vocab], target as usize,
+                                )?);
+                            }
+                        }
+                        Some(scores)
+                    }).unwrap()
+                };
+                let mut full = vec![tok.pad_id; width * rows.len()];
+                for (dst, (ids, _)) in full.chunks_mut(width).zip(&rows) {
+                    dst[..ids.len()].copy_from_slice(ids);
+                }
+                let batch = scorer.prepare_batch(context, texts, None).unwrap();
+                assert_eq!(batch.seq_len, width - 1);
+                assert_eq!(infer(&full, width), infer(&batch.input_data, batch.seq_len));
+            }
+        }
+
+        #[test]
         fn tokenizer_batch_and_bpe_merges_match_reference_semantics() {
             let assets = reranker_test_assets();
             let tok = BpeTokenizer::from_bytes(&assets.tokenizer_bytes).unwrap();
@@ -1181,11 +1326,11 @@ macro_rules! yivacy_tests {
             ];
 
             for &(ctx, cands) in cases {
-                // Verify prepare_batch produces exact token IDs, candidate_start, EOS, and padding.
+                // Keep the last target for scoring, but omit it from the causal input.
                 let batch = scorer
                     .prepare_batch(ctx, cands, None)
                     .expect("batch should encode");
-                assert_eq!(batch.batch_size, cands.len());
+                assert_eq!(batch.rows.len(), cands.len());
                 let expected_rows: Vec<(Vec<i64>, usize)> = cands
                     .iter()
                     .map(|cand| {
@@ -1193,7 +1338,7 @@ macro_rules! yivacy_tests {
                             .expect("candidate should fit")
                     })
                     .collect();
-                let expected_seq_len = expected_rows.iter().map(|(ids, _)| ids.len()).max().unwrap();
+                let expected_seq_len = expected_rows.iter().map(|(ids, _)| ids.len() - 1).max().unwrap();
                 assert_eq!(batch.seq_len, expected_seq_len);
                 for (row_idx, ((expected_ids, expected_start), row)) in
                     expected_rows.iter().zip(&batch.rows).enumerate()
@@ -1201,8 +1346,10 @@ macro_rules! yivacy_tests {
                     let offset = row_idx * batch.seq_len;
                     let actual_slice = &batch.input_data[offset..offset + batch.seq_len];
                     assert_eq!(row.candidate_start, *expected_start);
-                    assert_eq!(&actual_slice[..expected_ids.len()], expected_ids.as_slice());
-                    assert!(actual_slice[expected_ids.len()..].iter().all(|&id| id == tok.pad_id));
+                    let input_len = expected_ids.len() - 1;
+                    assert_eq!(&actual_slice[..input_len], &expected_ids[..input_len]);
+                    assert!(actual_slice[input_len..].iter().all(|&id| id == tok.pad_id));
+                    assert_eq!(row.target_count(), expected_ids.len() - expected_start);
                 }
 
                 // Verify prefix helper matches encode_with_context(ctx, "", max_seq_len).
@@ -1218,7 +1365,7 @@ macro_rules! yivacy_tests {
             let dup_cands = ["今天天气", "今天天气", "明天天气", "今天天气", "后天天气"];
             let direct = scorer
                 .score_uncached_batch(
-                    "今天天气",
+                    TextScoringContext::Host("今天天气"),
                     &dup_cands,
                     None,
                     #[cfg(feature = "evaluation-diagnostics")]
@@ -1348,7 +1495,7 @@ macro_rules! yivacy_tests {
             let cands = ["今天天气真好", "今天天气很好", "今天天气不错", "今天"];
             let batched = scorer
                 .score_uncached_batch(
-                    ctx,
+                    TextScoringContext::Host(ctx),
                     &cands,
                     None,
                     #[cfg(feature = "evaluation-diagnostics")]
@@ -1359,7 +1506,7 @@ macro_rules! yivacy_tests {
             for (&cand, batch_score) in cands.iter().zip(&batched) {
                 let single = scorer
                     .score_uncached_batch(
-                        ctx,
+                        TextScoringContext::Host(ctx),
                         &[cand],
                         None,
                         #[cfg(feature = "evaluation-diagnostics")]

@@ -6,8 +6,8 @@ macro_rules! yivacy_tests {
         fn eviction_removes_only_the_required_number_of_oldest_prefixes() {
             let mut cache = Cache::reusable();
             let entry = |i: usize, used| {
-                (Box::<[i64]>::from([2, i as i64]), Prefix {
-                    kv: Arc::from([0]), logits: Arc::from([0]), used,
+                (Arc::<[i64]>::from([2, i as i64]), Prefix {
+                    kv: Arc::from([0]), logits: Arc::from([0]), normalizer: Cell::new(Some(i as f64)), used,
                 })
             };
             cache.remember((0..CAPACITY).map(|i| entry(i, 1)).collect());
@@ -16,43 +16,6 @@ macro_rules! yivacy_tests {
             assert_eq!(cache.entries.len(), CAPACITY);
             assert!(cache.entries.contains_key(&[2, 0][..]));
             assert!(cache.entries.contains_key(&[2, CAPACITY as i64][..]));
-        }
-    };
-    (cache) => {
-        use super::*;
-
-        #[test]
-        fn overlapping_prefixes_do_not_evict_unrelated_entries_at_capacity() {
-            let mut cache = PrefixNormalizers::default();
-            let keys: Vec<_> = (0..=PrefixNormalizers::CAPACITY)
-                .map(|i| [2, i as i64])
-                .collect();
-            fn batch(keys: &[[i64; 2]]) -> FxHashMap<&[i64], (f64, usize)> {
-                keys.iter().map(|key| (key.as_slice(), (key[1] as f64, 0))).collect()
-            }
-            cache.remember(batch(&keys[..PrefixNormalizers::CAPACITY]));
-            cache.remember(batch(&keys[..16]));
-            assert_eq!(cache.stats().0, PrefixNormalizers::CAPACITY);
-            assert_eq!(cache.get(&keys[17]), Some(17.0));
-            cache.remember(batch(&keys[PrefixNormalizers::CAPACITY - 1..]));
-            assert_eq!(cache.stats().0, PrefixNormalizers::CAPACITY);
-            for key in &keys[PrefixNormalizers::CAPACITY - 1..] {
-                assert_eq!(cache.get(key), Some(key[1] as f64));
-            }
-        }
-
-        #[test]
-        fn prefix_normalizers_bound_oversized_batches_and_distinguish_contexts() {
-            let mut cache = PrefixNormalizers::default();
-            let keys: Vec<_> = (0..=PrefixNormalizers::CAPACITY)
-                .map(|i| [2, i as i64, 9])
-                .collect();
-            cache.remember(keys.iter().map(|k| (k.as_slice(), (1.0, 0))).collect());
-            assert_eq!(cache.stats().0, PrefixNormalizers::CAPACITY);
-            cache.remember(FxHashMap::from_iter([(&[3, 7, 9][..], (3.0, 0))]));
-            assert_eq!(cache.get(&[3, 7, 9]), Some(3.0));
-            assert_eq!(cache.get(&[3, 8, 9]), None);
-            assert_eq!(cache.get(&[3, 7]), None);
         }
     };
     (math) => {

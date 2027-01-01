@@ -10,7 +10,9 @@ use rustc_hash::FxHashMap as HashMap;
 use sha2::{Digest, Sha256};
 use std::collections::hash_map::Entry;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use yivacy_types::{ErrorCode, ErrorDetail, RerankerError, YivacyError, is_cancelled};
 
@@ -24,7 +26,6 @@ pub(super) use kv::Cache as PrefixCache;
 
 #[cfg(test)]
 pub(super) use cache::MAX_NLL_CACHE_ENTRIES;
-use cache::PrefixNormalizers;
 pub(super) use cache::{LastLogitsCache, LmScoreCache, LmTextScore};
 use cancellation::{ActiveCancellableRun, ActiveRunGuard, CancellableRunState};
 #[cfg(not(test))]
@@ -46,7 +47,22 @@ fn reranker_error(code: ErrorCode, detail: RerankerError) -> YivacyError {
     YivacyError::with_detail(code, ErrorDetail::Reranker(detail))
 }
 
-fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, YivacyError> {
+fn verified_environment(
+    onnx_bytes: &[u8],
+    dylib_path: Option<&Path>,
+) -> Result<&'static Environment, YivacyError> {
+    if onnx_bytes.is_empty() {
+        return Err(reranker_error(
+            ErrorCode::CorruptPack,
+            RerankerError::EmptyModel,
+        ));
+    }
+    if Sha256::digest(onnx_bytes).as_slice() != MODEL_SHA256 {
+        return Err(reranker_error(
+            ErrorCode::CorruptPack,
+            RerankerError::InvalidModelInput,
+        ));
+    }
     let result = ORT_ENV.get_or_init(|| {
         let builder = match dylib_path {
             Some(path) => ort::init_from(path)
@@ -86,186 +102,46 @@ pub(super) struct PreparedBatch {
     pub(super) token_cache: ScopedTokenCache,
 }
 
-struct TempOptimizedModel {
-    path: std::path::PathBuf,
-}
-
-impl Drop for TempOptimizedModel {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+/// Only the model and session-safe sentence scores are shared by workers.
+struct Model {
+    tokenizer: BpeTokenizer,
+    cache: Mutex<LmScoreCache>,
+    levels: OnceLock<math::Levels>,
+    prepacked_weights: Option<PrepackedWeights>,
 }
 
 pub(crate) struct OrtLmScorer {
     session: Mutex<Session>,
-    tokenizer: Arc<BpeTokenizer>,
-    cache: Arc<Mutex<LmScoreCache>>,
-    normalizers: Mutex<PrefixNormalizers>,
-    prefixes: Mutex<kv::Cache>,
-    levels: OnceLock<math::Levels>,
+    model: Arc<Model>,
+    prefixes: Mutex<PrefixCache>,
     last_logits_cache: Mutex<LastLogitsCache>,
     cancellable_run: Mutex<CancellableRunState>,
-    prepacked_weights: Option<PrepackedWeights>,
-    optimized_onnx_bytes: Option<Arc<[u8]>>,
     #[cfg(test)]
     onnx_calls: AtomicU64,
 }
 
 impl OrtLmScorer {
-    fn build_session(
-        onnx_bytes: &[u8],
-        dylib_path: Option<&Path>,
-        intra_threads: Option<usize>,
-        prepacked_weights: Option<&PrepackedWeights>,
-        save_optimized_to: Option<&Path>,
-        preoptimized: bool,
-        min_vocab: usize,
-    ) -> Result<Session, YivacyError> {
-        if onnx_bytes.is_empty() {
-            return Err(reranker_error(
-                ErrorCode::CorruptPack,
-                RerankerError::EmptyModel,
-            ));
-        }
-        // Only the internal graph produced by ORT from a verified session
-        // has different bytes. Check every external graph before parsing it.
-        if !preoptimized && Sha256::digest(onnx_bytes).as_slice() != MODEL_SHA256 {
-            return Err(reranker_error(
-                ErrorCode::CorruptPack,
-                RerankerError::InvalidModelInput,
-            ));
-        }
-        if min_vocab > MODEL_VOCAB {
-            return Err(reranker_error(
-                ErrorCode::UnsupportedPack,
-                RerankerError::UnsupportedModelInput,
-            ));
-        }
-        let env = ort_environment(dylib_path)?;
-        let intra_threads = intra_threads.map_or_else(
-            || {
-                std::thread::available_parallelism()
-                    .map_or(2, usize::from)
-                    .clamp(1, 4)
-            },
-            |threads| threads.max(1),
-        );
-        let opt_level = if preoptimized {
-            GraphOptimizationLevel::Disable
-        } else {
-            GraphOptimizationLevel::Level3
-        };
-        fn session_create_err<T>(_: T) -> YivacyError {
-            reranker_error(ErrorCode::Internal, RerankerError::OrtSessionCreate)
-        }
-        let mut builder = Session::builder(env)
-            .map_err(session_create_err)?
-            .with_optimization_level(opt_level)
-            .map_err(session_create_err)?
-            .with_intra_threads(intra_threads)
-            .map_err(session_create_err)?
-            .with_inter_threads(1)
-            .map_err(session_create_err)?
-            // Input batch and sequence dimensions vary on every refresh.
-            .with_memory_pattern(false)
-            .map_err(session_create_err)?;
-        if let Some(path) = save_optimized_to {
-            builder = builder
-                .with_log_level(ort::logging::LogLevel::Error)
-                .map_err(session_create_err)?
-                .with_optimized_model_path(path)
-                .map_err(session_create_err)?;
-        }
-        if let Some(prepacked) = prepacked_weights {
-            builder = builder
-                .with_prepacked_weights(prepacked)
-                .map_err(session_create_err)?;
-        }
-        builder
-            .commit_from_memory(onnx_bytes)
-            .map_err(|_| reranker_error(ErrorCode::CorruptPack, RerankerError::OrtSessionCreate))
-    }
-
     pub(crate) fn open(
         onnx_bytes: &[u8],
         tokenizer: BpeTokenizer,
         dylib_path: Option<&Path>,
         intra_threads: Option<usize>,
+        shared: bool,
     ) -> Result<Self, YivacyError> {
-        let session = Self::build_session(
-            onnx_bytes,
-            dylib_path,
-            intra_threads,
-            None,
-            None,
-            false,
-            tokenizer.min_vocab_size(),
-        )?;
-        Ok(Self {
-            session: Mutex::new(session),
-            tokenizer: Arc::new(tokenizer),
-            cache: Arc::new(Mutex::new(LmScoreCache::default())),
-            normalizers: Mutex::default(),
-            prefixes: Mutex::new(kv::Cache::reusable()),
-            levels: OnceLock::new(),
-            last_logits_cache: Mutex::new(LastLogitsCache::default()),
-            cancellable_run: Mutex::new(CancellableRunState::default()),
-            prepacked_weights: None,
-            optimized_onnx_bytes: None,
-            #[cfg(test)]
-            onnx_calls: AtomicU64::new(0),
-        })
-    }
-
-    pub(crate) fn open_shared(
-        onnx_bytes: &[u8],
-        tokenizer: BpeTokenizer,
-        dylib_path: Option<&Path>,
-        intra_threads: Option<usize>,
-    ) -> Result<Self, YivacyError> {
-        if onnx_bytes.is_empty() {
+        if tokenizer.min_vocab_size() > MODEL_VOCAB {
             return Err(reranker_error(
-                ErrorCode::CorruptPack,
-                RerankerError::EmptyModel,
+                ErrorCode::UnsupportedPack,
+                RerankerError::UnsupportedModelInput,
             ));
         }
-        // Initialize the configured ORT dylib before creating any ORT object.
-        let _ = ort_environment(dylib_path)?;
-        static NEXT_TEMP_OPT_ID: AtomicU64 = AtomicU64::new(1);
-        let temp_id = NEXT_TEMP_OPT_ID.fetch_add(1, Ordering::Relaxed);
-        let prepacked = PrepackedWeights::new();
-        let temp_model = TempOptimizedModel {
-            path: std::env::temp_dir().join(format!(
-                "yivacy-ort-opt-{}-{temp_id}.onnx",
-                std::process::id()
-            )),
-        };
-        let session = Self::build_session(
-            onnx_bytes,
-            dylib_path,
-            intra_threads,
-            Some(&prepacked),
-            Some(&temp_model.path),
-            false,
-            tokenizer.min_vocab_size(),
-        )?;
-        // Read the optimized graph back into memory and remove the temporary file immediately.
-        let optimized_onnx_bytes = std::fs::read(&temp_model.path).ok().map(Arc::from);
-        drop(temp_model);
-        Ok(Self {
-            session: Mutex::new(session),
-            tokenizer: Arc::new(tokenizer),
-            cache: Arc::new(Mutex::new(LmScoreCache::default())),
-            normalizers: Mutex::default(),
-            prefixes: Mutex::new(kv::Cache::reusable()),
+        let env = verified_environment(onnx_bytes, dylib_path)?;
+        let model = Arc::new(Model {
+            tokenizer,
+            cache: Mutex::default(),
             levels: OnceLock::new(),
-            last_logits_cache: Mutex::new(LastLogitsCache::default()),
-            cancellable_run: Mutex::new(CancellableRunState::default()),
-            prepacked_weights: Some(prepacked),
-            optimized_onnx_bytes,
-            #[cfg(test)]
-            onnx_calls: AtomicU64::new(0),
-        })
+            prepacked_weights: shared.then(PrepackedWeights::new),
+        });
+        Self::from_model(model, env, onnx_bytes, intra_threads)
     }
 
     pub(crate) fn open_worker(
@@ -274,30 +150,52 @@ impl OrtLmScorer {
         dylib_path: Option<&Path>,
         intra_threads: Option<usize>,
     ) -> Result<Self, YivacyError> {
-        let (bytes, preoptimized) = match self.optimized_onnx_bytes.as_deref() {
-            Some(opt_bytes) => (opt_bytes, true),
-            None => (onnx_bytes, false),
-        };
-        let session = Self::build_session(
-            bytes,
-            dylib_path,
-            intra_threads,
-            self.prepacked_weights.as_ref(),
-            None,
-            preoptimized,
-            self.tokenizer.min_vocab_size(),
-        )?;
+        let env = verified_environment(onnx_bytes, dylib_path)?;
+        Self::from_model(Arc::clone(&self.model), env, onnx_bytes, intra_threads)
+    }
+
+    fn from_model(
+        model: Arc<Model>,
+        env: &'static Environment,
+        onnx_bytes: &[u8],
+        intra_threads: Option<usize>,
+    ) -> Result<Self, YivacyError> {
+        let intra_threads = intra_threads.map_or_else(
+            || {
+                std::thread::available_parallelism()
+                    .map_or(2, usize::from)
+                    .clamp(1, 4)
+            },
+            |threads| threads.max(1),
+        );
+        fn session_create_err<T>(_: T) -> YivacyError {
+            reranker_error(ErrorCode::Internal, RerankerError::OrtSessionCreate)
+        }
+        let mut builder = Session::builder(env)
+            .map_err(session_create_err)?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(session_create_err)?
+            .with_intra_threads(intra_threads)
+            .map_err(session_create_err)?
+            .with_inter_threads(1)
+            .map_err(session_create_err)?
+            // Input batch and sequence dimensions vary on every refresh.
+            .with_memory_pattern(false)
+            .map_err(session_create_err)?;
+        if let Some(weights) = &model.prepacked_weights {
+            builder = builder
+                .with_prepacked_weights(weights)
+                .map_err(session_create_err)?;
+        }
+        let session = builder
+            .commit_from_memory(onnx_bytes)
+            .map_err(|_| reranker_error(ErrorCode::CorruptPack, RerankerError::OrtSessionCreate))?;
         Ok(Self {
             session: Mutex::new(session),
-            tokenizer: Arc::clone(&self.tokenizer),
-            cache: Arc::clone(&self.cache),
-            normalizers: Mutex::default(),
-            prefixes: Mutex::new(kv::Cache::reusable()),
-            levels: OnceLock::new(),
-            last_logits_cache: Mutex::new(LastLogitsCache::default()),
-            cancellable_run: Mutex::new(CancellableRunState::default()),
-            prepacked_weights: self.prepacked_weights.clone(),
-            optimized_onnx_bytes: self.optimized_onnx_bytes.clone(),
+            model,
+            prefixes: Mutex::new(PrefixCache::reusable()),
+            last_logits_cache: Mutex::default(),
+            cancellable_run: Mutex::default(),
             #[cfg(test)]
             onnx_calls: AtomicU64::new(0),
         })
@@ -305,7 +203,7 @@ impl OrtLmScorer {
 
     #[cfg(test)]
     pub(super) fn cache_for_test(&self) -> std::sync::MutexGuard<'_, LmScoreCache> {
-        self.cache.lock().unwrap()
+        self.model.cache.lock().unwrap()
     }
 
     #[cfg(test)]
@@ -315,7 +213,7 @@ impl OrtLmScorer {
 
     #[cfg(test)]
     pub(super) fn normalizer_stats(&self) -> (usize, usize) {
-        self.normalizers.lock().unwrap().stats()
+        self.prefixes.lock().unwrap().normalizer_stats()
     }
 
     #[cfg(test)]
@@ -344,7 +242,8 @@ impl OrtLmScorer {
     }
 
     pub(super) fn knows_char(&self, ch: char) -> bool {
-        self.tokenizer
+        self.model
+            .tokenizer
             .token_id(ch.encode_utf8(&mut [0; 4]))
             .is_some()
     }
@@ -361,7 +260,7 @@ impl OrtLmScorer {
         }
         let use_cache = matches!(context, super::TextScoringContext::Session(_));
         let mut prefix_buf = [0i64; 1 + super::RERANKER_CONTEXT_CHARS];
-        let prefix_len = self.tokenizer.encode_context_prefix_into(
+        let prefix_len = self.model.tokenizer.encode_context_prefix_into(
             context.text(),
             RERANKER_MAX_SEQUENCE_LENGTH,
             &mut prefix_buf,
@@ -399,7 +298,7 @@ impl OrtLmScorer {
             // All candidates share the softmax denominator at this position.
             let mut scores = Vec::with_capacity(texts.size_hint().0);
             for text in texts {
-                scores.push(*last_position.get(self.tokenizer.token_id(text)?)?);
+                scores.push(*last_position.get(self.model.tokenizer.token_id(text)?)?);
             }
             Some(scores)
         })
@@ -415,7 +314,7 @@ impl OrtLmScorer {
         if top_k == 0 {
             return Some(Vec::new());
         }
-        let char_ids = self.tokenizer.cjk_char_ids();
+        let char_ids = self.model.tokenizer.cjk_char_ids();
         self.with_last_position_logits(context, None, cancellation, |last_position| {
             Some(select_top_k(last_position, char_ids, top_k))
         })
@@ -448,7 +347,8 @@ impl OrtLmScorer {
             super::TextScoringContext::Host(text) => (text, false),
         };
         let lock_cache = || {
-            self.cache
+            self.model
+                .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
@@ -457,42 +357,30 @@ impl OrtLmScorer {
         let mut uncached_texts = Vec::new();
         let mut uncached_indices = Vec::new();
         let mut uncached_map = HashMap::default();
-        let mut context_cached = false;
-
-        if use_shared_cache {
-            let mut cache = lock_cache();
-            if let Some(ctx_slot) = cache.prepare_context(left_context) {
-                context_cached = true;
-                for (index, &text) in texts.iter().enumerate() {
-                    if let Some(&unique_idx) = uncached_map.get(text) {
-                        uncached_indices.push((index, unique_idx));
-                    } else if let Some(cached) = cache.get_with_prepared_context(ctx_slot, text) {
-                        results[index] = cached;
-                    } else {
-                        let unique_idx = uncached_texts.len();
-                        uncached_texts.push(text);
-                        uncached_map.insert(text, unique_idx);
-                        uncached_indices.push((index, unique_idx));
-                    }
-                }
-                if uncached_texts.is_empty() {
-                    return Some(results);
-                }
-            }
-        }
-        if !context_cached {
+        {
+            let mut cache = use_shared_cache.then(lock_cache);
+            let slot = cache
+                .as_ref()
+                .and_then(|cache| cache.prepare_context(left_context));
             for (index, &text) in texts.iter().enumerate() {
                 let unique_idx = match uncached_map.entry(text) {
                     Entry::Occupied(entry) => *entry.get(),
                     Entry::Vacant(entry) => {
-                        let idx = uncached_texts.len();
+                        if let (Some(cache), Some(slot)) = (&mut cache, slot)
+                            && let Some(score) = cache.get_with_prepared_context(slot, text)
+                        {
+                            results[index] = score;
+                            continue;
+                        }
                         uncached_texts.push(text);
-                        entry.insert(idx);
-                        idx
+                        *entry.insert(uncached_texts.len() - 1)
                     }
                 };
                 uncached_indices.push((index, unique_idx));
             }
+        }
+        if uncached_texts.is_empty() {
+            return Some(results);
         }
 
         #[cfg(feature = "evaluation-diagnostics")]
@@ -544,7 +432,7 @@ impl OrtLmScorer {
         let mut token_cache = ScopedTokenCache::with_token_capacity(estimated_tokens);
         let mut context_buf = [0i64; super::RERANKER_CONTEXT_CHARS];
         let context_ids = (!left_context.is_empty()).then(|| {
-            let count = self.tokenizer.encode_context_tail_into(
+            let count = self.model.tokenizer.encode_context_tail_into(
                 left_context,
                 super::RERANKER_CONTEXT_CHARS,
                 &mut context_buf,
@@ -560,7 +448,7 @@ impl OrtLmScorer {
                 return None;
             }
             let (cand_offset, cand_len) =
-                token_cache.encode_candidate_unique(&self.tokenizer, text);
+                token_cache.encode_candidate_unique(&self.model.tokenizer, text);
             let (_context_len, candidate_start, has_eos) =
                 context_layout(context_ids, cand_len, RERANKER_MAX_SEQUENCE_LENGTH)?;
             let row = EncodedRow {
@@ -577,11 +465,11 @@ impl OrtLmScorer {
             return None;
         }
         let context_slice = context_ids.unwrap_or(&[]);
-        let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
+        let mut input_data = vec![self.model.tokenizer.pad_id; batch_size * seq_len];
         for (row_idx, row) in rows.iter().enumerate() {
             let offset = row_idx * seq_len;
             let dst = &mut input_data[offset..offset + row.input_len()];
-            dst[0] = self.tokenizer.bos_id;
+            dst[0] = self.model.tokenizer.bos_id;
             let context_len = row.candidate_start - 1;
             dst[1..row.candidate_start]
                 .copy_from_slice(&context_slice[context_slice.len() - context_len..]);
@@ -639,14 +527,6 @@ impl OrtLmScorer {
                 rows,
                 cancellation,
                 |logits| {
-                    let mut prefix_lse =
-                        HashMap::with_capacity_and_hasher(rows.len() * 4, Default::default());
-                    let mut saved =
-                        matches!(context, super::TextScoringContext::Session(_)).then(|| {
-                            self.normalizers
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        });
                     for (row_index, row) in rows.iter().enumerate() {
                         if is_cancelled(cancellation) {
                             return None;
@@ -666,22 +546,12 @@ impl OrtLmScorer {
                         let targets = cand_tokens
                             .iter()
                             .copied()
-                            .chain(row.has_eos.then_some(self.tokenizer.eos_id));
+                            .chain(row.has_eos.then_some(self.model.tokenizer.eos_id));
                         for (offset, target) in targets.enumerate() {
                             let target_id = usize::try_from(target).ok()?;
                             let position = first_prediction + offset;
-                            let prefix = &input_data[start..=position];
-                            let (lse, source) = *match prefix_lse.entry(prefix) {
-                                Entry::Occupied(entry) => entry.into_mut(),
-                                Entry::Vacant(entry) => {
-                                    let lse = match saved.as_mut().and_then(|c| c.get(prefix)) {
-                                        Some(value) => value,
-                                        None => logits.logsumexp(position)?,
-                                    };
-                                    entry.insert((lse, position))
-                                }
-                            };
-                            let loss = lse - f64::from(logits.value(source, target_id)?);
+                            let loss = logits.logsumexp(position)?
+                                - f64::from(logits.value(position, target_id)?);
                             sum_nll += loss;
                             let is_eos = row.has_eos && offset + 1 == target_count;
                             if is_eos {
@@ -729,9 +599,6 @@ impl OrtLmScorer {
                     if is_cancelled(cancellation) {
                         return None;
                     }
-                    if let Some(cache) = saved.as_mut() {
-                        cache.remember(prefix_lse);
-                    }
                     Some(())
                 },
             )?;
@@ -756,25 +623,10 @@ impl OrtLmScorer {
             |outputs| {
                 let output = outputs.get("logits")?;
                 let (shape, logits) = output.try_extract_tensor::<f32>().ok()?;
-                let dims: &[i64] = shape;
-                if dims.len() != 3 {
+                if shape[..] != [batch_size as i64, seq_len as i64, MODEL_VOCAB as i64] {
                     return None;
                 }
-                let out_batch = usize::try_from(dims[0]).ok()?;
-                let out_seq = usize::try_from(dims[1]).ok()?;
-                let out_vocab = usize::try_from(dims[2]).ok()?;
-                if out_batch != batch_size
-                    || out_seq != seq_len
-                    || out_vocab < self.tokenizer.min_vocab_size()
-                {
-                    return None;
-                }
-                let expected_len = out_batch.checked_mul(out_seq)?.checked_mul(out_vocab)?;
-                if logits.len() != expected_len {
-                    return None;
-                }
-
-                score(logits, out_vocab)
+                score(logits, MODEL_VOCAB)
             },
         )
     }

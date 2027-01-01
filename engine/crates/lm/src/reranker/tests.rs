@@ -906,6 +906,8 @@ macro_rules! yivacy_tests {
             let base = NeuralReranker::open_shared_from_bytes(
                 &assets.onnx_bytes, &assets.tokenizer_bytes, &assets.weights_bytes, dylib, Some(1),
             ).unwrap();
+            let error = base.open_worker_session(b"invalid", dylib, Some(1)).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CorruptPack);
             let worker = base.open_worker_session(&assets.onnx_bytes, dylib, Some(1)).unwrap();
             let host = TextScoringContext::Host("明天");
             let texts = ["天气", "天气很好", "天气不错"];
@@ -1341,6 +1343,26 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn cancelled_inference_does_not_publish_new_prefixes() {
+            let model = open_test_reranker();
+            let scorer = &model.inner.scorer;
+            let mut cache = ort_backend::PrefixCache::reusable();
+            let batch = scorer.prepare_batch("今天", &["开会", "开车"], None).unwrap();
+            let cancelled = AtomicBool::new(false);
+            let result = cache.score(
+                scorer, &batch.input_data, batch.seq_len, &batch.rows, Some(&cancelled),
+                |packed| {
+                    packed.logsumexp(0)?;
+                    cancelled.store(true, std::sync::atomic::Ordering::Release);
+                    Some(())
+                },
+            );
+            assert_eq!(scorer.onnx_call_count(), 1);
+            assert!(result.is_none());
+            assert_eq!(cache.len(), 0);
+        }
+
+        #[test]
         fn packed_attention_splits_long_batches_without_changing_scores() {
             let reranker = open_test_reranker();
             let scorer = &reranker.inner.scorer;
@@ -1348,8 +1370,13 @@ macro_rules! yivacy_tests {
                 .map(|word| word.repeat(96));
             let candidates = texts.each_ref().map(String::as_str);
             let context = TextScoringContext::Host("之前");
-            let scores = scorer.score_texts(context, &candidates, None).unwrap();
+            let mut cache = ort_backend::PrefixCache::reusable();
+            let scores = scorer.score_pass(context, &candidates, None, &mut cache).unwrap();
             assert_eq!(scorer.onnx_call_count(), 2);
+            assert_eq!(cache.len(), 384);
+            let repeated = scorer.score_pass(context, &candidates, None, &mut cache).unwrap();
+            assert_eq!(scores, repeated, "partially evicted paths changed scores");
+            assert_eq!(cache.len(), 384);
             assert_eq!(scores.len(), candidates.len());
             for (text, score) in candidates.into_iter().zip(scores) {
                 assert_eq!(score, scorer.score_texts(context, &[text], None).unwrap()[0]);

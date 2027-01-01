@@ -6,60 +6,6 @@ use std::sync::Arc;
 
 pub(in crate::reranker) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
 
-/// Per-worker log-sum-exp values for recently scored causal prefixes.
-/// Keys include the context. No logits or references to ORT outputs survive a run.
-#[derive(Default)]
-pub(super) struct PrefixNormalizers {
-    values: FxHashMap<Box<[i64]>, f64>,
-    #[cfg(test)]
-    hits: usize,
-}
-
-impl PrefixNormalizers {
-    // At most 256 KiB of token IDs even at the 128-token sequence limit.
-    const CAPACITY: usize = 256;
-
-    #[cfg(test)]
-    pub(super) fn stats(&self) -> (usize, usize) {
-        (self.values.len(), self.hits)
-    }
-
-    pub(super) fn get(&mut self, prefix: &[i64]) -> Option<f64> {
-        let value = *self.values.get(prefix)?;
-        #[cfg(test)]
-        {
-            self.hits += 1;
-        }
-        Some(value)
-    }
-
-    pub(super) fn remember(&mut self, batch: FxHashMap<&[i64], (f64, usize)>) {
-        if self.values.len() + batch.len() > Self::CAPACITY {
-            // A hit already occupies its slot. Discard only as many older,
-            // unrelated prefixes as needed to fit this batch's misses.
-            let mut spare = Self::CAPACITY.saturating_sub(batch.len());
-            self.values.retain(|prefix, _| {
-                if batch.contains_key(prefix.as_ref()) {
-                    return true;
-                }
-                if spare == 0 {
-                    return false;
-                }
-                spare -= 1;
-                true
-            });
-        }
-        for (prefix, (lse, _)) in batch {
-            if self.values.len() == Self::CAPACITY {
-                break;
-            }
-            if !self.values.contains_key(prefix) {
-                self.values.insert(prefix.into(), lse);
-            }
-        }
-    }
-}
-
 /// Capacity for the bounded last-position logits LRU cache.
 ///
 /// Each entry holds one full vocabulary row (~28.6 KiB for the bundled 7320-dim
@@ -382,10 +328,4 @@ fn copy_logits_into(dest: &mut Vec<f32>, src: &[f32]) {
         dest.clear();
         dest.extend_from_slice(src);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(cache);
 }

@@ -256,7 +256,7 @@ impl NeuralReranker {
     ) -> Result<Self, YivacyError> {
         let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
         let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
-        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
+        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads, false)?;
         Ok(Self {
             host_prefixes: None,
             inner: Arc::new(RerankerInner { scorer, weights }),
@@ -274,7 +274,7 @@ impl NeuralReranker {
     ) -> Result<Self, YivacyError> {
         let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
         let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
-        let scorer = OrtLmScorer::open_shared(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
+        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads, true)?;
         Ok(Self {
             host_prefixes: None,
             inner: Arc::new(RerankerInner { scorer, weights }),

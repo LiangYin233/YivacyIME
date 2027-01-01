@@ -55,6 +55,7 @@ pub struct CandidateInput<'a> {
 pub struct RefreshCache {
     analysis_history: Vec<Arc<SegmentationAnalysis>>,
     beam: Option<BeamPrefixCache>,
+    host_prefixes: Option<yivacy_lm::HostPrefixes>,
 }
 
 impl RefreshCache {
@@ -204,6 +205,24 @@ pub fn refresh(
         user_context: user_context_for_ranking,
         user_context_word: input.user_context_word,
     };
+    // Host state has exactly the lifetime of the composition's refresh
+    // cache. It must never enter a shared model or outlive a context break.
+    let mut host_prefixes = None;
+    let scoped = reranker
+        .filter(|_| {
+            matches!(input.reranker_context, TextScoringContext::Host(text) if !text.is_empty())
+                && input.parameters.reranker.enabled
+                && input.parameters.reranker.context_enabled
+        })
+        .map(|model| {
+            let previous = input
+                .previous_cache
+                .and_then(|cache| cache.host_prefixes.as_ref());
+            let (local, prefixes) = model.for_host_refresh(previous);
+            host_prefixes = Some(prefixes);
+            model.with_model(Arc::new(local))
+        });
+    let reranker = scoped.as_ref().or(reranker);
     let ranker = CandidateRanker::new(
         dictionary,
         &analysis,
@@ -391,6 +410,7 @@ pub fn refresh(
         cache: RefreshCache {
             analysis_history,
             beam: beam_cache,
+            host_prefixes,
         },
         candidates,
         timings,

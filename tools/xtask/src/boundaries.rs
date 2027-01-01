@@ -144,7 +144,14 @@ const CRATE_ALLOWLISTS: &[(&str, &[&str], &str)] = &[
     // `yivacy-lm` reads models trained outside this repository and stays below the decoder.
     (
         "engine/crates/lm/Cargo.toml",
-        &["ort", "rustc-hash", "serde", "serde_json", "yivacy-types"],
+        &[
+            "ort",
+            "rustc-hash",
+            "serde",
+            "serde_json",
+            "sha2",
+            "yivacy-types",
+        ],
         "the engine language models crate",
     ),
     // The C FFI crate bridges the portable engine and must stay platform-neutral too.

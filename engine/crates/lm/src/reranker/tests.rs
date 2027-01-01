@@ -799,6 +799,7 @@ macro_rules! yivacy_tests {
                     TextScoringContext::Host(ctx),
                     &large_cands,
                     None,
+                    &mut ort_backend::PrefixCache::default(),
                     #[cfg(feature = "evaluation-diagnostics")]
                     &mut Vec::new(),
                 )
@@ -869,6 +870,53 @@ macro_rules! yivacy_tests {
                 },
             }))
             .expect("test tokenizer should serialize")
+        }
+
+        #[test]
+        fn loading_rejects_a_changed_model_before_ort_parses_it() {
+            let mut assets = reranker_test_assets();
+            let middle = assets.onnx_bytes.len() / 2;
+            assets.onnx_bytes[middle] ^= 1;
+            let error = NeuralReranker::open_from_bytes(
+                &assets.onnx_bytes, &assets.tokenizer_bytes, &assets.weights_bytes,
+                assets.dylib_path.as_deref(),
+            ).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CorruptPack);
+            assert_eq!(error.detail(), yivacy_types::ErrorDetail::Reranker(
+                yivacy_types::RerankerError::InvalidModelInput,
+            ));
+        }
+
+        #[test]
+        fn loading_rejects_tokens_outside_the_model_vocabulary() {
+            let assets = reranker_test_assets();
+            let invalid = tokenizer_bytes(&[
+                ("<pad>", 0), ("<unk>", 1), ("<s>", 2), ("</s>", 3), ("你", 7320),
+            ]);
+            let error = NeuralReranker::open_from_bytes(
+                &assets.onnx_bytes, &invalid, &assets.weights_bytes, assets.dylib_path.as_deref(),
+            ).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::UnsupportedPack);
+        }
+
+        #[test]
+        fn worker_graph_supports_both_packed_scoring_and_prediction() {
+            let assets = reranker_test_assets();
+            let dylib = assets.dylib_path.as_deref();
+            let base = NeuralReranker::open_shared_from_bytes(
+                &assets.onnx_bytes, &assets.tokenizer_bytes, &assets.weights_bytes, dylib, Some(1),
+            ).unwrap();
+            let worker = base.open_worker_session(&assets.onnx_bytes, dylib, Some(1)).unwrap();
+            let host = TextScoringContext::Host("明天");
+            let texts = ["天气", "天气很好", "天气不错"];
+            let expected = base.score_texts(host, &texts, None).unwrap();
+            let (local, _) = worker.for_host_refresh(None);
+            local.score_texts(host, &texts[..1], None).unwrap();
+            assert_eq!(local.score_texts(host, &texts, None).unwrap(), expected);
+            assert_eq!(
+                worker.predict_next(host, 5, None).unwrap(),
+                base.predict_next(host, 5, None).unwrap(),
+            );
         }
 
         #[test]
@@ -1166,30 +1214,22 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn compact_batch_preserves_target_order_and_terminal_scores() {
+        fn packed_batch_shares_prefixes_and_preserves_target_order_and_terminal_scores() {
             let reranker = open_test_reranker();
             let scorer = &reranker.inner.scorer;
             let max = "你".repeat(RERANKER_MAX_SEQUENCE_LENGTH - 1);
             let shorter = "你".repeat(RERANKER_MAX_SEQUENCE_LENGTH - 2);
-            for (ctx, texts, expected_rows) in [
-                ("天气", &["你", "早", "你好", "早上", "你好啊", "你好吗", "你"][..], 3),
-                ("", &[shorter.as_str(), max.as_str()], 1),
-                ("上文", &[shorter.as_str(), "你"], 2),
+            for (ctx, texts, distinct) in [
+                // BOS, two context tokens and six distinct candidate prefixes.
+                ("天气", &["你", "早", "你好", "早上", "你好啊", "你好吗", "你"][..], 9),
+                ("", &[shorter.as_str(), max.as_str()], 127),
+                // Truncating the context changes the prefix after BOS.
+                ("上文", &[shorter.as_str(), "你"], 130),
             ] {
-                let mut batch = scorer.prepare_batch(ctx, texts, None).unwrap();
-                let original = batch.input_data.clone();
-                let size = ort_backend::PreparedBatch::compact_inputs(
-                    &mut batch.rows, &mut batch.input_data, batch.seq_len,
-                );
-                assert_eq!(size, expected_rows);
-                for (i, row) in batch.rows.iter().enumerate() {
-                    let len = row.candidate_start + row.target_count() - 1;
-                    let src = i * batch.seq_len;
-                    let dst = row.input_row * batch.seq_len;
-                    assert_eq!(&original[src..src + len], &batch.input_data[dst..dst + len]);
-                }
                 let host = TextScoringContext::Host(ctx);
-                let scores = scorer.score_texts(host, texts, None).unwrap();
+                let mut cache = ort_backend::PrefixCache::reusable();
+                let scores = scorer.score_pass(host, texts, None, &mut cache).unwrap();
+                assert_eq!(cache.len(), distinct);
                 for (&text, score) in texts.iter().zip(scores) {
                     assert_eq!(score, scorer.score_texts(host, &[text], None).unwrap()[0]);
                 }
@@ -1225,6 +1265,79 @@ macro_rules! yivacy_tests {
                     Some(())
                 }).unwrap();
             }
+        }
+
+        #[test]
+        fn host_prefixes_are_private_to_the_published_refresh() {
+            let model = open_test_reranker();
+            let scorer = &model.inner.scorer;
+            let host = TextScoringContext::Host("我们");
+            let texts = ["今天天气", "今天出门"];
+            let (first, snapshot) = model.for_host_refresh(None);
+            let reference = first.score_texts(host, &texts, None).unwrap();
+            let (next, _) = model.for_host_refresh(Some(&snapshot));
+            assert_eq!(next.score_texts(host, &texts, None).unwrap(), reference);
+            assert_eq!(scorer.onnx_call_count(), 1);
+
+            let cancelled = AtomicBool::new(true);
+            assert!(next.score_texts(host, &["今天晴"], Some(&cancelled)).is_none());
+            let branch = ["今天晴", "今天"];
+            let actual = next.score_texts(host, &branch, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 2);
+            let (sibling, _) = model.for_host_refresh(Some(&snapshot));
+            assert_eq!(sibling.score_texts(host, &branch, None).unwrap(), actual);
+            assert_eq!(scorer.onnx_call_count(), 3, "unpublished branch must be private");
+            assert_eq!(model.score_texts(host, &branch, None).unwrap(), actual);
+            assert_eq!(scorer.onnx_call_count(), 4);
+            assert_eq!(scorer.normalizer_stats(), (0, 0));
+            assert!(scorer.cache_for_test().get("我们", texts[0]).is_none());
+            scorer.score_texts(TextScoringContext::Session("我们"), &texts, None).unwrap();
+            assert_eq!(scorer.onnx_call_count(), 5, "no host state in the worker cache");
+
+            let other = open_test_reranker();
+            let (isolated, _) = other.for_host_refresh(Some(&snapshot));
+            assert_eq!(isolated.score_texts(host, &texts, None).unwrap(), reference);
+            assert_eq!(other.inner.scorer.onnx_call_count(), 1);
+        }
+
+        #[test]
+        fn mixed_cached_and_new_prefixes_match_dense_logits_exactly() {
+            let model = open_test_reranker();
+            let scorer = &model.inner.scorer;
+            let mut cache = ort_backend::PrefixCache::reusable();
+            let context = "小明说我们准备去";
+            for texts in [
+                ["上海", "上海市博物馆", "上海市中心"],
+                ["上海市", "上海市博物院", "上海市中心医院"],
+                // The longest path is cached. Only the short branch needs
+                // attention, with masked columns padding its softmax.
+                ["上海市中心医院", "北京", "上海"],
+                ["上海市中心医院", "上海市博物馆", "上海"],
+            ] {
+                let batch = scorer.prepare_batch(context, &texts, None).unwrap();
+                let (dense, width) = scorer.with_logits(
+                    &batch.input_data, texts.len(), batch.seq_len, None,
+                    |dense, width| Some((dense.to_vec(), width)),
+                ).unwrap();
+                cache.score(
+                    scorer, &batch.input_data, batch.seq_len, &batch.rows, None,
+                    |packed| {
+                        for (index, row) in batch.rows.iter().enumerate() {
+                            let start = index * batch.seq_len;
+                            let len = row.candidate_start + row.target_count() - 1;
+                            for pos in start..start + len {
+                                let values = &dense[pos * width..(pos + 1) * width];
+                                assert_eq!(packed.logsumexp(pos), ort_backend::row_logsumexp(values));
+                                for (token, &value) in values.iter().enumerate() {
+                                    assert_eq!(packed.value(pos, token), Some(value));
+                                }
+                            }
+                        }
+                        Some(())
+                    },
+                ).unwrap();
+            }
+            assert_eq!(scorer.onnx_call_count(), 7);
         }
 
         #[test]
@@ -1368,6 +1481,7 @@ macro_rules! yivacy_tests {
                     TextScoringContext::Host("今天天气"),
                     &dup_cands,
                     None,
+                    &mut ort_backend::PrefixCache::default(),
                     #[cfg(feature = "evaluation-diagnostics")]
                     &mut Vec::new(),
                 )
@@ -1498,6 +1612,7 @@ macro_rules! yivacy_tests {
                     TextScoringContext::Host(ctx),
                     &cands,
                     None,
+                    &mut ort_backend::PrefixCache::default(),
                     #[cfg(feature = "evaluation-diagnostics")]
                     &mut Vec::new(),
                 )
@@ -1509,6 +1624,7 @@ macro_rules! yivacy_tests {
                         TextScoringContext::Host(ctx),
                         &[cand],
                         None,
+                        &mut ort_backend::PrefixCache::default(),
                         #[cfg(feature = "evaluation-diagnostics")]
                         &mut Vec::new(),
                     )

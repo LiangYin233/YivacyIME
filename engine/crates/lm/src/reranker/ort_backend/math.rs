@@ -47,6 +47,46 @@ fn fast_exp_nonpositive_f32(x: f32) -> f32 {
     if underflow { 0.0 } else { poly * scale }
 }
 
+/// The bundled graph already rounds logits to u8. Use its own dequantization
+/// levels for both operands of the subtraction, preserving f32 rounding.
+pub(super) struct Levels {
+    pub values: [f32; 256],
+    exponentials: Vec<[f32; 256]>,
+}
+
+impl Levels {
+    pub fn new(values: [f32; 256]) -> Option<Self> {
+        // Maximum code must also mean maximum logit for every vocabulary row.
+        if !values.iter().all(|v| v.is_finite()) || !values.is_sorted() {
+            return None;
+        }
+        let exponentials = values
+            .iter()
+            .map(|&peak| values.map(|value| fast_exp_nonpositive_f32((value - peak).min(0.0))))
+            .collect();
+        Some(Self {
+            values,
+            exponentials,
+        })
+    }
+
+    pub fn logsumexp(&self, codes: &[u8]) -> Option<f64> {
+        let peak = usize::from(*codes.iter().max()?);
+        let exp = &self.exponentials[peak];
+        // The grouping and addition order match the original f32 scorer.
+        let mut total = 0.0f64;
+        for group in codes.chunks(8) {
+            total += f64::from(
+                group
+                    .iter()
+                    .fold(0.0f32, |sum, &code| sum + exp[usize::from(code)]),
+            );
+        }
+        Some(f64::from(self.values[peak]) + total.ln())
+    }
+}
+
+#[cfg(test)]
 pub(in crate::reranker) fn row_logsumexp(logits: &[f32]) -> Option<f64> {
     if logits.is_empty() {
         return None;

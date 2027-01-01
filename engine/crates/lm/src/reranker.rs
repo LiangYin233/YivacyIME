@@ -9,7 +9,7 @@ use ort_backend::{LastLogitsCache, LmTextScore, OrtLmScorer};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokenizer::BpeTokenizer;
 use yivacy_types::FuzzyPinyinConfig;
 use yivacy_types::Q16_SCORE_UNIT;
@@ -210,6 +210,14 @@ struct RerankerInner {
 #[derive(Clone)]
 pub struct NeuralReranker {
     inner: Arc<RerankerInner>,
+    host_prefixes: Option<Arc<Mutex<ort_backend::PrefixCache>>>,
+}
+
+/// Private ONNX state for the active host composition. It does not keep a
+/// model alive and is never placed in a worker's shared session caches.
+pub struct HostPrefixes {
+    owner: Weak<RerankerInner>,
+    cache: Arc<Mutex<ort_backend::PrefixCache>>,
 }
 
 impl fmt::Debug for NeuralReranker {
@@ -250,6 +258,7 @@ impl NeuralReranker {
         let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
         let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
         Ok(Self {
+            host_prefixes: None,
             inner: Arc::new(RerankerInner { scorer, weights }),
         })
     }
@@ -267,6 +276,7 @@ impl NeuralReranker {
         let weights = Arc::new(LinearRerankerWeights::from_bytes(weights_bytes)?);
         let scorer = OrtLmScorer::open_shared(onnx_bytes, tokenizer, dylib_path, intra_threads)?;
         Ok(Self {
+            host_prefixes: None,
             inner: Arc::new(RerankerInner { scorer, weights }),
         })
     }
@@ -285,11 +295,52 @@ impl NeuralReranker {
             .scorer
             .open_worker(onnx_bytes, dylib_path, intra_threads)?;
         Ok(Self {
+            host_prefixes: None,
             inner: Arc::new(RerankerInner {
                 scorer,
                 weights: Arc::clone(&self.inner.weights),
             }),
         })
+    }
+
+    /// Fork a composition snapshot. Only immutable tensors are shared with
+    /// the last successful refresh, so a cancelled query cannot publish writes.
+    #[must_use]
+    pub fn for_host_refresh(&self, previous: Option<&HostPrefixes>) -> (Self, HostPrefixes) {
+        let owner = Arc::downgrade(&self.inner);
+        let prefixes = previous
+            .filter(|state| state.owner.ptr_eq(&owner))
+            .map_or_else(ort_backend::PrefixCache::reusable, |state| {
+                state
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            });
+        let cache = Arc::new(Mutex::new(prefixes));
+        let model = Self {
+            inner: Arc::clone(&self.inner),
+            host_prefixes: Some(Arc::clone(&cache)),
+        };
+        (model, HostPrefixes { owner, cache })
+    }
+
+    fn score_texts(
+        &self,
+        context: TextScoringContext<&str>,
+        texts: &[&str],
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<LmTextScore>> {
+        if let (TextScoringContext::Host(_), Some(cache)) = (context, &self.host_prefixes) {
+            let mut prefixes = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.inner
+                .scorer
+                .score_pass(context, texts, cancellation, &mut prefixes)
+        } else {
+            self.inner.scorer.score_texts(context, texts, cancellation)
+        }
     }
 
     /// Computes the reranked order of `candidates` (returns `None` if cancelled).
@@ -312,10 +363,7 @@ impl NeuralReranker {
             .iter()
             .map(|input| input.candidate.text.as_str())
             .collect();
-        let lm_scores = self
-            .inner
-            .scorer
-            .score_texts(left_context.into(), &texts, cancellation)?;
+        let lm_scores = self.score_texts(left_context.into(), &texts, cancellation)?;
         let (mut order, linear_scores) =
             self.linear_order(code, candidates, &lm_scores, fuzzy, eos_policy)?;
         #[cfg(feature = "evaluation-diagnostics")]
@@ -351,10 +399,7 @@ impl NeuralReranker {
         // Unrelated tails do not justify another model call.
         let first = limit - limit / 3;
         let texts: Vec<_> = pool.iter().map(|row| row.candidate.text.as_str()).collect();
-        let mut scores = self
-            .inner
-            .scorer
-            .score_texts(context, &texts[..first], cancellation)?;
+        let mut scores = self.score_texts(context, &texts[..first], cancellation)?;
         let (preview, initial) = self.linear_order(
             code,
             &pool[..first],
@@ -367,11 +412,7 @@ impl NeuralReranker {
             (preview, initial)
         } else {
             let tail: Vec<_> = indices[first..].iter().map(|&i| texts[i]).collect();
-            scores.extend(
-                self.inner
-                    .scorer
-                    .score_texts(context, &tail, cancellation)?,
-            );
+            scores.extend(self.score_texts(context, &tail, cancellation)?);
             let batch: Vec<_> = indices.iter().map(|&i| pool[i]).collect();
             self.linear_order(code, &batch, &scores, fuzzy, LinearEosPolicy::Include)?
         };
@@ -445,10 +486,7 @@ impl NeuralReranker {
             .iter()
             .map(|input| input.candidate.text.as_str())
             .collect();
-        let scores = self
-            .inner
-            .scorer
-            .score_texts(context.into(), &texts, cancellation)?;
+        let scores = self.score_texts(context.into(), &texts, cancellation)?;
         let is_exact = |index: usize| {
             let candidate = candidates[index].candidate;
             !candidate.is_abbreviation() && !candidate.is_correction()
